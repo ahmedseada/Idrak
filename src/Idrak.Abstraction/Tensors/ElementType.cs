@@ -262,6 +262,29 @@ public sealed class ElementType : IKind
         Name = "float64", Summary = "64-bit IEEE float (values kept for checks against a reference; storage and conversions only, narrowed to float32 rounded to nearest)",
         BlockBits = 64, IsFloat = true, IsSigned = true, Kernels = [],
         ToFloat32 = ElementConversions.Float64ToFloat32, FromFloat32 = ElementConversions.Float64FromFloat32,
+        Decoder = BlockProgram.Create(1, 8, (b, _) =>
+        {
+            // The 24 bits a float32 keeps, and the 29 below them: rounded once, to nearest with ties to even, where the result's
+            // last bit is (higher for one below float32's normal range).
+            BlockValue low = b.UInt32(0), high = b.UInt32(4), top = ((high & 0xFFFFF) << 3) | (low >> 29), rest = low & 0x1FFFFFFF;
+            BlockValue stored = (high >> 20) & 0x7FF, exponent = stored - 896, whole = top | 0x800000;
+            var normal = (exponent << 23) + top + b.Select(b.Int(0x10000000) < rest + (top & 1), b.Int(1), b.Int(0));    // a carry goes into the exponent
+            var drop = b.Min(b.Max(b.Int(1) - exponent, b.Int(1)), b.Int(25));
+            var kept = whole >> drop;
+            var dropped = ((whole & ((b.Int(1) << drop) - 1)) << 1) + b.Select(rest.Is(0), b.Int(0), b.Int(1));
+            var small = kept + b.Select((b.Int(1) << drop) < dropped + (kept & 1), b.Int(1), b.Int(0));
+            var beyond = b.Select(stored.Is(0x7FF), b.Select((top | rest).Is(0), b.Int(0x7F800000), top | 0x7FC00000), b.Int(0x7F800000));
+            var bits = b.Select(b.Int(254) < exponent, beyond, b.Select(exponent < b.Int(1), small, normal));
+            return (bits | (high & int.MinValue)).AsFloat();
+        }),
+        Encoder = BlockProgram.CreateEncoder(1, 8, b =>
+        {
+            // Exact: a subnormal float32 is its fraction, a small integer, times 2^-149.
+            BlockValue value = b.Value(0).AsInt(), fraction = value & 0x7FFFFF, stored = (value >> 23) & 0xFF, integer = fraction.ToFloat().AsInt();
+            var exponent = b.Select(stored.Is(0), b.Select(fraction.Is(0), b.Int(0), (integer >> 23) + 747), b.Select(stored.Is(0xFF), b.Int(0x7FF), stored + 896));
+            var kept = b.Select(stored.Is(0), b.Select(fraction.Is(0), b.Int(0), integer & 0x7FFFFF), b.Select(stored.Is(0xFF), b.Select(fraction.Is(0), fraction, fraction | 0x400000), fraction));
+            return [kept << 29, (value & int.MinValue) | (exponent << 20) | (kept >> 3)];
+        }),
     };
 
     /// <summary>32-bit unsigned integer: ids and indices past int32's range in half of int64's memory.</summary>

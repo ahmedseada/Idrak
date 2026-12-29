@@ -29,6 +29,10 @@ public interface Idrak.Networking.Abstractions.IGradientCompressor : System.IDis
   public string Name { get; }
   public void Reduce(System.Span<float> values, float weight, System.ReadOnlySpan<Idrak.Networking.Abstractions.GradientPiece> pieces)
 
+public interface Idrak.Networking.Abstractions.IScatteringGradientCompressor : Idrak.Networking.Abstractions.IGradientCompressor, System.IDisposable
+  public bool CanReduceScatter { get; }
+  public void ReduceScatter(System.Span<float> values, float weight, System.ReadOnlySpan<Idrak.Networking.Abstractions.GradientPiece> pieces, System.ReadOnlySpan<int> counts)
+
 public static class Idrak.Networking.Bench.LinkBench
   public static System.Collections.Generic.IReadOnlyList<Idrak.Networking.Bench.LinkBenchConcurrentRow> RunConcurrent(Idrak.Abstraction.Cluster.ITransport transport, Idrak.Abstraction.Cluster.IClusterTopology topology, Idrak.Networking.Bench.LinkBenchOptions? options = null, System.Func<int, int, string>? transportOf = null)
   public static System.Collections.Generic.IReadOnlyList<Idrak.Networking.Bench.LinkBenchRow> Run(Idrak.Abstraction.Cluster.ITransport transport, Idrak.Networking.Bench.LinkBenchOptions? options = null, System.Func<int, int, string>? transportOf = null, System.IProgress<Idrak.Networking.Bench.LinkBenchProgress>? progress = null)

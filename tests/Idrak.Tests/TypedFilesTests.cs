@@ -330,7 +330,7 @@ internal abstract partial class DesktopTests : Tests
             if (device.Type == DeviceType.Cpu)
             {
                 using var floats = PretrainedModel.Load(saved, new PretrainedOptions { Device = device, KeepPacked = false });
-                AssertSameBits(Logits(again), Logits(floats), "logits of the saved model, kept and expanded");
+                AssertClose(Logits(floats), Logits(again), 1e-5f, "logits of the saved model, kept and expanded");     // the tied head adds its table's rows in another order
             }
         }
         finally

@@ -1027,9 +1027,10 @@ public sealed class Idrak.Layers.ElementwiseAffineFlow : Idrak.Abstraction.Modul
   public static Idrak.Layers.ElementwiseAffineFlow FromStored(Idrak.Models.StoredLayers stored, string prefix, int channels)
   public void Reverse(System.Span<float> latents, int t)
 
-public sealed class Idrak.Layers.Embedding : Idrak.Abstraction.Module, Idrak.Layers.Abstractions.INamedWeights, Idrak.Layers.Abstractions.IOffloadableLayer
+public sealed class Idrak.Layers.Embedding : Idrak.Abstraction.Module, Idrak.Abstraction.ITiedWeights, Idrak.Layers.Abstractions.INamedWeights, Idrak.Layers.Abstractions.IOffloadableLayer
   public Embedding(int vocabulary, int dim, Idrak.Abstraction.Device? device = null, System.Random? random = null)
   public Idrak.Abstraction.Generation.BFloat16Weight? BFloat16 { get; }
+  public Idrak.Abstraction.Generation.StoredWeight? Stored { get; }
   public Idrak.Abstraction.Tensor Weight { get; }
   public Idrak.Layers.Linear? Head { get; }
   public int Dim { get; }
@@ -1039,7 +1040,10 @@ public sealed class Idrak.Layers.Embedding : Idrak.Abstraction.Module, Idrak.Lay
   public override string ToString()
   public static Idrak.Layers.Embedding FromBFloat16(Idrak.Abstraction.Generation.BFloat16Weight weight)
   public static Idrak.Layers.Embedding FromHead(Idrak.Layers.Linear head)
+  public static Idrak.Layers.Embedding FromStored(Idrak.Abstraction.Generation.StoredWeight table)
   public static Idrak.Layers.Embedding FromWeights(Idrak.Abstraction.Tensor weight)
+  public static bool Serves(Idrak.Layers.Linear head)
+  public string Format { get; }
 
 public sealed class Idrak.Layers.EncoderMemory : System.IDisposable
   public Idrak.Abstraction.Tensor Memory { get; }
@@ -1270,9 +1274,12 @@ public static class Idrak.Layers.ModuleExtensions
   public static int AddLora(this Idrak.Abstraction.Module model, int rank, float alpha, System.Func<Idrak.Abstraction.Modules.IAdaptableLinear, bool> targets, bool freezeBase, System.Random? random = null)
   public static int DequantizeInt8(this Idrak.Abstraction.Module model, bool trainable = true)
   public static int MergeLora(this Idrak.Abstraction.Module model)
+  public static int PackWeights(this Idrak.Abstraction.Module model, Idrak.Abstraction.ElementType type, System.Func<Idrak.Abstraction.Modules.IPackableLinear, bool>? targets = null)
+  public static int PackWeights(this Idrak.Abstraction.Module model, string format, System.Func<Idrak.Abstraction.Modules.IPackableLinear, bool>? targets = null)
   public static int QuantizeInt4(this Idrak.Abstraction.Module model, System.Func<Idrak.Abstraction.Modules.IPackableLinear, bool>? targets = null)
   public static int QuantizeInt8(this Idrak.Abstraction.Module model, System.Func<Idrak.Abstraction.Modules.IPackableLinear, bool>? targets = null)
   public static int RemoveAdapters(this Idrak.Abstraction.Module model)
+  public static int StoreEmbeddings(this Idrak.Abstraction.Module model, Idrak.Abstraction.ElementType type, System.Func<Idrak.Layers.Embedding, bool>? targets = null)
   public static int ToBFloat16(this Idrak.Abstraction.Module model, System.Func<Idrak.Abstraction.Modules.IPackableLinear, bool>? targets = null)
   public static int ToFloat32(this Idrak.Abstraction.Module model, bool trainable = true)
   public static void LoadTrainable(this Idrak.Abstraction.Module module, System.IO.Stream stream)
@@ -1612,6 +1619,7 @@ public sealed record Idrak.Models.Abstractions.DecoderBuildOptions : System.IEqu
   public Idrak.Abstraction.Device? Device { get; init; }
   public Idrak.Abstraction.Device? HostDevice { get; init; }
   public Idrak.Abstraction.Devices.LookupTablePlacement? LookupTables { get; init; }
+  public Idrak.Abstraction.Generation.ITypePolicy? Types { get; init; }
   public Idrak.Models.Abstractions.ExpertPlan? Experts { get; init; }
   public Idrak.Models.Abstractions.IWeightMapping? WeightMapping { get; init; }
   public bool BFloat16 { get; init; }
@@ -1887,8 +1895,10 @@ public interface Idrak.Models.Abstractions.IWeightPlacement : Idrak.Abstraction.
 
 public interface Idrak.Models.Abstractions.IWeightSource
   public (default) Idrak.Abstraction.Generation.BFloat16Weight? ReadBFloat16(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool transposed = false)
+  public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadEncoded(Idrak.Abstraction.Generation.IStreamedFormat format, string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool transposed = false)
   public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadMapped(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
   public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadStored(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
+  public (default) Idrak.Abstraction.Generation.StoredWeight? ReadStoredTable(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
   public (default) bool ReadColumns(string name, System.Collections.Generic.IReadOnlyList<int> shape, int first, int count, System.Span<float> destination)
   public (default) bool ReadInto(string name, System.Collections.Generic.IReadOnlyList<int> shape, System.Span<float> destination)
   public (default) bool ReadRows(string name, System.Collections.Generic.IReadOnlyList<int> shape, int first, int count, System.Span<float> destination)
@@ -2329,10 +2339,13 @@ public sealed record Idrak.Models.Abstractions.WeightPlan : System.IEquatable<Id
 public static class Idrak.Models.AutoWeights
   public const double DefaultHeadroom = 0.1
   public const int DefaultContext = 4096
-  public static Idrak.Models.Abstractions.ExpertPlacementRequest ExpertRequest(Idrak.Abstraction.Generation.DecoderSpec spec, string format, int context, Idrak.Abstraction.Device device, long? available, long? cacheBytes, bool coldOnCpu, double headroom = 0.1)
-  public static Idrak.Models.Abstractions.WeightPlacementRequest PlacementRequest(Idrak.Abstraction.Generation.DecoderSpec spec, string format, int context, Idrak.Abstraction.Device device, long? available, int? deviceLayers, double headroom = 0.1)
+  public const string EnvironmentVariable = "IDRAK_AUTO_WEIGHTS_FORMATS"
+  public static Idrak.Models.Abstractions.ExpertPlacementRequest ExpertRequest(Idrak.Abstraction.Generation.DecoderSpec spec, string format, int context, Idrak.Abstraction.Device device, long? available, long? cacheBytes, bool coldOnCpu, double headroom = 0.1, Idrak.Abstraction.Generation.ITypePolicy? types = null)
+  public static Idrak.Models.Abstractions.WeightPlacementRequest PlacementRequest(Idrak.Abstraction.Generation.DecoderSpec spec, string format, int context, Idrak.Abstraction.Device device, long? available, int? deviceLayers, double headroom = 0.1, Idrak.Abstraction.Generation.ITypePolicy? types = null)
   public static Idrak.Models.WeightsChoice Choose(Idrak.Abstraction.Generation.DecoderSpec spec, int context, long? available, bool offload, double headroom = 0.1, System.Collections.Generic.IReadOnlyList<string>? formats = null, string? model = null)
   public static System.Collections.Generic.IReadOnlyList<string> Formats { get; }
+  public static System.Collections.Generic.IReadOnlyList<string>? EnvironmentFormats { get; }
+  public static double BytesPerWeight(string format)
   public static long WeightBytes(Idrak.Abstraction.Generation.DecoderSpec spec, string format)
   public static long WorkingBytes(Idrak.Abstraction.Generation.DecoderSpec spec, int context, long weightBytes, double headroom)
   public static string Gigabytes(long bytes)
@@ -2571,6 +2584,7 @@ public sealed record Idrak.Models.PretrainedOptions : System.IEquatable<Idrak.Mo
   public Idrak.Abstraction.Device? Device { get; init; }
   public Idrak.Abstraction.Devices.LookupTablePlacement? LookupTables { get; init; }
   public Idrak.Models.Abstractions.TokenizerOptions? Tokenizer { get; init; }
+  public Idrak.Models.PretrainedOptions WithWeights(string? weights, string source = "the weights")
   public PretrainedOptions()
   public System.Collections.Generic.IReadOnlyList<string>? AutoWeightsFormats { get; init; }
   public System.IProgress<Idrak.Models.PretrainedLoadProgress>? Progress { get; init; }
@@ -2601,6 +2615,7 @@ public sealed record Idrak.Models.PretrainedOptions : System.IEquatable<Idrak.Mo
   public string? PackedFormatName { get; init; }
   public string? WeightMapping { get; init; }
   public string? WeightPlacement { get; init; }
+  public string? WeightTypes { get; init; }
 
 public sealed class Idrak.Models.PretrainedSeq2SeqModel : System.IDisposable
   public Idrak.Abstraction.Device Device { get; }

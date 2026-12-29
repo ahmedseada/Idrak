@@ -662,6 +662,7 @@ public sealed record Idrak.Text.FineTuningOptions : System.IEquatable<Idrak.Text
   public int Rank { get; init; }
   public int SaveEvery { get; init; }
   public int Seed { get; init; }
+  public string? ActivationType { get; init; }
   public string? ResumeFrom { get; init; }
 
 public sealed record Idrak.Text.FineTuningProfile : System.IEquatable<Idrak.Text.FineTuningProfile>
@@ -959,6 +960,7 @@ public sealed class Idrak.Text.Generation.ImageReader : System.IDisposable
 
 public sealed record Idrak.Text.Generation.ImageReaderOptions : System.IEquatable<Idrak.Text.Generation.ImageReaderOptions>
   public Idrak.Abstraction.Data.ImageTransformPipeline Transforms { get; init; }
+  public Idrak.Abstraction.Generation.IKeyValueLayout? CacheLayout { get; init; }
   public Idrak.Abstraction.Generation.KeyValueFormat CacheFormat { get; init; }
   public Idrak.Abstraction.Generation.VisionOptions? VisionOptions { get; init; }
   public Idrak.Abstraction.MatMulPrecision? EncoderPrecision { get; init; }
@@ -1155,6 +1157,7 @@ public sealed record Idrak.Text.PretrainingOptions : System.IEquatable<Idrak.Tex
   public static Idrak.Text.PretrainingOptions FromJson(System.Text.Json.Nodes.JsonObject json)
   public string FeatureCache { get; init; }
   public string Optimizer { get; init; }
+  public string? ActivationType { get; init; }
 
 public sealed record Idrak.Text.PretrainingProgress : System.IEquatable<Idrak.Text.PretrainingProgress>
   public PretrainingProgress(string Stage, int StageIndex, int StageStep, int StageSteps, int Step, int TotalSteps, float Loss, float LearningRate, double TokensPerSecond, double ImagesPerSecond, long DeviceBytes, System.TimeSpan Remaining, float? EvaluationLoss)
@@ -1487,6 +1490,7 @@ public sealed class Idrak.Text.Retrieval.RetrievalIndexBuilder
   public Idrak.Text.Retrieval.RetrievalIndexBuilder Fusion(int k, int depth)
   public Idrak.Text.Retrieval.RetrievalIndexBuilder Keywords(string name, Idrak.Text.Abstractions.KeywordIndexOptions? options = null)
   public Idrak.Text.Retrieval.RetrievalIndexBuilder VectorStore(Idrak.Abstraction.Retrieval.IVectorStore store)
+  public Idrak.Text.Retrieval.RetrievalIndexBuilder VectorType(Idrak.Abstraction.ElementType type)
   public System.Threading.Tasks.ValueTask<Idrak.Text.Retrieval.RetrievalIndex> BuildAsync(System.Threading.CancellationToken cancellationToken = default)
 
 public static class Idrak.Text.Retrieval.RetrievalTools

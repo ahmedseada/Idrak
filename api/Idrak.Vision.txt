@@ -164,6 +164,7 @@ public sealed record Idrak.Vision.Abstractions.ImageModelOptions : System.IEquat
   public Idrak.Abstraction.Generation.EncoderWeights Weights { get; init; }
   public ImageModelOptions()
   public string? Architecture { get; init; }
+  public string? WeightType { get; init; }
 
 public enum Idrak.Vision.Abstractions.ImageTask : int
   Classification = 0

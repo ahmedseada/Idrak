@@ -812,11 +812,14 @@ public sealed record Idrak.Audio.Abstractions.SpeechForwardOptions : System.IEqu
 public sealed record Idrak.Audio.Abstractions.SpeechModelOptions : System.IEquatable<Idrak.Audio.Abstractions.SpeechModelOptions>
   public Idrak.Abstraction.Device? Device { get; init; }
   public Idrak.Abstraction.Generation.EncoderWeights Weights { get; init; }
+  public Idrak.Abstraction.Generation.IKeyValueLayout Layout { get; }
+  public Idrak.Abstraction.Generation.IKeyValueLayout? CacheLayout { get; init; }
   public Idrak.Abstraction.Generation.KeyValueFormat Cache { get; init; }
   public SpeechModelOptions()
   public string? Architecture { get; init; }
   public string? Language { get; init; }
   public string? Task { get; init; }
+  public string? WeightType { get; init; }
 
 public sealed record Idrak.Audio.Abstractions.SpeechSource : System.IEquatable<Idrak.Audio.Abstractions.SpeechSource>
   public SpeechSource(string Kind, System.Collections.Generic.IReadOnlyList<string> Paths)
@@ -1631,6 +1634,7 @@ public sealed record Idrak.Audio.SpeechTrainingOptions : System.IEquatable<Idrak
   public string Metric { get; init; }
   public string Optimizer { get; init; }
   public string Schedule { get; init; }
+  public string? ActivationType { get; init; }
   public string? Durations { get; init; }
   public string? FeatureCache { get; init; }
   public string? FeatureCacheFolder { get; init; }

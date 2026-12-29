@@ -11,16 +11,16 @@ scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.
 
 | Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced |
 |---|---|---|---|---|---|
-| `Idrak.Abstraction` | 200 | 19 | 70 | 289 | 0 |
+| `Idrak.Abstraction` | 203 | 19 | 73 | 295 | 1 |
 | `Idrak` | 59 | 6 | 25 | 90 | 0 |
-| `Idrak.Gpu` | 5 | 0 | 1 | 6 | 0 |
+| `Idrak.Gpu` | 7 | 0 | 1 | 8 | 0 |
 | `Idrak.Imaging` | 0 | 0 | 0 | 0 | 0 |
 | `Idrak.Text` | 25 | 0 | 13 | 38 | 0 |
 | `Idrak.Data` | 10 | 0 | 8 | 18 | 0 |
 | `Idrak.Vision` | 13 | 0 | 6 | 19 | 0 |
 | `Idrak.Audio` | 52 | 2 | 21 | 75 | 0 |
 | `Idrak.Cluster` | 2 | 0 | 0 | 2 | 0 |
-| `Idrak.Network` | 2 | 4 | 1 | 7 | 0 |
+| `Idrak.Network` | 3 | 4 | 1 | 8 | 0 |
 | `Idrak.Onnx.Runtime` | 0 | 0 | 0 | 0 | 0 |
 | `Idrak.AspNetCore` | 0 | 0 | 0 | 0 | 0 |
 | `Idrak.Mcp` | 2 | 0 | 1 | 3 | 0 |
@@ -45,6 +45,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 
 | Type | Kind | Visibility | Mentions | Implementations | Registered | Users | Belongs in |
 |---|---|---|---|---|---|---|---|
+| `Idrak.Abstraction.BlockWriters` | registry | public | — |  | — | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Cluster.Collectives` | registry | public | — |  | hierarchical, naive, ring | Cluster, Idrak, Network | Abstraction |
 | `Idrak.Abstraction.Cluster.FailureModels` | registry | public | — |  | dropped-worker, late-join, link-loss, live, mixed, none, partition, slow-worker | Cluster | Abstraction |
 | `Idrak.Abstraction.Cluster.GradientSyncs` | registry | public | — |  | all-reduce, local-sgd, sharded | Idrak, Network, Text | Abstraction |
@@ -81,6 +82,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Cluster.TransportSelectors` | registry | public | — |  | fastest | Cluster, Network | Abstraction |
 | `Idrak.Abstraction.Cluster.Transports` | registry | public | — |  | direct-link, nvlink, p2p, pcie-host, shared-memory, sim, tcp | Cluster, Network | Abstraction |
 | `Idrak.Abstraction.CommandSandboxes` | registry | public | — |  | process | Reinforcement.Plugins, Text | Abstraction |
+| `Idrak.Abstraction.CompiledBlocks` | registry | public | — |  | — | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Data.Augmentations` | registry | public | — |  | affine, color-jitter, cutout, flip, mixup, mosaic, noise, resize, +3 | Imaging, Vision | Abstraction |
 | `Idrak.Abstraction.Data.FontFormats` | registry | public | — |  | opentype | Imaging, Text | Abstraction |
 | `Idrak.Abstraction.Data.FontMappers` | registry | public | — |  | opentype | Abstraction, Imaging, Text | Abstraction |
@@ -210,25 +212,26 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Generation.IImagePositionRule` | interface | public | — | ImagePositionRules.GridRule, ImagePositionRules.GuardedRule |  | Idrak | Abstraction |
 | `Idrak.Abstraction.Generation.IImagePromptFormat` | interface | public | — | Gemma3PromptFormat, ImageTokenFormat |  | Abstraction, Audio, Audio.Plugins, Idrak, Text, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IKernelPackedWeight` | interface | public | Storage, Tensor | BFloat16Weight, Int4Weight, Int8Weight |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.Generation.IKeyValueLayout` | interface | public | Tensor | KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.IKeyValueLayout` | interface | public | Device, Tensor | ElementLayout, KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IModelPart` | interface | public | — | AudioModelPart |  | Abstraction, Audio, Idrak | Abstraction |
 | `Idrak.Abstraction.Generation.IOwnedPositionBias` | interface | public | Module | BucketedPositionBias, RelativePositionBias |  | Idrak, Text.Plugins | Abstraction |
-| `Idrak.Abstraction.Generation.IPackedFormat` | interface | public | — | PackedWeightFormats.BuiltInFormat, PackedWeightFormats.GuardedFormat |  | Idrak | Abstraction |
+| `Idrak.Abstraction.Generation.IPackedFormat` | interface | public | — | PackedWeightFormats.BuiltInFormat, PackedWeightFormats.ElementFormat, PackedWeightFormats.GuardedFormat |  | Abstraction, Audio.Plugins, Idrak, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Generation.IPackedWeight` | interface | public | Device, Storage, Tensor | BFloat16Weight, Float16Weight, Int4Weight, Int8Weight, StoredWeight |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IPositionBiasKind` | interface | public | — | AttentionPositionBiases.BuiltInKind |  | Text.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IPositionFrequencies` | interface | public | — | RopeScalings.DynamicFrequencies |  | Abstraction, Audio.Plugins, Idrak, Text, Text.Plugins, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IPretrainedTokenizer` | interface | public | — | BpeTokenizer, TokenizerModels.GuardedTokenizer, UnigramTokenizer, WordPieceTokenizer |  | Audio, Audio.Plugins, Idrak, Text, Text.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IPretrainedVision` | interface | public | — | Gemma3Vision, IdrakVisionPart, LlavaVision, QwenVision |  | Abstraction, Idrak, Text, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.Generation.IRecordableLayout` | interface | public | — | KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.IRecordableLayout` | interface | public | Device | ElementLayout, KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IRopeScaling` | interface | public | — | LlamaRopeScaling.LlamaScaling, RopeScalings.BuiltInScaling, RopeScalings.GuardedScaling |  | Abstraction, Audio.Plugins, Idrak, Text, Text.Plugins, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.Generation.IRowStartsLayout` | interface | public | Tensor | KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.IRowStartsLayout` | interface | public | Tensor | ElementLayout, KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ISavableTokenizer` | interface | public | — | CharTokenizer, WordTokenizer |  | Abstraction, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Generation.IScaledLayout` | interface | public | — | KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ISeq2SeqModel` | interface | public | Device, Module, Tensor | Seq2SeqNetwork |  | Idrak, Text, Text.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ISequenceEncoder` | interface | public | Device, Module, Tensor | SequenceEncoder |  | Abstraction, Idrak, Text, Text.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ISequencePooler` | interface | public | Tensor | SequencePoolers.FirstPooler, SequencePoolers.MaxPooler, SequencePoolers.MeanPooler |  | Abstraction, Idrak, Text | Abstraction |
-| `Idrak.Abstraction.Generation.ISlidingWindowLayout` | interface | public | Tensor | KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.ISlidingWindowLayout` | interface | public | Tensor | ElementLayout, KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ISoftPartSource` | interface | public | — | ChatAudioParts |  | Abstraction, Audio, Idrak, Text | Abstraction |
+| `Idrak.Abstraction.Generation.IStreamedFormat` | interface | public | Device | PackedWeightFormats.ElementFormat |  | Abstraction, Audio.Plugins, Idrak, Vision | Abstraction |
 | `Idrak.Abstraction.Generation.ITextModel` | interface | public | — | ChatEngineModel, Seq2SeqEngineModel, Seq2SeqGenerator, TextEngineModel, TextGenerator |  | Abstraction, AspNetCore, Idrak, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Generation.ITokenSampler` | interface | public | Tensor | TokenSampler, TokenSamplers.ShadowSampler |  | Idrak | Abstraction |
 | `Idrak.Abstraction.Generation.ITokenSamplerKind` | interface | public | — | TokenSamplers.BuiltInKind, TokenSamplers.GuardedKind |  | Idrak | Abstraction |
@@ -243,17 +246,18 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Generation.ITrainableSoftParts` | interface | public | Tensor | ChatAudioParts |  | Abstraction, Audio, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Generation.ITrainableVisionEncoder` | interface | public | Tensor | Gemma3ImageEncoder, IdrakVisionEncoder, LlavaImageEncoder, QwenImageEncoder |  | Abstraction, Idrak, Text, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ITuningMetric` | interface | public | — | AnswerMatchMetric, ErrorRateMetric, TuningMetrics.GuardedMetric |  | Abstraction, Audio, Text | Abstraction |
+| `Idrak.Abstraction.Generation.ITypePolicy` | interface | public | — | AutoWeights.NoPolicy, TypeRules |  | Abstraction, Audio.Plugins, Idrak, Vision | Abstraction |
 | `Idrak.Abstraction.Generation.IVisionEncoder` | interface | public | Device | Gemma3ImageEncoder, IdrakVisionEncoder, LlavaImageEncoder, ModelImages.LazyEncoder, QwenImageEncoder |  | Abstraction, Idrak, Text, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IVisionEncoderStages` | interface | public | Tensor | Gemma3ImageEncoder, IdrakVisionEncoder, LlavaImageEncoder, QwenImageEncoder |  | Abstraction, Idrak, Text, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IVisionTuningPart` | interface | public | Tensor | Gemma3Vision, IdrakVisionPart, LlavaVision, QwenVision |  | Abstraction, Idrak, Text, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ImageAttentionRules` | registry | public | — |  | causal, image-blocks | Audio.Plugins, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ImagePositionRules` | registry | public | — |  | grid | Idrak | Abstraction |
-| `Idrak.Abstraction.Generation.KeyValueLayout` | abstract class | public | Tensor | KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.Generation.KeyValueLayouts` | registry | public | — |  | bfloat16, float32, int8 | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.KeyValueLayout` | abstract class | public | Tensor | ElementLayout, KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.KeyValueLayouts` | registry | public | Device |  | bfloat16, float32, int8 | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.MarkedToolCallParser` | abstract class | public | — | DeepSeekToolCallParser, JsonToolCallParser, MistralToolCallParser, PythonicToolCallParser, Qwen3CoderToolCallParser |  | Abstraction, Text, Text.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ModelParts` | registry | public | — |  | audio | Audio, Idrak | Abstraction |
 | `Idrak.Abstraction.Generation.PackedWeight` | abstract class | public | Device, Storage, Tensor | BFloat16Weight, Float16Weight, Int4Weight, Int8Weight, StoredWeight |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.Generation.PackedWeightFormats` | registry | public | Device |  | bfloat16, int4, int8 | Idrak | Abstraction |
+| `Idrak.Abstraction.Generation.PackedWeightFormats` | registry | public | Device |  | bfloat16, int4, int8 | Abstraction, Audio.Plugins, Idrak, Vision | Abstraction |
 | `Idrak.Abstraction.Generation.PretrainedVision` | abstract class | public | — | Gemma3Vision, IdrakVisionPart, LlavaVision, QwenVision |  | Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.RopeScalings` | registry | public | — |  | dynamic, linear, yarn | Abstraction, Audio.Plugins, Idrak, Text, Text.Plugins, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.SequencePoolers` | registry | public | Tensor |  | first, max, mean | Idrak, Text | Abstraction |
@@ -261,16 +265,18 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Generation.TokenizerLoaders` | registry | public | — |  | char, word | Abstraction, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Generation.ToolCallFormats` | registry | public | — |  | json, pythonic | Text, Text.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.TuningMetrics` | registry | public | — |  | cer, contains, exact, f1, number, wer | Abstraction, Audio, Text | Abstraction |
-| `Idrak.Abstraction.IBlockEmitter<T>` | interface | public | — | — |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.TypePolicies` | registry | public | — |  | — | Idrak | **Idrak** (move) |
+| `Idrak.Abstraction.IBlockEmitter<T>` | interface | public | — | BlockUnits, GcnBlockEmitter, PtxBlockCode, SpirvBlockEmitter |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.IBlockWriter` | interface | public | — | BlockWriter |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.ICommandSandbox` | interface | public | — | ContainerSandbox, ProcessCommandSandbox |  | Abstraction, Reinforcement.Plugins, Text | Abstraction |
 | `Idrak.Abstraction.ICommandSession` | interface | public | — | ProcessCommandSession |  | Abstraction, Reinforcement.Plugins, Text | Abstraction |
-| `Idrak.Abstraction.IConfigurableKind` | interface | public | — | AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, AttentionPositionBiases.BuiltInKind, +129 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Data, Idrak, Imaging, Mcp, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.IKind` | interface | public | — | AdamW8BitKind, AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, +190 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.IKind<TRequest, T>` | interface | public | — | AttentionPositionBiases.BuiltInKind, AudioFeatureExtractors.Kind, BoxesScoresDecoder, ChatTemplates.GuardedReader, ClassicControlPlugin.ClassicKind, CodingEnvironmentKind, +38 |  | Abstraction, Audio, Audio.Plugins, Data, Idrak, Imaging, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.IConfigurableKind` | interface | public | — | AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, AttentionPositionBiases.BuiltInKind, +130 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Data, Idrak, Imaging, Mcp, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.IKind` | interface | public | — | AdamW8BitKind, AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, +196 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.IKind<TRequest, T>` | interface | public | — | AttentionPositionBiases.BuiltInKind, AudioFeatureExtractors.Kind, BoxesScoresDecoder, ChatTemplates.GuardedReader, ClassicControlPlugin.ClassicKind, CodingEnvironmentKind, +39 |  | Abstraction, Audio, Audio.Plugins, Data, Idrak, Imaging, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.ILibraryRegistrations` | interface | public | — | LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, +6 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.IOptionSchema` | interface | public | — | CSharpRewards.BuildReward, CSharpRewards.TestsReward, ClassicControlPlugin.ClassicKind, ClippedRatioLoss, CodingRewards.RoundsReward, CodingRewards.TestsPassedReward, +18 |  | Abstraction, Reinforcement, Reinforcement.Plugins, Text | Abstraction |
-| `Idrak.Abstraction.IRecordable` | interface | public | — | BFloat16Weight, Float16Weight, Int4Weight, Int8Weight, KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, +2 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.ITiedWeights` | interface | public | Module | Linear |  | Idrak, Text | Abstraction |
+| `Idrak.Abstraction.IRecordable` | interface | public | — | BFloat16Weight, ElementLayout, Float16Weight, Int4Weight, Int8Weight, KeyValueLayouts.BFloat16Layout, +3 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.ITiedWeights` | interface | public | Module | Embedding, Linear |  | Idrak, Text | Abstraction |
 | `Idrak.Abstraction.ITypePromotion` | interface | public | — | TypePromotions.StandardPromotion |  | — | Abstraction |
 | `Idrak.Abstraction.Module` | abstract class | public | Device, Tensor | AdaptiveAvgPool2d, AdaptiveMaxPool2d, AvgPool2d, BatchNorm, BucketedPositionBias, CausalSelfAttention, +76 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Modules.IAdaptableLinear` | interface | public | Device | Linear |  | Idrak, Text | Abstraction |
@@ -278,7 +284,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Modules.ICheckpointable` | interface | public | — | DecoderBlock |  | Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Modules.ILinearAdapter` | interface | public | Tensor | DoraAdapter, LoraAdapter |  | Abstraction, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Modules.ILinearLayer` | interface | public | Tensor | Linear |  | Abstraction, Audio.Plugins, Idrak, Text, Vision | Abstraction |
-| `Idrak.Abstraction.Modules.IPackableLinear` | interface | public | — | Linear |  | Audio.Plugins, Idrak, Text | Abstraction |
+| `Idrak.Abstraction.Modules.IPackableLinear` | interface | public | — | Linear |  | Audio.Plugins, Idrak, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Modules.IPeftAdapter` | interface | public | Tensor | DoraAdapter, LoraAdapter |  | Idrak | Abstraction |
 | `Idrak.Abstraction.Modules.IPositionLimit` | interface | public | — | CausalSelfAttention, PositionEmbedding |  | Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Modules.ITensorOwner` | interface | public | Device, Tensor | AdaptiveAvgPool2d, AdaptiveMaxPool2d, AvgPool2d, BatchNorm, BucketedPositionBias, CausalSelfAttention, +76 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
@@ -320,17 +326,17 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Text.ITextHabits` | interface | public | — | RuleTextHabits, TextHabits.GuardedHabits |  | Abstraction, Imaging, Text | Abstraction |
 | `Idrak.Abstraction.Text.TextHabits` | registry | public | — |  | arabic-handwriting | Text | Abstraction |
 | `Idrak.Abstraction.Training.IGroupedOptimizer` | interface | public | — | GroupedOptimizer |  | Idrak, Text | Abstraction |
-| `Idrak.Abstraction.Training.IInPlaceOptimizer` | interface | public | — | Adam, AdamW, AdamW8Bit, Sgd |  | Abstraction, Audio, Idrak, Reinforcement, Text | Abstraction |
+| `Idrak.Abstraction.Training.IInPlaceOptimizer` | interface | public | — | Adam, AdamW, AdamW8Bit, Sgd, StoredAdam, StoredSgd |  | Abstraction, Audio, Idrak, Reinforcement, Text | Abstraction |
 | `Idrak.Abstraction.Training.ILearningRateSchedule` | interface | public | — | LearningRateSchedules.BuiltInSchedule |  | Abstraction, Audio, Reinforcement, Text | Abstraction |
 | `Idrak.Abstraction.Training.ILearningRateScheduler` | interface | public | — | CosineAnnealing, ExponentialDecay, LambdaSchedule, StepDecay |  | Abstraction, Audio, Idrak, Reinforcement, Text | Abstraction |
-| `Idrak.Abstraction.Training.IOptimizer` | interface | public | Tensor | Adam, AdamW, AdamW8Bit, GroupedOptimizer, HostOptimizer, Sgd |  | Abstraction, Audio, Idrak, Network, Reinforcement, Text | Abstraction |
-| `Idrak.Abstraction.Training.IOptimizerKind` | interface | public | — | AdamW8BitKind, OptimizerKinds.BuiltInKind |  | Abstraction, Audio, Idrak, Reinforcement, Text | Abstraction |
+| `Idrak.Abstraction.Training.IOptimizer` | interface | public | Tensor | Adam, AdamW, AdamW8Bit, GroupedOptimizer, HostOptimizer, Sgd, +2 |  | Abstraction, Audio, Idrak, Network, Reinforcement, Text | Abstraction |
+| `Idrak.Abstraction.Training.IOptimizerKind` | interface | public | — | AdamW8BitKind, OptimizerKinds.BuiltInKind, OptimizerKinds.StoredKind |  | Abstraction, Audio, Idrak, Reinforcement, Text | Abstraction |
 | `Idrak.Abstraction.Training.IOutOfMemoryPolicy` | interface | public | — | OutOfMemoryPolicies.NonePolicy, OutOfMemoryPolicies.SplitPolicy |  | Abstraction, Audio, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Training.IScaledGradientStep` | interface | public | — | AdamW8Bit |  | Abstraction, Audio, Idrak, Network, Reinforcement, Text | Abstraction |
-| `Idrak.Abstraction.Training.IStatefulOptimizer` | interface | public | — | Adam, AdamW, AdamW8Bit, GroupedOptimizer, HostOptimizer, Sgd |  | Abstraction, Audio, Idrak, Network, Reinforcement, Text | Abstraction |
+| `Idrak.Abstraction.Training.IStatefulOptimizer` | interface | public | — | Adam, AdamW, AdamW8Bit, GroupedOptimizer, HostOptimizer, Sgd, +2 |  | Abstraction, Audio, Idrak, Network, Reinforcement, Text | Abstraction |
 | `Idrak.Abstraction.Training.LearningRateScheduler` | abstract class | public | — | CosineAnnealing, ExponentialDecay, LambdaSchedule, StepDecay |  | Abstraction, Audio, Reinforcement, Text | Abstraction |
 | `Idrak.Abstraction.Training.LearningRateSchedules` | registry | public | — |  | constant, cosine, linear, wsd | Audio, Reinforcement, Text | Abstraction |
-| `Idrak.Abstraction.Training.Optimizer` | abstract class | public | Device, Tensor | Adam, AdamW, AdamW8Bit, GroupedOptimizer, HostOptimizer, Sgd |  | Abstraction, Audio, Idrak, Network, Reinforcement, Text | Abstraction |
+| `Idrak.Abstraction.Training.Optimizer` | abstract class | public | Device, Tensor | Adam, AdamW, AdamW8Bit, GroupedOptimizer, HostOptimizer, Sgd, +2 |  | Abstraction, Audio, Idrak, Network, Reinforcement, Text | Abstraction |
 | `Idrak.Abstraction.Training.OptimizerKinds` | registry | public | Tensor |  | adam, adamw, adamw8bit, sgd | Audio, Idrak, Reinforcement, Text | Abstraction |
 | `Idrak.Abstraction.Training.OutOfMemoryPolicies` | registry | public | — |  | none, split | Audio, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.TypePromotions` | registry | public | — |  | standard | — | Abstraction |
@@ -437,7 +443,9 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Gpu.Abstractions.GcnTargets` | registry | public | — |  | gfx10, gfx11, gfx9 | Gpu | Gpu |
 | `Idrak.Gpu.Abstractions.IDeviceKernel` | interface | public | Backend | CudaKernel, GcnKernel, VulkanKernel |  | Gpu | Gpu |
 | `Idrak.Gpu.Abstractions.IGcnInstructionSet` | interface | internal | — | GcnTargets.Gfx10, GcnTargets.Gfx11, GcnTargets.Gfx9 |  | Gpu | Gpu |
+| `Idrak.Gpu.Abstractions.IGcnStoredHost` | interface | internal | — | HipBackend |  | Gpu | Gpu |
 | `Idrak.Gpu.Abstractions.IGcnTarget` | interface | public | — | GcnTargets.Gfx10, GcnTargets.Gfx11, GcnTargets.Gfx9 |  | Gpu | Gpu |
+| `Idrak.Gpu.Abstractions.IGcnText` | interface | internal | — | GcnKernels.ProductWriter, GcnKernels.RowWriter |  | Gpu | Gpu |
 | `Idrak.Gpu.Abstractions.IKernelLauncher<TKernel>` | interface | public | — | CudaBackend, HipBackend |  | Gpu | Gpu |
 | `Idrak.Gpu.Abstractions.IVulkanKernelDispatcher` | interface | public | Storage | VulkanBackend |  | Gpu | Gpu |
 
@@ -625,8 +633,9 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Networking.Abstractions.FramedTransport` | abstract class | internal | — | NvlinkTransport, PciHostTransport, SharedMemoryTransport, TcpTransport |  | Network | Network |
 | `Idrak.Networking.Abstractions.GradientCompressions` | registry | public | Tensor |  | bf16, fp8, int8, none, top-k | Network | Network |
 | `Idrak.Networking.Abstractions.HostCollectives` | abstract class | internal | Device, Storage | HierarchicalCollectives, NaiveCollectives, RingCollectives |  | Network | Network |
-| `Idrak.Networking.Abstractions.IGradientCompression` | interface | public | Tensor | BFloat16Compression, Float8Compression, Int8Compression, PlainCompression, TopKCompression |  | Network | Network |
+| `Idrak.Networking.Abstractions.IGradientCompression` | interface | public | Tensor | BFloat16Compression, Float8Compression, Int8Compression, PlainCompression, TopKCompression, TypedCompression |  | Network | Network |
 | `Idrak.Networking.Abstractions.IGradientCompressor` | interface | public | — | DenseCompressor, QuantizedCompressor, TopKCompressor |  | Network | Network |
+| `Idrak.Networking.Abstractions.IScatteringGradientCompressor` | interface | public | — | QuantizedCompressor |  | Network | Network |
 | `Idrak.Networking.Abstractions.LocalTransport` | abstract class | internal | Storage | NvlinkTransport, PciHostTransport |  | Network | Network |
 | `Idrak.Networking.Abstractions.SyncCore` | abstract class | internal | Tensor | GradientReduction, LocalSgd, ShardedGradientReduction |  | Network | Network |
 
@@ -662,17 +671,17 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 
 ## The device contract (`Backend`)
 
-`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 151 virtual methods, 7 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
+`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 152 virtual methods, 7 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
 operation (170, `Ops`) is a `NameKernel` method, the device's own kernel; `Backend.Name(...)` runs the kernel registered
 for the device in `Kernels` instead, where there is one. The rest is device plumbing: memory, copies, graphs, profiling.
 
 | Device | Methods overridden |
 |---|---|
-| `CpuBackend` | 145 of 161 |
-| `CudaBackend` | 141 of 161 |
-| `DeferredBackend` | 11 of 161 |
-| `HipBackend` | 142 of 161 |
-| `VulkanBackend` | 131 of 161 |
+| `CpuBackend` | 145 of 162 |
+| `CudaBackend` | 149 of 162 |
+| `DeferredBackend` | 11 of 162 |
+| `HipBackend` | 151 of 162 |
+| `VulkanBackend` | 137 of 162 |
 
 | Operation | Kind | Cpu | Cuda | Deferred | Hip | Vulkan |
 |---|---|---|---|---|---|---|
@@ -698,7 +707,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `AttentionSpansBackwardKernel(19)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionSpansKernel(15)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionSpansStridedKernel(18)` | virtual |  | ✓ |  | ✓ |  |
-| `AttentionStoredKernel(14)` | virtual | ✓ |  |  |  |  |
+| `AttentionStoredKernel(14)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionTiledBackwardKernel(16)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionTiledKernel(13)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionTiledStridedBackwardKernel(19)` | virtual | ✓ |  |  |  |  |
@@ -737,10 +746,10 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `DownloadRange(3)` | abstract | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `DropoutBackwardKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `DropoutKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
-| `ExpandStoredKernel(7)` | virtual | ✓ |  |  |  | ✓ |
+| `ExpandStoredKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `ExpertGatedPairKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `ExpertMatMulKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
-| `ExpertStoredMatMulKernel(8)` | virtual | ✓ |  |  |  |  |
+| `ExpertStoredMatMulKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `ExtremumBackwardKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `FillKernel(3)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `Float16DequantizeKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
@@ -766,11 +775,11 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `Interpolate2dKernel(11)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `InvSqrtKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `KernelFellBack(3)` | virtual |  |  |  |  | ✓ |
-| `KeyValueExpandStoredKernel(5)` | virtual | ✓ |  |  |  |  |
+| `KeyValueExpandStoredKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `KeyValueWriteBFloat16Kernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `KeyValueWriteInt8Kernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `KeyValueWriteKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
-| `KeyValueWriteStoredKernel(8)` | virtual | ✓ |  |  |  |  |
+| `KeyValueWriteStoredKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `LayerNormBackwardKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `LayerNormFusedKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `LayerNormTrainKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
@@ -818,15 +827,16 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `SoftmaxBackwardKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SoftmaxCrossEntropyRowsKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SoftmaxKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
-| `StoredGatherKernel(9)` | virtual | ✓ |  |  |  |  |
-| `StoredMatMulKernel(9)` | virtual | ✓ |  |  |  | ✓ |
-| `StoredMatMulTransposedKernel(9)` | virtual | ✓ |  |  |  |  |
+| `StoredGatherKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `StoredMatMulKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `StoredMatMulTransposedKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `StridedCopyKernel(5)` | virtual | ✓ |  |  |  |  |
 | `SumAxisKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumColumnsKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumRowsKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumSquaresKernel(3)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `SupportsStoredType(1)` | virtual |  |  |  | ✓ |  |
 | `Synchronize(0)` | abstract | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `TensorCoresUnavailable(0)` | virtual | ✓ |  |  |  | ✓ |
 | `UnaryBackwardKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |

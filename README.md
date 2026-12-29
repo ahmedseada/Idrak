@@ -92,6 +92,8 @@ dependency.
 - Float32 tensors, contiguous in memory (a reshape shares the storage; slices, transposes and permutations copy), with
   broadcasting, in-place updates and a reverse-mode autograd with user-defined differentiable functions. Mixed precision (bfloat16 products on the devices that have tensor cores),
   activation checkpointing, scoped allocation (`TensorScope`) and pooled device memory that is measured, not guessed.
+- Element types are data, not code ([docs/element-types.md](docs/element-types.md)): describe how a block of values is read, and
+  a type of your own holds weights, caches, activations and optimizer state on every device, in kernels made from that description.
 - One `Backend` contract behind every device; every kernel has a CPU implementation (the host fallback), so any model
   runs anywhere .NET 10 runs and a device only has to be faster.
 - **CPU:** `Vector<T>` SIMD (AVX2, AVX-512, NEON), a register-blocked matrix product, multi-threading for large

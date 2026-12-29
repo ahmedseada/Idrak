@@ -1009,7 +1009,7 @@ internal abstract partial class DesktopTests : Tests
     {
         var type = TinyScaled();
         ElementTypes.Register(type);
-        string folder = WriteChatModel(TinyChatSpec() with { Dim = 64, HeadDim = 32 });       // heads every device packs sequences over
+        string folder = WriteChatModel(TinyChatSpec() with { Dim = 128, HeadDim = 64 });      // heads every device packs sequences over
         try
         {
             var sequences = RandomSequences(24, 71);
