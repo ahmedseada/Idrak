@@ -178,7 +178,7 @@ internal sealed class LevelSet
             measure = a;
         }
 
-        for (float width = (float)measure; range / width < MostCells; width /= 2)
+        for (float width = (float)measure; Count <= MostCells && range / width < MostCells; width /= 2)
         {
             // Cell c covers first + (c - 1/2 .. c + 1/2) · width; the first border is the first halfway point.
             float first = (Values[0] + Values[1]) / 2 - 0.5f * width;
@@ -197,13 +197,12 @@ internal sealed class LevelSet
             int cells = (int)MathF.Ceiling((High - first) / width) + 2;
             var levels = new float[cells];
             var patterns = new int[cells];
-            for (int c = 0; c < cells; c++)
+            for (int c = 0, best = 0; c < cells; c++)
             {
                 double v = first + c * (double)width;
-                int best = 0;
-                for (int k = 1; k < Count; k++)
+                while (best + 1 < Count && Math.Abs(Values[best + 1] - v) < Math.Abs(Values[best] - v))
                 {
-                    best = Math.Abs(Values[k] - v) < Math.Abs(Values[best] - v) ? k : best;
+                    best++;
                 }
 
                 (levels[c], patterns[c]) = (Values[best], codes[best]);

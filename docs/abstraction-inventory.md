@@ -450,7 +450,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.RowTables` | registry | public | — |  | auto, file, memory | Idrak | Idrak |
 | `Idrak.Models.Abstractions.SafeTensorScales` | registry | public | — |  | scale, scale_inv | Idrak | Idrak |
 | `Idrak.Models.Abstractions.SafeTensorTypes` | registry | public | — |  | BF16, BOOL, F16, F32, F8_E4M3, F8_E5M2, I16, I32, +6 | Idrak | Idrak |
-| `Idrak.Models.Abstractions.SavedTensor` | abstract class | public | Device, Storage, Tensor | CheckpointConversion.Original, OnnxBuiltIns.RowsOf, SavedTensor.Adapted, SavedTensor.AdaptedInputs, SavedTensor.Kept, SavedTensor.OfLayer, +5 |  | Audio.Plugins, Idrak, Vision.Plugins | Idrak |
+| `Idrak.Models.Abstractions.SavedTensor` | abstract class | public | Device, Storage, Tensor | CheckpointConversion.Original, OnnxBuiltIns.RowsOf, SavedTensor.Adapted, SavedTensor.AdaptedInputs, SavedTensor.Kept, SavedTensor.OfLayer, +6 |  | Audio.Plugins, Idrak, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.TokenizerFiles` | registry | public | — |  | sentencepiece, tokenizer.json, vocab.txt | Idrak | Idrak |
 | `Idrak.Models.Abstractions.TokenizerModels` | registry | public | — |  | BPE, Unigram, WordPiece | Idrak | Idrak |
 | `Idrak.Models.Abstractions.TokenizerTrainers` | registry | public | — |  | bpe, unigram, wordpiece | Idrak | Idrak |

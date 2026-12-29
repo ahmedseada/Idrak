@@ -2,33 +2,66 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Idrak.Abstraction;
 
 // Finds how a type's blocks are made (BlockStructure) from its decoder alone, by decoding made-up blocks: which values each bit
-// changes, what the bits shared by several values do to them (scale them, shift them, or choose among sets of levels), then
-// the numbers every field can hold and the levels every code gives. What was found is checked against the decoder on random
-// blocks; a draw that missed something is taken again. The draws start from a fixed seed, so a type has one structure on every
-// machine. A few milliseconds for most types, once for each.
-internal sealed class BlockStructureFinder
+// changes (BlockReach), what the bits shared by several values do to them (scale them, shift them, or choose among sets of
+// levels), then the numbers every field can hold and the levels every code gives. What was found is checked against the decoder
+// on random blocks; a draw that missed something is taken again. The draws start from a fixed seed, so a type has one structure
+// on every machine. Parts of a block that share no value are looked at in the same decoded blocks, so the work grows with the
+// block and not with its square. Milliseconds for a usual type, once for each.
+internal sealed partial class BlockStructureFinder
 {
+    /// <summary>Why a value may not follow from too many numbers of a block.</summary>
+    public const string Nested = "its scales or offsets are shared at three levels or more, or a value follows from another value's code";
+
     private const int Draws = 4;
 
     private const int PoolBlocks = 64;
 
+    // Values decoded at a time.
+    private const int Together = 1 << 18;
+
+    // Up to so many values in all, parts are taken apart one by one, and up to so many bits under them, every bit is looked at: a
+    // usual type's numbers follow from its draws in their last digit, and stay what they are.
+    private const int FewValues = 1 << 14, FewBits = 1 << 12;
+
     private readonly int _values, _bytes, _bits;
     private readonly ElementDecoder _decode;
-    private readonly Random _random;
+    private readonly SeededNumbers _random;
 
     // Random blocks, decoded some at a time.
     private readonly byte[] _pool;
     private readonly float[] _poolValues;
     private int _next = PoolBlocks;
 
-    // For each bit: the values it changes, by how much at most (a part of the block's largest value), whether it only turns signs.
-    private readonly BigInteger[] _reach;
-    private readonly double[] _weight;
-    private readonly bool[] _turns;
+    // So many blocks one after another without usable values: they are rare, and are made (Mend).
+    private const int Patience = 256;
+
+    private enum Size : byte
+    {
+        Zero,
+        Usual,
+        Odd,
+    }
+
+    private readonly Size[] _size;
+    private List<(int[] Reach, int First, int Count)>? _alike;
+    private bool _isRare;
+
+    // For each bit: the values it changes, by how much at most (a part of the largest of them), whether it only turns signs.
+    private int[][] _reach = [];
+    private double[] _weight = [];
+    private bool[] _turns = [];
+
+    private readonly uint[]?[] _patterns = new uint[17][];
+
+    // Work of Parts: the value that stands for a value's part, and the part's place.
+    private readonly int[] _owner, _place;
 
     // The block as it was taken apart: its own bits, and its groups.
     private int[] _blockScale = [], _blockOffset = [];
@@ -42,20 +75,21 @@ internal sealed class BlockStructureFinder
 
     private BlockStructureFinder(int values, int bytes, ElementDecoder decode, int seed)
     {
-        (_values, _bytes, _bits, _decode, _random) = (values, bytes, 8 * bytes, decode, new Random(seed));
+        (_values, _bytes, _bits, _decode, _random) = (values, bytes, 8 * bytes, decode, new SeededNumbers(seed));
         (_pool, _poolValues) = (new byte[PoolBlocks * bytes], new float[PoolBlocks * values]);
-        (_reach, _weight, _turns) = (new BigInteger[_bits], new double[_bits], new bool[_bits]);
-        Array.Fill(_turns, true);
+        _size = new Size[values];
+        (_owner, _place, _before, _after) = (new int[values], new int[values], new float[Each * values], new float[Each * values]);
     }
 
     // A part of a block: the values it decides and its bits, sorted by what they do to all of its values.
     private sealed class Part
     {
-        public required BigInteger Set { get; init; }
-
         public required int[] Positions { get; init; }
 
         public List<int> Bits { get; init; } = [];
+
+        // The part it was found in.
+        public Part? Outer { get; set; }
 
         public List<int> Scale { get; } = [];
 
@@ -67,6 +101,8 @@ internal sealed class BlockStructureFinder
 
         // One code (or codes with signs apart), with nothing shared to find inside.
         public bool IsUnit { get; set; }
+
+        public bool HasNumbers => Scale.Count + Offset.Count > 0;
 
         public Part AsUnit()
         {
@@ -95,22 +131,29 @@ internal sealed class BlockStructureFinder
             throw new CannotWriteException($"one value of {8 * bytes} bits is stored exactly, not searched for: it needs a conversion of its own");
         }
 
+        // A draw may miss what a bit does; two that say the same did not: in long blocks, but for how many bits they count.
+        string? said = null;
         for (int draw = 0; ; draw++)
         {
             try
             {
                 return new BlockStructureFinder(values, bytes, decode, 1 + 1000 * draw).Look();
             }
-            catch (CannotWriteException) when (draw < Draws - 1)
+            catch (CannotWriteException refused) when (draw < Draws - 1 && !refused.IsCertain && !Same(said, refused.Message, 8 * bytes > FewBits))
             {
+                said = refused.Message;
             }
         }
+
+        static bool Same(string? said, string now, bool butNumbers) =>
+            said is not null && (said == now || butNumbers && string.Concat(said.Where(c => !char.IsAsciiDigit(c))) == string.Concat(now.Where(c => !char.IsAsciiDigit(c))));
     }
 
     private BlockStructure Look()
     {
         FindReach();
         TakeApart();
+        LayOut();
         FindRest();
         if (HasOffsets)
         {
@@ -139,9 +182,19 @@ internal sealed class BlockStructureFinder
 
     private static void Flip(Span<byte> block, int bit) => block[bit >> 3] ^= (byte)(1 << (bit & 7));
 
-    private static void Put(Span<byte> block, IReadOnlyList<int> bits, uint pattern)
+    // Writes a pattern to bits that ascend: whole bytes of it where they are.
+    private static void Put(Span<byte> block, ReadOnlySpan<int> bits, uint pattern)
     {
-        for (int i = 0; i < bits.Count; i++)
+        int i = 0;
+        if (bits.Length >= 8 && (bits[0] & 7) == 0 && bits[^1] - bits[0] == bits.Length - 1)
+        {
+            for (; i + 8 <= bits.Length; i += 8)
+            {
+                block[bits[i] >> 3] = (byte)(pattern >> i);
+            }
+        }
+
+        for (; i < bits.Length; i++)
         {
             Set(block, bits[i], (pattern >> i & 1) != 0);
         }
@@ -158,7 +211,26 @@ internal sealed class BlockStructureFinder
         return pattern;
     }
 
-    private static uint[] AllPatterns(int bits) => [.. Enumerable.Range(0, 1 << bits).Select(k => (uint)k)];
+    // Every pattern of so many bits, in order.
+    private uint[] AllPatterns(int bits)
+    {
+        if (_patterns[bits] is { } known)
+        {
+            return known;
+        }
+
+        var patterns = new uint[1 << bits];
+        for (int k = 0; k < patterns.Length; k++)
+        {
+            patterns[k] = (uint)k;
+        }
+
+        _patterns[bits] = patterns;
+        return patterns;
+    }
+
+    // How many blocks to decode at a time, out of `rows`.
+    private int RowsOf(int rows) => (int)Math.Min(rows, Math.Max(1, Together / _values));
 
     private Span<byte> Block(byte[] blocks, int k) => blocks.AsSpan(k * _bytes, _bytes);
 
@@ -172,25 +244,12 @@ internal sealed class BlockStructureFinder
     }
 
     // Values that are finite, not all 0 and of a usual size.
-    private static bool Usable(ReadOnlySpan<float> values)
+    private static bool Usable(ReadOnlySpan<float> values) => Bounds(values, out float low, out float high) && Math.Max(-low, high) is > 1e-25f and < 1e25f;
+
+    // The next random block with usable values, in the pool until another is asked for, and what it decodes to.
+    private Span<byte> Fresh(out ReadOnlySpan<float> values)
     {
-        float most = 0;
-        foreach (float v in values)
-        {
-            if (!float.IsFinite(v))
-            {
-                return false;
-            }
-
-            most = Math.Max(most, Math.Abs(v));
-        }
-
-        return most is > 1e-25f and < 1e25f;
-    }
-
-    private byte[] Fresh()
-    {
-        for (int tries = 0; tries < 20000; tries++, _next++)
+        for (int tries = 0; tries < 20000; tries++)
         {
             if (_next == PoolBlocks)
             {
@@ -199,289 +258,529 @@ internal sealed class BlockStructureFinder
                 _next = 0;
             }
 
-            if (Usable(_poolValues.AsSpan(_next * _values, _values)))
+            var block = Block(_pool, _next);
+            var decoded = _poolValues.AsSpan(_next++ * _values, _values);
+            if (_isRare ? Mend(block, decoded, ref tries) : Usable(decoded))
             {
-                return Block(_pool, _next++).ToArray();
+                values = decoded;
+                return block;
             }
+
+            _isRare |= tries == Patience;
         }
 
         throw new CannotWriteException("no random block of it decodes to values of a usual size");
     }
 
-    private int[] Members(BigInteger set)
+    // Makes a random block's values usual. In a long block some number is almost always infinite, or none, so blocks are not
+    // drawn until one has none such: the bits that decide more values out of range than of a usual size are drawn again until
+    // there are none. As long as it is not known which bits those are, a block will do whose values are mostly usual. Every
+    // decoded block counts as a try.
+    private bool Mend(Span<byte> block, Span<float> values, ref int tries)
     {
-        var members = new List<int>();
-        for (int i = 0; i < _values; i++)
+        for (int left = 64; ; left--, tries++)
         {
-            if (Holds(set, i))
+            int odd = 0;
+            for (int i = 0; i < values.Length; i++)
             {
-                members.Add(i);
+                float size = Math.Abs(values[i]);
+                _size[i] = size == 0 ? Size.Zero : size is > 1e-25f and < 1e25f ? Size.Usual : Size.Odd;
+                odd += _size[i] == Size.Odd ? 1 : 0;
+            }
+
+            if (odd == 0 || _reach.Length == 0 || left == 0)
+            {
+                return odd == 0 ? Usable(values) : _reach.Length == 0 && 2 * odd <= values.Length;
+            }
+
+            foreach (var (reach, first, count) in _alike ??= Alike())
+            {
+                // A value of 0 says nothing of the number it is a multiple of.
+                int more = 0;
+                foreach (int i in reach)
+                {
+                    more += _size[i] == Size.Odd ? 1 : _size[i] == Size.Usual ? -1 : 0;
+                }
+
+                for (int t = first; more > 0 && t < first + count; t++)
+                {
+                    Set(block, t, _random.Next(2) == 1);
+                }
+            }
+
+            _decode(block, values);
+        }
+    }
+
+    // The bits by the values they change: runs of bits that change the same ones.
+    private List<(int[] Reach, int First, int Count)> Alike()
+    {
+        var alike = new List<(int[] Reach, int First, int Count)>();
+        for (int t = 0; t < _reach.Length; t++)
+        {
+            int[] reach = _reach[t];
+            if (reach.Length == 0)
+            {
+                continue;
+            }
+
+            if (alike.Count > 0 && alike[^1] is var last && last.First + last.Count == t && last.Reach.AsSpan().SequenceEqual(reach))
+            {
+                alike[^1] = last with { Count = last.Count + 1 };
+            }
+            else
+            {
+                alike.Add((reach, t, 1));
             }
         }
 
-        return [.. members];
+        return alike;
     }
-
-    private static bool Holds(BigInteger set, int value) => !((set >> value) & 1).IsZero;
 
     // --- 1. The values each bit changes, and whether it only ever turns their signs.
     private void FindReach()
     {
-        var blocks = new byte[(_bits + 1) * _bytes];
-        var decoded = new float[(_bits + 1) * _values];
-        for (int round = 0; round < 16; round++)
+        // More blocks for more values: a value must not be 0 (and so hide what its scale does) in all of them.
+        int rounds = 16 + Math.Max(0, BitOperations.Log2((uint)_values) - 8);
+        var blocks = new byte[rounds * _bytes];
+        var decoded = new float[rounds * _values];
+        for (int r = 0; r < rounds; r++)
         {
-            byte[] block = Fresh();
-            for (int t = 0; t <= _bits; t++)
-            {
-                block.CopyTo(blocks, t * _bytes);
-                if (t < _bits)
-                {
-                    Flip(Block(blocks, t), t);
-                }
-            }
-
-            Decode(blocks, decoded, _bits + 1);
-            var before = decoded.AsSpan(_bits * _values, _values);
-            float most = 0;
-            foreach (float v in before)
-            {
-                most = Math.Max(most, Math.Abs(v));
-            }
-
-            for (int t = 0; t < _bits; t++)
-            {
-                var after = decoded.AsSpan(t * _values, _values);
-                for (int i = 0; i < _values; i++)
-                {
-                    if (before[i] == after[i] || float.IsNaN(before[i]) && float.IsNaN(after[i]))
-                    {
-                        continue;
-                    }
-
-                    double by = Math.Abs((double)after[i] - before[i]) / most;
-                    _reach[t] |= BigInteger.One << i;
-                    _weight[t] = Math.Max(_weight[t], double.IsFinite(by) ? by : 1);
-                    _turns[t] &= after[i] == -before[i];
-                }
-            }
+            Fresh(out var values).CopyTo(Block(blocks, r));
+            values.CopyTo(decoded.AsSpan(r * _values));
         }
+
+        var reach = new BlockReach(_values, _bytes, _decode, blocks, decoded, rounds);
+        (_reach, _weight, _turns) = (reach.Values, reach.Weights, reach.Turns);
 
         // The last bits of a wide float change so little that some values, or all, were never seen to move: they go with the
         // bit above, which weighs about twice as much.
         for (int t = _bits - 2; t >= 0; t--)
         {
-            if (_weight[t + 1] is > 0 and < 1e-3 && _weight[t] < _weight[t + 1] && (_values == 1 || !_reach[t + 1].IsPowerOfTwo))
+            if (_weight[t + 1] is > 0 and < 1e-3 && _weight[t] < _weight[t + 1] && (_values == 1 || _reach[t + 1].Length != 1))
             {
-                _reach[t] |= _reach[t + 1];
+                _reach[t] = Both(_reach[t], _reach[t + 1]);
                 _weight[t] = _weight[t] == 0 ? _weight[t + 1] / 2 : _weight[t];
             }
         }
+
+        // Both, ascending; `more` itself where it has all of the others.
+        static int[] Both(int[] some, int[] more)
+        {
+            if (some.Length == 0 || ReferenceEquals(some, more))
+            {
+                return more;
+            }
+
+            var both = new int[some.Length + more.Length];
+            int count = 0;
+            for (int i = 0, j = 0; i < some.Length || j < more.Length; count++)
+            {
+                int a = i < some.Length ? some[i] : int.MaxValue, b = j < more.Length ? more[j] : int.MaxValue;
+                both[count] = Math.Min(a, b);
+                i += a <= b ? 1 : 0;
+                j += b <= a ? 1 : 0;
+            }
+
+            return count == more.Length ? more : both[..count];
+        }
     }
 
-    // `bits` as parts that share no value within `within`, in the order of their first values.
-    private List<(BigInteger Set, List<int> Bits)> Parts(IEnumerable<int> bits, BigInteger within)
+    // `bits` as parts that share no value, in the order of their first values. All they change lies in `within`.
+    private List<Part> Parts(int[] bits, int[] within)
     {
-        var parts = new List<(BigInteger Set, List<int> Bits)>();
+        foreach (int i in within)
+        {
+            _owner[i] = -1;
+        }
+
+        int[] last = [];
         foreach (int t in bits)
         {
-            var set = _reach[t] & within;
-            if (set.IsZero)
+            int[] reach = _reach[t];
+            if (reach.Length == 0 || ReferenceEquals(reach, last))
             {
                 continue;
             }
 
-            var own = new List<int> { t };
-            for (int k = parts.Count - 1; k >= 0; k--)
+            last = reach;
+            int own = Owner(reach[0]);
+            foreach (int i in reach)
             {
-                if (!(parts[k].Set & set).IsZero)
-                {
-                    set |= parts[k].Set;
-                    own.AddRange(parts[k].Bits);
-                    parts.RemoveAt(k);
-                }
+                int other = Owner(i);
+                (own, other) = (Math.Min(own, other), Math.Max(own, other));
+                _owner[other] = own;
             }
-
-            own.Sort();
-            parts.Add((set, own));
         }
 
-        return [.. parts.OrderBy(p => Members(p.Set)[0])];
+        // Each part by its first value, with how many values it has; then its values and its bits.
+        var sizes = new List<int>();
+        foreach (int i in within)
+        {
+            if (_owner[i] >= 0)
+            {
+                int own = Owner(i);
+                if (own == i)
+                {
+                    _place[i] = sizes.Count;
+                    sizes.Add(0);
+                }
+
+                sizes[_place[own]]++;
+            }
+        }
+
+        var parts = new List<Part>(sizes.Count);
+        foreach (int size in sizes)
+        {
+            parts.Add(new Part { Positions = new int[size] });
+        }
+
+        foreach (int i in within)
+        {
+            if (_owner[i] >= 0)
+            {
+                int place = _place[Owner(i)];
+                int[] positions = parts[place].Positions;
+                positions[^sizes[place]--] = i;
+            }
+        }
+
+        foreach (int t in bits)
+        {
+            if (_reach[t].Length > 0)
+            {
+                parts[_place[Owner(_reach[t][0])]].Bits.Add(t);
+            }
+        }
+
+        return parts;
+
+        // The first value of the part i is in so far; i itself where it is in none.
+        int Owner(int i)
+        {
+            if (_owner[i] < 0)
+            {
+                return _owner[i] = i;
+            }
+
+            while (_owner[i] != i)
+            {
+                i = _owner[i] = _owner[_owner[i]];
+            }
+
+            return i;
+        }
     }
 
     // --- 2. What a bit does to sets of values when everything finer changes: the same line z = r y + m for all of a set, or
     // not. Sets with shared bits of their own (an offset each) get a line each, with the same r.
-    private Effect EffectOf(int bit, int[][] sets, int[] finer)
+
+    // A part being taken apart: the bits that change all of it, the sets a line is drawn through, and the finer bits that vary.
+    private sealed class Open(Part part, int[] whole, List<Part> parts, int[][] sets, int[] vary)
     {
-        const int Settings = 6, Each = 6;
-        var blocks = new byte[2 * Settings * Each * _bytes];
-        var decoded = new float[2 * Settings * Each * _values];
-        bool scales = false, shifts = false;
-        int seen = 0;
-        for (int tries = 0; tries < 16 && seen < 4; tries++)
+        public Part Part => part;
+
+        public int[] Whole => whole;
+
+        public List<Part> Parts => parts;
+
+        public int[][] Sets => sets;
+
+        public int[] Vary => vary;
+
+        // What the bit above did, and which that was.
+        public Effect Above { get; set; }
+
+        public int AboveBit { get; set; } = -1;
+
+        // The bit looked at now, and what was seen of it.
+        public int Bit { get; set; }
+
+        public int Seen { get; set; }
+
+        public bool Scales { get; set; }
+
+        public bool Shifts { get; set; }
+
+        public bool Other { get; set; }
+
+        public Effect Effect => Other ? Effect.Other : Scales ? Effect.Scales : Shifts ? Effect.Shifts : Effect.None;
+
+        public bool IsSettled => Other || Seen >= 4;
+    }
+
+    private const int Settings = 6, Each = 6;
+
+    // A set's values in one setting's blocks.
+    private readonly float[] _before, _after;
+
+    // A bit that changes values by less is not told from none: a ratio nearer to 1 is taken for 1.
+    private const double Lightest = 1e-4;
+
+    // What each part's bit does, in the same decoded blocks: they share no value.
+    private void Watch(IReadOnlyList<Open> parts, in BitPlaces vary, byte[] blocks, float[] decoded)
+    {
+        foreach (var part in parts)
+        {
+            (part.Seen, part.Scales, part.Shifts, part.Other) = (0, false, false, false);
+        }
+
+        for (int tries = 0; tries < 16 && parts.Any(p => !p.IsSettled); tries++)
         {
             for (int s = 0; s < Settings; s++)
             {
-                byte[] block = Fresh();
+                var block = Fresh(out _);
                 for (int d = 0; d < Each; d++)
                 {
                     var before = Block(blocks, 2 * (s * Each + d));
                     block.CopyTo(before);
                     if (d > 0)
                     {
-                        foreach (int t in finer)
-                        {
-                            Set(before, t, _random.Next(2) == 1);
-                        }
+                        _random.Into(before, vary);
                     }
 
                     var after = Block(blocks, 2 * (s * Each + d) + 1);
                     before.CopyTo(after);
-                    Flip(after, bit);
+                    foreach (var part in parts)
+                    {
+                        Flip(after, part.Bit);
+                    }
                 }
             }
 
             Decode(blocks, decoded, 2 * Settings * Each);
-            for (int s = 0; s < Settings; s++)
+            foreach (var part in parts)
             {
-                double ratio = double.NaN;
-                bool any = false;
-                foreach (int[] set in sets)
+                bool settled = part.IsSettled;
+                for (int s = 0; s < Settings && !settled && !part.Other; s++)
                 {
-                    if (!Line(s, set, out double r, out double m, out double size, out bool same))
-                    {
-                        if (double.IsNaN(r))
-                        {
-                            continue;                                        // nothing to draw a line by
-                        }
-
-                        return Effect.Other;
-                    }
-
-                    if (same)
-                    {
-                        any |= m != 0;
-                        shifts |= m != 0;
-                        continue;
-                    }
-
-                    if (!double.IsNaN(ratio) && Math.Abs(r - ratio) > 2e-4 * Math.Abs(ratio))
-                    {
-                        return Effect.Other;
-                    }
-
-                    ratio = r;
-                    if (Math.Abs(r - 1) > 1e-4)
-                    {
-                        any = scales = true;
-                    }
-                    else if (Math.Abs(m) > 1e-5 * size)
-                    {
-                        any = shifts = true;
-                    }
+                    WatchIn(part, decoded.AsSpan(2 * s * Each * _values, 2 * Each * _values));
                 }
-
-                seen += any ? 1 : 0;
             }
         }
+    }
 
-        return scales ? Effect.Scales : shifts ? Effect.Shifts : Effect.None;
-
-        // The line through what the bit does to `set` in setting s. False with a ratio when the values are on none, false with
-        // none when they say nothing. `same`: all moved by the same m, even far more than the values (0 when not at all).
-        bool Line(int s, int[] set, out double r, out double m, out double size, out bool same)
+    // One setting's blocks, before and after the bit is flipped.
+    private void WatchIn(Open part, ReadOnlySpan<float> decoded)
+    {
+        double ratio = double.NaN;
+        bool any = false;
+        foreach (int[] set in part.Sets)
         {
-            float low = float.MaxValue, high = float.MinValue, atLow = 0, atHigh = 0, most = 0, mostAfter = 0;
-            (r, m, size, same) = (double.NaN, 0, 0, false);
-            for (int d = 0; d < Each; d++)
+            if (!Line(decoded, set, out double r, out double m, out double size, out bool same))
             {
-                foreach (int i in set)
+                if (double.IsNaN(r))
                 {
-                    float y = decoded[2 * (s * Each + d) * _values + i], z = decoded[(2 * (s * Each + d) + 1) * _values + i];
-                    if (!float.IsFinite(y) || !float.IsFinite(z))
-                    {
-                        return false;
-                    }
-
-                    (low, atLow) = y < low ? (y, z) : (low, atLow);
-                    (high, atHigh) = y > high ? (y, z) : (high, atHigh);
-                    (most, mostAfter) = (Math.Max(most, Math.Abs(y)), Math.Max(mostAfter, Math.Abs(z)));
+                    continue;                                                // nothing to draw a line by
                 }
+
+                part.Other = true;
+                return;
             }
 
-            if (Math.Max(most, mostAfter) < 1e-28f)
-            {
-                return false;
-            }
-
-            double by = (double)atLow - low, both = (double)most + mostAfter;
-            same = high - low > 1e-4 * both && All((y, z) => Math.Abs((double)z - y - by) <= 1e-6 * both);
             if (same)
             {
-                m = Math.Abs(by) > 1e-5 * both ? by : 0;
-                r = 1;
-                return true;
+                any |= m != 0;
+                part.Shifts |= m != 0;
+                continue;
             }
 
-            if (!(high - low > 0.02f * most) || !(Math.Abs(atHigh - atLow) > 0.02f * mostAfter))
+            if (!double.IsNaN(ratio) && Math.Abs(r - ratio) > 2e-4 * Math.Abs(ratio))
+            {
+                part.Other = true;
+                return;
+            }
+
+            ratio = r;
+            if (Math.Abs(r - 1) > 1e-4)
+            {
+                any = part.Scales = true;
+            }
+            else if (Math.Abs(m) > 1e-5 * size)
+            {
+                any = part.Shifts = true;
+            }
+        }
+
+        part.Seen += any ? 1 : 0;
+    }
+
+    // The line through what a bit does to `set`. False with a ratio when the values are on none, false with none when they say
+    // nothing. `same`: all moved by the same m, even far more than the values (0 when not at all).
+    private bool Line(ReadOnlySpan<float> decoded, int[] set, out double r, out double m, out double size, out bool same)
+    {
+        (r, m, size, same) = (double.NaN, 0, 0, false);
+
+        // The set's values in all of the setting's blocks, before and after.
+        int count = set.Length;
+        Span<float> before = _before.AsSpan(0, Each * count), after = _after.AsSpan(0, Each * count);
+        for (int d = 0; d < 2 * Each; d++)
+        {
+            Among(decoded.Slice(d * _values, _values), set, (d % 2 == 0 ? before : after).Slice(d / 2 * count, count));
+        }
+
+        if (!Bounds(before, out float low, out float high) || !Bounds(after, out float lowAfter, out float highAfter))
+        {
+            return false;
+        }
+
+        float atLow = after[before.IndexOf(low)], atHigh = after[before.IndexOf(high)];
+        float most = Math.Max(Math.Abs(low), Math.Abs(high)), mostAfter = Math.Max(Math.Abs(lowAfter), Math.Abs(highAfter));
+        if (Math.Max(most, mostAfter) < 1e-28f)
+        {
+            return false;
+        }
+
+        double by = (double)atLow - low, both = (double)most + mostAfter;
+        same = high - low > 1e-4 * both && OnLine(before, after, 1, by, 1e-6 * both);
+        if (same)
+        {
+            m = Math.Abs(by) > 1e-5 * both ? by : 0;
+            r = 1;
+            return true;
+        }
+
+        if (!(high - low > 0.02f * most) || !(Math.Abs(atHigh - atLow) > 0.02f * mostAfter))
+        {
+            return false;
+        }
+
+        double slope = ((double)atHigh - atLow) / ((double)high - low), from = atLow - slope * low, whole = mostAfter + Math.Abs(from) + Math.Abs(slope) * most;
+        (r, m, size) = (slope, from, whole);
+        return OnLine(before, after, slope, from, 3e-6 * whole);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Among(ReadOnlySpan<float> values, int[] set, Span<float> to)
+    {
+        if (set[^1] - set[0] == set.Length - 1)
+        {
+            values.Slice(set[0], set.Length).CopyTo(to);
+            return;
+        }
+
+        for (int j = 0; j < to.Length; j++)
+        {
+            to[j] = values[set[j]];
+        }
+    }
+
+    // The least and the most of `values`; false where one is not finite.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool Bounds(ReadOnlySpan<float> values, out float low, out float high)
+    {
+        ref float v = ref MemoryMarshal.GetReference(values);
+        (low, high) = (v, v);
+        Vector256<float> least = Vector256.Create(v), most = least, odd = Vector256<float>.Zero;
+        int i = 0;
+        for (; i + 8 <= values.Length; i += 8)
+        {
+            var x = Vector256.LoadUnsafe(ref v, (nuint)i);
+            (least, most, odd) = (Vector256.Min(least, x), Vector256.Max(most, x), odd + (x - x));
+        }
+
+        bool finite = Vector256.EqualsAll(odd, Vector256<float>.Zero);
+        for (int k = 0; k < 8; k++)
+        {
+            (low, high) = (Math.Min(low, least[k]), Math.Max(high, most[k]));
+        }
+
+        for (; i < values.Length; i++)
+        {
+            finite &= float.IsFinite(values[i]);
+            (low, high) = (Math.Min(low, values[i]), Math.Max(high, values[i]));
+        }
+
+        return finite;
+    }
+
+    // Whether every value after is within `most` of slope * before + from.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool OnLine(ReadOnlySpan<float> before, ReadOnlySpan<float> after, double slope, double from, double most)
+    {
+        ref float y = ref MemoryMarshal.GetReference(before), z = ref MemoryMarshal.GetReference(after);
+        Vector256<double> slopes = Vector256.Create(slope), froms = Vector256.Create(from), mosts = Vector256.Create(most);
+        int i = 0;
+        for (; i + 8 <= before.Length; i += 8)
+        {
+            var (y0, y1) = Vector256.Widen(Vector256.LoadUnsafe(ref y, (nuint)i));
+            var (z0, z1) = Vector256.Widen(Vector256.LoadUnsafe(ref z, (nuint)i));
+            var off = Vector256.Max(Vector256.Abs(slopes * y0 + froms - z0), Vector256.Abs(slopes * y1 + froms - z1));
+            if (Vector256.GreaterThanAny(off, mosts))
             {
                 return false;
             }
+        }
 
-            double slope = ((double)atHigh - atLow) / ((double)high - low), from = atLow - slope * low, whole = mostAfter + Math.Abs(from) + Math.Abs(slope) * most;
-            (r, m, size) = (slope, from, whole);
-            return All((y, z) => !(Math.Abs(slope * y + from - z) > 3e-6 * whole));
-
-            bool All(Func<float, float, bool> holds)
+        for (; i < before.Length; i++)
+        {
+            if (Math.Abs(slope * before[i] + from - after[i]) > most)
             {
-                for (int d = 0; d < Each; d++)
-                {
-                    foreach (int i in set)
-                    {
-                        if (!holds(decoded[2 * (s * Each + d) * _values + i], decoded[(2 * (s * Each + d) + 1) * _values + i]))
-                        {
-                            return false;
-                        }
-                    }
-                }
-
-                return true;
+                return false;
             }
         }
+
+        return true;
     }
 
     // --- 3. The block taken apart: what all of it shares, then its parts, each the same way, down to single codes.
     private void TakeApart()
     {
-        var all = (BigInteger.One << _values) - 1;
-        var root = Take(all, [.. Enumerable.Range(0, _bits).Where(t => !_reach[t].IsZero)]);
+        var all = new int[_values];
+        for (int i = 0; i < all.Length; i++)
+        {
+            all[i] = i;
+        }
+
+        var root = new Part { Positions = all };
+        for (int t = 0; t < _bits; t++)
+        {
+            if (_reach[t].Length > 0)
+            {
+                root.Bits.Add(t);
+            }
+        }
+
+        Take([root]);
         Settle(root, root);
         if (root.IsUnit)
         {
-            root = new Part { Set = all, Positions = Members(all), Inner = { root } };
+            root = new Part { Positions = all, Inner = { root } };
         }
 
-        _groups = root.Inner.All(p => p.IsUnit) ? [new Part { Set = all, Positions = root.Positions, Inner = root.Inner }] : root.Inner;
+        _groups = root.Inner.All(p => p.IsUnit) ? [new Part { Positions = all, Inner = root.Inner }] : root.Inner;
         if (_groups.Any(g => g.Inner.Any(p => !p.IsUnit)))
         {
-            throw new CannotWriteException("its scales or offsets are shared at three levels or more, or a value follows from another value's code");
+            throw new CannotWriteException(Nested);
         }
 
         for (int g = 0; g < _groups.Count; g++)
         {
             if (_groups[g].IsUnit)
             {
-                _groups[g] = new Part { Set = _groups[g].Set, Positions = _groups[g].Positions, Inner = { _groups[g] } };
+                _groups[g] = new Part { Positions = _groups[g].Positions, Inner = { _groups[g] } };
             }
         }
 
         // Values no bit changes: a code of no bits.
-        var covered = _groups.Aggregate(BigInteger.Zero, (a, g) => a | g.Inner.Aggregate(BigInteger.Zero, (b, u) => b | u.Set));
-        if (covered != all && _groups.Count == 1)
+        if (_groups.Count == 1)
         {
-            foreach (int i in Members(all & ~covered))
+            var covered = new bool[_values];
+            foreach (var unit in _groups[0].Inner)
             {
-                _groups[0].Inner.Add(new Part { Set = BigInteger.One << i, Positions = [i], IsUnit = true });
+                foreach (int i in unit.Positions)
+                {
+                    covered[i] = true;
+                }
+            }
+
+            foreach (int i in all)
+            {
+                if (!covered[i])
+                {
+                    _groups[0].Inner.Add(new Part { Positions = [i], IsUnit = true });
+                }
             }
         }
 
@@ -494,59 +793,147 @@ internal sealed class BlockStructureFinder
         (_blockScale, _blockOffset) = ([.. root.Scale], [.. root.Offset]);
     }
 
-    private Part Take(BigInteger set, List<int> bits)
+    // Takes parts that share no value further apart, all at once: one bit of each at a time.
+    private void Take(IReadOnlyList<Part> parts)
     {
-        var part = new Part { Set = set, Positions = Members(set), Bits = bits };
-        if (part.Positions.Length == 1)
+        var open = new List<Open>();
+        foreach (var part in parts)
         {
-            return part.AsUnit();
-        }
-
-        int[] whole = [.. bits.Where(t => _reach[t] == set)], finer = [.. bits.Except(whole)];
-        var parts = Parts(finer, set);
-        if (parts.Count == 0 || parts.Count == 1 && parts[0].Set == set)
-        {
-            return part.AsUnit();                                            // nothing finer than the set itself: one code for all of it
-        }
-
-        // Parts of several values with bits of their own for all their values may have an offset each: those bits rest while a
-        // line is drawn.
-        bool apart = parts.Count > 1 && parts.All(p => Members(p.Set).Length > 1);
-        int[][] sets = apart ? [.. parts.Select(p => Members(p.Set))] : [part.Positions];
-        int[] vary = apart ? [.. parts.SelectMany(p => p.Bits.Where(t => _reach[t] != p.Set))] : finer;
-
-        // A bit too light to be told (the last ones of a wide float) belongs to the number the bit above it belongs to.
-        var above = Effect.None;
-        int last = -1;
-        for (int j = whole.Length - 1; j >= 0; j--)
-        {
-            int t = whole[j];
-            var effect = EffectOf(t, sets, vary);
-            if (last == t + 1 && (effect == Effect.None || _weight[t] < 1e-3 && above != Effect.Other))
+            if (part.Positions.Length == 1)
             {
-                effect = above;
+                part.AsUnit();
+                continue;
             }
 
-            (above, last) = (effect, t);
-            (effect switch { Effect.Scales => part.Scale, Effect.Shifts => part.Offset, _ => part.Variant }).Insert(0, t);
+            int count = part.Positions.Length;
+            int[] whole = BitsOf(part, ofAll: true), finer = BitsOf(part, ofAll: false);
+            var inner = Parts(finer, part.Positions);
+            if (inner.Count == 0 || inner.Count == 1 && inner[0].Positions.Length == count)
+            {
+                part.AsUnit();                                               // nothing finer than the set itself: one code for all of it
+                continue;
+            }
+
+            // Parts of several values with bits of their own for all their values may have an offset each: those bits rest while a
+            // line is drawn.
+            bool apart = inner.Count > 1 && inner.TrueForAll(p => p.Positions.Length > 1);
+            open.Add(new(part, whole, inner, apart ? [.. inner.Select(p => p.Positions)] : [part.Positions], apart ? BitsOfAll(inner, p => BitsOf(p, ofAll: false)) : finer));
         }
 
-        if (part.Variant.Count > 0 && (parts.Count == 1 || part.Variant.Count > 6) && bits.Count <= 24)
+        if (open.Count == 0)
         {
-            return part.AsUnit();
+            return;
         }
 
-        if (part.Variant.Count > 6)
+        Sort(open);
+        foreach (var part in open)
         {
-            throw new CannotWriteException($"{part.Variant.Count} bits shared by {part.Positions.Length} values neither scale nor shift them");
+            foreach (var inner in part.Parts)
+            {
+                if (!part.Part.IsUnit)
+                {
+                    inner.Outer = part.Part;
+                    part.Part.Inner.Add(inner);
+                }
+            }
         }
 
-        foreach (var (inner, own) in parts)
+        Part[] next = [.. open.SelectMany(p => p.Part.Inner)];
+        int each = (long)next.Length * _values <= FewValues ? 1 : Math.Max(1, next.Length);
+        for (int first = 0; first < next.Length; first += each)
         {
-            part.Inner.Add(Take(inner, own));
+            Take(next[first..(first + each)]);
+        }
+    }
+
+    // The part's bits that change all of its values, or those that change some.
+    private int[] BitsOf(Part part, bool ofAll)
+    {
+        var bits = new List<int>(part.Bits.Count);
+        foreach (int t in part.Bits)
+        {
+            if (_reach[t].Length == part.Positions.Length == ofAll)
+            {
+                bits.Add(t);
+            }
         }
 
-        return part;
+        return [.. bits];
+    }
+
+    // The bits of each, one after another.
+    private static int[] BitsOfAll<T>(List<T> parts, Func<T, IReadOnlyCollection<int>> bitsOf)
+        where T : class
+    {
+        var all = new List<int>();
+        foreach (var part in parts)
+        {
+            all.AddRange(bitsOf(part));
+        }
+
+        return [.. all];
+    }
+
+    // Each part's bits that change all of it, by what they do: the last first, a bit of every part at a time.
+    private void Sort(List<Open> open)
+    {
+        if (open.Any(p => p.Whole.Length > 0))
+        {
+            var blocks = new byte[2 * Settings * Each * _bytes];
+            var decoded = new float[2 * Settings * Each * _values];
+            var vary = new BitPlaces(BitsOfAll(open, p => p.Vary));
+            var light = new List<Open>();
+            for (int step = 1; step <= open.Max(p => p.Whole.Length); step++)
+            {
+                // A bit too light to be told (the last ones of a wide float) belongs to the number the bit above it belongs to: the
+                // lightest are not looked at.
+                List<Open> now = [];
+                foreach (var part in open)
+                {
+                    if (part.Whole.Length >= step)
+                    {
+                        part.Bit = part.Whole[^step];
+                        (part.AboveBit == part.Bit + 1 && _weight[part.Bit] < Lightest && vary.Count > FewBits ? light : now).Add(part);
+                    }
+                }
+
+                Watch(now, vary, blocks, decoded);
+                foreach (var part in now)
+                {
+                    int t = part.Bit;
+                    var effect = part.Effect;
+                    if (part.AboveBit != t + 1 || effect != Effect.None && (_weight[t] >= 1e-3 || part.Above == Effect.Other))
+                    {
+                        part.Above = effect;
+                    }
+                }
+
+                now.AddRange(light);
+                light.Clear();
+                foreach (var part in now)
+                {
+                    int t = part.AboveBit = part.Bit;
+                    (part.Above switch { Effect.Scales => part.Part.Scale, Effect.Shifts => part.Part.Offset, _ => part.Part.Variant }).Insert(0, t);
+                }
+            }
+        }
+
+        foreach (var opened in open)
+        {
+            var part = opened.Part;
+            if (part.Variant.Count > 0 && (opened.Parts.Count == 1 || part.Variant.Count > 6) && part.Bits.Count <= 24)
+            {
+                part.AsUnit();
+            }
+            else if (part.Variant.Count > 6)
+            {
+                throw new CannotWriteException($"{part.Variant.Count} bits shared by {part.Positions.Length} values neither scale nor shift them");
+            }
+            else if (part.HasNumbers && part.Outer is { HasNumbers: true, Outer: { Outer: null } })
+            {
+                throw new CannotWriteException(Nested);
+            }
+        }
     }
 
     // A part whose own bits only select a code (no scale, no offset) is one code, whatever its inner parts look like: signs
@@ -558,861 +945,9 @@ internal sealed class BlockStructureFinder
             Settle(inner, root);
         }
 
-        if (part != root && !part.IsUnit && part.Scale.Count + part.Offset.Count == 0)
+        if (part != root && !part.IsUnit && !part.HasNumbers)
         {
             part.AsUnit().Inner.Clear();
-        }
-    }
-
-    // --- 4. A block to measure from: every group with values that differ, bits never seen to matter 0, and offsets 0 where
-    // there are any.
-    private void FindRest()
-    {
-        float best = -1;
-        for (int k = 0; k < 200; k++)
-        {
-            byte[] block = Fresh();
-            for (int t = 0; t < _bits; t++)
-            {
-                if (_reach[t].IsZero)
-                {
-                    Set(block, t, false);
-                }
-            }
-
-            float[] values = Decoded(block);
-            if (!Usable(values))
-            {
-                continue;
-            }
-
-            float worst = float.MaxValue;
-            foreach (var g in _groups)
-            {
-                float low = g.Positions.Min(i => values[i]), high = g.Positions.Max(i => values[i]), most = Math.Max(Math.Abs(low), Math.Abs(high));
-                worst = Math.Min(worst, most <= 0 ? 0 : g.Positions.Length > 1 ? (high - low) / most : 1);
-            }
-
-            if (worst > best)
-            {
-                (best, _rest) = (worst, block);
-            }
-        }
-    }
-
-    // Each group's probe: one value, and two settings of its codes that give it two values, for any scale and offset. `_one`
-    // gives the larger magnitude.
-    private void Probe()
-    {
-        const int Settings = 256;
-        _probe = new int[_groups.Count];
-        (_one, _two) = ([.. _rest], [.. _rest]);
-        var blocks = new byte[Settings * _bytes];
-        for (int q = 0; q < Settings; q++)
-        {
-            var block = Block(blocks, q);
-            _rest.CopyTo(block);
-            foreach (int t in _groups.SelectMany(g => g.Inner).SelectMany(u => u.Bits))
-            {
-                Set(block, t, _random.Next(2) == 1);
-            }
-        }
-
-        var values = new float[Settings * _values];
-        Decode(blocks, values, Settings);
-        for (int g = 0; g < _groups.Count; g++)
-        {
-            int high = 0, low = 0;
-            float most = -1;
-            _probe[g] = _groups[g].Positions[0];
-            foreach (int i in _groups[g].Positions)
-            {
-                int h = 0, l = 0;
-                for (int q = 0; q < Settings; q++)
-                {
-                    float v = values[q * _values + i];
-                    if (float.IsFinite(v))
-                    {
-                        h = v > values[h * _values + i] ? q : h;
-                        l = v < values[l * _values + i] ? q : l;
-                    }
-                }
-
-                if (values[h * _values + i] - values[l * _values + i] > most * 1.0001f)
-                {
-                    (most, _probe[g], high, low) = (values[h * _values + i] - values[l * _values + i], i, h, l);
-                }
-            }
-
-            if (Math.Abs(values[low * _values + _probe[g]]) > Math.Abs(values[high * _values + _probe[g]]))
-            {
-                (high, low) = (low, high);
-            }
-
-            foreach (int t in _groups[g].Inner.SelectMany(u => u.Bits))
-            {
-                Set(_one, t, Get(Block(blocks, high), t));
-                Set(_two, t, Get(Block(blocks, low), t));
-            }
-        }
-    }
-
-    // A field's effect for each of its patterns at group g: the scale (from the two settings' difference) and the offset, which
-    // is what stays when the scale changes: y = s L + m at two scales, the other made by flipping the bit `scaler`.
-    private (double Scale, double Offset)[] Effects(int[] field, int g, uint[] patterns, int? scaler)
-    {
-        const int Chunk = 512;
-        var result = new (double, double)[patterns.Length];
-        var blocks = new byte[4 * Chunk * _bytes];
-        var values = new float[4 * Chunk * _values];
-        bool offsets = HasOffsets;
-        for (int first = 0; first < patterns.Length; first += Chunk)
-        {
-            int count = Math.Min(Chunk, patterns.Length - first);
-            for (int k = 0; k < count; k++)
-            {
-                for (int w = 0; w < 4; w++)
-                {
-                    var block = Block(blocks, 4 * k + w);
-                    ((w & 1) == 0 ? _one : _two).CopyTo(block);
-                    if (w >= 2 && scaler is { } bit)
-                    {
-                        Flip(block, bit);
-                    }
-
-                    Put(block, field, patterns[first + k]);
-                }
-            }
-
-            Decode(blocks, values, 4 * count);
-            for (int k = 0; k < count; k++)
-            {
-                double At(int w) => values[(4 * k + w) * _values + _probe[g]];
-                double s = offsets ? At(0) - At(1) : At(0), m = 0;
-                if (scaler is not null && offsets)
-                {
-                    double r = (At(2) - At(3)) / (At(0) - At(1));
-                    m = (At(2) - r * At(0)) / (1 - r);
-                }
-
-                result[first + k] = (s, m);
-            }
-        }
-
-        return result;
-    }
-
-    // A bit that scales group g by a factor far from 1, to take scale and offset apart by.
-    private int? Scaler(int g, IEnumerable<int> bits)
-    {
-        foreach (int t in bits.Reverse())
-        {
-            int i = _probe[g];
-            double before = (double)Decoded(_one)[i] - Decoded(_two)[i];
-            Flip(_one, t);
-            Flip(_two, t);
-            double ratio = ((double)Decoded(_one)[i] - Decoded(_two)[i]) / before;
-            Flip(_one, t);
-            Flip(_two, t);
-            if (double.IsFinite(ratio) && Math.Abs(ratio) is > 0.2 and < 5 && Math.Abs(ratio - 1) > 0.05)
-            {
-                return t;
-            }
-        }
-
-        return null;
-    }
-
-    private int NeededScaler(int g) => Scaler(g, [.. _blockScale, .. _groups[g].Scale]) ?? throw new CannotWriteException("nothing in it takes its scale and its offset apart");
-
-    // Offsets 0 at rest: the groups', then the block's, each at the number nearest 0 (or its bits all 0, for wide ones).
-    private void RestOffsets()
-    {
-        for (int pass = 0; pass < 2; pass++)
-        {
-            Probe();
-            int first = _groups.FindIndex(g => g.Offset.Count > 0);
-            if (_blockOffset.Length > 0 && first >= 0)
-            {
-                uint about = OffsetOfValuesSize(first);
-                Put(_rest, _blockOffset, about);
-                Put(_one, _blockOffset, about);
-                Put(_two, _blockOffset, about);
-            }
-
-            for (int g = 0; g < _groups.Count; g++)
-            {
-                if (_groups[g].Offset is { Count: > 0 and <= 16 } field)
-                {
-                    int[] bits = [.. field];
-                    var scaler = Scaler(g, [.. _blockScale, .. _groups[g].Scale]);
-                    int least = Least(Effects(bits, g, AllPatterns(bits.Length), scaler), g, out _);
-                    Put(_rest, bits, scaler is not null && least >= 0 ? (uint)least : 0);
-                }
-            }
-
-            if (_blockOffset.Length > 0 && first < 0)
-            {
-                uint least = 0;
-                if (_blockOffset.Length <= 16 && Scaler(0, _blockScale) is { } scaler)
-                {
-                    var effects = Effects(_blockOffset, 0, AllPatterns(_blockOffset.Length), scaler);
-                    int found = Least(effects, 0, out bool isZero);
-                    least = (uint)Math.Max(0, found);
-                    _unmoved = found >= 0 && !isZero ? effects[found].Offset : 0;
-                }
-
-                Put(_rest, _blockOffset, least);
-            }
-
-            foreach (int t in _blockScale)
-            {
-                if (!Usable(Decoded(_rest)))
-                {
-                    Flip(_rest, t);
-                }
-            }
-        }
-
-        // The pattern whose offset is nearest 0, or -1; whether that is as good as 0 (the first such is taken).
-        int Least((double Scale, double Offset)[] effects, int g, out bool isZero)
-        {
-            int best = -1;
-            double low = double.MaxValue, noise = 1e-5 * (Math.Abs(Decoded(_one)[_probe[g]]) + Math.Abs(Decoded(_two)[_probe[g]]));
-            for (int k = 0; k < effects.Length && low > noise; k++)
-            {
-                double size = Math.Abs(effects[k].Offset);
-                if (double.IsFinite(size) && size < low)
-                {
-                    (low, best) = (size, k);
-                }
-            }
-
-            isZero = low <= noise;
-            return best;
-        }
-    }
-
-    // The block's offset number that makes a step of group g's offset about as large as the values, so that the group's 0
-    // stands out.
-    private uint OffsetOfValuesSize(int g)
-    {
-        const int Some = 1024;
-        int[] field = [.. _groups[g].Offset];
-        int at = _probe[g];
-        var blocks = new byte[2 * Some * _bytes];
-        var values = new float[2 * Some * _values];
-        var patterns = new uint[Some];
-        double size = Math.Abs((double)Decoded(_one)[at] - Decoded(_two)[at]), nearest = double.MaxValue;
-        for (int q = 0; q < Some; q++)
-        {
-            patterns[q] = (uint)_random.NextInt64(1L << Math.Min(31, _blockOffset.Length));
-            for (int w = 0; w < 2; w++)
-            {
-                var block = Block(blocks, 2 * q + w);
-                _rest.CopyTo(block);
-                Put(block, _blockOffset, patterns[q]);
-                Put(block, field, w == 0 ? 0 : (1u << field.Length) - 1);
-            }
-        }
-
-        Decode(blocks, values, 2 * Some);
-        uint found = 0;
-        for (int q = 0; q < Some; q++)
-        {
-            double by = Math.Abs((double)values[(2 * q + 1) * _values + at] - values[2 * q * _values + at]), away = Math.Max(by / size, size / by);
-            if (away < nearest)
-            {
-                (nearest, found) = (away, patterns[q]);
-            }
-        }
-
-        return found;
-    }
-
-    // --- 5. The numbers of every field, and the levels of every code.
-    private static NumberSet Numbers(int[] bits, IEnumerable<double> values, uint[] patterns)
-    {
-        var kept = new List<(float Value, uint Pattern)>();
-        foreach (var number in values.Select((v, k) => (Value: (float)v + 0f, Pattern: patterns[k])).Where(a => float.IsFinite(a.Value)).OrderBy(a => a.Value).ThenBy(a => a.Pattern))
-        {
-            if (kept.Count == 0 || number.Value != kept[^1].Value)
-            {
-                kept.Add(number);
-            }
-        }
-
-        return new NumberSet { Bits = bits, Values = [.. kept.Select(a => a.Value)], Patterns = [.. kept.Select(a => a.Pattern)] }.Shaped();
-    }
-
-    // The numbers of the field `bits`, in the unit given: as a known float format gives them when it is one, else as measured.
-    private NumberSet Field(int[] bits, int g, bool offset, int? scaler, double unit, string what)
-    {
-        double Of((double Scale, double Offset) effect) => (offset ? effect.Offset : effect.Scale) / unit;
-        if (bits.Length is 16 or 32 && AsFloats() is { } known)
-        {
-            return known;
-        }
-
-        if (bits.Length > 16)
-        {
-            throw new CannotWriteException($"{what} takes {bits.Length} bits that are not a float32");
-        }
-
-        uint[] patterns = AllPatterns(bits.Length);
-        return Numbers(bits, Effects(bits, g, patterns, scaler).Select(Of), patterns);
-
-        NumberSet? AsFloats()
-        {
-            // Offsets are measured beside the values at rest: with ones about as large.
-            float about = offset && bits.Length == 32 ? Math.Max(Math.Abs(Decoded(_one)[_probe[g]]), Math.Abs(Decoded(_two)[_probe[g]])) : 1;
-            about = about > 0 ? about : 1;
-            var some = new uint[300];
-            for (int k = 0; k < some.Length; k++)
-            {
-                float v = (_random.NextSingle() - 0.5f) * MathF.ScaleB(1, _random.Next(-6, 7)) * about;
-                some[k] = bits.Length == 32 ? BitConverter.SingleToUInt32Bits(v)
-                    : k < 200 ? BitConverter.HalfToUInt16Bits((Half)v) : (uint)(BitConverter.SingleToInt32Bits(v) >> 16 & 0xFFFF);
-            }
-
-            var measured = Effects(bits, g, some, scaler);
-            if (bits.Length == 32)
-            {
-                return Ratio(p => BitConverter.UInt32BitsToSingle(p)) is { } unitOf32 ? new NumberSet { Bits = bits, Wide = true, Unit = (float)unitOf32 } : null;
-            }
-
-            uint[] every = AllPatterns(16);
-            foreach (var format in (Func<uint, double>[])[p => (double)BitConverter.UInt16BitsToHalf((ushort)p), p => BitConverter.Int32BitsToSingle((int)p << 16)])
-            {
-                if (Ratio(format) is { } ratio)
-                {
-                    return Numbers(bits, every.Select(p => ratio * format(p)), every);
-                }
-            }
-
-            return null;
-
-            // How many times the format's numbers the field's are, or null when they are not.
-            double? Ratio(Func<uint, double> format)
-            {
-                double ratio = double.NaN;
-                for (int q = 0; q < some.Length; q++)
-                {
-                    double number = format(some[q]), value = Of(measured[q]), part = Math.Abs(number) / about;
-                    if (!double.IsFinite(number) || part > 1e3 || part < (about == 1 ? 1e-3 : 0.1))
-                    {
-                        continue;
-                    }
-
-                    ratio = double.IsNaN(ratio) ? value / number : ratio;
-                    if (!(Math.Abs(value - ratio * number) <= 2e-5 * Math.Abs(ratio * number)) || ratio == 0)
-                    {
-                        return null;
-                    }
-                }
-
-                float near = MathF.Round((float)ratio * 1024) / 1024;
-                return double.IsNaN(ratio) ? null : Math.Abs(near - ratio) < 1e-5 * Math.Abs(ratio) ? near : ratio;
-            }
-        }
-    }
-
-    // A measured ratio as the number it stands for: whole where it may be, else the coarsest fraction of a power of two within
-    // a millionth, else as it is.
-    private static float Neat(double v)
-    {
-        for (int parts = 1; parts <= 1024; parts *= 2)
-        {
-            double whole = Math.Round(v * parts) / parts;
-            if (Math.Abs(whole - v) <= 1e-6 * Math.Abs(v))
-            {
-                return (float)whole;
-            }
-        }
-
-        double near = Math.Round(v * 1024) / 1024;
-        return (float)(Math.Abs(near - v) < 1e-5 * Math.Abs(v) ? near : v);
-    }
-
-    private double AtRest(int g) => HasOffsets ? (double)Decoded(_one)[_probe[g]] - Decoded(_two)[_probe[g]] : Decoded(_one)[_probe[g]];
-
-    private BlockStructure Measured()
-    {
-        int count = _groups.Count;
-        var groups = new CodeGroup[count];
-        var level = new double[count];                                       // the probe's, so a measured scale is a scale and not a value
-        for (int g = 0; g < count; g++)
-        {
-            groups[g] = Codes(g, out double unit);
-            level[g] = AtRest(g) / unit;
-        }
-
-        double restMultiplier = 1;
-        for (int g = 0; g < count; g++)
-        {
-            int[] bits = [.. _groups[g].Scale];
-            if (bits.Length == 0)
-            {
-                continue;
-            }
-
-            // Multipliers are measured in the smallest one's size; the block's scale takes the rest.
-            var own = Field(bits, g, offset: false, null, level[g], $"the scale of {_groups[g].Positions.Length} values");
-            double step = 1;
-            if (_blockScale.Length > 0 && !own.Wide)
-            {
-                step = own.Values.Where(v => v != 0).Min(MathF.Abs) * (own.Values.All(v => v <= 0) ? -1.0 : 1);
-                own = Numbers(own.Bits, own.Values.Select(v => (double)Neat(v / step)), own.Patterns);
-            }
-
-            restMultiplier = g == 0 ? AtRest(g) / level[g] / step : restMultiplier;
-            groups[g] = groups[g].With(scale: own);
-        }
-
-        var scale = _blockScale.Length > 0 ? Field(_blockScale, 0, offset: false, null, level[0] * restMultiplier, "the block's scale") : NumberSet.One;
-        var offset = NumberSet.Zero;
-        var tie = OffsetTie.None;
-        if (HasOffsets)
-        {
-            Offsets(groups, level, restMultiplier, ref offset, ref tie);
-        }
-
-        if (tie == OffsetTie.Group && !offset.Any && groups.All(g => g.Offset.Values.Length is > 1 and <= 4 && g.VariantBits.Length == 0))
-        {
-            OffsetsAsLevels(groups);
-            tie = OffsetTie.None;
-        }
-
-        var found = new BlockStructure { Values = _values, Bytes = _bytes, Scale = scale, Offset = offset, Groups = groups, Tie = tie };
-        double off = Check(found);
-        return off < 1e-4 ? found : throw new CannotWriteException("its values are not levels times a scale, with or without an offset, as its bits suggest");
-    }
-
-    // Group g's codes: every pattern of every one of them, all at once, in the smallest level's size.
-    private CodeGroup Codes(int g, out double unit)
-    {
-        var group = _groups[g];
-        int[] variantBits = [.. group.Variant];
-        int variants = 1 << variantBits.Length, size = group.Positions.Length;
-        var scopes = group.Inner.Select(u =>
-        {
-            int[] signs = u.Positions.Length > 1 ? [.. u.Bits.Where(t => _turns[t])] : [];
-            int[] code = [.. u.Bits.Except(signs)];
-            List<(int[] Positions, int[] Bits)> parts = signs.Length == 0 ? [(u.Positions, code)] : [.. Parts(code, u.Set).Select(p => (Members(p.Set), p.Bits.ToArray()))];
-            return (Part: u, Codes: parts, Signs: signs);
-        }).ToList();
-        int widest = scopes.SelectMany(s => s.Codes).Select(c => c.Bits.Length).DefaultIfEmpty(0).Max();
-        if (widest > 16)
-        {
-            throw new CannotWriteException($"{widest} bits decide {scopes.First(s => s.Codes.Any(c => c.Bits.Length > 16)).Part.Positions.Length} value(s) together");
-        }
-
-        float[][] table = [.. Enumerable.Range(0, variants).Select(v => Patterns(v))];
-        float smallest = float.MaxValue, up = 0, down = 0;
-        foreach (float[] values in table)
-        {
-            foreach (float a in values)
-            {
-                if (float.IsFinite(a))
-                {
-                    smallest = a == 0 ? smallest : Math.Min(smallest, Math.Abs(a));
-                    (up, down) = (Math.Max(up, a), Math.Max(down, -a));
-                }
-            }
-        }
-
-        // The scale at rest may be negative: levels are written so that the larger side is negative, or the only side positive.
-        smallest = (up > 0 && down > 0 ? up > down * 1.0001f : down > up) ? -smallest : smallest;
-
-        // With no scale anywhere the levels are the values themselves.
-        bool plain = _blockScale.Length == 0 && _groups.All(t => t.Scale.Count == 0);
-        unit = plain ? 1 : smallest;
-        double by = unit;
-        var place = group.Positions.Select((i, k) => (i, k)).ToDictionary(p => p.i, p => p.k);
-        var books = new List<CodeBook>();
-        return new CodeGroup { Positions = group.Positions, VariantBits = variantBits, Scopes = [.. scopes.Select(ScopeOf)] };
-
-        // The group's values for each pattern written to all its codes at once, signs plain.
-        float[] Patterns(int variant)
-        {
-            const int Chunk = 1024;
-            int patterns = 1 << widest;
-            var values = new float[patterns * size];
-            var blocks = new byte[Chunk * _bytes];
-            var decoded = new float[Chunk * _values];
-            for (int first = 0; first < patterns; first += Chunk)
-            {
-                int count = Math.Min(Chunk, patterns - first);
-                for (int c = 0; c < count; c++)
-                {
-                    var block = Block(blocks, c);
-                    _rest.CopyTo(block);
-                    Put(block, variantBits, (uint)variant);
-                    foreach (var (_, codes, signs) in scopes)
-                    {
-                        Put(block, signs, 0);
-                        foreach (var code in codes)
-                        {
-                            Put(block, code.Bits, (uint)(first + c));
-                        }
-                    }
-                }
-
-                Decode(blocks, decoded, count);
-                for (int c = 0; c < count; c++)
-                {
-                    for (int i = 0; i < size; i++)
-                    {
-                        values[(first + c) * size + i] = (float)(decoded[c * _values + group.Positions[i]] - _unmoved);
-                    }
-                }
-            }
-
-            return values;
-        }
-
-        CodeScope ScopeOf((Part Part, List<(int[] Positions, int[] Bits)> Codes, int[] Signs) scope)
-        {
-            var units = scope.Codes.OrderBy(c => c.Positions[0])
-                .Select(c => new CodeUnit { Positions = c.Positions, Bits = c.Bits, Books = [.. Enumerable.Range(0, variants).Select(v => BookOf(c.Positions, c.Bits, v))] }).ToList();
-            foreach (int i in scope.Part.Positions.Where(i => !units.Any(u => u.Positions.Contains(i))))
-            {
-                float only = Neat(table[0][place[i]] / by);
-                units.Add(new CodeUnit { Positions = [i], Bits = [], Books = [.. Enumerable.Repeat(new CodeBook { Size = 1, Count = 1, Levels = [only], Patterns = [0] }, variants)] });
-            }
-
-            var signs = SignsOf(scope.Part, scope.Signs, out int[] patterns);
-            return new CodeScope { Positions = scope.Part.Positions, SignBits = scope.Signs, Signs = signs, SignPatterns = patterns, Units = [.. units] };
-        }
-
-        // The levels of each pattern of a code, ascending for one value; the first pattern of those that give the same.
-        CodeBook BookOf(int[] positions, int[] bits, int variant)
-        {
-            int entry = positions.Length;
-            uint? nan = null, plus = null, minus = null;
-            var entries = new List<(float[] Levels, uint Pattern)>();
-            var seen = new HashSet<string>();
-            for (int c = 0; c < 1 << bits.Length; c++)
-            {
-                float At(int j) => table[variant][c * size + place[positions[j]]];
-                var levels = new float[entry];
-                bool finite = true;
-                for (int j = 0; j < entry; j++)
-                {
-                    finite &= float.IsFinite(At(j));
-                    levels[j] = (plain ? At(j) : Neat(At(j) / by)) + 0f;
-                }
-
-                if (finite && (entry == 1 || seen.Add(string.Join(',', levels))))
-                {
-                    entries.Add((levels, (uint)c));
-                }
-                else if (!finite && entry == 1 && plain)
-                {
-                    _ = float.IsNaN(At(0)) ? nan ??= (uint)c : At(0) > 0 ? plus ??= (uint)c : minus ??= (uint)c;
-                }
-            }
-
-            if (entry == 1)
-            {
-                entries = [.. entries.OrderBy(e => e.Levels[0]).ThenBy(e => e.Pattern).DistinctBy(e => e.Levels[0])];
-            }
-
-            float[] all = [.. entries.SelectMany(e => e.Levels)];
-            uint[] patterns = [.. entries.Select(e => e.Pattern)];
-            var book = books.FirstOrDefault(b => b.Size == entry && b.Levels.AsSpan().SequenceEqual(all) && b.Patterns.AsSpan().SequenceEqual(patterns));
-            if (book is null)
-            {
-                books.Add(book = new CodeBook { Size = entry, Count = patterns.Length, Levels = all, Patterns = patterns, NaN = nan, Up = plus, Down = minus });
-            }
-
-            return book;
-        }
-    }
-
-    private SignForm SignsOf(Part part, int[] signs, out int[] patterns)
-    {
-        patterns = [];
-        int values = part.Positions.Length;
-        if (signs.Length == 0)
-        {
-            return SignForm.None;
-        }
-
-        if (values > 16 || signs.Length > 16)
-        {
-            throw new CannotWriteException($"{signs.Length} sign bits are shared by {values} values");
-        }
-
-        patterns = new int[1 << values];
-        Array.Fill(patterns, -1);
-        int count = 0, even = 0;
-        for (int p = 0; p < 1 << signs.Length; p++)
-        {
-            int turned = 0;
-            for (int k = 0; k < signs.Length; k++)
-            {
-                for (int j = 0; j < values && (p >> k & 1) != 0; j++)
-                {
-                    turned ^= Holds(_reach[signs[k]], part.Positions[j]) ? 1 << j : 0;
-                }
-            }
-
-            if (patterns[turned] < 0)
-            {
-                patterns[turned] = p;
-                count++;
-                even += BitOperations.PopCount((uint)turned) % 2 == 0 ? 1 : 0;
-            }
-        }
-
-        return count == 1 << values ? SignForm.Free
-            : count == even && even == 1 << (values - 1) ? SignForm.Even
-            : throw new CannotWriteException($"its sign bits write {count} of the {1 << values} ways {values} values can be signed");
-    }
-
-    // The offsets' numbers and what they are multiplied by: whether they follow the block's scale, and the group's multiplier.
-    private void Offsets(CodeGroup[] groups, double[] level, double restMultiplier, ref NumberSet offset, ref OffsetTie tie)
-    {
-        int first = Enumerable.Range(0, _groups.Count).First(g => _blockOffset.Length > 0 || _groups[g].Offset.Count > 0);
-        if (_blockOffset.Length > 0 && _groups[first].Offset.Count > 0)
-        {
-            offset = MultipliedOffsets(groups, first);
-            return;
-        }
-
-        int[] field = _blockOffset.Length > 0 ? _blockOffset : [.. _groups[first].Offset];
-        bool byBlock = Follows(first, field, _blockScale), byGroup = Follows(first, field, _groups[first].Scale);
-        tie = byBlock && (byGroup || _groups[first].Scale.Count == 0) || !byBlock && byGroup ? OffsetTie.Group : byBlock ? OffsetTie.Block : OffsetTie.None;
-        for (int g = 0; g < groups.Length; g++)
-        {
-            int[] bits = _blockOffset.Length > 0 ? _blockOffset : [.. _groups[g].Offset];
-            if (bits.Length == 0)
-            {
-                continue;
-            }
-
-            NumberSet own;
-            if (tie == OffsetTie.None)
-            {
-                own = Field(bits, g, offset: true, NeededScaler(g), 1, "an offset");
-            }
-            else if (bits.Length > 16)
-            {
-                throw new CannotWriteException($"an offset of {bits.Length} bits is multiplied by the scale");
-            }
-            else
-            {
-                double by = AtRest(g) / level[g];
-                var multiplier = groups[g].Scale;
-                if (tie == OffsetTie.Block && multiplier.Any)
-                {
-                    int at = Array.IndexOf(multiplier.Patterns, PatternIn(_one, multiplier.Bits));
-                    by /= multiplier.Values[at >= 0 ? at : multiplier.Nearest((float)restMultiplier)];
-                }
-
-                uint[] patterns = AllPatterns(bits.Length);
-                own = Numbers(bits, [.. patterns.Select(p => (double)Neat(Shift(g, bits, p, null) / by))], patterns);
-            }
-
-            if (_blockOffset.Length > 0)
-            {
-                offset = own;
-                return;
-            }
-
-            groups[g] = groups[g].With(offset: own);
-        }
-    }
-
-    // How far a pattern of the field moves group g's probe from where it rests, with a scale bit flipped or not.
-    private double Shift(int g, int[] field, uint pattern, int? flipped)
-    {
-        byte[] before = [.. _one], after = [.. _one];
-        if (flipped is { } bit)
-        {
-            Flip(before, bit);
-            Flip(after, bit);
-        }
-
-        Put(after, field, pattern);
-        return (double)Decoded(after)[_probe[g]] - Decoded(before)[_probe[g]];
-    }
-
-    private bool Follows(int g, int[] field, IReadOnlyList<int> scale)
-    {
-        if (scale.Count == 0 || Scaler(g, scale) is not { } scaler)
-        {
-            return false;
-        }
-
-        uint pattern = 0;
-        double far = 0;
-        for (int k = 0; k < 40; k++)
-        {
-            uint some = (uint)_random.NextInt64(1L << Math.Min(field.Length, 31));
-            some = field.Length == 32 ? BitConverter.SingleToUInt32Bits(_random.NextSingle() * 4 - 2)
-                : field.Length == 16 ? BitConverter.HalfToUInt16Bits((Half)(_random.NextSingle() * 4 - 2)) : some;
-            double by = Shift(g, field, some, null);
-            if (Math.Abs(by) > Math.Abs(far))
-            {
-                (far, pattern) = (by, some);
-            }
-        }
-
-        double plain = Shift(g, field, pattern, null), scaled = Shift(g, field, pattern, scaler);
-        return Math.Abs(scaled - plain) > 0.02 * Math.Abs(plain);
-    }
-
-    // Two fields multiplied, the block's offset and each group's: the groups' are measured with the block's far from 0, then
-    // the block's at a group's smallest step.
-    private NumberSet MultipliedOffsets(CodeGroup[] groups, int first)
-    {
-        int[] of = [.. _groups[first].Offset];
-        byte[] savedOne = [.. _one], savedTwo = [.. _two];
-        uint far = 0, stepPattern = 0;
-        double most = 0;
-        for (int q = 0; q < 2000; q++)
-        {
-            uint some = (uint)_random.NextInt64(1L << Math.Min(31, _blockOffset.Length));
-            Put(_one, _blockOffset, some);
-            double by = 0;
-            for (int k = 1; k < 1 << of.Length; k += Math.Max(1, (1 << of.Length) / 5))
-            {
-                by = Math.Max(by, Math.Abs(Shift(first, of, (uint)k, null)));
-            }
-
-            if (double.IsFinite(by) && by > most && by < 1e20)
-            {
-                (most, far) = (by, some);
-            }
-        }
-
-        Put(_one, _blockOffset, far);
-        Put(_two, _blockOffset, far);
-        for (int g = 0; g < groups.Length; g++)
-        {
-            int[] bits = [.. _groups[g].Offset];
-            uint[] patterns = AllPatterns(bits.Length);
-            double[] shifts = [.. patterns.Select(p => Shift(g, bits, p, null))];
-            double step = shifts.Select(Math.Abs).Where(a => a > most * 1e-4).Min();
-            int at = Array.FindIndex(shifts, a => Math.Abs(Math.Abs(a) - step) < 1e-3 * step);
-            stepPattern = g == 0 || g == first ? patterns[at] : stepPattern;
-            groups[g] = groups[g].With(offset: Numbers(bits, [.. shifts.Select(a => (double)Neat(a / shifts[at]))], patterns));
-        }
-
-        savedOne.CopyTo(_one, 0);
-        savedTwo.CopyTo(_two, 0);
-        Put(_one, of, stepPattern);
-        Put(_two, of, stepPattern);
-        var offset = Field(_blockOffset, first, offset: true, NeededScaler(first), 1, "the block's offset");
-        savedOne.CopyTo(_one, 0);
-        savedTwo.CopyTo(_two, 0);
-        return offset;
-    }
-
-    // A few offsets that follow the scale are as many sets of levels: tried one by one.
-    private static void OffsetsAsLevels(CodeGroup[] groups)
-    {
-        var moved = new Dictionary<(CodeBook, float), CodeBook>();
-        for (int g = 0; g < groups.Length; g++)
-        {
-            var o = groups[g].Offset;
-            float[] by = [.. Enumerable.Range(0, 1 << o.Bits.Length).Select(v => o.Values[Math.Max(0, Array.IndexOf(o.Patterns, (uint)v))])];
-            groups[g] = new CodeGroup
-            {
-                Positions = groups[g].Positions, Scale = groups[g].Scale, VariantBits = o.Bits,
-                Scopes = [.. groups[g].Scopes.Select(c => new CodeScope
-                {
-                    Positions = c.Positions, SignBits = c.SignBits, Signs = c.Signs, SignPatterns = c.SignPatterns,
-                    Units = [.. c.Units.Select(u => new CodeUnit { Positions = u.Positions, Bits = u.Bits, Books = [.. by.Select(d => Moved(u.Books[0], d))] })],
-                })],
-            };
-        }
-
-        CodeBook Moved(CodeBook book, float by) => moved.TryGetValue((book, by), out var same) ? same
-            : moved[(book, by)] = new CodeBook { Size = book.Size, Count = book.Count, Levels = [.. book.Levels.Select(x => x + by)], Patterns = book.Patterns };
-    }
-
-    // The structure against the decoder on random choices: the largest difference, a part of the block's largest value.
-    private double Check(BlockStructure s)
-    {
-        const int Blocks = 256;
-        var blocks = new byte[Blocks * _bytes];
-        var decoded = new float[Blocks * _values];
-        var expected = new double[Blocks * _values];
-        var size = new double[Blocks];
-        for (int k = 0; k < Blocks; k++)
-        {
-            var block = Block(blocks, k);
-            double scale = Pick(s.Scale, 1, block), offset = Pick(s.Offset, 0, block);
-            foreach (var g in s.Groups)
-            {
-                double multiplier = Pick(g.Scale, 1, block), by = g.Offset.Any ? Pick(g.Offset, 0, block) * (s.Offset.Any ? offset : 1) : offset;
-                by *= s.Tie == OffsetTie.Block ? scale : s.Tie == OffsetTie.Group ? scale * multiplier : 1;
-                int variant = _random.Next(g.Variants);
-                Put(block, g.VariantBits, (uint)variant);
-                foreach (var scope in g.Scopes)
-                {
-                    int signs = 0;
-                    if (scope.Signs != SignForm.None)
-                    {
-                        do
-                        {
-                            signs = _random.Next(1 << scope.Positions.Length);
-                        }
-                        while (scope.SignPatterns[signs] < 0);
-                        Put(block, scope.SignBits, (uint)scope.SignPatterns[signs]);
-                    }
-
-                    foreach (var unit in scope.Units)
-                    {
-                        var book = unit.Books[variant];
-                        int entry = _random.Next(book.Count);
-                        Put(block, unit.Bits, book.Patterns[entry]);
-                        for (int j = 0; j < unit.Positions.Length; j++)
-                        {
-                            double level = book.Levels[entry * book.Size + j] * ((signs >> Array.IndexOf(scope.Positions, unit.Positions[j]) & 1) != 0 ? -1.0 : 1);
-                            expected[k * _values + unit.Positions[j]] = scale * multiplier * level + by;
-                            size[k] = Math.Max(size[k], Math.Max(Math.Abs(scale * multiplier * level), Math.Abs(by)));
-                        }
-                    }
-                }
-            }
-        }
-
-        Decode(blocks, decoded, Blocks);
-        double worst = 0;
-        for (int i = 0; i < decoded.Length; i++)
-        {
-            double of = size[i / _values], off = Math.Abs(decoded[i] - expected[i]) / of;
-            worst = of <= 1e-30 ? worst : double.IsNaN(off) ? double.PositiveInfinity : Math.Max(worst, off);
-        }
-
-        return worst;
-
-        double Pick(NumberSet numbers, double none, Span<byte> block)
-        {
-            if (!numbers.Any)
-            {
-                return none;
-            }
-
-            if (numbers.Wide)
-            {
-                float value = (_random.NextSingle() - 0.5f) * 8 / numbers.Unit;
-                Put(block, numbers.Bits, BitConverter.SingleToUInt32Bits(value));
-                return value * numbers.Unit;
-            }
-
-            int i = _random.Next(numbers.Values.Length);
-            for (int tries = 0; Math.Abs(numbers.Values[i]) > 1e6f && tries < 1000; tries++)
-            {
-                i = _random.Next(numbers.Values.Length);
-            }
-
-            Put(block, numbers.Bits, numbers.Patterns[i]);
-            return numbers.Values[i];
         }
     }
 }

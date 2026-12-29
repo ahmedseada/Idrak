@@ -28,55 +28,47 @@ internal sealed class PlainPlan : CodePlan
 
     public override CodeChoice<TReal, TWhole> In<TReal, TWhole>() => new PlainCodes<TReal, TWhole>(this) { Plan = this };
 
-    /// <summary>
-    /// The levels of each value of an entry whose levels are free of each other (every combination is there): it is as many
-    /// plain values stored together. Null for any other.
-    /// </summary>
-    public static float[][]? FreeLevels(CodeUnit unit)
-    {
-        if (unit.Books.Length != 1)
-        {
-            return null;
-        }
-
-        var book = unit.Books[0];
-        float[][] levels = [.. Enumerable.Range(0, book.Size).Select(j => Enumerable.Range(0, book.Count).Select(e => book.Levels[e * book.Size + j]).Distinct().Order().ToArray())];
-        return levels.Aggregate(1L, (n, l) => n * l.Length) == book.Count ? levels : null;
-    }
-
     public static PlainPlan Of(int[] positions, CodeScope[] scopes, int variants, int variantRow, PatternRows rows, CodeParts parts)
     {
-        var values = new List<(int Position, LevelSet[] Sets)>();
+        // Values with the same levels one after another, so one loop takes them: by the first value with those levels, then by place.
+        var values = new List<(int Kind, int Position)>(positions.Length);
+        var kinds = new Dictionary<LevelSet[], int>(SetsComparer.Instance);
+        var sets = new List<LevelSet[]>();
         foreach (var unit in scopes.SelectMany(s => s.Units))
         {
             if (unit.Positions.Length == 1)
             {
-                values.Add((unit.Positions[0], [.. unit.Books.Select(parts.SetOf)]));
+                Add(unit.Positions[0], Array.ConvertAll(unit.Books, parts.SetOf));
                 continue;
             }
 
-            float[][] free = FreeLevels(unit)!;
+            float[][] free = unit.FreeLevels()!;
             for (int j = 0; j < free.Length; j++)
             {
-                values.Add((unit.Positions[j], [parts.SetOf(free[j], [.. Enumerable.Range(0, free[j].Length).Select(k => (uint)k)])]));
+                var places = new uint[free[j].Length];
+                for (int k = 0; k < places.Length; k++)
+                {
+                    places[k] = (uint)k;
+                }
+
+                Add(unit.Positions[j], [parts.SetOf(free[j], places)]);
             }
         }
 
-        // Values with the same levels one after another, so one loop takes them.
-        var sorted = values.OrderBy(v => values.FindIndex(o => o.Sets.SequenceEqual(v.Sets))).ThenBy(v => v.Position).ToArray();
-        int first = rows.Free(sorted.Length);
-        var row = sorted.Select((v, i) => (v.Position, Row: first + i)).ToDictionary(v => v.Position, v => v.Row);
+        values.Sort();
+        int first = rows.Free(values.Count);
+        var row = new Dictionary<int, int>(values.Count);
         var runs = new List<(int From, int Count, LevelSet[] Sets)>();
-        for (int i = 0; i < sorted.Length;)
+        for (int i = 0; i < values.Count; i++)
         {
-            int next = i;
-            while (next < sorted.Length && sorted[next].Sets.SequenceEqual(sorted[i].Sets))
+            var (kind, position) = values[i];
+            row[position] = first + i;
+            if (i == 0 || kind != values[i - 1].Kind)
             {
-                next++;
+                runs.Add((i, 0, sets[kind]));
             }
 
-            runs.Add((i, next - i, sorted[i].Sets));
-            i = next;
+            runs[^1] = runs[^1] with { Count = runs[^1].Count + 1 };
         }
 
         var joined = new List<JoinedCode>();
@@ -88,7 +80,7 @@ internal sealed class PlainPlan : CodePlan
                 continue;
             }
 
-            float[][] free = FreeLevels(unit)!;
+            float[][] free = unit.FreeLevels()!;
             var book = unit.Books[0];
             var weights = new int[book.Size];
             int numbers = 1;
@@ -112,13 +104,72 @@ internal sealed class PlainPlan : CodePlan
             joined.Add(new(rows.Add(unit.Bits), [.. unit.Positions.Select(p => row[p])], weights, WriterTable.Of((ReadOnlySpan<int>)patterns)));
         }
 
-        LevelSet[] all = [.. runs.SelectMany(r => r.Sets)];
+        LevelSet[] all = [.. sets.SelectMany(s => s).Distinct()];
         return new PlainPlan
         {
-            Size = positions.Length, Order = [.. sorted.Select(v => v.Position)], Runs = [.. runs], Variants = variants, VariantRow = variantRow, FirstRow = first, Joined = [.. joined],
+            Size = positions.Length, Order = [.. values.Select(v => v.Position)], Runs = [.. runs], Variants = variants, VariantRow = variantRow, FirstRow = first, Joined = [.. joined],
             Low = all.Min(l => l.Low), High = all.Max(l => l.High), Gap = all.Max(l => l.Gap),
             Fine = variants == 1 && AreFine(all.Min(l => l.Count)), Uneven = variants == 1 && all.Any(l => l is { Low: < 0, High: > 0 } && Turned(l)),
         };
+
+        void Add(int position, LevelSet[] own)
+        {
+            if (!kinds.TryGetValue(own, out int kind))
+            {
+                kinds[own] = kind = sets.Count;
+                sets.Add(own);
+            }
+
+            values.Add((kind, position));
+        }
+    }
+
+    public override int Likeness
+    {
+        get
+        {
+            var hash = new HashCode();
+            hash.Add(Size);
+            hash.Add(SetsComparer.Instance.GetHashCode(Runs[0].Sets));
+            return hash.ToHashCode();
+        }
+    }
+
+    public override bool IsLike(CodePlan other)
+    {
+        if (other is not PlainPlan plain || plain.Variants != Variants || plain.Runs.Length != Runs.Length)
+        {
+            return false;
+        }
+
+        for (int k = 0; k < Runs.Length; k++)
+        {
+            if (Runs[k].Count != plain.Runs[k].Count || !SetsComparer.Instance.Equals(Runs[k].Sets, plain.Runs[k].Sets))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // The very same sets, one for each variant.
+    private sealed class SetsComparer : IEqualityComparer<LevelSet[]>
+    {
+        public static readonly SetsComparer Instance = new();
+
+        public bool Equals(LevelSet[]? x, LevelSet[]? y) => x.AsSpan().SequenceEqual(y);
+
+        public int GetHashCode(LevelSet[] sets)
+        {
+            var hash = new HashCode();
+            foreach (var set in sets)
+            {
+                hash.Add(RuntimeHelpers.GetHashCode(set));
+            }
+
+            return hash.ToHashCode();
+        }
     }
 
     // Whether some level's opposite lies more than a quarter of a gap from every level.

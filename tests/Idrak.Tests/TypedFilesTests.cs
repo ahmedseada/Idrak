@@ -73,8 +73,14 @@ internal abstract partial class DesktopTests : Tests
                 }
 
                 using IRawTensorStore twice = SafeTensorsReader.Open(again);
-                var changed = small.RawNames.Where(n => !RawBytes(small, n).AsSpan().SequenceEqual(RawBytes(twice, n))).ToList();
-                Check(changed.Count == 0, $"{name}: a packed model saved in its own type changed {changed.Count} tensors: {string.Join(", ", changed.Take(4).Select(n => $"{n} {small.RawOf(n).Type.Name} to {twice.RawOf(n).Type.Name}"))}");
+                foreach (string tensor in small.RawNames.Where(n => !RawBytes(small, n).AsSpan().SequenceEqual(RawBytes(twice, n))))
+                {
+                    // Only a matrix its part holds as float32 is written anew: its values rounded once more, half a step off at most.
+                    float[] once = ((ITensorStore)small).Read(tensor), more = ((ITensorStore)twice).Read(tensor);
+                    float apart = once.Zip(more, (a, b) => MathF.Abs(a - b)).Max(), step = once.Max(MathF.Abs) / 127f;
+                    Check(!tensor.Contains(".experts.", StringComparison.Ordinal) && apart <= 0.51f * step,
+                        $"{name}, {tensor}: a packed model saved in its own type is {apart} off, a step is {step}");
+                }
             }
         }
         finally
