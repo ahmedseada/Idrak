@@ -39,6 +39,7 @@ internal static class GgufElementTypes
     // The library's block types, once, on the first use of ElementTypes (which holds no lock of this class).
     public static void RegisterAll()
     {
+        GgufCompiledDecoders.Register();                                    // their programs as vector code (GgufDecoders.g.cs)
         foreach (int id in GgufTypes.Ids)
         {
             if (GgufTypes.Default(id) is { BlockValues: > 1 } type)

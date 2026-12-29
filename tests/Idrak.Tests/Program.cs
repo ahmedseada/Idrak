@@ -80,6 +80,11 @@ if (args is ["--list-devices"])
     return Tests.ListDevices();
 }
 
+if (args is ["--write-decoders"])
+{
+    return DesktopTests.WriteDecoders();
+}
+
 if (args is ["--bench-gemm"])
 {
     return Tests.BenchGemm();

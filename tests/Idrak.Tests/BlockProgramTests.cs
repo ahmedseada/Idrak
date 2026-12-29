@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Generation;
 
 // Element types' decoding described once for every device (BlockProgram): the programs' values against the types' own
@@ -15,6 +16,8 @@ internal abstract partial class DesktopTests : Tests
         ("block programs: types an app defines from a decoder alone (5 bits a value with a codebook, 3 values in 7 bytes, 12-bit floats) multiply as the float32 weights bit for bit on every device that stores decoded formats", AppDefinedTypes),
         ("block programs: the input's gradient through stored weights equals the float32 weights' bit for bit on the CPU and within rounding on a device, with nothing expanded whole", StoredGradients),
         ("block programs: the CPU's compiled vector code gives the interpreted values bit for bit, for every registered type and made-up ones, from one block to many (blocks that fill no whole vector, shifts and tables read from the data)", CompiledPrograms),
+        ("block programs: the decoders shipped as C# are what the types' programs give (--write-decoders)", ShippedDecodersAreCurrent),
+        ("block programs: the CPU's stored product gives the float32 product's bits whichever vectors run it (8 lanes, 4 as on ARM, or a panel), for few rows and many, widths that fill no vector, and a scale a row", StoredProductVectors),
         ("block programs: a type described both ways stores and reads a key/value cache on every device (a row's padding zeros, blocks ending within a word), attends as the float32 cache over its values, and its tables and experts give the float32 ones'", TypedCacheAndTables),
     ];
 
@@ -301,6 +304,7 @@ internal abstract partial class DesktopTests : Tests
             BlockProgram.Create(256, 257, (b, i) => b.SByte(i + 1).ToFloat() + b.Byte(0).ToFloat()),
         ];
         int compiled = 0;
+        bool vectors = CompiledBlocks.Width > 0, code = System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled;
         foreach (var (name, program) in ElementTypes.Names.Select(n => (n, ElementTypes.Get(n).Decoder)).Concat(odd.Select((p, i) => ($"made up {i}", (BlockProgram?)p))))
         {
             if (program is null)
@@ -308,26 +312,122 @@ internal abstract partial class DesktopTests : Tests
                 continue;
             }
 
-            var made = BlockCompiler.TryCreate(program);
-            if (made is null)
+            // Every way this machine can run it: made here and shipped with the library, 8 values a vector and 4.
+            foreach (int width in vectors ? CompiledBlocks.Width == 8 ? new[] { 8, 4 } : [4] : [])
             {
-                Check(!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled || !System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated, $"{name}: its program was not compiled");
-                continue;
-            }
+                foreach (bool shipped in new[] { false, true })
+                {
+                    var made = BlockRunner.TryCreate(program, width, shipped, !shipped);
+                    if (made is null)
+                    {
+                        Check(shipped ? name.StartsWith("made up", StringComparison.Ordinal) : !code, $"{name}: no {width}-value vector code {(shipped ? "shipped" : "made")}");
+                        continue;
+                    }
 
-            compiled++;
-            foreach (int blocks in new[] { 1, 2, 3, 7, 8, 9, 61 })
-            {
-                var bytes = new byte[blocks * program.BlockBytes];
-                random.NextBytes(bytes);
-                float[] expected = new float[blocks * program.BlockValues + 1], given = new float[expected.Length];
-                expected[^1] = given[^1] = 12345f;                         // nothing past the blocks is written
-                new BlockEvaluator(program).Run(bytes, expected.AsSpan(0, expected.Length - 1), blocks);
-                made.Run(bytes, given.AsSpan(0, given.Length - 1));
-                Check(SameFloats(expected, given, out int at), $"{name}, {blocks} blocks: value {at} is {given[Math.Min(at, given.Length - 1)]}, not {expected[Math.Min(at, given.Length - 1)]}");
+                    compiled++;
+                    foreach (int blocks in new[] { 1, 2, 3, 7, 8, 9, 61 })
+                    {
+                        var bytes = new byte[blocks * program.BlockBytes];
+                        random.NextBytes(bytes);
+                        float[] expected = new float[blocks * program.BlockValues + 1], given = new float[expected.Length];
+                        expected[^1] = given[^1] = 12345f;                 // nothing past the blocks is written
+                        new BlockEvaluator(program).Run(bytes, expected.AsSpan(0, expected.Length - 1), blocks);
+                        made.Run(bytes, given.AsSpan(0, given.Length - 1));
+                        Check(SameFloats(expected, given, out int at), $"{name}, {blocks} blocks, {width} values a vector, {(shipped ? "shipped" : "made here")}: value {at} is {given[Math.Min(at, given.Length - 1)]}, not {expected[Math.Min(at, given.Length - 1)]}");
+                    }
+                }
             }
         }
 
-        Check(compiled > 0 || !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled, "no program was compiled");
+        Check(compiled > 0 || !vectors || !code, "no program was compiled");
+    }
+
+    // The decoders shipped as C# (ElementDecoders.g.cs, GgufDecoders.g.cs), written from the programs: dotnet run --project
+    // tests/Idrak.Tests -- --write-decoders.
+    internal static IEnumerable<(string Path, string Text)> ShippedDecoders()
+    {
+        var library = new[] { ElementType.Float32, ElementType.BFloat16, ElementType.Float16, ElementType.Float8E4M3, ElementType.Float8E5M2, ElementType.Int8, ElementType.UInt8, ElementType.Int4,
+            ElementType.Int2, ElementType.UInt2, ElementType.Int16, ElementType.UInt16, ElementType.Int32, ElementType.Bool };
+        yield return ("src/Idrak.Abstraction/Tensors/ElementDecoders.g.cs",
+            CompiledBlocks.ToCSharp("Idrak.Abstraction", "ElementDecoders", library.Where(t => t.Decoder is not null).Select(t => (t.Name, t.Decoder!))));
+        yield return ("src/Idrak/Models/GgufDecoders.g.cs", CompiledBlocks.ToCSharp("Idrak.Models", "GgufCompiledDecoders",
+            ElementTypes.Names.Select(n => ElementTypes.Get(n)).Where(t => t.Decoder is not null && !library.Contains(t)).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t => (t.Name, t.Decoder!))));
+    }
+
+    internal static int WriteDecoders()
+    {
+        foreach (var (path, text) in ShippedDecoders())
+        {
+            File.WriteAllText(Path.Combine(RepositoryRoot(), path), text);
+            Console.WriteLine($"{path}: {text.Count(c => c == '\n')} lines, {text.Length / 1024} KiB");
+        }
+
+        return 0;
+    }
+
+    private static void ShippedDecodersAreCurrent(Device device)
+    {
+        string root = RepositoryRoot();
+        foreach (var (path, text) in ShippedDecoders())
+        {
+            Check(File.Exists(Path.Combine(root, path)) && File.ReadAllText(Path.Combine(root, path)).ReplaceLineEndings("\n") == text,
+                $"{path} is not what the types' programs give now: write it again with dotnet run --project tests/Idrak.Tests -- --write-decoders");
+        }
+    }
+
+    private static void StoredProductVectors(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        var random = new Random(5);
+        var backend = device.Backend;
+        foreach (var (name, n, k) in new[] { ("q4_0", 37, 96), ("q8_0", 16, 1056), ("int8", 21, 203), ("bf16", 5, 7), ("q4_k", 50, 512) })
+        {
+            var type = ElementTypes.Get(name);
+            var bytes = new byte[type.ByteCount((long)n * k)];
+            random.NextBytes(bytes);
+            var values = new float[n * k];
+            type.ToFloat32!(bytes, values);
+            if (!Array.TrueForAll(values, v => MathF.Abs(v) < 1e6f))
+            {
+                // Random scales reach infinities: ordinary values stored where the type stores them, else a quiet pattern.
+                Array.Fill(bytes, (byte)0x35);
+                type.ToFloat32!(bytes, values);
+            }
+
+            using var scope = new TensorScope();
+            using var stored = StoredWeight.FromStored(type, bytes, k, n, null, device);
+            var scales = Enumerable.Range(0, n).Select(_ => random.NextSingle() + 0.1f).ToArray();
+            using var perRow = Tensor.From(scales, [n], device);
+            foreach (bool scaled in new[] { false, true })
+            {
+                var plain = scaled ? values.Select((v, i) => v * scales[i / k]).ToArray() : values;
+                using var w = Tensor.From(Transposed(plain, n, k), [k, n], device);
+                var layout = scaled ? new StoredScales(1, k, 1) : default;
+                foreach (int m in new[] { 1, 3, 17, 90 })
+                {
+                    var x = Tensor.From(Enumerable.Range(0, m * k).Select(_ => random.NextSingle() - 0.5f).ToArray(), [m, k], device);
+                    Tensor expected = Tensor.Empty([m, n], device), given = Tensor.Empty([m, n], device);
+                    backend.MatMul(x.Storage, w.Storage, expected.Storage, m, n, k, false, false, 0f);
+                    foreach (int? lanes in new int?[] { null, 4, 0 })
+                    {
+                        CpuBackend.StoredLanes = lanes;
+                        try
+                        {
+                            backend.StoredMatMul(x.Storage, stored.StoredValues.Storage, scaled ? perRow.Storage : null, null, given.Storage, m, n, k, layout);
+                        }
+                        finally
+                        {
+                            CpuBackend.StoredLanes = null;
+                        }
+
+                        Check(SameFloats(expected.ToArray(), given.ToArray(), out int at), $"{name} [{n}, {k}], {m} rows, {lanes?.ToString() ?? "the machine's"} lanes{(scaled ? ", scaled" : "")}: output {at} differs");
+                    }
+                }
+            }
+        }
     }
 }

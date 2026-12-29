@@ -26,7 +26,13 @@ internal sealed partial class CpuBackend
     private static int RowsAtOnce(int part) => (int)Math.Clamp(CpuInfo.Current.L2 / 16L / (part * sizeof(float)), 8, 1 << 10);
 
     // Whether the stored rows are multiplied as they are widened; else a tile's panel goes to CpuMatMul.
-    private static bool MultipliesAsWidened => Fma.IsSupported && Avx2.IsSupported;
+    private static bool MultipliesAsWidened => WidenedLanes > 0;
+
+    // The lanes of those products' vectors: 8 with AVX2, 4 on ARM; 0 where a fused product and sum is no instruction.
+    private static int WidenedLanes => StoredLanes ?? (Fma.IsSupported && Avx2.IsSupported ? 8 : System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported ? 4 : 0);
+
+    /// <summary>The lanes to use instead of the machine's own (tests: 4 lanes on a machine with 8), or null.</summary>
+    internal static int? StoredLanes { get; set; }
 
     // Columns [j0, j0 + columns) of y = x · W: a part of 16 stored rows widened at a time and multiplied while it is in the
     // first cache, never written out as a panel. Each output is one FMA chain over k from zero, as every product of
@@ -56,7 +62,7 @@ internal sealed partial class CpuBackend
     // Outputs j .. j + outputs (at most 16) of rows first .. first + m.
     private static void MultiplyOutputs(StoredRows rows, float[] x, float[] y, int first, int m, int n, int k, int j, int outputs, int part, float[] widened, Span<float> sums)
     {
-        int lanes = Vector256<float>.Count;
+        int lanes = WidenedLanes;
         widened.AsSpan(outputs * part, (PartOutputs - outputs) * part).Clear();
         sums.Clear();
         _ = x[checked((first + m) * k - 1)];                               // the rows are inside x
@@ -72,7 +78,15 @@ internal sealed partial class CpuBackend
             ref float inputs = ref x[first * k + p0];
             ref float sum = ref MemoryMarshal.GetReference(sums);
             int p = 0;
-            for (; p <= count - lanes; p += lanes)
+            for (; lanes == 4 && p <= count - 4; p += 4)
+            {
+                for (int r = 0; r < PartOutputs; r += 4)
+                {
+                    AddColumns4(ref Unsafe.Add(ref w, r * part + p), part, ref Unsafe.Add(ref inputs, p), k, ref Unsafe.Add(ref sum, r), m);
+                }
+            }
+
+            for (; lanes == 8 && p <= count - 8; p += 8)
             {
                 AddColumns(ref Unsafe.Add(ref w, p), part, ref Unsafe.Add(ref inputs, p), k, ref sum, m);
                 AddColumns(ref Unsafe.Add(ref w, lanes * part + p), part, ref Unsafe.Add(ref inputs, p), k, ref Unsafe.Add(ref sum, lanes), m);
@@ -120,6 +134,44 @@ internal sealed partial class CpuBackend
         }
     }
 
+    // AddColumns for 4 rows and 4 inputs, on any CPU's vectors.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddColumns4(ref float rows, int stride, ref float x, int k, ref float sums, int m)
+    {
+        Transpose4(ref rows, stride, out var c0, out var c1, out var c2, out var c3);
+        for (int i = 0; i < m; i++)
+        {
+            ref float to = ref Unsafe.Add(ref sums, i * PartOutputs);
+            var from = Vector128.LoadUnsafe(ref Unsafe.Add(ref x, (nint)i * k));
+            var sum = Vector128.LoadUnsafe(ref to);
+            sum = Vector128.FusedMultiplyAdd(Vector128.Create(from.GetElement(0)), c0, sum);
+            sum = Vector128.FusedMultiplyAdd(Vector128.Create(from.GetElement(1)), c1, sum);
+            sum = Vector128.FusedMultiplyAdd(Vector128.Create(from.GetElement(2)), c2, sum);
+            sum = Vector128.FusedMultiplyAdd(Vector128.Create(from.GetElement(3)), c3, sum);
+            sum.StoreUnsafe(ref to);
+        }
+    }
+
+    // 4 rows of 4 values, `stride` apart, as their 4 columns.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Transpose4(ref float rows, int stride, out Vector128<float> c0, out Vector128<float> c1, out Vector128<float> c2, out Vector128<float> c3)
+    {
+        Vector128<float> r0 = Vector128.LoadUnsafe(ref rows), r1 = Vector128.LoadUnsafe(ref rows, (nuint)stride);
+        Vector128<float> r2 = Vector128.LoadUnsafe(ref rows, (nuint)(2 * stride)), r3 = Vector128.LoadUnsafe(ref rows, (nuint)(3 * stride));
+        Vector128<float> l02 = Low(r0, r2), h02 = High(r0, r2), l13 = Low(r1, r3), h13 = High(r1, r3);
+        (c0, c1, c2, c3) = (Low(l02, l13), High(l02, l13), Low(h02, h13), High(h02, h13));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector128<float> Low(Vector128<float> a, Vector128<float> b) => Sse.IsSupported ? Sse.UnpackLow(a, b)
+            : System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported ? System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.ZipLow(a, b)
+            : Vector128.Create(a.GetElement(0), b.GetElement(0), a.GetElement(1), b.GetElement(1));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector128<float> High(Vector128<float> a, Vector128<float> b) => Sse.IsSupported ? Sse.UnpackHigh(a, b)
+            : System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported ? System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.ZipHigh(a, b)
+            : Vector128.Create(a.GetElement(2), b.GetElement(2), a.GetElement(3), b.GetElement(3));
+    }
+
     // 8 rows of 8 values, `stride` apart, as their 8 columns.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Transpose8(ref float rows, int stride, out Vector256<float> c0, out Vector256<float> c1, out Vector256<float> c2, out Vector256<float> c3,
@@ -148,7 +200,7 @@ internal sealed partial class CpuBackend
         }
     }
 
-    // to[c · toStride + r] = from[r · fromStride + c]: 8 rows at a time, each 8 × 8 values in registers.
+    // to[c · toStride + r] = from[r · fromStride + c]: 8 rows at a time, each 8 × 8 values in registers (4 × 4 on other CPUs).
     private static void TransposeRows(ReadOnlySpan<float> from, int fromStride, Span<float> to, int toStride, int rows, int columns)
     {
         int r = 0;
@@ -177,6 +229,34 @@ internal sealed partial class CpuBackend
                 for (; c < columns; c++)
                 {
                     for (int q = r; q < r + 8; q++)
+                    {
+                        to[c * toStride + q] = from[q * fromStride + c];
+                    }
+                }
+            }
+        }
+
+        if (Vector128.IsHardwareAccelerated && rows - r >= 4 && columns >= 4)
+        {
+            _ = from[(rows - 1) * fromStride + columns - 1];
+            _ = to[(columns - 1) * toStride + rows - 1];
+            ref float source = ref MemoryMarshal.GetReference(from), target = ref MemoryMarshal.GetReference(to);
+            for (; r <= rows - 4; r += 4)
+            {
+                int c = 0;
+                for (; c <= columns - 4; c += 4)
+                {
+                    Transpose4(ref Unsafe.Add(ref source, (nint)r * fromStride + c), fromStride, out var c0, out var c1, out var c2, out var c3);
+                    ref float at = ref Unsafe.Add(ref target, (nint)c * toStride + r);
+                    c0.StoreUnsafe(ref at);
+                    c1.StoreUnsafe(ref at, (nuint)toStride);
+                    c2.StoreUnsafe(ref at, (nuint)(2 * toStride));
+                    c3.StoreUnsafe(ref at, (nuint)(3 * toStride));
+                }
+
+                for (; c < columns; c++)
+                {
+                    for (int q = r; q < r + 4; q++)
                     {
                         to[c * toStride + q] = from[q * fromStride + c];
                     }

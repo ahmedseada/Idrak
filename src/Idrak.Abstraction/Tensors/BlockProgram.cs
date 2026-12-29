@@ -189,7 +189,7 @@ public sealed class BlockProgram
     private readonly int[] _outputs;
     private string? _signature;
     private BlockEvaluator? _evaluator;
-    private volatile BlockCompiler? _compiled;
+    private volatile BlockRunner? _compiled;
     private volatile bool _compileTried;
     private readonly Lock _compiling = new();
     private long _decoded;
@@ -225,18 +225,18 @@ public sealed class BlockProgram
 
     // The program's vector code, made by the thread whose values reach the count that pays for it; null before, and where
     // there is none.
-    private BlockCompiler? Compiled(int values)
+    private BlockRunner? Compiled(int values)
     {
         return _compileTried ? _compiled : Interlocked.Add(ref _decoded, values) >= CompileAfter ? Compile() : null;
     }
 
-    private BlockCompiler? Compile()
+    private BlockRunner? Compile()
     {
         lock (_compiling)
         {
             if (!_compileTried)
             {
-                _compiled = BlockCompiler.TryCreate(this);
+                _compiled = BlockRunner.TryCreate(this);
                 _compileTried = true;
             }
 
