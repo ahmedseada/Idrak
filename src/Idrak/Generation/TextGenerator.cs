@@ -72,8 +72,11 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     /// </summary>
     public SamplingSettings? RecommendedSampling { get; init; }
 
-    /// <summary>The device the model's parameters live on.</summary>
-    public Device Device =>Model.Parameters().Concat(Model.Buffers()).First().Device;
+    /// <summary>
+    /// The device a pass starts and ends on: the token table's, whatever type it is stored in (layers after it may compute
+    /// elsewhere: <see cref="Idrak.Models.Abstractions.WeightPlacements"/>), else the first weight's of a model without one.
+    /// </summary>
+    public Device Device => Model.Descendants().OfType<Embedding>().FirstOrDefault()?.Device ?? Model.Parameters().Concat(Model.Buffers()).First().Device;
 
     /// <summary>
     /// How the KV cache stores keys and values while generating: <see cref="KeyValueFormat.Int8"/> takes about a quarter

@@ -33,7 +33,8 @@ internal abstract partial class Tests
         ("gcn kernels: stored: a stored product of few rows plus a bias equals gemv_multi_f32's over the expanded weights with that bias bit for bit (what a float32 layer with a bias runs)", GcnStoredBias),
         ("gcn kernels: stored: the input's gradient equals matmul_f32's over the transposed expanded weights bit for bit, added to what dx held", GcnStoredTransposed),
         ("gcn kernels: stored: experts of few rows, many rows and none, with biases and without, more than a launch's, equal expert_matmul_f32's over the expanded weights bit for bit", GcnStoredExperts),
-        ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word, blocks of 2,400 bytes, more values alive at once than registers), leaves the other positions alone, and expands to the CPU's values", AlsoInexact(GcnStoredCache)),
+        ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word, blocks of 2,400 bytes, many tables read at a place below zero and a constant), the first kernel tried fitting for every type, leaves the other positions alone, and expands to the CPU's values", AlsoInexact(GcnStoredCache)),
+        ("gcn kernels: stored: an encoder written straight, as loops (random ones too) and with aligned accesses alone gives a cache the CPU's bytes; straight, more values alive at once than registers go to local memory", GcnStoredCacheForms),
         ("gcn kernels: stored: attention over a stored cache equals attention_decode_f32's and attention_tiled_r2/r4/r8_f32's over the expanded cache bit for bit (a window, a soft-cap, two splits merged)", AlsoInexact(GcnStoredAttention)),
         ("gcn kernels: stored: kernels are made once for a program and its shape whatever the type's name, tables kept once, more lanes than the registers hold halved until they fit, the settings obeyed, and a type past every register refused without a failure", GcnStoredPlans),
         ("gcn kernels: stored: a later start on the same device takes every kernel, choice and refusal from what the first kept, writing and assembling none, with the same results; kernels gone, answers spoiled or other settings are worked out anew", GcnStoredLaterStart),
@@ -231,6 +232,15 @@ internal abstract partial class Tests
             LaneDecoder = BlockProgram.CreateLanes(24, 56, 4, (b, i) => [Odd(b, i), Odd(b, i + 1), Odd(b, i + 2), Odd(b, i + 3)]),
         };
 
+        // Bytes read at a table's entry and a constant: the entry is below zero where the constant brings it back into the block,
+        // the first block's included.
+        var order = new BlockTable([-5, 2, -3, 0, 1, -1, -4, -2]);
+        yield return new ElementType
+        {
+            Name = "made_up_order", Summary = "8 bytes in an order of their own", BlockSize = 8, BlockBits = 64, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(8, 8, (b, i) => b.SByte(b.Table(order, i) + 5).ToFloat() * 0.25f),
+        };
+
         // A byte a value whose zero is 128: a row's bytes past its last block are told from an encoded zero.
         yield return new ElementType
         {
@@ -277,6 +287,102 @@ internal abstract partial class Tests
             return [scale.AsInt(), codes];
         }),
     };
+
+    // A byte a value from a table of 600 words of its own, read at the rounded value (of either sign) + 300: more tables than a
+    // kernel keeps addresses for.
+    private static ElementType StoredGrids(int values)
+    {
+        var grids = Enumerable.Range(0, values).Select(t => new BlockTable([.. Enumerable.Range(-300, 600).Select(x => (x * (2 * t + 7) + 13 * t) & 255)])).ToArray();
+        return new()
+        {
+            Name = $"made_up_grids_{values}", Summary = "a byte a value, each through a table of its own", BlockSize = values, BlockBits = 8 * values, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(values, values, (b, i) => b.SByte(i).ToFloat() * 0.03125f),
+            Encoder = BlockProgram.CreateEncoder(values, values, b =>
+            {
+                var words = new BlockValue[values / 4];
+                for (int w = 0; w < words.Length; w++)
+                {
+                    words[w] = b.Int(0);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        int at = 4 * w + i;
+                        words[w] |= b.Table(grids[at], b.Min(b.Max((b.Value(at) * 60f).Round(), b.Int(-300)), b.Int(299)) + 300) << (8 * i);
+                    }
+                }
+
+                return words;
+            }),
+        };
+    }
+
+    // An encoder of random passes over its block: results read in order, from the last, further on or one for all; values that run
+    // from element to element; choices by a truth value, a pass late too; tables, one for all or one each.
+    private static ElementType StoredRandomPasses(int seed)
+    {
+        var random = new Random(seed);
+        int values = 4 * random.Next(4, 17), stages = random.Next(3, 9);
+        var tables = Enumerable.Range(0, values).Select(t => new BlockTable([.. Enumerable.Range(0, 16 + t % 3).Select(_ => random.Next(-128, 128))])).ToArray();
+        return new()
+        {
+            Name = $"made_up_passes_{seed}", Summary = "a byte a value after random passes", BlockSize = values, BlockBits = 8 * values, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(values, values, (b, i) => b.SByte(i).ToFloat()),
+            Encoder = BlockProgram.CreateEncoder(values, values, b =>
+            {
+                var floats = new List<BlockValue[]> { Enumerable.Range(0, values).Select(b.Value).ToArray() };
+                var codes = new List<BlockValue[]> { Enumerable.Range(0, values).Select(i => b.Value(i).AsInt() >> 20).ToArray() };
+                for (int s = 0; s < stages; s++)
+                {
+                    BlockValue[] x = floats[random.Next(floats.Count)], y = floats[^1], k = codes[random.Next(codes.Count)], made = new BlockValue[values];
+                    int way = random.Next(5), shift = random.Next(values), stage = random.Next(7);
+                    float factor = random.NextSingle() - 0.5f;
+                    int At(int i) => way switch { 0 => values - 1 - i, 1 => (i + shift) % values, 2 => shift, 3 => i / 2, _ => i };
+                    var run = random.Next(2) == 0 ? b.Float(0.25f) : y[shift];
+                    var before = b.Float(0f) < y[0];
+                    for (int i = 0; i < values; i++)
+                    {
+                        switch (stage)
+                        {
+                            case 0:
+                                made[i] = x[At(i)] * factor + y[i];
+                                break;
+                            case 1:
+                                made[i] = run = b.Max(run * 0.75f, x[At(i)].Abs());
+                                break;
+                            case 2:
+                                made[i] = b.Select(x[At(i)] < y[i], y[i], x[i] * 0.5f);
+                                break;
+                            case 3:
+                                (made[i], before) = (b.Select(before, x[i], y[At(i)]), x[i] < y[At(i)]);
+                                break;
+                            case 4:
+                                made[i] = b.Min(b.Max((x[At(i)] * 3f).Round(), b.Int(-8)), b.Int(7));
+                                break;
+                            case 5:
+                                made[i] = b.Table(tables[way == 0 ? shift : i], (k[At(i)] + i) & 15);
+                                break;
+                            default:
+                                made[i] = (k[At(i)] ^ (i * 5)) + (k[i] >> 1);
+                                break;
+                        }
+                    }
+
+                    (stage < 4 ? floats : codes).Add(made);
+                }
+
+                var words = new BlockValue[values / 4];
+                for (int w = 0; w < words.Length; w++)
+                {
+                    words[w] = floats[^1][4 * w].AsInt() ^ floats[^1][4 * w + 2].AsInt();
+                    for (int i = 0; i < 4; i++)
+                    {
+                        words[w] ^= (codes[^1][4 * w + i] & 255) << (8 * i);
+                    }
+                }
+
+                return words;
+            }),
+        };
+    }
 
     private static IEnumerable<ElementType> StoredTypes => ElementTypes.All.Where(t => t.Decoder is not null).Concat(StoredMadeUp);
 
@@ -742,45 +848,90 @@ internal abstract partial class Tests
         }),
     };
 
+    // A block longer than an instruction's constant reaches: the address moves on as its words are written.
+    private static ElementType StoredLongest() => new()
+    {
+        Name = "made_up_long", Summary = "600 float32 values, each turned over", BlockSize = 600, BlockBits = 600 * 32, IsFloat = true, IsSigned = true,
+        Decoder = BlockProgram.Create(600, 2400, (b, i) => (b.UInt32(i << 2) ^ -1).AsFloat()),
+        Encoder = BlockProgram.CreateEncoder(600, 2400, b => [.. Enumerable.Range(0, 600).Select(i => b.Value(i).AsInt() ^ -1)]),
+    };
+
     internal static void GcnStoredCache(Device device)
     {
         _ = device;
         var random = new Random(65);
-        const int Heads = 3, Capacity = 7, Steps = 3, Position = 2;
-        var cpu = CpuBackend.Instance;
-
-        // A block longer than an instruction's constant reaches: the address moves on as its words are written.
-        var longest = new ElementType
-        {
-            Name = "made_up_long", Summary = "600 float32 values, each turned over", BlockSize = 600, BlockBits = 600 * 32, IsFloat = true, IsSigned = true,
-            Decoder = BlockProgram.Create(600, 2400, (b, i) => (b.UInt32(i << 2) ^ -1).AsFloat()),
-            Encoder = BlockProgram.CreateEncoder(600, 2400, b => [.. Enumerable.Range(0, 600).Select(i => b.Value(i).AsInt() ^ -1)]),
-        };
-        foreach (var type in (ElementType[])[.. StoredTypes.Where(t => t.Encoder is not null), longest, StoredBetter(128), StoredBetter(256)])
+        foreach (var type in (ElementType[])[.. StoredTypes.Where(t => t.Encoder is not null), StoredLongest(), StoredGrids(16), StoredGrids(64), StoredBetter(128), StoredBetter(256)])
         {
             foreach (int dim in (int[])[StoredRow(type, 16), StoredRow(type, 16) + 1, 5])
             {
-                int words = type.RowWords(dim);
-                float[] source = RowsRandom(random, Heads * Steps * dim, 2f), before = new float[Heads * Capacity * words];
-                source.AsSpan(0, dim).Clear();                                    // a row of zeros
-                random.NextBytes(MemoryMarshal.AsBytes(before.AsSpan()));
-                float[][] expected = RowsOnCpu([source, before, [Position]], (_, s) => cpu.KeyValueWriteStored(s[0], s[1], s[2], Heads, Steps, Capacity, dim, type));
-                foreach (var isa in StoredIsas)
+                StoredCacheCase(type, dim, random, StoredIsas, new(), refused: false);
+            }
+        }
+    }
+
+    // The encoders of random passes written as loops.
+    private const int StoredRandomEncoders = 48;
+
+    internal static void GcnStoredCacheForms(Device device)
+    {
+        _ = device;
+        var random = new Random(68);
+        // Beside the first ones: straight code beside a loop whose results there are of another kind or operation, or as far apart
+        // as another loop's; and one whose loops take more registers than there are, which is written straight.
+        const int PastRegisters = 469;
+        foreach (int seed in (int[])[.. Enumerable.Range(0, StoredRandomEncoders), 113, 176, 180, 209, 232, 358, 389, 3057, PastRegisters])
+        {
+            var type = StoredRandomPasses(seed);
+            StoredCacheCase(type, 2 * type.BlockSize + seed % 2, random, [StoredIsas[seed % StoredIsas.Length]], new() { Straight = 0 }, refused: seed == PastRegisters);
+        }
+
+        ElementType[] better = [StoredBetter(128), StoredBetter(256)];
+        foreach (var type in (ElementType[])[.. ElementTypes.All.Where(t => t.Encoder is { JoinedBlocks: 1 }), StoredScaled(), StoredGrids(16), StoredGrids(64), .. better])
+        {
+            int row = StoredRow(type, 16);
+            bool many = type.Encoder!.Instructions.Length > 4096;
+            foreach (int dim in (int[])[row, row + 1])
+            {
+                // Straight, whatever its length: a long one's values pass the registers, those of 256 a wave's part of local memory as well.
+                if (!many || better.Contains(type))
                 {
-                    var host = new StoredInterpreter(isa);
-                    var kernels = new GcnStoredKernels(host, new());
-                    ulong cache = host.Memory.Map<float>("cache", before), y = host.Memory.Map("y", 4 * Heads * Capacity * dim);
-                    string what = $"{type.Name} cache, heads of {dim} ({isa})";
-                    Check(kernels.Write(type, host.Memory.Map<float>("source", source), cache, host.Memory.Map<float>("position", [Position]), Heads, Steps, Capacity, dim), $"{what}: not written");
-                    Check(host.Loads.Any(l => l.Exhausted == 'v') == type.Name.StartsWith("made_up_better", StringComparison.Ordinal), $"{what}: {string.Join(", ", host.Loads)}");
-                    uint[] given = host.Memory.Read<uint>(cache, before.Length), wanted = MemoryMarshal.Cast<float, uint>(expected[1].AsSpan()).ToArray();
-                    int wrong = given.AsSpan().CommonPrefixLength(wanted);
-                    Check(wrong == given.Length, $"{what}: word {wrong} (row {wrong / words}, word {wrong % words} of {words}) is 0x{given[Math.Min(wrong, given.Length - 1)]:X8}, not 0x{wanted[Math.Min(wrong, given.Length - 1)]:X8}");
-                    Check(kernels.ExpandRows(type, cache, y, Heads * Capacity, dim), $"{what}: not expanded");
-                    float[] rows = RowsOnCpu([expected[1], new float[Heads * Capacity * dim]], (_, s) => cpu.KeyValueExpandStored(s[0], s[1], Heads * Capacity, dim, type))[1];
-                    StoredSame(host.Memory.Read<float>(y, rows.Length), rows, what);
+                    StoredCacheCase(type, dim, random, StoredIsas[..1], new() { Straight = int.MaxValue }, refused: better.Contains(type));
+                }
+
+                StoredCacheCase(type, dim, random, StoredIsas[2..3], new() { Straight = 0 }, refused: false);
+                if (type.Encoder.BlockBytes % 4 != 0)
+                {
+                    StoredCacheCase(type, dim, random, StoredIsas[..1], new() { Unaligned = false }, refused: false);
                 }
             }
+        }
+    }
+
+    // Rows written into a cache whose every word holds something else, beside the CPU's; `refused`: whether a kernel tried before
+    // the one that ran took more registers than there are.
+    private static void StoredCacheCase(ElementType type, int dim, Random random, GcnIsaVersion[] isas, GcnStoredSettings settings, bool refused)
+    {
+        const int Heads = 3, Capacity = 7, Steps = 3, Position = 2;
+        var cpu = CpuBackend.Instance;
+        int words = type.RowWords(dim);
+        float[] source = RowsRandom(random, Heads * Steps * dim, 2f), before = new float[Heads * Capacity * words];
+        source.AsSpan(0, dim).Clear();                                            // a row of zeros
+        random.NextBytes(MemoryMarshal.AsBytes(before.AsSpan()));
+        float[][] expected = RowsOnCpu([source, before, [Position]], (_, s) => cpu.KeyValueWriteStored(s[0], s[1], s[2], Heads, Steps, Capacity, dim, type));
+        foreach (var isa in isas)
+        {
+            var host = new StoredInterpreter(isa, alignedOnly: !settings.Unaligned);
+            var kernels = new GcnStoredKernels(host, settings);
+            ulong cache = host.Memory.Map<float>("cache", before), y = host.Memory.Map("y", 4 * Heads * Capacity * dim);
+            string what = $"{type.Name} cache, heads of {dim} ({isa}{(settings.Straight is { } most ? $", {most} steps straight" : "")}{(settings.Unaligned ? "" : ", aligned")})";
+            Check(kernels.Write(type, host.Memory.Map<float>("source", source), cache, host.Memory.Map<float>("position", [Position]), Heads, Steps, Capacity, dim), $"{what}: not written ({string.Join(", ", host.Loads)})");
+            Check(host.Loads.Any(l => l.Exhausted != default) == refused, $"{what}: {(refused ? "nothing" : "a kernel")} was refused before one fitted: {string.Join(", ", host.Loads)}");
+            uint[] given = host.Memory.Read<uint>(cache, before.Length), wanted = MemoryMarshal.Cast<float, uint>(expected[1].AsSpan()).ToArray();
+            int wrong = given.AsSpan().CommonPrefixLength(wanted);
+            Check(wrong == given.Length, $"{what}: word {wrong} (row {wrong / words}, word {wrong % words} of {words}) is 0x{given[Math.Min(wrong, given.Length - 1)]:X8}, not 0x{wanted[Math.Min(wrong, given.Length - 1)]:X8}");
+            Check(kernels.ExpandRows(type, cache, y, Heads * Capacity, dim), $"{what}: not expanded");
+            float[] rows = RowsOnCpu([expected[1], new float[Heads * Capacity * dim]], (_, s) => cpu.KeyValueExpandStored(s[0], s[1], Heads * Capacity, dim, type))[1];
+            StoredSame(host.Memory.Read<float>(y, rows.Length), rows, what);
         }
     }
 
@@ -881,6 +1032,28 @@ internal abstract partial class Tests
 
     // ---- The planner -------------------------------------------------------------------------------------------------
 
+    // A value of `held` words that are all held at once.
+    private static ElementType StoredWide(int held) => new()
+    {
+        Name = $"made_up_wide_{held}", Summary = "a value of many parts held together", BlockSize = 1, BlockBits = 32 * held, IsFloat = true, IsSigned = true,
+        Decoder = BlockProgram.Create(1, 4 * held, (b, _) =>
+        {
+            var parts = Enumerable.Range(0, held).Select(i => b.UInt32(4 * i)).ToArray();
+            var sum = b.Int(0);
+            for (int i = 0; i < held; i++)
+            {
+                sum = (sum ^ parts[i]) * 5;
+            }
+
+            for (int i = held - 1; i >= 0; i--)
+            {
+                sum = (sum << 1) + parts[i];                                  // every part again, the last first: all are held
+            }
+
+            return (sum >> 8).ToFloat();
+        }),
+    };
+
     internal static void GcnStoredLaterStart(Device device)
     {
         _ = device;
@@ -889,7 +1062,8 @@ internal abstract partial class Tests
         [
             StoredMadeUp.First(t => t.Name == "made_up_5bit"), StoredMadeUp.First(t => t.LaneDecoder is not null),                 // tables; a lane decoder
             ElementTypes.All.First(t => t.Decoder is { BlockValues: >= 256 }), ElementTypes.All.First(t => t.Encoder is { BlockValues: >= 16 and <= 96 }),
-            StoredBetter(256),                                                                                                       // an encoder refused twice before it fits
+            StoredWide(60),                                                                                                          // a decoder refused with more values at a time
+            StoredBetter(256),                                                                                                       // an encoder in loops, or straight one refused twice before it fits
         ];
 
         // Every choice made and everything written by a start of its own.
@@ -950,9 +1124,14 @@ internal abstract partial class Tests
         Check(three.Loads.Count == one.Loads.Count(l => l.Exhausted == default) && three.Loads.All(l => l.Exhausted == default) && three.Fitted == 0,
             $"the kernels gone: {string.Join(", ", three.Loads)}");
 
-        // Other settings ask other questions.
-        var set = new GcnStoredSettings { Lanes = 4 };
-        Same(Start(new(isa), set), Start(new(isa, kept: kept), set), "other settings");
+        // Other settings ask other questions, and keep their answers beside the first's.
+        var set = new GcnStoredSettings { Lanes = 4, Straight = int.MaxValue };
+        var four = new StoredInterpreter(isa, kept: kept);
+        Same(Start(new(isa), set), Start(four, set), "other settings");
+        Check(four.Loads.Count(l => l.Name == "stored_kv_write" && l.Exhausted != default) >= 2, $"an encoder of 256 values fits straight: {string.Join(", ", four.Loads)}");
+        var five = new StoredInterpreter(isa, kept: kept);
+        Same(Start(new(isa), set), Start(five, set), "other settings, a later start");
+        Check(five.Loads.Count == 0 && five.Fitted == 0, $"a later start with other settings assembled {five.Fitted} to tell and wrote {string.Join(", ", five.Loads)}");
 
         // Answers that say nothing, or a step no program has: worked out as if there were none.
         foreach (string answer in (string[])["", "x y", "3 0", "64 9", "1073741824 0", "refused", "99999999999 1"])
@@ -1042,34 +1221,14 @@ internal abstract partial class Tests
         foreach (var target in StoredIsas)
         {
             var asked = new GcnStoredKernels(new StoredInterpreter(target), new());
-            string refused = string.Join(", ", StoredTypes.Append(StoredBetter(256)).Where(t => !asked.Supports(t)));
+            string refused = string.Join(", ", StoredTypes.Concat([StoredBetter(256), StoredGrids(64)]).Where(t => !asked.Supports(t)));
             Check(refused.Length == 0, $"refused on {target}: {refused}");
         }
 
         // A program that takes many registers a value: as many lanes as fit, and refused when one does not.
-        ElementType Wide(int held) => new()
-        {
-            Name = $"made_up_wide_{held}", Summary = "a value of many parts held together", BlockSize = 1, BlockBits = 32 * held, IsFloat = true, IsSigned = true,
-            Decoder = BlockProgram.Create(1, 4 * held, (b, _) =>
-            {
-                var parts = Enumerable.Range(0, held).Select(i => b.UInt32(4 * i)).ToArray();
-                var sum = b.Int(0);
-                for (int i = 0; i < held; i++)
-                {
-                    sum = (sum ^ parts[i]) * 5;
-                }
-
-                for (int i = held - 1; i >= 0; i--)
-                {
-                    sum = (sum << 1) + parts[i];                                  // every part again, the last first: all are held
-                }
-
-                return (sum >> 8).ToFloat();
-            }),
-        };
         foreach (var (held, fits) in ((int, bool)[])[(60, true), (300, false)])
         {
-            var wide = Wide(held);
+            var wide = StoredWide(held);
             var kept = new StoredKept();
             var registers = new StoredInterpreter(isa, kept: kept);
             var planned = new GcnStoredKernels(registers, new() { Lanes = 8 });
@@ -1114,6 +1273,7 @@ internal abstract partial class Tests
         Check(!refusing.Supports(endless) && !refusing.Product(lengths.Memory.Map<float>("x", RowsRandom(random, 16, 1f)), new(endless, StoredMap(lengths, endless, new byte[4 * 3 * 16]), 0, 0, 3, 16, default), ly, 1, false)
               && lengths.Loads.Count > 0 && lengths.Loads.All(l => l.Exhausted == 'c'), $"a program of 40,000 steps: {string.Join(", ", lengths.Loads)}");
 
+        Check(HipBackend.StoredSettings(null, null, null, null, "2048") is { Straight: 2048 } && HipBackend.StoredSettings(null, null, null, null, "-1") is { Straight: null }, "the longest straight encoder's setting");
         var settings = HipBackend.StoredSettings("8", "32", "0", "off");
         Check(settings is { Lanes: 8, Depth: 32, FewRows: 0, Unaligned: false }, $"the settings read: {settings}");
         Check(HipBackend.StoredSettings(null, "deep", "-1", "1") is { Lanes: null, Depth: null, FewRows: null, Unaligned: true }, "settings that say nothing");

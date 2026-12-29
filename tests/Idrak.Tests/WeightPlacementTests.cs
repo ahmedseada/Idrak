@@ -32,6 +32,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("weight placement: device, split, stream and auto plan from the request (the layers the free memory holds beside the fixed weights, the working memory and each layer's cache; the user's count; stream refused where the device cannot and the model does not fit; auto keeps a model that fits on the device); the names are registered, an unknown one is not; device layers parse", PlacementPlans),
         ("weight placement: a decoder split between the device and the CPU gives the all-device and the all-CPU logits (a pass, a prompt and cached steps, a truncated context), its later layers' weights and caches on the CPU; a free memory that holds part of it splits it at load (auto) instead of failing; on the CPU nothing is split", SplitMatchesOneDevice),
+        ("weight placement: a checkpoint stored in packed types: auto keeps them (as stored) and counts the layers, the experts, the token table and the head in them, so what fits stays on the device; a generation through packed experts, and with no layer on the device while the table is, gives the CPU's text", PackedCheckpointPlaced),
         ("weight placement: layers follow the free memory at step boundaries (more on the device when it frees, fewer under pressure, a user's count kept), their weights and caches moved, the run going on with the all-CPU logits; FollowMemory off keeps them; lazy layers built where they then belong", LayersFollowMemory),
         ("weight placement: the weight mappings are registered (map, copy; an unknown name is not), map reads a split's CPU layer or a lazy layer in place on a device that reads a mapping in place and never a layer kept on the device, copy never; IDRAK_WEIGHT_MAPPING names the default; the counts' difference and line", WeightMappingsPlan),
     ];
@@ -209,6 +210,48 @@ internal abstract partial class DesktopTests : Tests
             $"a budget of one layer: auto splits ({auto.Placement})");
         var autoLogits = Decode(auto, truncate: false);
         AssertClose(expected[0], autoLogits[0], 2e-3f, "auto's split: the all-device logits");
+    }
+
+    private static void PackedCheckpointPlaced(Device device)
+    {
+        // A mixture of experts with mixers, a table read by rows and an own head, every matrix in blocks of 32 values.
+        string folder = TempFolder();
+        CheckpointConversion.Convert(TestData("plugins/qwen-hybrid/tiny-qwen4"), folder, TypePolicies.Get("*=q8_0"));
+        var options = new PretrainedOptions { Device = device, ElementType = "float32", AutoWeights = true, AutoWeightsContext = 64, MaxPositions = 64 };
+        using var model = PretrainedModel.Load(folder, options);
+        var linears = model.Network.Descendants().OfType<Linear>().Where(l => l.InFeatures == 32 && l.OutFeatures >= 32).ToList();
+        Check(model.Weights is { Format: AutoWeights.AsStored } && linears.Count > 60 && linears.All(l => l.PackedWeight is StoredWeight { Name: "q8_0" }),
+            $"auto keeps the file's types: {model.Weights}; {linears.Count(l => l.PackedWeight is not StoredWeight)} of {linears.Count} matrices in another");
+        long held = model.Network.Parameters().Concat(model.Network.Buffers()).Sum(t => (long)t.Storage.Length * sizeof(float)), counted = model.Weights!.WeightBytes;
+        Check(counted > held * 0.7 && counted < held * 1.3, $"the weights counted before the load, {counted} bytes, are not about what it holds, {held}");
+
+        var tokenizer = new CharTokenizer(new string([.. Enumerable.Range(0, model.Spec.Vocabulary).Select(i => (char)('!' + i))]));
+        string Generated(PretrainedModel from, out Device placed)
+        {
+            var generator = new Idrak.Generation.TextGenerator(from.Network, tokenizer, 64) { KeepCache = false };
+            placed = generator.Device;
+            return generator.Generate("abcdefgh", new GenerationOptions { Seed = 0, NumPredict = 12, Temperature = 1f, TopK = 1, RepeatPenalty = 1f, ChunkSize = 4, NumCtx = 64 }).Text;
+        }
+
+        using var host = PretrainedModel.Load(folder, options with { Device = Device.Cpu });
+        string expected = Generated(host, out _), whole = Generated(model, out var at);
+        Check(at == device && expected.Length > 0 && whole == expected, $"packed experts on {device}: '{whole}', the CPU gives '{expected}'");
+        if (device.Type == DeviceType.Cpu)
+        {
+            return;
+        }
+
+        // Free memory for the weights as stored, a fraction of what they take in float32.
+        long budget = model.Weights.NeededBytes * 6 / 5;
+        using (var fits = PretrainedModel.Load(folder, options with { AutoWeightsBudget = budget }))
+        {
+            Check(AutoWeights.WeightBytes(model.Spec, "float32") > 2 * budget && fits.Placement is null or { Split: false, Stream: false }
+                && fits.Network.Parameters().Concat(fits.Network.Buffers()).All(t => t.Device == device), $"{budget} bytes hold the model as stored: {fits.Placement}; {fits.Weights}");
+        }
+
+        using var apart = PretrainedModel.Load(folder, options with { WeightPlacement = WeightPlacements.Split, DeviceLayers = 0 });
+        string split = Generated(apart, out at);
+        Check(at == device && split == expected, $"no layer on {device}, the table there: '{split}' from {at}, the CPU gives '{expected}'");
     }
 
     private static void LazyLoadMatchesEager(Device device)

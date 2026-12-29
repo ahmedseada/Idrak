@@ -248,7 +248,8 @@ internal static class EnvironmentVariables
         new("IDRAK_HIP_STORED_LANES", Hip, "measured on the device (from the type's program until then)", "Values HIP's kernels over stored types (any type with a decoder) decode at a time, at most (a power of two; fewer where a row's length, its scales or the device's registers ask for it); given, nothing else is tried", OnDevice),
         new("IDRAK_HIP_STORED_DEPTH", Hip, "64, or 32 where the device's LDS is short", "The part of a sum HIP's tiled products over stored types decode into LDS at a time (16 to 128, rounded up to a power of two)", OnDevice),
         new("IDRAK_HIP_STORED_ROWS", Hip, "16", "Rows up to which HIP's products over stored types decode as they multiply; more go through tiles decoded once for 64 rows (0: always tiles, where the sums' order allows)", OnDevice),
-        new("IDRAK_HIP_UNALIGNED", Hip, "on", "0 or false: HIP's kernels over stored types read global memory only at the alignment the type's blocks give (for a device or driver that refuses unaligned reads; more instructions)", OnDevice),
+        new("IDRAK_HIP_STORED_STRAIGHT", Hip, "loops where they are at most a third as long", "The operations of the longest encoder HIP writes a cache of a stored type with in one straight pass; a longer one runs as the loops it repeats (0: always loops, a very large number: never); both give the same bytes", OnDevice),
+        new("IDRAK_HIP_UNALIGNED", Hip, "on", "0 or false: HIP's kernels over stored types read and write global memory only at the alignment the type's blocks give (for a device or driver that refuses other accesses; more instructions)", OnDevice),
         new("ROCM_PATH", Hip, "/opt/rocm", "Where ROCm is (Linux)", OnDevice),
 
         new("IDRAK_VOICES", Sources, "voices/ under IDRAK_CACHE or ~/.cache/idrak", "The installed voices' folder (--voices wins; with --cache given and this unset: voices/ under it)", VoiceStore),

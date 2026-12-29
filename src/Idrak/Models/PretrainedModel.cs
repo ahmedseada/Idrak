@@ -636,6 +636,8 @@ public sealed class PretrainedModel : IDisposable
         // once, and the weights' format follows it. Auto picks what the device computes natively (bfloat16, float16, else
         // float32); the user's --dtype or IDRAK_DEFAULT_DTYPE wins.
         var elementType = ElementTypes.Choose(options.ElementType, options.ElementTypeSource, placementTarget);
+        var kept = options.Deferred || options.MergeAdapter is not null || !(options.KeepPacked ?? WeightStorage.DefaultKeep) ? null
+            : new LoadedTypes(types, new CheckpointWeights(reader, architecture), reader, architecture, slices.Select(s => s.Name).ToHashSet(StringComparer.Ordinal));
         bool sixteenBits = ReferenceEquals(elementType.Type, Abstraction.ElementType.BFloat16) || ReferenceEquals(elementType.Type, Abstraction.ElementType.Float16);
         if (options.AutoWeights && !options.NamesFormat && !options.Deferred)
         {
@@ -650,8 +652,10 @@ public sealed class PretrainedModel : IDisposable
                 ?? (sixteenBits || reader.Names.Select(reader.FormatOf).OfType<WeightFormat>().GroupBy(f => f).MaxBy(g => g.Count())?.Key == WeightFormat.BFloat16
                     ? [.. AutoWeights.Formats.Where(f => f != "float32")] : AutoWeights.Formats);
             weightsChoice = AutoWeights.Choose(spec, context, options.AutoWeightsBudget ?? target.Backend.AvailableMemory(), ComputeResources.OffloadToHostMemory || mayLeaveDevice,
-                options.AutoWeightsHeadroom, formats, $"{name} on {target}");
-            options = options.WithWeights(weightsChoice.Format, "the weights chosen");
+                options.AutoWeightsHeadroom, formats, $"{name} on {target}",
+                options.AutoWeightsFormats is null && AutoWeights.EnvironmentFormats is null && kept?.KeepsMost(spec, target) == true
+                    ? AutoWeights.WeightBytes(spec, "float32", kept, target) : null);
+            options = weightsChoice.Format == AutoWeights.AsStored ? options : options.WithWeights(weightsChoice.Format, "the weights chosen");
             notes.Add($"weights {weightsChoice}.");
         }
 
@@ -664,13 +668,14 @@ public sealed class PretrainedModel : IDisposable
         // The experts' placement: where a mixture-of-experts model's experts live, decided before the layers'
         // placement, which then counts only the experts kept on the device.
         ExpertPlan? expertPlan = null;
+        var counted = kept is null ? types : kept.Counting(spec, placementTarget);
         string loadFormat = options.PackedFormatName ?? (options.Int8 ? "int8" : options.Int4 ? "int4" : options.BFloat16 ? "bfloat16" : "float32");
         int loadContext = Math.Min(options.AutoWeightsContext ?? options.MaxPositions ?? AutoWeights.DefaultContext, spec.MaxPositions);
         ExpertPlacementRequest? expertRequest = null;
         if (spec.Experts > 0 && !options.Deferred && architecture is not INetworkBuildingArchitecture)
         {
             expertRequest = AutoWeights.ExpertRequest(spec, loadFormat, loadContext, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
-                options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom, types);
+                options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom, counted);
             expertPlan = ExpertPlacements.Get(options.ExpertPlacement ?? ExpertPlacements.DefaultName).Place(expertRequest);
             if (expertPlan.Offload && placementTarget.Type == DeviceType.Cpu)
             {
@@ -690,7 +695,7 @@ public sealed class PretrainedModel : IDisposable
             string placedFormat = loadFormat;
             int context = loadContext;
             var request = AutoWeights.PlacementRequest(spec, placedFormat, context, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
-                options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, types);
+                options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, counted);
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
                 // A layer holds only the experts kept on the device: the others live in system memory.

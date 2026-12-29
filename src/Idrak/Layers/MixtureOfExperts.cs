@@ -709,8 +709,8 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     public bool RoundTrips(Backend backend)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        var weight = Experts[0].Up.Weight;
-        return !(RoutesOnDevice && backend.RoutesExperts && (Cache is null || Cache.HoldsAll) && ReferenceEquals(weight.Backend, backend) && ExpertsOnDevice(weight));
+        var weight = Experts[0].Up.PackedWeight is StoredWeight stored ? stored.Buffers().First() : Experts[0].Up.PackedWeight is null ? Experts[0].Up.Weight : null;
+        return weight is null || !(RoutesOnDevice && backend.RoutesExperts && (Cache is null || Cache.HoldsAll) && ReferenceEquals(weight.Backend, backend) && ExpertsOnDevice(weight));
     }
 
     // The chosen experts' probabilities as [tokens, 1, k], with gradients to the router: gathered from the softmax and,

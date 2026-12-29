@@ -11,7 +11,8 @@ namespace Idrak.Models;
 /// before any weight was read: the bytes the weights take in it, the working memory beside them (the key/value caches
 /// for <see cref="Context"/> tokens, a step's scores, the headroom), and what the device reported free.
 /// </summary>
-/// <param name="Format">The format chosen: "float32", "bfloat16", "int8" or "int4" (<see cref="AutoWeights.Formats"/>).</param>
+/// <param name="Format">The format chosen: "float32", "bfloat16", "int8" or "int4" (<see cref="AutoWeights.Formats"/>), or
+/// <see cref="AutoWeights.AsStored"/>.</param>
 /// <param name="WeightBytes">The bytes the weights take in it.</param>
 /// <param name="WorkingBytes">The working memory kept beside them.</param>
 /// <param name="AvailableBytes">The bytes the device reported free (or the budget given), or null when it reports none.</param>
@@ -44,6 +45,13 @@ public static class AutoWeights
 {
     /// <summary>The formats tried, the largest first: float32, bfloat16, int8, int4.</summary>
     public static IReadOnlyList<string> Formats { get; } = ["float32", "bfloat16", "int8", "int4"];
+
+    /// <summary>
+    /// The choice for a checkpoint most of whose weights are stored in packed types: each stays in the type the file stores it
+    /// in. It is tried before every other format, and only formats that take less memory are tried after it: a packed weight
+    /// written again in a larger format takes more memory and is no closer to the model it came from.
+    /// </summary>
+    public const string AsStored = "as stored";
 
     /// <summary>The variable that names the formats tried where the options name none: <c>IDRAK_AUTO_WEIGHTS_FORMATS</c>.</summary>
     public const string EnvironmentVariable = "IDRAK_AUTO_WEIGHTS_FORMATS";
@@ -192,10 +200,51 @@ public static class AutoWeights
         }
     }
 
+    // The weights a decoder's build asks for on `device`, alike ones once with their count: the layers' projections, the token table and the head.
+    internal static IEnumerable<(StoredUse Use, int Count)> Uses(DecoderSpec spec, Device device) =>
+        Enumerable.Range(0, spec.Layers).SelectMany(i => Projections(spec, i))
+            .Select(p => (new StoredUse(p.Name, TypeRoles.Of(p.Name), [p.Inputs, p.Outputs], device, null), p.Count))
+            .Append((new StoredUse("embed", TypeRoles.Embedding, [spec.Vocabulary, spec.Dim], device, null), 1))
+            .Concat(spec.TieEmbeddings ? [] : [(new StoredUse("head", TypeRoles.Head, [spec.Dim, spec.Vocabulary], device, null), 1)]);
+
     // The bytes of projections, each in the format a policy names for it, else the load's.
     private static long Bytes(IEnumerable<(string Name, int Inputs, int Outputs, int Count)> projections, string format, ITypePolicy types, Device device) =>
         (long)projections.Sum(p => (double)p.Inputs * p.Outputs * p.Count
-            * BytesPerWeight(types.TypeFor(new StoredUse(p.Name, TypeRoles.Of(p.Name), [p.Inputs, p.Outputs], device, format == "float32" ? null : format)) ?? format));
+            * BytesOf(new StoredUse(p.Name, TypeRoles.Of(p.Name), [p.Inputs, p.Outputs], device, format == "float32" ? null : format), format, types));
+
+    // The bytes a weight of `use` takes: in the type the checkpoint keeps it in, the policy's, else the load's format.
+    private static double BytesOf(StoredUse use, string format, ITypePolicy types) =>
+        types is LoadedTypes loaded && loaded.KeptFor(use) is { } kept ? kept.BitsPerValue / 8.0 : BytesPerWeight(types.TypeFor(use) ?? format);
+
+    // The parts beside the layers in the types they are loaded in: the token table, the head (one with it when tied and
+    // stored alike) and the final norm. Null when nothing names a type for either: the format's own count stands.
+    private static long? FixedBytes(DecoderSpec spec, string format, ITypePolicy types, Device device)
+    {
+        string? packed = format == "float32" ? null : format;
+        var table = new StoredUse("embed", TypeRoles.Embedding, [spec.Vocabulary, spec.Dim], device, packed is null ? null : "bfloat16");
+        var head = new StoredUse("head", TypeRoles.Head, [spec.Dim, spec.Vocabulary], device, packed);
+        bool Named(StoredUse use) => types.TypeFor(use) is not null || types is LoadedTypes loaded && loaded.KeptFor(use) is not null;
+        if (!Named(table) && !Named(head))
+        {
+            return null;
+        }
+
+        double values = (double)spec.Vocabulary * spec.Dim, rows = BytesOf(table, table.Type ?? "float32", types), columns = BytesOf(head, format, types);
+        return (long)(values * (spec.TieEmbeddings && (rows == columns || !Named(head)) ? rows : rows + columns)) + spec.Dim * sizeof(float);
+    }
+
+    /// <summary>
+    /// The bytes <paramref name="spec"/>'s weights take on <paramref name="device"/> loaded as <paramref name="format"/>, each part
+    /// in the type <paramref name="types"/> names for it: the layers' projections, the token table and the head.
+    /// </summary>
+    internal static long WeightBytes(DecoderSpec spec, string format, ITypePolicy types, Device device)
+    {
+        long all = WeightBytes(spec, format), before = LayersBytes(spec, format, NoPolicy.Instance, device);
+        return LayersBytes(spec, format, types, device) + (FixedBytes(spec, format, types, device) ?? Math.Max(0, all - before));
+    }
+
+    private static long LayersBytes(DecoderSpec spec, string format, ITypePolicy types, Device device) =>
+        Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i), format, types, device));
 
     /// <summary>
     /// The working memory beside the weights: the key/value caches of <paramref name="context"/> tokens (every attention layer,
@@ -216,7 +265,11 @@ public static class AutoWeights
     /// would fit (a shorter context, offload, a smaller model).
     /// </summary>
     public static WeightsChoice Choose(DecoderSpec spec, int context, long? available, bool offload, double headroom = DefaultHeadroom,
-        IReadOnlyList<string>? formats = null, string? model = null)
+        IReadOnlyList<string>? formats = null, string? model = null) => Choose(spec, context, available, offload, headroom, formats, model, asStored: null);
+
+    // The same with the bytes of the weights as the checkpoint stores them, when most are stored in packed types: tried first,
+    // and of the formats only those that take less.
+    internal static WeightsChoice Choose(DecoderSpec spec, int context, long? available, bool offload, double headroom, IReadOnlyList<string>? formats, string? model, long? asStored)
     {
         ArgumentNullException.ThrowIfNull(spec);
         formats ??= Formats;
@@ -227,14 +280,19 @@ public static class AutoWeights
 
         WeightsChoice Of(string format)
         {
-            long weights = WeightBytes(spec, format);
+            long weights = format == AsStored ? asStored!.Value : WeightBytes(spec, format);
             return new WeightsChoice(format, weights, WorkingBytes(spec, context, weights, headroom), available, context);
         }
 
-        var tried = formats.Select(Of).ToList();
+        var tried = (asStored is { } packed ? formats.Where(f => WeightBytes(spec, f) < packed).Prepend(AsStored) : formats).Select(Of).ToList();
         if (tried.FirstOrDefault(c => c.Fits) is { } fits)
         {
             return fits;
+        }
+
+        if (asStored is not null && offload)
+        {
+            return tried[0] with { Offload = true };                    // the file's own values, part of them in system memory
         }
 
         var smallest = tried.MinBy(c => c.NeededBytes)!;
@@ -283,7 +341,8 @@ public static class AutoWeights
         long fixedBytes = Math.Max(0, weights - layerBytes * spec.Layers);
         if (types is not null)
         {
-            layerBytes = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i), format, types, device)) / Math.Max(1, spec.Layers);
+            layerBytes = LayersBytes(spec, format, types, device) / Math.Max(1, spec.Layers);
+            fixedBytes = FixedBytes(spec, format, types, device) ?? fixedBytes;
             weights = layerBytes * spec.Layers + fixedBytes;
         }
 
@@ -315,11 +374,9 @@ public static class AutoWeights
         if (types is not null && expertLayers > 0)
         {
             // The policy's types for the experts, and for the projections that stay beside them.
-            long before = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i), format, NoPolicy.Instance, device));
-            long after = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i), format, types, device));
             apart = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i, expertsOnly: true), format, types, device));
             expertBytes = apart / ((long)expertLayers * spec.Experts);
-            weights = Math.Max(0, weights + after - before);
+            weights = WeightBytes(spec, format, types, device);
         }
 
         long other = Math.Max(0, weights - apart) + WorkingBytes(spec, context, weights, headroom);

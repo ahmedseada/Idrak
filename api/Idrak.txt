@@ -2514,6 +2514,7 @@ public sealed record Idrak.Models.Abstractions.WeightPlan : System.IEquatable<Id
 public static class Idrak.Models.AutoWeights
   public const double DefaultHeadroom = 0.1
   public const int DefaultContext = 4096
+  public const string AsStored = "as stored"
   public const string EnvironmentVariable = "IDRAK_AUTO_WEIGHTS_FORMATS"
   public static Idrak.Models.Abstractions.ExpertPlacementRequest ExpertRequest(Idrak.Abstraction.Generation.DecoderSpec spec, string format, int context, Idrak.Abstraction.Device device, long? available, long? cacheBytes, bool coldOnCpu, double headroom = 0.1, Idrak.Abstraction.Generation.ITypePolicy? types = null)
   public static Idrak.Models.Abstractions.WeightPlacementRequest PlacementRequest(Idrak.Abstraction.Generation.DecoderSpec spec, string format, int context, Idrak.Abstraction.Device device, long? available, int? deviceLayers, double headroom = 0.1, Idrak.Abstraction.Generation.ITypePolicy? types = null)

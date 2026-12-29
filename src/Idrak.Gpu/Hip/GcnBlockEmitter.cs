@@ -87,11 +87,15 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
     // Values a program too large to hold them all keeps at hand, in groups of four (an encoder of long blocks).
     private const int KeptGroups = 8;
 
+    // The addresses kept for tables past an instruction's constant, each in a pair of the 100 scalar registers: a program of
+    // many tables adds the start of those past the last to its index.
+    private const int MostTableBases = 8;
+
     private readonly Dictionary<string, string> _constants = new(StringComparer.Ordinal);
     private readonly Dictionary<(string, int), string> _bases = [];
     private readonly Dictionary<(string, string), string> _offsets = [];
     private readonly List<(GcnBlockPlace Place, int Group, int First)> _kept = [];
-    private readonly Dictionary<int, string> _tableBases = [];
+    private readonly List<(string Pair, int From)> _tableBases = [];
     private readonly int[] _tableStarts = Starts(programTables);
     private readonly Dictionary<(GcnBlockPlace Place, int Offset, int Bytes), (Source Word, int Shift, int Bits, Source? Whole)> _block = [];
     private int _ids, _reads;
@@ -102,6 +106,9 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
 
     /// <summary>How an encoder's value is read when its row may end within a block (null: straight from <see cref="GcnBlockPlace.Values"/>).</summary>
     public Func<int, string>? ReadValue { get; set; }
+
+    /// <summary>How several values, or inputs (<see cref="Input"/>), are read together: their registers, in the order asked.</summary>
+    public Func<int[], string[]>? ReadInputs { get; set; }
 
     /// <summary>The words of <paramref name="tables"/>, one table after another, as the kernels' <c>tables</c> argument points to them.</summary>
     internal static int[] TableWords(IReadOnlyList<BlockTable> tables)
@@ -117,7 +124,8 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
         return words;
     }
 
-    private static int[] Starts(IReadOnlyList<BlockTable> tables)
+    /// <summary>The first word of each table in <see cref="TableWords"/>.</summary>
+    internal static int[] Starts(IReadOnlyList<BlockTable> tables)
     {
         var starts = new int[tables.Count];
         for (int i = 1; i < starts.Length; i++)
@@ -128,15 +136,18 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
         return starts;
     }
 
-    /// <summary>Once, before the first <see cref="Write"/> and on every path to it: the addresses of the tables a constant offset does not reach.</summary>
+    /// <summary>
+    /// Once, before the first <see cref="Write"/> and on every path to it: the addresses of the tables a constant offset does
+    /// not reach, each for as many of them as start within a constant of it.
+    /// </summary>
     public void Begin()
     {
-        for (int i = 0; i < _tableStarts.Length; i++)
+        foreach (int start in _tableStarts)
         {
-            int bytes = 4 * _tableStarts[i];
-            if (bytes > MostOffset)
+            int bytes = 4 * start;
+            if (bytes > MostOffset && _tableBases.Count < MostTableBases && (_tableBases.Count == 0 || bytes - _tableBases[^1].From > MostOffset))
             {
-                _tableBases[i] = Moved(tables, F($"0x{bytes:x}"));
+                _tableBases.Add((Moved(tables, F($"0x{bytes:x}")), bytes));
             }
         }
     }
@@ -219,6 +230,23 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
 
         throw new InvalidOperationException("The program reads a table the kernel was not given.");
     }
+
+    /// <summary>The entry at word <paramref name="start"/> + <paramref name="index"/> of the program's tables, one after another: a table that changes from pass to pass of a loop.</summary>
+    public GcnBlockNode TableFrom(GcnBlockNode start, GcnBlockNode index, BlockKind kind, uint most) => Make(BlockOp.Table, kind, most, Binary(BlockOp.Add, index, start), value: AnyTable);
+
+    // The number of all the tables together.
+    private const int AnyTable = -1;
+
+    /// <summary>What a register holds, a loop's input or an earlier result: a vector or scalar one, a pair for a truth value a lane.</summary>
+    public GcnBlockNode Register(string register, BlockKind kind, uint most)
+    {
+        var node = Make(BlockOp.Index, kind, most, index: register);
+        node.Result = kind == BlockKind.Bool ? new(register, GcnHeld.Vector) : node.Result;
+        return node;
+    }
+
+    /// <summary>Input <paramref name="id"/> of a loop's body, which <see cref="ReadInputs"/> reads.</summary>
+    public GcnBlockNode Input(int id, BlockKind kind, uint most) => Make(BlockOp.Value, kind, most, value: id);
 
     public GcnBlockNode Value(int index) => Make(BlockOp.Value, BlockKind.Float, uint.MaxValue, value: index, place: Place);
 
@@ -362,10 +390,11 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
 
     /// <summary>
     /// Writes <paramref name="values"/> and what they still need: the reads first, then each value in order, given to
-    /// <paramref name="use"/> in a vector register it may read (never write) as soon as it is there.
+    /// <paramref name="use"/> in a vector register it may read (never write; a truth value a lane in its pair) as soon as it is there.
     /// <paramref name="before"/> is called before a value's own arithmetic. With <paramref name="keepAll"/> false few registers
     /// are held instead: nothing is read ahead, an encoder's inputs are read again where they are used again, and what follows from
-    /// them in a few steps is made again there (<see cref="WriteInOrder"/>).
+    /// them in a few steps is made again there (<see cref="WriteInOrder"/>). A loop's inputs are read first either way: a pass
+    /// waits for them once.
     /// </summary>
     public void Write(IReadOnlyList<GcnBlockNode> values, Action<int, string>? use = null, Action<int>? before = null, bool keepAll = true)
     {
@@ -373,6 +402,12 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
         var open = Unwritten(values);
         if (!keepAll)
         {
+            if (ReadInputs is not null)
+            {
+                Read([.. open.Where(n => n.Op == BlockOp.Value)]);
+                open.RemoveAll(n => n.Op == BlockOp.Value);
+            }
+
             WriteInOrder(values, open, use, before);
             Forget();
             return;
@@ -402,7 +437,7 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
             var value = Get(values[i]);
             if (use is not null)
             {
-                use(i, InVector(value).Text);
+                use(i, values[i].Kind == BlockKind.Bool ? value.Text : InVector(value).Text);
             }
         }
 
@@ -472,8 +507,8 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
                 }
             }
 
-            string value = InVector(Get(values[i])).Text;
-            use?.Invoke(i, value);
+            var value = Get(values[i]);
+            use?.Invoke(i, values[i].Kind == BlockKind.Bool ? value.Text : InVector(value).Text);
             LetGo();
         }
 
@@ -1074,7 +1109,8 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
         return (moved, constant - past);
     }
 
-    private string OffsetOf(GcnBlockPlace place, GcnBlockNode? variable)
+    // The block's place + a load's variable part + `constant`, in 32 bits.
+    private string OffsetOf(GcnBlockPlace place, GcnBlockNode? variable, int constant)
     {
         if (variable is null)
         {
@@ -1082,6 +1118,11 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
         }
 
         var bytes = Get(variable);
+        if (constant != 0)
+        {
+            bytes = bytes.Vector ? Vop2("v_add_u32", ConstantOf(constant), bytes) : Sop2("s_add_u32", bytes, ConstantOf(constant));
+        }
+
         if (!_offsets.TryGetValue((place.Offset, bytes.Text), out string? offset))
         {
             _offsets[(place.Offset, bytes.Text)] = offset = Vop2("v_add_u32", bytes, new(place.Offset, GcnHeld.Vector)).Text;
@@ -1111,7 +1152,10 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
             }
         }
 
-        string offset = OffsetOf(place, variable);
+        // An address takes its variable part without a sign: one that may be below zero, where the constant past it brings it
+        // back into the block, takes the constant with it.
+        int within = variable is { Most: > int.MaxValue } ? loads[0].Value : 0;
+        string offset = OffsetOf(place, variable, within);
         var registers = new Dictionary<int, string>();
         int[] starts = [.. words];
         for (int i = 0; i < starts.Length;)
@@ -1123,7 +1167,7 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
             }
 
             int take = run == 4 ? 4 : run >= 2 ? 2 : 1, first = text.Range(take);
-            var (from, constant) = Reached(place.Base, starts[i]);
+            var (from, constant) = Reached(place.Base, starts[i] - within);
             string target = take == 1 ? F($"%v{first}") : F($"%v[{first}:{first + take - 1}]");
             text.L($"global_load_dword{(take == 1 ? "" : F($"x{take}"))} {target}, {offset}, {from}{Constant(constant)}");
             for (int k = 0; k < take; k++)
@@ -1150,20 +1194,20 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
                 continue;
             }
 
-            var read = ReadNarrow(place, offset, n);
+            var read = ReadNarrow(place, offset, n, n.Value - within);
             (n.Word, n.WordShift, n.WordBits, n.Result) = (read, 0, 8 * n.Bytes, read);
         }
     }
 
     // One load by itself: in the widest pieces its alignment allows, put together.
-    private Source ReadNarrow(GcnBlockPlace place, string offset, GcnBlockNode n)
+    private Source ReadNarrow(GcnBlockPlace place, string offset, GcnBlockNode n, int at)
     {
         int piece = unaligned ? n.Bytes : Math.Min(n.Bytes, n.Alignment);
         var parts = new string[n.Bytes / piece];
         for (int i = 0; i < parts.Length; i++)
         {
             parts[i] = text.V();
-            var (from, constant) = Reached(place.Base, n.Value + i * piece);
+            var (from, constant) = Reached(place.Base, at + i * piece);
             text.L($"global_load_{(piece == 4 ? "dword" : piece == 2 ? "ushort" : "ubyte")} {parts[i]}, {offset}, {from}{Constant(constant)}");
         }
 
@@ -1182,14 +1226,24 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
 
     private void ReadEntry(GcnBlockNode n)
     {
-        int start = 4 * _tableStarts[n.Value];
-        bool own = _tableBases.TryGetValue(n.Value, out string? from);
-        from = own ? from! : tables;
-        start = own ? 0 : start;
+        int start = n.Value == AnyTable ? 0 : 4 * _tableStarts[n.Value];
+        string from = tables;
+        foreach (var (pair, first) in _tableBases)
+        {
+            (from, start) = start > MostOffset && start - first is >= 0 and <= MostOffset ? (pair, start - first) : (from, start);
+        }
+
+        // The index is one 32-bit number, whatever it is the sum of: a part of it may be below zero, so none goes into the address.
         var index = Get(n.A!);
         if (index.Vector)
         {
             string at = Vop2("v_lshlrev_b32", ConstantOf(2), index).Text, entry = text.V();
+            if (start > MostOffset)
+            {
+                at = Vop2("v_add_u32", ConstantOf(start), new(at, GcnHeld.Vector)).Text;
+                start = 0;
+            }
+
             text.L($"global_load_dword {entry}, {at}, {from}{Constant(start)}");
             n.Result = new(entry, GcnHeld.Vector);
             if (!_keepAll)
@@ -1208,6 +1262,17 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
 
     private void ReadValues(GcnBlockPlace place, List<GcnBlockNode> values)
     {
+        if (ReadInputs is { } together)
+        {
+            string[] registers = together([.. values.Select(n => n.Value)]);
+            for (int i = 0; i < registers.Length; i++)
+            {
+                values[i].Result = new(registers[i], GcnHeld.Vector);
+            }
+
+            return;
+        }
+
         if (ReadValue is { } custom)
         {
             foreach (var n in values)

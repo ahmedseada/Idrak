@@ -23,8 +23,11 @@ internal sealed record GcnStoredSettings
     /// <summary>The most rows a product decodes for as it multiplies; more go through tiles.</summary>
     public int? FewRows { get; init; }
 
-    /// <summary>Whether words are read from any byte; off, every read keeps the alignment the type's blocks give it.</summary>
+    /// <summary>Whether words are read from and written to any byte; off, every access keeps the alignment the type's blocks give it.</summary>
     public bool Unaligned { get; init; } = true;
+
+    /// <summary>The operations of the longest encoder a cache is written with straight; a longer one is written as loops.</summary>
+    public int? Straight { get; init; }
 }
 
 /// <summary>The addresses and sizes of a stored matrix: n rows of k values.</summary>
@@ -62,6 +65,14 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
     // The fewest threads of a block that writes with values in local memory: 4 have 16 KB each of a block's 64.
     private const int FewestThreads = 4;
+
+    // An encoder is written as loops where they come to its operations divided by this at most. Straight code is fetched from
+    // memory a line at a time, once a wave; loops run half as many instructions again where their bodies are short (counting
+    // passes, putting values into local memory and taking them out), and a tenth more where they are long.
+    private const int LoopsWorth = 3;
+
+    // The operations below which an encoder's loops are not looked for: its code is a few lines whatever is saved.
+    private const int LeastLooped = 512;
 
     // The bytes a lane's 32-bit offsets reach.
     private const long MostReach = uint.MaxValue;
@@ -515,7 +526,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             }
 
             _ = type.DecoderFor(1);                                             // a type whose programs do not describe its blocks is refused here
-            string asked = Text($"supports|{Decoding(type, chosen)}|{type.Encoder?.Signature}");
+            string asked = Text($"supports|{Decoding(type, chosen)}|{type.Encoder?.Signature}|{settings.Straight}");
             if (host.Recall(asked) is { } answer and ("yes" or "no"))
             {
                 chosen.Supported = answer == "yes";
@@ -544,26 +555,56 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         yield return [() => GcnKernels.StoredGather(form, indexed: true, ragged: true)];
         if (type.Encoder is { } encoder)
         {
-            var joined = WholeWords(encoder);
-            yield return Writes(joined, ragged: true).Where(w => w.Held != GcnKernels.StoredHeld.All).Select(w => w.Write);
+            yield return Writes(new(WholeBytes(encoder), Ragged: true, settings.Unaligned)).Where(w => w.Held != GcnKernels.StoredHeld.All).Select(w => w.Write);
             yield return [() => GcnKernels.StoredAttentionRows(new(one, one, settings.Unaligned))];
         }
     }
 
-    // The kernels that may write a block of the encoder, the ones that hold the most in registers first.
-    private IEnumerable<(GcnKernels.StoredHeld Held, int Threads, Func<GcnKernelSource> Write)> Writes(BlockProgram joined, bool ragged)
+    // The kernels that may write a block of the encoder: as loops where that is much shorter, then straight, the ones that hold
+    // the most in registers first.
+    private IEnumerable<(GcnKernels.StoredHeld Held, int Threads, Func<GcnKernelSource> Write)> Writes(GcnKernels.StoredWriteForm form)
     {
-        if (joined.BlockValues <= MostHeldValues)
+        if (LoopThreads(form, out var plan) is > 0 and var looped)
         {
-            yield return (GcnKernels.StoredHeld.All, GcnKernels.StoredWave, () => GcnKernels.StoredWrite(joined, ragged, GcnKernels.StoredHeld.All));
+            yield return (GcnKernels.StoredHeld.Loops, looped, () => GcnKernels.StoredWriteLoops(form, plan ?? GcnKernels.LoopsOf(form.Encoder)!, looped));
         }
 
-        yield return (GcnKernels.StoredHeld.Again, GcnKernels.StoredWave, () => GcnKernels.StoredWrite(joined, ragged, GcnKernels.StoredHeld.Again));
+        if (form.Encoder.BlockValues <= MostHeldValues)
+        {
+            yield return (GcnKernels.StoredHeld.All, GcnKernels.StoredWave, () => GcnKernels.StoredWrite(form, GcnKernels.StoredHeld.All));
+        }
+
+        yield return (GcnKernels.StoredHeld.Again, GcnKernels.StoredWave, () => GcnKernels.StoredWrite(form, GcnKernels.StoredHeld.Again));
         for (int threads = GcnKernels.StoredWave; threads >= FewestThreads; threads /= 4)
         {
             int block = threads;
-            yield return (GcnKernels.StoredHeld.Local, block, () => GcnKernels.StoredWrite(joined, ragged, GcnKernels.StoredHeld.Local, block, host.LocalMemory));
+            yield return (GcnKernels.StoredHeld.Local, block, () => GcnKernels.StoredWrite(form, GcnKernels.StoredHeld.Local, block, host.LocalMemory));
         }
+    }
+
+    // The threads of a block that writes the encoder as loops, as many as local memory holds the values of; 0: it is written
+    // straight. `plan`: the loops, when they had to be looked for.
+    private int LoopThreads(GcnKernels.StoredWriteForm form, out GcnLoopPlan? plan)
+    {
+        plan = null;
+        var encoder = form.Encoder;
+        int steps = encoder.Instructions.Length;
+        if (encoder.JoinedBlocks > 1 || (settings.Straight is { } most ? steps <= most : steps < LeastLooped))
+        {
+            return 0;
+        }
+
+        string asked = Text($"loops|{encoder.Signature}|{settings.Straight}|{host.LocalMemory}");
+        if (host.Recall(asked) is { } answer && Numbers(answer) is [var kept] && (kept == 0 || (BitOperations.IsPow2(kept) && kept is >= FewestThreads and <= GcnKernels.StoredWave)))
+        {
+            return kept;
+        }
+
+        plan = GcnKernels.LoopsOf(encoder);
+        int threads = plan is null || (settings.Straight is null && LoopsWorth * plan.Written > steps) ? 0 : plan.Threads(host.LocalMemory, GcnKernels.StoredWave);
+        threads = threads < FewestThreads ? 0 : threads;
+        host.Remember(asked, Text($"{threads}"));
+        return threads;
     }
 
     // ---- Products ----------------------------------------------------------------------------------------------------
@@ -886,16 +927,17 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         }
 
         int padded = type.RowValues(dim), words = type.RowWords(dim), bytes = (int)type.ByteCount(padded);
-        var joined = WholeWords(encoder);
-        int chunks = Blocks(padded, joined.BlockValues);
+        var program = WholeBytes(encoder);
+        int chunks = Blocks(padded, program.BlockValues);
         long total = (long)heads * steps * chunks;
         if (4L * heads * capacity * words > MostReach || 4L * heads * steps * dim > MostReach || total > 1L << 30)
         {
             return false;
         }
 
-        bool ragged = dim % joined.BlockValues != 0 || words != chunks * joined.Lanes || bytes % 4 != 0;
-        if (WriteKernel(type, joined, ragged) is not { } ready || !Fits(Blocks(total, ready.Threads), 1))
+        // A row's last block may hold values past it; blocks joined to a word, whole blocks and part of the last word too.
+        bool ragged = dim % program.BlockValues != 0 || (program.JoinedBlocks > 1 && (words != chunks * program.Lanes || bytes % 4 != 0));
+        if (WriteKernel(type, new(program, ragged, settings.Unaligned)) is not { } ready || !Fits(Blocks(total, ready.Threads), 1))
         {
             return false;
         }
@@ -906,13 +948,15 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         return true;
     }
 
-    // An encoder's blocks joined until they end on a word.
-    private static BlockProgram WholeWords(BlockProgram encoder) => encoder.Join(4 / Divides(4, encoder.BlockBytes % 4));
+    // An encoder a lane writes a block of: blocks of less than a word joined until they end on one. A larger block goes alone,
+    // its last bytes by themselves where it ends within a word.
+    private static BlockProgram WholeBytes(BlockProgram encoder) => encoder.BlockBytes < 4 ? encoder.Join(4 / Divides(4, encoder.BlockBytes)) : encoder;
 
-    private Ready? WriteKernel(ElementType type, BlockProgram joined, bool ragged)
+    private Ready? WriteKernel(ElementType type, GcnKernels.StoredWriteForm form)
     {
+        var program = form.Encoder;
         var chosen = _types.GetOrCreateValue(type);
-        var shape = new Shape(Use.Write, 0, joined.BlockValues, ragged ? 1 : 0);
+        var shape = new Shape(Use.Write, 0, program.BlockValues, form.Ragged ? 1 : 0);
         if (chosen.ByShape.TryGetValue(shape, out var ready))
         {
             return ready;
@@ -920,11 +964,11 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         lock (_gate)
         {
-            foreach (var (held, threads, write) in Writes(joined, ragged))
+            foreach (var (held, threads, write) in Writes(form))
             {
-                if (Kernel(Text($"write|{joined.Signature}|{ragged}|{held}|{threads}"), write, out _) is { } kernel)
+                if (Kernel(Text($"write|{program.Signature}|{program.JoinedBlocks}|{form.Ragged}|{held}|{threads}"), write, out _) is { } kernel)
                 {
-                    return chosen.ByShape[shape] = new(kernel, joined.Lanes, joined.BlockValues, Tables(joined.Tables), Threads: threads);
+                    return chosen.ByShape[shape] = new(kernel, program.Lanes, program.BlockValues, Tables(program.Tables), Threads: threads);
                 }
             }
 

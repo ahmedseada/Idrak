@@ -615,6 +615,19 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         !Deferred && shape.Count == 2 && reader is IStoredWeightStore store && !architecture.Transposed(name) && architecture.TensorName(name) is { } stored
         && reader.Contains(stored) && store.BlockTypeOf(stored) is { } type ? (store, stored, type) : null;
 
+    /// <summary>
+    /// The type the weight <paramref name="name"/> [shape] (a table's rows first when <paramref name="table"/>) stays in as the
+    /// checkpoint stores it on <paramref name="device"/>, or null when a load reads it in another: what <see cref="ReadStored"/>
+    /// and <see cref="ReadStoredTable"/> would keep, asked before anything is read.
+    /// </summary>
+    internal ElementType? KeptTypeOf(string name, IReadOnlyList<int> shape, Device device, bool table) =>
+        shape.Count == 2 && architecture.Transposed(name) != table && architecture.TensorName(name) is { } stored ? KeptTypeOf(stored, table ? shape[1] : shape[0], device, table) : null;
+
+    // The same of a tensor by the checkpoint's own name, its rows of `width` values.
+    internal ElementType? KeptTypeOf(string stored, int width, Device device, bool table) =>
+        !Deferred && reader is IStoredWeightStore store && reader.Contains(stored) && store.StoredTypeOf(stored) is { } type && width % type.BlockSize == 0
+        && Abstraction.Generation.WeightStorage.Multiplies(device.Backend, type) && (!table || Abstraction.Generation.WeightStorage.Gathers(device.Backend, type)) ? type : null;
+
     // A weight [inputs, outputs], or a table [ids, width], in the file's own format: the file's rows are the outputs', or the ids'.
     private Abstraction.Generation.StoredWeight? Kept(string name, IReadOnlyList<int> shape, Device device, bool keep, bool table)
     {
