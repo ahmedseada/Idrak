@@ -843,6 +843,32 @@ internal abstract partial class Tests
         Check(rowKernels.Count == 0 && Body("int8_gemv_f32").Contains("@%p7 fma.rn.f32", StringComparison.Ordinal) && !Body("int8_gemv_f32").Contains("K8:", StringComparison.Ordinal),
             $"the few-row kernels for 1, 2 and 4 rows hold those rows (the eight-row kernel all eight): {string.Join("; ", rowKernels)}");
 
+        // The fused forms compiled for fewer rows, each a module of its own: one kernel, its block declared, the parameters of
+        // the eight-row kernel it stands in for, the inputs of its own rows only, and the same eight-word passes.
+        var eightRows = PtxKernels.ParameterCounts;
+        foreach (var (format, prefix, perWord) in new[] { (PackedFormat.Int8, "int8", 4), (PackedFormat.Int4, "int4", 8), (PackedFormat.BFloat16, "bf16", 2) })
+        {
+            foreach (var form in Enum.GetValues<PtxKernels.FewRowsForm>().Where(f => f != PtxKernels.FewRowsForm.Plain))
+            {
+                foreach (int rows in PtxKernels.GemvRowVariants)
+                {
+                    var (kernel, text) = PtxKernels.FewRowsSource(format, form, rows);
+                    string stands = kernel.Replace($"_r{rows}", "", StringComparison.Ordinal);
+                    bool deep = rows * perWord <= 8;
+                    if (!kernel.StartsWith(prefix, StringComparison.Ordinal) || !kernel.EndsWith($"_r{rows}_f32", StringComparison.Ordinal) || PtxKernels.Entries(text).Count != 1
+                        || !eightRows.TryGetValue(stands, out int parameters) || PtxKernels.ParameterCountsOf(text)[kernel] != parameters
+                        || MaxThreads(text, kernel) != PtxKernels.Int8GemvThreads || PtxKernels.Fits(text, large) is not null
+                        || text.Contains($"@%p{rows} ld.global.f32 %x", StringComparison.Ordinal) || !text.Contains($"@%p{rows - 1} ld.global.f32 %x", StringComparison.Ordinal)
+                        || text.Contains("K8:", StringComparison.Ordinal) != deep)
+                    {
+                        rowKernels.Add($"{kernel} (for {stands})");
+                    }
+                }
+            }
+        }
+
+        Check(rowKernels.Count == 0, $"the fused few-row kernels for 1, 2 and 4 rows: {string.Join("; ", rowKernels)}");
+
         // Devices the kernels cannot run on: a reason, no shapes.
         Check(KernelShapes.Derive(large with { MaxThreadsPerBlock = 512 }, out string? small) is null && small!.Contains("1024", StringComparison.Ordinal), $"512 threads per block: {small}");
         Check(KernelShapes.Derive(large with { WarpSize = 64 }, out string? warp) is null && warp!.Contains("32-lane", StringComparison.Ordinal), $"64-lane warps: {warp}");

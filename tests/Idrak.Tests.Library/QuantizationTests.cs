@@ -29,6 +29,8 @@ internal abstract partial class Tests
         ("int8 / int4: a tied head is packed from blocks of the checkpoint's table rows (float32 and bfloat16), the transposed table packed whole bit for bit, the bf16 table beside it (rounded from blocks of rows) the whole table rounded, and a tied bf16 head the transposed table rounded; safetensors rows read in blocks equal the whole read", TiedPackedHeadFromRows),
         ("int8 / int4: the packed-weight cache: a cold load packs and keeps, a warm one reads the same bits and logits back; a changed file, a broken entry or a gone model makes or removes entries; other formats' entries stay; off keeps nothing", PackedWeightCacheLoads),
         ("int8 / int4 / bf16 few-row products on CUDA: the kernels compiled for 1, 2 and 4 rows equal the eight-row kernel bit for bit (1 to 8 rows; 1, 2 and 4 splits; eight-word passes, shorter passes and single rows; a partial last word, column block and int4 scale group)", FewRowKernelsMatch),
+        ("int8 / int4 / bf16 fused few-row products on CUDA: gate and up with their activation, projections of one input, a gated down projection, and a projection with the addition and norms after it, compiled for 1, 2 and 4 rows, equal the eight-row kernels and (but for a bias and the plain addition's norm, to rounding) the products run one after another bit for bit, directly and from a recorded graph (1 to 8 rows; 1, 2 and 4 splits)", FusedRowKernelsMatch),
+        ("int8 / int4 / bf16 fused few-row products on CUDA: whether they share a launch or run one after another is measured once per format, form and shape, on weights read from memory, and kept", FusedProductsMeasured),
         ("int8 / int4 / bf16 few-row products allocate nothing once warm: the device product into a kept output (1, 2 and 4 rows) none, the tensor product of one row only its output tensor; GPU pools reuse a size that empties and fills again without allocating", FewRowProductsAllocateNothing),
         ("packed projections sharing an input (int8, int4, bf16; biases; splits) and gated down projections match separate layers", PackedMany),
         ("packed epilogues: the bias, gelu and the residual in a bf16 or 4-bit product's epilogue (MatMulPackedEpilogue, the Linear helpers) equal the separate passes bit for bit, float32 and bfloat16 (1, 70 and 300 rows), with no pass after the product on CUDA's tensor cores; a transformer encoder layer's fused inference pass equals its layers run one by one", PackedEpilogues),
@@ -592,8 +594,11 @@ internal abstract partial class Tests
         }
 
         // Bytes allocated by this thread per call of `call`, after a warm-up (tier-up, tuning, the loop's helpers made once).
+        // In a scope of its own: the runner's keeps every tensor the test makes, and its list doubling inside a window
+        // counted 8 KB as the product's.
         static double BytesPerCall(Action call)
         {
+            using var scope = new TensorScope();
             for (int i = 0; i < 64; i++)
             {
                 call();
@@ -739,6 +744,210 @@ internal abstract partial class Tests
         {
             Idrak.Gpu.Cuda.CudaBackend.GemvSplits = null;
             Idrak.Gpu.Cuda.CudaBackend.GemvRowKernelsOn = true;
+        }
+    }
+
+    // The fused few-row products of CUDA: PtxKernels.FewRowsSource's kernels for 1, 2 and 4 rows against the eight-row ones
+    // (the same operations in the same order: the same bits), and one launch against the products run one after another
+    // (CudaBackend.FusedProducts), which this device may choose instead. Those are the same bits too at one split count, but
+    // for a product with a bias (scale and bias may round once in the kernel) and the norm after a plain residual addition
+    // (its squares are added over other threads). Every case also runs from a recorded graph. The failures are thrown together.
+    internal static void FusedRowKernelsMatch(Device device)
+    {
+        if (device.Type != DeviceType.Cuda)
+        {
+            return;
+        }
+
+        var b = device.Backend;
+        var random = new Random(97);
+        float[] Values(int count, float scale) => [.. Enumerable.Range(0, count).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale)];
+        var faults = new FaultList();
+        try
+        {
+            foreach (var format in new[] { PackedFormat.Int8, PackedFormat.Int4, PackedFormat.BFloat16 })
+            {
+                // Depths with eight-word passes, four-row passes and single rows; widths with a partial last word and block.
+                foreach (var (k, n) in new[] { (64, 1001), (1000, 1001), (2048, 2308) })
+                {
+                    using var first = PackedWeightFormats.Pack(format, Values(k * n, 0.5f), k, n, device);
+                    using var second = PackedWeightFormats.Pack(format, Values(k * n, 0.5f), k, n, device);
+                    using var narrow = PackedWeightFormats.Pack(format, Values(k * 130, 0.5f), k, 130, device);
+                    using var bias = Tensor.From(Values(n, 1f), [n], device);
+                    using var gain = Tensor.From(Values(n, 1f), [n], device);
+                    using var yGain = Tensor.From(Values(n, 1f), [n], device);
+                    foreach (int m in new[] { 1, 2, 3, 4, 5, 8 })
+                    {
+                        using var x = Tensor.From(Values(m * k, 1f), [m * k], device);
+                        using var up = Tensor.From(Values(m * k, 1f), [m * k], device);
+                        using var residual = Tensor.From(Values(m * n, 2f), [m * n], device);
+                        (Storage, Storage?, Storage?, Storage, int) Product(IKernelPackedWeight weight, Tensor? added, Tensor output) =>
+                            (weight.PackedValues.Storage, weight.ScaleValues?.Storage, added?.Storage, output.Storage, weight.Columns);
+
+                        // What it is, whether the separate products' bits are its own, and the run into three outputs of m · n.
+                        var forms = new List<(string Name, bool Exact, Func<Tensor[], bool> Run)>
+                        {
+                            ("three projections of one input", true, o => b.PackedMatMulMany(format, x.Storage, m, k,
+                                [Product(first, null, o[0]), Product(narrow, null, o[1]), Product(second, null, o[2])])),
+                            ("two projections of one input, one with a bias", false, o => b.PackedMatMulMany(format, x.Storage, m, k,
+                                [Product(first, bias, o[0]), Product(second, null, o[1])])),
+                            ("a projection with the addition and norm after it", false, o => b.PackedMatMulAddRmsNorm(format, x.Storage, first.PackedValues.Storage,
+                                first.ScaleValues?.Storage, o[0].Storage, m, n, k, residual.Storage, o[1].Storage, gain.Storage, o[2].Storage, 1e-6f, 1f)),
+                            ("a projection with its norm, the addition and the next norm", true, o => b.PackedMatMulNormAddRmsNorm(format, x.Storage, first.PackedValues.Storage,
+                                first.ScaleValues?.Storage, o[0].Storage, m, n, k, yGain.Storage, 1e-6f, 1f, residual.Storage, o[1].Storage, gain.Storage, o[2].Storage, 1e-5f, 1f)),
+                        };
+                        foreach (int activation in new[] { 0, 1, 2 })
+                        {
+                            forms.Add(($"gate and up with activation {activation}", true, o => b.PackedMatMulGatedPair(format, activation, x.Storage, m, k,
+                                [Product(first, null, o[0]), Product(second, null, o[1])], o[2].Storage)));
+                            if (activation < 2)
+                            {
+                                forms.Add(($"a down projection reading activation {activation}", true, o => b.PackedMatMulGated(format, activation, x.Storage, up.Storage,
+                                    first.PackedValues.Storage, first.ScaleValues?.Storage, o[0].Storage, m, n, k)));
+                            }
+                        }
+
+                        foreach (int splits in m is 1 or 4 or 8 ? new[] { 1, 2, 4 } : [2])
+                        {
+                            Idrak.Gpu.Cuda.CudaBackend.GemvSplits = splits;
+                            foreach (var (name, exact, run) in forms)
+                            {
+                                string what = $"{format}, {name}, {m} x {k} -> {n}, {splits} splits";
+                                float[][] Run(bool rowKernels, bool fused, bool recorded = false)
+                                {
+                                    (Idrak.Gpu.Cuda.CudaBackend.GemvRowKernelsOn, Idrak.Gpu.Cuda.CudaBackend.FusedProducts) = (rowKernels, fused);
+                                    Tensor[] outputs = [.. Enumerable.Range(0, 3).Select(_ => Tensor.From(new float[m * n], [m * n], device))];
+                                    try
+                                    {
+                                        bool ran = true;
+                                        if (recorded)
+                                        {
+                                            using var graph = ComputeGraph.Capture(device, () => ran = run(outputs));
+                                            foreach (var output in outputs)
+                                            {
+                                                output.Load(new float[m * n]);           // what the replay writes, not the recording
+                                            }
+
+                                            graph.Replay();
+                                            device.Synchronize();
+                                        }
+                                        else
+                                        {
+                                            ran = run(outputs);
+                                        }
+
+                                        Check(ran, $"{what}: the device ran it");
+                                        return [.. outputs.Select(o => o.ToArray())];
+                                    }
+                                    finally
+                                    {
+                                        foreach (var output in outputs)
+                                        {
+                                            output.Dispose();
+                                        }
+                                    }
+                                }
+
+                                void Same(float[][] expected, float[][] actual, string against)
+                                {
+                                    for (int j = 0; j < 3; j++)
+                                    {
+                                        int differ = expected[j].Where((v, i) => BitConverter.SingleToInt32Bits(v) != BitConverter.SingleToInt32Bits(actual[j][i])).Count();
+                                        float largest = expected[j].Zip(actual[j], (p, q) => MathF.Abs(p - q)).Max();
+                                        faults.Try(what, () => Check(differ == 0, $"{what}, output {j}: {differ} of {expected[j].Length} values differ {against} (largest difference {largest})"));
+                                    }
+                                }
+
+                                faults.Try(what, () =>
+                                {
+                                    float[][] fewer = Run(rowKernels: true, fused: true), separate = Run(rowKernels: true, fused: false);
+                                    Check(fewer[0].Any(v => v != 0f), $"{what}: wrote its first output");
+                                    Same(Run(rowKernels: false, fused: true), fewer, "from the eight-row kernel's");
+                                    Same(fewer, Run(rowKernels: true, fused: true, recorded: true), "between a call and its recorded graph");
+                                    Same(separate, Run(rowKernels: true, fused: false, recorded: true), "between the separate products and their recorded graph");
+                                    if (exact)
+                                    {
+                                        Same(separate, fewer, "from the products run one after another");
+                                    }
+                                    else
+                                    {
+                                        for (int j = 0; j < 3; j++)
+                                        {
+                                            AssertClose(separate[j], fewer[j], 1e-4f, $"{what}, output {j}, against the products run one after another");
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            faults.Throw();
+        }
+        finally
+        {
+            Idrak.Gpu.Cuda.CudaBackend.GemvSplits = null;
+            Idrak.Gpu.Cuda.CudaBackend.GemvRowKernelsOn = true;
+            Idrak.Gpu.Cuda.CudaBackend.FusedProducts = null;
+        }
+    }
+
+    // One launch or separate products (TuneOp.FusedFewRows): measured on the first call of a shape and not again, kept under
+    // the shape's own key, never with a forced setting or split count, and asked for by neither while a graph records.
+    internal static void FusedProductsMeasured(Device device)
+    {
+        if (device.Backend is not Idrak.Gpu.Cuda.CudaBackend cuda || !Idrak.Gpu.Cuda.CudaBackend.Autotune)
+        {
+            return;
+        }
+
+        const int K = 192, N = 1111;                                       // a shape no other test takes
+        var random = new Random(98);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+        bool persist = Idrak.Gpu.Cuda.CudaBackend.PersistTuning;
+        Idrak.Gpu.Cuda.CudaBackend.PersistTuning = false;                  // the test's choices stay out of the user's file
+        try
+        {
+            using var x = Tensor.From(Values(K), [K], device);
+            using var gate = PackedWeightFormats.Pack(PackedFormat.Int8, Values(K * N), K, N, device);
+            using var up = PackedWeightFormats.Pack(PackedFormat.Int8, Values(K * N), K, N, device);
+            using var y0 = Tensor.From(new float[N], [N], device);
+            using var y1 = Tensor.From(new float[N], [N], device);
+            using var hidden = Tensor.From(new float[N], [N], device);
+            float[] Pair()
+            {
+                Check(cuda.PackedMatMulGatedPair(PackedFormat.Int8, 0, x.Storage, 1, K, [(gate.PackedValues.Storage, gate.ScaleValues?.Storage, null, y0.Storage, N),
+                    (up.PackedValues.Storage, up.ScaleValues?.Storage, null, y1.Storage, N)], hidden.Storage), "the gated pair ran");
+                return hidden.ToArray();
+            }
+
+            cuda.ForgetMeasurements(Idrak.Gpu.Cuda.TuneOp.FusedFewRows);
+            int before = cuda.MeasuredCount;
+            Idrak.Gpu.Cuda.CudaBackend.FusedProducts = true;
+            Pair();                                                        // settles its split count
+            Idrak.Gpu.Cuda.CudaBackend.FusedProducts = false;
+            Pair();
+            Idrak.Gpu.Cuda.CudaBackend.FusedProducts = null;
+            Idrak.Gpu.Cuda.CudaBackend.GemvSplits = 2;
+            float[] pinned = Pair();
+            Idrak.Gpu.Cuda.CudaBackend.GemvSplits = null;
+            var key = Idrak.Gpu.Cuda.CudaBackend.FusedKey(PackedFormat.Int8, Idrak.Gpu.Cuda.PtxKernels.FewRowsForm.MultiAct, 1, K, N, N);
+            Check(cuda.MeasuredChoice(key) is null, "nothing is chosen with a forced setting or split count");
+            int settled = cuda.MeasuredCount;
+            float[] chosen = Pair();
+            Check(cuda.MeasuredCount == settled + 1 && cuda.MeasuredChoice(key) is 0 or 1, $"the first call measures the choice: {cuda.MeasuredCount - settled} measured, choice {cuda.MeasuredChoice(key)}");
+            int measured = cuda.MeasuredCount;
+            AssertClose(chosen, Pair(), 0f, "the next call runs the same way");
+            Check(cuda.MeasuredCount == measured && measured > before, "and measures nothing");
+            AssertClose(pinned, chosen, 1e-4f, "the values are the products' either way");
+        }
+        finally
+        {
+            Idrak.Gpu.Cuda.CudaBackend.GemvSplits = null;
+            Idrak.Gpu.Cuda.CudaBackend.FusedProducts = null;
+            Idrak.Gpu.Cuda.CudaBackend.PersistTuning = persist;
+            cuda.ForgetTuning();
         }
     }
 

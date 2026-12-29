@@ -127,30 +127,111 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     ];
 
     /// <summary>
-    /// Tests and benchmarks: false runs the plain few-row products of 1 to 4 rows on the eight-row kernels instead of the
+    /// Tests and benchmarks: false runs the few-row products of 1 to 4 rows on the eight-row kernels instead of the
     /// ones compiled for fewer rows (the same results bit for bit, so a comparison of the two).
     /// </summary>
     internal static bool GemvRowKernelsOn { get; set; } = true;
 
-    // The kernel of a few-row product: a plain product of m ≤ 4 rows on the kernel compiled for the fewest rows that hold
-    // m (PtxKernels.GemvRowVariants: fewer accumulators and no predicated-off rows, so more blocks fit a multiprocessor
-    // and more loads are in flight), equal bit for bit to the eight-row kernel; the fused kernels and more rows on the
-    // eight-row kernels. No allocation (the per-token path).
-    private static string GemvKernel(int variant, int m)
+    /// <summary>
+    /// Whether few-row products over packed weights that share an input (queries, keys and values; gate and up with their
+    /// activation), read a gated activation, or are followed by a residual addition and a norm run in one launch (true) or
+    /// one after another (false). Null (the default): measured per kernel and shape on this device, whichever is faster. The
+    /// products are the same either way; the sum's norm after a plain product adds its squares in another order.
+    /// IDRAK_CUDA_FUSED_PRODUCTS (1 or 0) sets it at start.
+    /// </summary>
+    internal static bool? FusedProducts { get; set; } = Environment.GetEnvironmentVariable("IDRAK_CUDA_FUSED_PRODUCTS") switch
+    {
+        "1" or "true" => true,
+        "0" or "false" => false,
+        _ => null,
+    };
+
+    // Which of PtxKernels.GemvRowVariants m rows take: the fewest that hold m; -1: the eight-row kernels.
+    private static int GemvRowVariant(int m)
     {
         var counts = PtxKernels.GemvRowVariants;
-        if (GemvRowKernelsOn && variant < GemvNormAddNorm && variant % 4 == GemvPlain && m >= 1)
+        for (int i = 0; GemvRowKernelsOn && m >= 1 && i < counts.Length; i++)
         {
-            for (int i = 0; i < counts.Length; i++)
+            if (m <= counts[i])
             {
-                if (m <= counts[i])
-                {
-                    return GemvRowKernels[variant / 4 * counts.Length + i];
-                }
+                return i;
             }
         }
 
-        return GemvKernels[variant];
+        return -1;
+    }
+
+    // The kernel of a few-row product, plain or fused: m ≤ 4 rows on the one compiled for the fewest rows that hold m
+    // (fewer accumulators and no predicated-off rows, so more blocks fit a multiprocessor and more loads are in flight),
+    // equal bit for bit to the eight-row kernel, which takes more rows. No allocation once compiled (the per-token path).
+    private IntPtr GemvKernel(int variant, int m)
+    {
+        int rows = GemvRowVariant(m);
+        if (rows < 0)
+        {
+            return K(GemvKernels[variant]);
+        }
+
+        // GemvPlain, GemvSilu, GemvGelu and GemvAddNorm are the first forms, in that order.
+        var (format, form) = variant >= GemvNormAddNorm ? (variant - GemvNormAddNorm, PtxKernels.FewRowsForm.NormAddNorm) : (variant / 4, (PtxKernels.FewRowsForm)(variant % 4));
+        return form == PtxKernels.FewRowsForm.Plain ? K(GemvRowKernels[format * PtxKernels.GemvRowVariants.Length + rows]) : FusedRowKernel(format, form, rows);
+    }
+
+    // The fused few-row kernels compiled for fewer rows, [(format * FusedForms + form) * GemvRowVariants.Length + i], each a
+    // module of its own compiled when first launched (zero until then).
+    private const int FusedForms = (int)PtxKernels.FewRowsForm.MultiAct + 1;
+    private readonly IntPtr[] _fusedRowKernels = new IntPtr[3 * FusedForms * PtxKernels.GemvRowVariants.Length];
+    private readonly Lock _fusedRowCompiling = new();
+
+    private IntPtr FusedRowKernel(int format, PtxKernels.FewRowsForm form, int rows)
+    {
+        ref IntPtr place = ref _fusedRowKernels[(format * FusedForms + (int)form) * PtxKernels.GemvRowVariants.Length + rows];
+        IntPtr function = Volatile.Read(ref place);
+        if (function != IntPtr.Zero)
+        {
+            return function;
+        }
+
+        lock (_fusedRowCompiling)
+        {
+            if (place == IntPtr.Zero)
+            {
+                var (name, text) = PtxKernels.FewRowsSource((PackedFormat)format, form, PtxKernels.GemvRowVariants[rows]);
+                MakeCurrent();
+                IntPtr module = LoadModule(text, name);
+                fixed (byte* entry = System.Text.Encoding.ASCII.GetBytes(name + "\0"))
+                {
+                    Check(cuModuleGetFunction(out function, module, entry), $"cuModuleGetFunction({name})");
+                }
+
+                AddSignatures([new(function, (name, PtxKernels.ParameterCountsOf(text)[name]))]);   // before it can be launched
+                Volatile.Write(ref place, function);
+            }
+
+            return place;
+        }
+    }
+
+    // What a fused kernel's split count is kept under: its variant, and the rows it was compiled for when fewer than eight
+    // (a kernel of its own: a count measured on the eight-row kernel is not its count).
+    private static int FusedVariant(int variant, int m) => GemvRowVariant(m) is >= 0 and var rows ? variant + 16 * PtxKernels.GemvRowVariants[rows] : variant;
+
+    // What the choice between one launch and separate products is kept under: the format, the form and the shapes.
+    internal static TuneKey FusedKey(PackedFormat format, PtxKernels.FewRowsForm form, int m, int k, int n0, int n1 = 0, int n2 = 0, int biases = 0) =>
+        new(TuneOp.FusedFewRows, (int)format * FusedForms + (int)form, m, k, n0, n1, n2, biases);
+
+    // Whether the products run one after another (1) or in one launch (0): forced, known, or one launch while nothing can be
+    // measured. False when it should be measured now. A forced split count (tests and benchmarks) is one launch's: nothing is
+    // measured with it, or the choice kept would be that count's.
+    private bool TryFused(TuneKey key, out int separate)
+    {
+        if (FusedProducts is null && GemvSplits is null)
+        {
+            return TryTuned(key, [0, 1], 0, out separate);
+        }
+
+        separate = FusedProducts is false ? 1 : 0;
+        return true;
     }
 
     private static readonly string[] GemvMultiKernels =
@@ -233,7 +314,10 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     // `up`: the gated kernels' second input; `tail`: further arguments (the addnorm kernels').
     // `variant`: format * 4 + GemvPlain / GemvSilu / GemvGelu / GemvAddNorm, or GemvNormAddNorm + format (an index into GemvKernels).
     private void PackedFewRows(int variant, Storage x, Storage q, Storage scales, Storage y, int m, int n, int k, int words, int align = 1,
-        Storage? up = null, ReadOnlySpan<ulong> tail = default)
+        Storage? up = null) => PackedFewRows(variant, x, q, scales, P(y), m, n, k, words, align, up, []);
+
+    private void PackedFewRows(int variant, Storage x, Storage q, Storage scales, ulong y, int m, int n, int k, int words, int align,
+        Storage? up, ReadOnlySpan<ulong> tail)
     {
         int columnBlocks = (words + 31) / 32;
         var rows = new FewRows(GemvKernel(variant, m), x, q, scales, up, SplitCounters(columnBlocks + 1), m, n, k, words, align);
@@ -253,18 +337,18 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             int formula = GemvSplitCount(columnBlocks, k);
             Span<int> candidates = stackalloc int[SplitCountsLength];
             candidates = candidates[..GemvSplitCandidates(k, align, candidates)];
-            var key = GemvSplitsKey(variant, m, n, k);
+            var key = GemvSplitsKey(up is null && tail.IsEmpty ? variant : FusedVariant(variant, m), m, n, k);
             if (!TryTuned(key, candidates, formula, out splits))
             {
-                splits = MeasureFewRows(rows, key, candidates.ToArray(), formula, P(y), tail.IsEmpty ? null : tail.ToArray());
+                splits = MeasureFewRows(rows, key, candidates.ToArray(), formula, y, tail.IsEmpty ? null : tail.ToArray());
             }
         }
 
-        RunFewRows(rows, P(y), tail, splits);
+        RunFewRows(rows, y, tail, splits);
     }
 
     // A few-row packed product but for its output, further arguments and split count (PackedFewRows).
-    private readonly record struct FewRows(string Kernel, Storage X, Storage Q, Storage Scales, Storage? Up, Storage Counters, int M, int N, int K,
+    private readonly record struct FewRows(IntPtr Kernel, Storage X, Storage Q, Storage Scales, Storage? Up, Storage Counters, int M, int N, int K,
         int Words, int Align)
     {
         public int ColumnBlocks => (Words + 31) / 32;
@@ -303,7 +387,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             }
 
             extra.CopyTo(args[used..]);
-            Launch(K(rows.Kernel), (uint)rows.ColumnBlocks, (uint)count, 1, PtxKernels.Int8GemvThreads, 1, args[..(used + extra.Length)]);
+            Launch(rows.Kernel, (uint)rows.ColumnBlocks, (uint)count, 1, PtxKernels.Int8GemvThreads, 1, args[..(used + extra.Length)]);
         }
         finally
         {
@@ -662,12 +746,13 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
         }
 
         // The activation computed per input value inside the product (fused), or by its own pass first (separate): which
-        // is faster depends on the card and the format (eight int4 columns per word repay the extra work sooner than four
-        // int8 or two bfloat16 ones), so it is measured per shape; both write all of y.
-        // Before measuring: fused for int4, separate for the others. Once known, read without building the runs' closure.
-        var key = new TuneKey(TuneOp.GatedActivation, (int)format * 4 + (activation == 0 ? GemvSilu : GemvGelu), m, n, k);
-        int fallback = format == PackedFormat.Int4 ? 0 : 1;
-        if (!TryTuned(key, [0, 1], fallback, out int separate))
+        // is faster depends on the card and the shape, so it is measured per shape; both write all of y.
+        // Before measuring: separate. Every block of output columns computes all k activations again when they are fused,
+        // the pass computes them once. Once known, read without building the runs' closure.
+        var key = new TuneKey(TuneOp.GatedActivation, FusedVariant((int)format * 4 + (activation == 0 ? GemvSilu : GemvGelu), m), m, n, k);
+        const int fallback = 1;
+        int separate = FusedProducts is false ? 1 : 0;
+        if (FusedProducts is null && !TryTuned(key, [0, 1], fallback, out separate))
         {
             separate = MeasureGated(key, fallback, format, activation, gate, up, packed, scales, y, m, n, k);
         }
@@ -712,10 +797,57 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return false;
         }
 
-        int cpw = format.ValuesPerWord();
-        PackedFewRows((int)format * 4 + GemvAddNorm, x, packed, scales ?? packed, y, m, n, k, (n + cpw - 1) / cpw, format.SplitAlignment(),
-            tail: [P(residual), P(sum), P(gain), P(normalized), F(eps), F(offset)]);
+        PackedAddNorm(format, x, packed, scales, y, m, n, k, [P(residual), P(sum), P(gain), P(normalized), F(eps), F(offset)]);
         return true;
+    }
+
+    // A few-row product followed by a residual addition and a norm, or by the norm of y first: `tail` is what the fused
+    // kernels take after the counters (residual, sum, gain, normalized, eps, offset, then y's gain, eps and offset). In one
+    // launch, or the plain product and the row kernels after it, whichever this device runs faster for the shape.
+    private void PackedAddNorm(PackedFormat format, Storage x, Storage packed, Storage? scales, Storage y, int m, int n, int k, ReadOnlySpan<ulong> tail)
+    {
+        var key = FusedKey(format, tail.Length > AddNormArguments ? PtxKernels.FewRowsForm.NormAddNorm : PtxKernels.FewRowsForm.AddNorm, m, k, n);
+        if (!TryFused(key, out int separate))
+        {
+            separate = MeasureAddNorm(key, format, x, packed, scales, m, n, k, tail.ToArray());
+        }
+
+        RunAddNorm(separate, format, x, packed, scales, P(y), m, n, k, tail);
+    }
+
+    // The add-and-normalize kernels' arguments after the counters, without those of y's own norm.
+    private const int AddNormArguments = 6;
+
+    // The three outputs in scratch memory, since the sum may be the residual itself; one launch when there is no room for them.
+    private int MeasureAddNorm(TuneKey key, PackedFormat format, Storage x, Storage packed, Storage? scales, int m, int n, int k, ulong[] tail)
+    {
+        int separate = 0;
+        ulong size = (ulong)((long)m * n * sizeof(float));
+        WithScratch(3L * m * n, scratch =>
+        {
+            (tail[1], tail[3]) = (scratch + size, scratch + 2 * size);
+            separate = Tune(key, [0, 1], 0, choice => RunAddNorm(choice, format, x, packed, scales, scratch, m, n, k, tail), cold: true);
+        });
+        return separate;
+    }
+
+    private void RunAddNorm(int separate, PackedFormat format, Storage x, Storage packed, Storage? scales, ulong y, int m, int n, int k, ReadOnlySpan<ulong> tail)
+    {
+        int cpw = format.ValuesPerWord(), words = (n + cpw - 1) / cpw, align = format.SplitAlignment();
+        bool normAdd = tail.Length > AddNormArguments;
+        if (separate == 0)
+        {
+            PackedFewRows(normAdd ? GemvNormAddNorm + (int)format : (int)format * 4 + GemvAddNorm, x, packed, scales ?? packed, y, m, n, k, words, align, null, tail);
+            return;
+        }
+
+        PackedFewRows((int)format * 4 + GemvPlain, x, packed, scales ?? packed, y, m, n, k, words, align, null, []);
+        if (normAdd)
+        {
+            LaunchRows(K("rms_norm_affine_f32"), m, y, tail[6], y, U(n), tail[7], tail[8], U(m));
+        }
+
+        LaunchRows(K("add_rms_norm_affine_f32"), m, tail[0], y, tail[1], tail[2], tail[3], U(n), tail[4], tail[5], U(m));
     }
 
     // The sandwich block's projection, the norm of its output, the residual addition and the next norm in one launch: the
@@ -730,9 +862,8 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return base.PackedMatMulNormAddRmsNormKernel(format, x, packed, scales, y, m, n, k, yGain, yEps, yOffset, residual, sum, gain, normalized, eps, offset);
         }
 
-        int cpw = format.ValuesPerWord();
-        PackedFewRows(GemvNormAddNorm + (int)format, x, packed, scales ?? packed, y, m, n, k, (n + cpw - 1) / cpw, format.SplitAlignment(),
-            tail: [P(residual), P(sum), P(gain), P(normalized), F(eps), F(offset), P(yGain), F(yEps), F(yOffset)]);
+        PackedAddNorm(format, x, packed, scales, y, m, n, k,
+            [P(residual), P(sum), P(gain), P(normalized), F(eps), F(offset), P(yGain), F(yEps), F(yOffset)]);
         return true;
     }
 
@@ -759,9 +890,67 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return false;
         }
 
-        int cpw = format.ValuesPerWord();
+        // In one launch, or one product after another, whichever this device runs faster for these shapes.
+        var key = FusedKey(format, hidden is null ? PtxKernels.FewRowsForm.Multi : PtxKernels.FewRowsForm.MultiAct, m, k, products[0].Columns,
+            products.Length > 1 ? products[1].Columns : 0, products.Length > 2 ? products[2].Columns : 0, Biases(products));
+        if (!TryFused(key, out int separate))
+        {
+            separate = MeasureFused(key, format, x, m, k, products.ToArray(), activation, hidden);
+        }
+
+        RunFused(separate, format, x, m, k, products, activation, hidden);
+        return true;
+    }
+
+    // Bit j set: product j has a bias.
+    private static int Biases(ReadOnlySpan<(Storage Packed, Storage? Scales, Storage? Bias, Storage Output, int Columns)> products)
+    {
+        int biases = 0;
+        for (int j = 0; j < products.Length; j++)
+        {
+            biases |= products[j].Bias is null ? 0 : 1 << j;
+        }
+
+        return biases;
+    }
+
+    private int MeasureFused(TuneKey key, PackedFormat format, Storage x, int m, int k,
+        (Storage Packed, Storage? Scales, Storage? Bias, Storage Output, int Columns)[] products, int activation, Storage? hidden) =>
+        Tune(key, [0, 1], 0, separate => RunFused(separate, format, x, m, k, products, activation, hidden), cold: true);
+
+    // Products of one input in one launch (separate = 0) or one after another, each output (and hidden) written whole.
+    private void RunFused(int separate, PackedFormat format, Storage x, int m, int k,
+        ReadOnlySpan<(Storage Packed, Storage? Scales, Storage? Bias, Storage Output, int Columns)> products, int activation, Storage? hidden)
+    {
+        int cpw = format.ValuesPerWord(), align = format.SplitAlignment();
+        if (separate != 0)
+        {
+            foreach (var (packed, scales, bias, output, columns) in products)
+            {
+                if (columns == 0)
+                {
+                    continue;
+                }
+
+                PackedFewRows((int)format * 4 + GemvPlain, x, packed, scales ?? packed, output, m, columns, k, (columns + cpw - 1) / cpw, align);
+                if (bias is not null)
+                {
+                    AddRowVectorKernel(output, bias, output, m, columns);
+                }
+            }
+
+            if (hidden is not null)
+            {
+                GatedActivationKernel(products[0].Output, products[1].Output, hidden, m * products[0].Columns, activation);
+            }
+
+            return;
+        }
+
         int multiGemv = (int)format * 2 + (hidden is null ? 0 : 1);
-        string kernel = GemvMultiKernels[multiGemv];
+        int rowVariant = GemvRowVariant(m);
+        IntPtr kernel = rowVariant < 0 ? K(GemvMultiKernels[multiGemv])
+            : FusedRowKernel((int)format, hidden is null ? PtxKernels.FewRowsForm.Multi : PtxKernels.FewRowsForm.MultiAct, rowVariant);
         int nmax = 0, totalBlocks = 0;
         foreach (var product in products)
         {
@@ -770,7 +959,6 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
         }
 
         int columnBlocks = ((nmax + cpw - 1) / cpw + 31) / 32;
-        int align = format.SplitAlignment();
         var counters = SplitCounters(columnBlocks * (products.Length + (hidden is null ? 0 : 1)));
         var rows = new ManyRows(kernel, x, counters, hidden, m, k, nmax, align, columnBlocks, activation);
         int wanted;
@@ -782,14 +970,8 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
         {
             // Measured once per shape (every output, and the activation's, is written again by the run that follows); once
             // known, read without allocating (no candidate array, no copy of the products, no closure).
-            int biases = 0;
-            for (int j = 0; j < products.Length; j++)
-            {
-                biases |= products[j].Bias is null ? 0 : 1 << j;
-            }
-
-            var name = new TuneKey(TuneOp.GemvMultiSplits, multiGemv, m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
-                products.Length > 2 ? products[2].Columns : 0, biases);
+            var name = new TuneKey(TuneOp.GemvMultiSplits, FusedVariant(multiGemv, m), m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
+                products.Length > 2 ? products[2].Columns : 0, Biases(products));
             int formula = GemvSplitCount(totalBlocks, k);
             Span<int> candidates = stackalloc int[SplitCountsLength];
             candidates = candidates[..GemvSplitCandidates(k, align, candidates)];
@@ -800,11 +982,10 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
         }
 
         RunMany(rows, products, wanted);
-        return true;
     }
 
     // A multi-output few-row product but for its products and split count (PackedMany).
-    private readonly record struct ManyRows(string Kernel, Storage X, Storage Counters, Storage? Hidden, int M, int K, int Nmax, int Align, int ColumnBlocks,
+    private readonly record struct ManyRows(IntPtr Kernel, Storage X, Storage Counters, Storage? Hidden, int M, int K, int Nmax, int Align, int ColumnBlocks,
         int Activation);
 
     private int MeasureMany(ManyRows rows, TuneKey name, int[] candidates, int formula,
@@ -845,7 +1026,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
 
             args[24] = U(rows.Activation);
             args[25] = hidden is null ? 0UL : P(hidden);
-            Launch(K(rows.Kernel), (uint)columnBlocks, (uint)splits, (uint)products.Length, PtxKernels.Int8GemvThreads, 1, hidden is null ? args[..24] : args);
+            Launch(rows.Kernel, (uint)columnBlocks, (uint)splits, (uint)products.Length, PtxKernels.Int8GemvThreads, 1, hidden is null ? args[..24] : args);
         }
         finally
         {
