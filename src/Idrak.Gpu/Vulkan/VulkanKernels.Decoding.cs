@@ -385,7 +385,7 @@ internal static partial class VulkanKernels
         {
             CacheFormat.BFloat16 => BFloat16At(k, cache, slot * words + (dd >> 1), dd),
             CacheFormat.Int8 => Int8At(k, cache, slot * words, dd),
-            CacheFormat.Stored => valueRows!.At(slot, slot, dd)[0],
+            CacheFormat.Stored => valueRows!.Factors(slot, slot, dd)[0],       // a weight multiplies many of a row
             _ => cache[slot * dim + dd],
         };
 

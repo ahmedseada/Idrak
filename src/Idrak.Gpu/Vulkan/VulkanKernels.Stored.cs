@@ -237,6 +237,14 @@ internal static partial class VulkanKernels
         }
 
         /// <summary>
+        /// <see cref="At"/> for a sum that multiplies several of the values by one factor: they reach it through an integer
+        /// operation that changes nothing, which only the row's bytes (below 2^31) tell. A compiler that sees g · (code ·
+        /// scale) for many codes of one scale may work out (g · scale) · code, one product for all, and round otherwise;
+        /// NVIDIA's does, NoContraction on every operation or not.
+        /// </summary>
+        public Val[] Factors(Val row, Val scaleRow, Val at) => [.. At(row, scaleRow, at).Select(v => (v.AsUInt() ^ (_rowBytes >> 31)).AsFloat())];
+
+        /// <summary>
         /// <paramref name="body"/>(position, values) for each of the first <paramref name="count"/> values of a row in turn, a
         /// program's lanes at a time; what a block shares (its scale) is worked out once a block. Lanes past
         /// <paramref name="count"/> in its last step are the row's own padding.
@@ -285,7 +293,7 @@ internal static partial class VulkanKernels
             {
                 k.For(k.Int(0), count, j =>
                 {
-                    var values = weight.At(j, first + j, column * lanes);
+                    var values = weight.Factors(j, first + j, column * lanes);
                     for (int r = 0; r < rows; r++)
                     {
                         var g = x[starts[r] + first + j];

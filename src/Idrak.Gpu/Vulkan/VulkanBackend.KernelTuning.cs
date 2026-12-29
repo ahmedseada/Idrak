@@ -78,6 +78,9 @@ internal enum VulkanTuneOp : byte
 
     /// <summary>Attention over many query rows of a cache kept in a type's blocks: the tiled kernel (at a width) or the decoding kernel.</summary>
     StoredAttention,
+
+    /// <summary>A kernel over values kept as stored, other than a product's: the type's small lookup tables bound (0) or inside the kernel (1).</summary>
+    StoredTables,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>
@@ -310,11 +313,20 @@ internal sealed unsafe partial class VulkanBackend
 
             // Each remaining candidate is timed as it runs in practice, several dispatches back to back (as many as take
             // about 0.5 ms, at most 32); candidates take turns, five rounds, so a device still raising its clocks slows
-            // every candidate alike; the median of the five is kept. When the rounds would outlast the budget, the single
-            // runs decide: the fastest when it takes at most ScreenMargin of the formula's choice's time, else the formula's.
-            var repeats = kept.Select(c => Math.Clamp((int)Math.Ceiling(0.5 / Math.Max(once[c], 1e-3)), 1, 32)).ToArray();
-            double rounds = 5 * kept.Select((c, i) => once[c] * repeats[i]).Sum();
-            if (spent.Elapsed.TotalMilliseconds + rounds > budget)
+            // every candidate alike; the median of the five is kept. When the rounds would outlast the budget, the slowest
+            // single runs are left out, down to the fastest and the formula's choice; when two still do, the single runs
+            // decide: the fastest when it takes at most ScreenMargin of the formula's choice's time, else the formula's.
+            int Repeats(int c) => Math.Clamp((int)Math.Ceiling(0.5 / Math.Max(once[c], 1e-3)), 1, 32);
+            double left = budget - spent.Elapsed.TotalMilliseconds;
+            while (kept.Length > 2 && 5 * kept.Sum(c => once[c] * Repeats(c)) > left)
+            {
+                int slowest = kept.Where(c => c != formulaAt).MaxBy(c => once[c]);
+                kept = [.. kept.Where(c => c != slowest)];
+            }
+
+            var repeats = kept.Select(Repeats).ToArray();
+            double rounds = 5 * kept.Sum(c => once[c] * Repeats(c));
+            if (rounds > left)
             {
                 int quickest = Array.IndexOf(once, best);
                 return Keep(key, formulaAt < 0 || best <= once[formulaAt] * ScreenMargin ? list[quickest] : fallback, list);

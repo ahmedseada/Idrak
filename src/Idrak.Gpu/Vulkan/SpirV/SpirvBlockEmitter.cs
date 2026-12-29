@@ -93,7 +93,8 @@ internal sealed class BlockTables
 /// integer arithmetic or guarded, so the values are the CPU's bits on a device that keeps subnormals; for one that flushes
 /// them (<paramref name="flushes"/>) the operations that could meet one keep it themselves (KernelBuilder.MulKept and the
 /// like). Few could: a value is followed as a multiple of a power of two (an integer of 1, a half of 2^-24, a product of the
-/// two), and what is a multiple of 2^-126 is never subnormal.
+/// two), and what is a multiple of 2^-126 is never subnormal. Where the values are such multiples times a scale the block
+/// stores as it likes, one test of the scale tells for all of them that no product is subnormal (<see cref="BlockUnits.Scales"/>).
 /// </summary>
 /// <param name="k">The kernel.</param>
 /// <param name="program">The program: a decoder over <paramref name="bytes"/>, or an encoder over <paramref name="values"/>.</param>
@@ -109,9 +110,14 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
     private int _next;
     private Val _base, _index;
 
-    // The exponent of a power of two each float is a multiple of (Units), by its id; one not here may be anything.
+    // The exponent of a power of two each float is a multiple of (BlockUnits), by its id; one not here may be anything.
     private readonly Dictionary<uint, int> _units = [];
-    private const int Anything = -149, Normal = -126;
+    private const int Anything = BlockUnits.Anything, Normal = BlockUnits.Normal;
+
+    // Whether the only operations that could meet a subnormal are products with a scale that are the values themselves, and
+    // those of this pass, each the device's own until its end (Settle).
+    private readonly bool _scales = flushes && BlockUnits.Scales(program);
+    private readonly List<(Val Product, Val Value, Val Scale, int Unit)> _products = [];
 
     /// <summary>
     /// The block's shared work (<see cref="BlockProgram.EmitBlock"/>) for the block at byte <paramref name="start"/> (unsigned)
@@ -121,7 +127,7 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
     {
         _base = start;
         Begin(_blockLoads);
-        return program.EmitBlock(this);
+        return Settle(program.EmitBlock(this));
     }
 
     /// <summary>The values from position <paramref name="index"/> of the block whose shared work is <paramref name="block"/> (<see cref="Block"/>, the last one emitted).</summary>
@@ -129,8 +135,40 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
     {
         _index = index;
         Begin(_valueLoads);
-        return program.EmitValues(this, block);
+        return Settle(program.EmitValues(this, block));
     }
+
+    // The pass's values with its products right: worked out again, subnormals kept, where a scale of theirs is not enough.
+    private Val[] Settle(Val[] results)
+    {
+        if (_products.Count == 0)
+        {
+            return results;
+        }
+
+        var enough = _products.GroupBy(p => p.Scale.Id).Select(g => Enough(g.First().Scale, g.Min(p => p.Unit))).Aggregate((a, b) => a & b);
+        var settled = _products.Select(p => k.Local(p.Product)).ToArray();
+        k.If(!enough, () =>
+        {
+            var kept = k.MulKept([.. _products.Select(p => p.Value)], [.. _products.Select(p => p.Scale)]);
+            for (int i = 0; i < kept.Length; i++)
+            {
+                settled[i].V = kept[i];
+            }
+        });
+        var right = new Dictionary<uint, Val>();
+        for (int i = 0; i < settled.Length; i++)
+        {
+            right[_products[i].Product.Id] = settled[i].V;
+        }
+
+        _products.Clear();
+        return Array.ConvertAll(results, r => right.GetValueOrDefault(r.Id, r));
+    }
+
+    // Whether a scale times any multiple of 2^unit (at least 2^-126) is a zero or normal: whether it is 2^(-126 - unit) or more.
+    private Val Enough(Val scale, int unit) =>
+        (scale.AsUInt() & k.UInt(0x7FFFFFFFu)) >= k.UInt(BitConverter.SingleToUInt32Bits(MathF.ScaleB(1f, Math.Max(Normal, Normal - unit))));
 
     // The words of another position (or block) are other values: nothing loaded before is kept.
     private void Begin(LoadGroup[] loads)
@@ -213,7 +251,7 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
 
     public Val Int(int value) => k.Int(value);
 
-    public Val Float(float value) => Of(k.Float(value), UnitOf(value));
+    public Val Float(float value) => Of(k.Float(value), BlockUnits.Of(value));
 
     public Val Index() => _index;
 
@@ -227,13 +265,7 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
             return entry;
         }
 
-        int unit = int.MaxValue;
-        foreach (int word in table.Words)
-        {
-            unit = Math.Min(unit, UnitOf(BitConverter.Int32BitsToSingle(word)));
-        }
-
-        return Of(entry, unit);
+        return Of(entry, BlockUnits.Of(table));
     }
 
     // Records what a float is a multiple of.
@@ -249,24 +281,32 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
 
     private int Unit(Val value) => _units.GetValueOrDefault(value.Id, Anything);
 
-    // The exponent of the lowest set bit of a float (0: of any power of two).
-    private static int UnitOf(float value)
-    {
-        int bits = BitConverter.SingleToInt32Bits(value) & 0x7FFFFFFF, exponent = bits >> 23, fraction = bits & 0x7FFFFF;
-        return bits == 0 || exponent == 255 ? 1024
-            : exponent == 0 ? Anything + System.Numerics.BitOperations.TrailingZeroCount(fraction)
-            : exponent - 150 + System.Numerics.BitOperations.TrailingZeroCount(fraction | 0x800000);
-    }
-
     /// <summary>values[i] · scale, each rounded alone, subnormals kept.</summary>
     public Val[] Scale(Val[] values, Val scale)
     {
-        if (!flushes || values.All(v => Unit(v) + Unit(scale) >= Normal && Unit(v) >= Normal && Unit(scale) >= Normal))
+        int unit = values.Min(Unit);
+        if (!flushes || unit + Unit(scale) >= Normal && unit >= Normal && Unit(scale) >= Normal)
         {
             return [.. values.Select(v => k.MulRounded(v, scale))];
         }
 
-        return k.MulKept(values, [.. values.Select(_ => scale)]);
+        Val[] scales = [.. values.Select(_ => scale)];
+        if (unit < Normal)
+        {
+            return k.MulKept(values, scales);
+        }
+
+        // One test for all: a scale large enough gives no subnormal.
+        var products = values.Select(v => k.Local(k.MulRounded(v, scale))).ToArray();
+        k.If(!Enough(scale, unit), () =>
+        {
+            var kept = k.MulKept(values, scales);
+            for (int i = 0; i < kept.Length; i++)
+            {
+                products[i].V = kept[i];
+            }
+        });
+        return [.. products.Select(p => p.V)];
     }
 
     /// <summary>a − b rounded alone, subnormals kept.</summary>
@@ -356,8 +396,15 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
     // A float operation of two values: the device's own where neither they nor the result can be subnormal, or it keeps them.
     private Val Floats(BlockOp op, Val a, Val b)
     {
-        int left = Unit(a), right = Unit(b), unit = op == BlockOp.FloatMultiply ? Math.Max(Anything, left + right) : Math.Min(left, right);
-        bool plain = !flushes || op != BlockOp.FloatDivide && Math.Min(unit, Math.Min(left, right)) >= Normal;
+        int left = Unit(a), right = Unit(b), unit = BlockUnits.Of(op, left, right);
+        bool plain = !flushes || BlockUnits.Plain(op, left, right);
+        if (!plain && _scales)
+        {
+            var product = k.MulRounded(a, b);                             // only such a product comes here (BlockUnits.Scales)
+            _products.Add(left >= Normal ? (product, a, b, left) : (product, b, a, right));
+            return product;
+        }
+
         var value = op switch
         {
             BlockOp.FloatLess => plain ? a < b : k.LessKept(a, b),
@@ -371,10 +418,10 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
 
     public Val Unary(BlockOp op, Val a) => op switch
     {
-        BlockOp.ToFloat => Of(a.ToFloat(), 0),
+        BlockOp.ToFloat => Of(a.ToFloat(), BlockUnits.Of(op)),
         BlockOp.AsFloat => a.AsFloat(),
         BlockOp.AsInt => a.AsInt(),
-        BlockOp.HalfToFloat => Of(HalfToFloat(a), -24),
+        BlockOp.HalfToFloat => Of(HalfToFloat(a), BlockUnits.Of(op)),
         BlockOp.ToHalf => VulkanKernels.RoundFloat16(k, a).AsInt(),
         BlockOp.ToInt => ToInt(a),
         _ => throw new NotSupportedException($"SPIR-V: no operation {op} of one value."),
