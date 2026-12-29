@@ -410,8 +410,9 @@ internal static class ModelChoices
         if (model.Weights is { } chosen)
         {
             // Packed weights (or offload) are said on the error output, so the answer's output stays the answer.
+            // A file whose weights keep the types it stores them in lost nothing: "weights kept packed" above says it.
             string line = $"weights {chosen}";
-            if (chosen.Format is not ("float32" or "bfloat16") || chosen.Offload)
+            if (chosen.Format is not ("float32" or "bfloat16" or AutoWeights.AsStored) || chosen.Offload)
             {
                 context.Error(line + " (-w names a format)");
             }
