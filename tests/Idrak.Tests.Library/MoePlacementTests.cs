@@ -22,6 +22,8 @@ internal abstract partial class Tests
         ("moe placement: a layer whose experts are placed apart (caches of 1, 2 and every expert; cold experts copied in or computed by the CPU; routed on the device and on the host) gives the resident layer's results bit for bit (a GPU's cold rows computed by the CPU within 1e-5: the CPU's activation), keeps at most its capacity on the device, keeps the most picked, and routes on the device once every expert is resident", MoePlacementLayer),
         ("moe placement: under a device memory limit below every expert's bytes, the layer with its experts placed apart runs and holds less device memory, the time per token measured cold and warm", MoePlacementLimit),
         ("moe placement: a checkpoint loaded with the experts offloaded (each layer's cache) or lazily (each expert read the first time the router picks it, those never picked never read) predicts the whole load's logits bit for bit", MoePlacementLoad),
+        ("moe placement: with experts' weights kept on the host (IDRAK_MOE_HOST_COPIES, PretrainedOptions.ExpertHostCopies) nothing is copied back to make room, without it every expert's bytes are; the results are the resident layer's bit for bit with a shared expert too, and the kept weights go with the layer", MoePlacementHostCopies),
+        ("moe placement: a module moved with KeptTensors takes its own tensors again when it comes back, and a copy written into since is copied back as it is now", KeptTensorsMove),
     ];
 
     // A device with a memory limit (ComputeResources.GpuMemoryLimit), every operation through the host fallback and the
@@ -150,8 +152,11 @@ internal abstract partial class Tests
         Check(none is { Offload: true, DeviceExperts: 1 }, $"no room: still one a layer ({none})");
         Check(ExpertPlacements.Get("resident").Place(Request(1 * Mb)) is { Offload: false, DeviceExperts: 8 }, "resident keeps every expert on the device");
         Check(ExpertPlacements.ParseCacheMegabytes("64", "x") == 64 * Mb && ExpertPlacements.ParseCacheMegabytes(" ", "x") is null
-              && !ExpertPlacements.ParseCold(null, "x") && !ExpertPlacements.ParseCold("copy", "x") && ExpertPlacements.ParseCold("CPU", "x"), "the settings' values");
-        foreach (var (bad, parse) in new (string, Action)[] { ("-3", () => ExpertPlacements.ParseCacheMegabytes("-3", "IDRAK_MOE_DEVICE_EXPERTS_MB")), ("gpu", () => ExpertPlacements.ParseCold("gpu", "IDRAK_MOE_COLD")) })
+              && !ExpertPlacements.ParseCold(null, "x") && !ExpertPlacements.ParseCold("copy", "x") && ExpertPlacements.ParseCold("CPU", "x")
+              && ExpertPlacements.ParseHostCopies(null, "x") is null && ExpertPlacements.ParseHostCopies("Auto", "x") is null
+              && ExpertPlacements.ParseHostCopies("keep", "x") == true && ExpertPlacements.ParseHostCopies(" drop ", "x") == false, "the settings' values");
+        foreach (var (bad, parse) in new (string, Action)[] { ("-3", () => ExpertPlacements.ParseCacheMegabytes("-3", "IDRAK_MOE_DEVICE_EXPERTS_MB")), ("gpu", () => ExpertPlacements.ParseCold("gpu", "IDRAK_MOE_COLD")),
+            ("some", () => ExpertPlacements.ParseHostCopies("some", "IDRAK_MOE_HOST_COPIES")) })
         {
             try
             {
@@ -321,6 +326,83 @@ internal abstract partial class Tests
         }
     }
 
+    internal static void MoePlacementHostCopies(Device device)
+    {
+        var target = PlacementDevice(device);
+        const int Dim = 24, Hidden = 40, Experts = 9, K = 2, Tokens = 5, Capacity = 3;
+        var random = new Random(63);
+        using var first = Tensor.From([.. Enumerable.Range(0, Tokens * Dim).Select(_ => random.NextSingle() * 2 - 1)], [1, Tokens, Dim], target);
+        using var second = Tensor.From([.. Enumerable.Range(0, Tokens * Dim).Select(_ => random.NextSingle() * 2 - 1)], [1, Tokens, Dim], target);
+        foreach (int shared in (int[])[0, 32])
+        {
+            MixtureOfExperts Layer() => new(Dim, Hidden, Experts, K, normalizeTopK: true, sharedHidden: shared, device: target, random: new Random(64));
+            float[] expected, expectedSecond;
+            using (var resident = Layer())
+            {
+                (expected, expectedSecond) = (PlacementRun(resident, first, onDevice: true), PlacementRun(resident, second, onDevice: true));
+            }
+
+            foreach (bool? copies in (bool?[])[true, false, null])
+            {
+                string what = $"{target}, {(shared > 0 ? "a shared expert" : "no shared expert")}, copies on the host {copies?.ToString() ?? "as it has room"}";
+                using var moe = Layer();
+                var cache = moe.OffloadExperts(target, Capacity, hostCopies: copies);
+                long expertBytes = ExpertCache.Bytes(moe.Experts[0]);
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    Check(PlacementBits(PlacementRun(moe, first, onDevice: true)).SequenceEqual(PlacementBits(expected))
+                          && PlacementBits(PlacementRun(moe, second, onDevice: true)).SequenceEqual(PlacementBits(expectedSecond)), $"{what}, pass {pass}: the resident layer's values bit for bit");
+                }
+
+                Check(cache.HostCopies == copies && cache.Misses > Capacity && cache.CopiedBytes == cache.Misses * expertBytes, $"{what}: {cache}, {cache.CopiedBytes} bytes copied in");
+                if (copies == true)
+                {
+                    Check(cache.EvictedBytes == 0 && cache.HostCopyBytes == cache.Resident * expertBytes,
+                        $"{what}: {cache.EvictedBytes} bytes copied back (none expected), {cache.HostCopyBytes} kept for {cache.Resident} resident experts of {expertBytes}");
+                }
+                else if (copies == false)
+                {
+                    Check(cache.EvictedBytes == (cache.Misses - cache.Resident) * expertBytes && cache.HostCopyBytes == 0,
+                        $"{what}: {cache.EvictedBytes} bytes copied back for {cache.Misses - cache.Resident} experts of {expertBytes}, {cache.HostCopyBytes} kept (none expected)");
+                }
+
+                // Placed anew, the weights are those of the start; what is kept is released with the layer.
+                var before = cache;
+                cache = moe.OffloadExperts(target, Capacity, hostCopies: copies);
+                Check(before.HostCopyBytes == 0 && cache.Resident == 0 && moe.Experts.All(e => e.WeightsDevice == Device.Cpu)
+                      && PlacementBits(PlacementRun(moe, first, onDevice: true)).SequenceEqual(PlacementBits(expected)), $"{what}: placed apart a second time, the same values");
+                moe.Dispose();
+                Check(cache.HostCopyBytes == 0, $"{what}: {cache.HostCopyBytes} bytes still kept after the layer is disposed");
+            }
+        }
+    }
+
+    internal static void KeptTensorsMove(Device device)
+    {
+        var target = PlacementDevice(device);
+        using var layer = new Linear(6, 4, bias: true, Device.Cpu, new Random(65));
+        var (weight, bias) = (layer.Weight, layer.Bias!);
+        float[] values = weight.ToArray();
+        using var kept = new KeptTensors();
+        long bytes = (values.Length + 4L) * sizeof(float);
+        Check(kept.Move(layer, target, keep: true) == bytes && layer.WeightsDevice == target && kept.Bytes == bytes, $"copied to {target}, {kept.Bytes} of {bytes} bytes kept");
+        Check(kept.Move(layer, Device.Cpu, keep: false) == 0 && ReferenceEquals(layer.Weight, weight) && ReferenceEquals(layer.Bias, bias) && kept.Bytes == 0,
+            "back on the CPU, the layer has its own tensors again and nothing was copied");
+
+        kept.Move(layer, target, keep: true);
+        layer.Bias!.CopyFrom([1, 2, 3, 4]);
+        long back = kept.Move(layer, Device.Cpu, keep: false);
+        Check(back == 4 * sizeof(float) && ReferenceEquals(layer.Weight, weight) && layer.Bias!.ToArray().SequenceEqual([1f, 2, 3, 4]) && kept.Bytes == 0,
+            $"a bias written into on the device comes back as it is now: {back} bytes copied, {string.Join(", ", layer.Bias!.ToArray())}, {kept.Bytes} bytes kept");
+
+        // Moved by itself, then back with the object: a plain copy, and nothing of the device's is kept.
+        layer.To(target);
+        Check(kept.Move(layer, Device.Cpu, keep: false) == bytes && kept.Bytes == 0 && layer.Weight.ToArray().SequenceEqual(values), "a layer the object did not move is copied");
+        kept.Move(layer, target, keep: true);
+        kept.Dispose();
+        Check(kept.Bytes == 0 && kept.Move(layer, Device.Cpu, keep: false) == bytes && layer.Weight.ToArray().SequenceEqual(values), "the kept tensors released, the values are copied back");
+    }
+
     internal static void MoePlacementLoad(Device device)
     {
         var target = PlacementDevice(device);
@@ -352,6 +434,19 @@ internal abstract partial class Tests
                 Check(offloadedModel.ExpertPlacement is { Offload: true, DeviceExperts: 2 } && caches.Count == spec.Layers && caches.All(c => c is { Capacity: 2 } && c.Resident <= 2),
                     $"offload: {offloadedModel.ExpertPlacement}; caches {string.Join("; ", caches)}");
                 Check(PlacementBits(offloaded).SequenceEqual(PlacementBits(whole)), "offload: the whole load's logits bit for bit");
+            }
+
+            foreach (bool copies in (bool[])[true, false])
+            {
+                var set = Predict(new PretrainedOptions { ExpertPlacement = "offload", DeviceExpertBytes = 2 * expertBytes * spec.Layers, ExpertHostCopies = copies }, out var setModel);
+                using (setModel)
+                {
+                    var caches = setModel.Network.Descendants().OfType<MixtureOfExperts>().Select(m => m.Cache!).ToList();
+                    long evicted = caches.Sum(c => c.EvictedBytes);
+                    Check(setModel.ExpertPlacement?.HostCopies == copies && caches.All(c => c.HostCopies == copies) && evicted > 0 != copies,
+                        $"copies on the host {copies}: {setModel.ExpertPlacement?.HostCopies}, {evicted} bytes copied back");
+                    Check(PlacementBits(set).SequenceEqual(PlacementBits(whole)), $"copies on the host {copies}: the whole load's logits bit for bit");
+                }
             }
 
             var lazy = Predict(new PretrainedOptions { LazyLayers = true }, out var lazyModel);

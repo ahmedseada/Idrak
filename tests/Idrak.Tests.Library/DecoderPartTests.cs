@@ -18,6 +18,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] DecoderPartGroup =
     [
         ("decoder parts: the gated delta recurrence and the causal depthwise convolution: a run of steps equals the same steps in pieces over the carried state, and their gradients match finite differences", SequenceOperations),
+        ("decoder parts: groups side by side in a row, each normalized with its own gain, their gated mean, a row added to each by its gate and a scaled SiLU give the element-wise operations' bits, recorded for a gradient or not; shapes that are not whole groups are refused", GroupOperations),
         ("decoder parts: a context keeps layers' states and rows by position: they grow with the caches, follow reordered rows, are put back when a step is withdrawn, go back to a saved position (SaveStates, RestorableTo, Truncate) and refuse one that was not saved", ContextStates),
         ("decoder parts: gated-delta, hyper, hashed-ngrams, compressed-top-k and the attention gate match plain loops (alone and together, the training path too); parameter counts and JSON round trip", PartsMatchReference),
         ("decoder parts: cached decoding gives the full pass's logits (one step at a time, in pieces, from a saved position again, two rows of different lengths, rows exchanged), below and past the key selector's budget", PartsCached),
@@ -171,6 +172,69 @@ internal abstract partial class Tests
     }
 
     // ---------------------------------------------------------------------------------------------- the states
+
+    internal static void GroupOperations(Device device)
+    {
+        var random = new Random(29);
+        // The reductions of the row norms are measured choices on Vulkan (subgroups or workgroup memory): their sums differ in
+        // the last bits from one kernel to another there, never by more than this.
+        float normTolerance = device.Type == DeviceType.Vulkan ? 2e-6f : 0f;
+        foreach (var (rows, steps, groups, size) in new[] { (1, 1, 4, 2048), (1, 7, 4, 640), (3, 2, 3, 5), (2, 1, 1, 33), (2, 3, 9, 300), (1, 40, 4, 64), (1, 1, 6, 1) })
+        {
+            int width = groups * size;
+            string what = $"[{rows}, {steps}, {groups} x {size}]";
+            Tensor Values(int last, float scale) => Tensor.From([.. Enumerable.Range(0, rows * steps * last).Select(i => i % 97 == 5 ? 0f : (float)(random.NextDouble() * 2 - 1) * scale)], [rows, steps, last], device);
+
+            using var x = Values(width, 3f);
+            using var gates = Values(width, 40f);
+            using var shares = Values(groups, 30f);
+            using var added = Values(size, 2f);
+            using var gain = Tensor.From([.. Enumerable.Range(0, width).Select(_ => (float)random.NextDouble())], [width], device);
+            foreach (float offset in new[] { 0f, 1f })
+            {
+                using var fused = x.RmsNormGroups(gain, groups, 1e-6f, offset);
+                using var apart = x.Reshape(-1, size).RmsNormalize(1e-6f).Reshape(rows, steps, width).GroupAffine(offset == 0f ? gain : gain + offset, null, width, 1);
+                Same(apart, fused, normTolerance, $"{what} normalized, gains + {offset}");
+                x.RequiresGrad = true;
+                using var recorded = x.RmsNormGroups(gain, groups, 1e-6f, offset);
+                x.RequiresGrad = false;
+                Same(recorded, fused, normTolerance, $"{what} normalized while recorded, gains + {offset}");
+            }
+
+            using var silu = gates.Silu(0.3f);
+            using var siluApart = (gates * 0.3f).Silu();
+            Same(siluApart, silu, 0f, $"{what} through the scaled SiLU");
+
+            // A sum over groups of one value is a row sum elsewhere, in another order.
+            using var mean = x.GatedGroupMean(gates, groups);
+            using var meanApart = (gates.Sigmoid() * x).Reshape(rows, steps, groups, size).Mean(2);
+            Same(meanApart, mean, size == 1 ? 1e-6f : 0f, $"{what}, the gated mean");
+
+            using var grown = x.AddGatedGroups(added, shares, 1f / groups, 2f);
+            using var share = (shares * (1f / groups)).Sigmoid() * 2f;
+            using var grownApart = x + added.Reshape(rows, steps, 1, size).Expand(rows, steps, groups, size).GroupAffine(share.Reshape(rows * steps * groups), null, rows * steps * groups, size)
+                .Reshape(rows, steps, width);
+            Same(grownApart, grown, 0f, $"{what}, a row added to each group");
+        }
+
+        using var three = Tensor.From(new float[12], [1, 2, 6], device);
+        using var four = Tensor.From(new float[4], [4], device);
+        ThrowsNaming<ArgumentException>(() => three.RmsNormGroups(four, 4, 1e-6f), "6 values as 4 groups", "4 groups");
+        ThrowsNaming<ArgumentException>(() => three.RmsNormGroups(four, 3, 1e-6f), "a gain of 4 values for 6", "gain of 4");
+        ThrowsNaming<ArgumentException>(() => three.GatedGroupMean(four, 3), "gates of another shape", "Gates");
+        ThrowsNaming<ArgumentException>(() => three.AddGatedGroups(three, three), "an added row as wide as every group together", "[.., size]");
+
+        void Same(Tensor expected, Tensor actual, float tolerance, string what)
+        {
+            Check(expected.Shape.SequenceEqual(actual.Shape), $"{what}: {Tensor.FormatShape(actual.Shape)} for {Tensor.FormatShape(expected.Shape)}");
+            float[] e = expected.ToArray(), a = actual.ToArray();
+            for (int i = 0; i < e.Length; i++)
+            {
+                Check(tolerance == 0f ? BitConverter.SingleToInt32Bits(e[i]) == BitConverter.SingleToInt32Bits(a[i]) : MathF.Abs(e[i] - a[i]) <= tolerance * MathF.Max(1f, MathF.Abs(e[i])),
+                    $"{what}, value {i}: {a[i]:R} for {e[i]:R} ({device.Type})");
+            }
+        }
+    }
 
     internal static void ContextStates(Device device)
     {

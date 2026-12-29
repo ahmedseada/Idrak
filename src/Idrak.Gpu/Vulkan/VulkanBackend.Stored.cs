@@ -57,6 +57,9 @@ internal sealed partial class VulkanBackend
     /// <summary>Tests and benchmarks only: the values an invocation of an expansion, a lookup, an expert's product or an attention decodes at a time, at most, instead of the measured number.</summary>
     internal static int? StoredLanes { get; set; }
 
+    /// <summary>The passes' size of the experts' product by address, as times the program's lanes (a power of two, where rows are whole passes), instead of the measured one (tests, benchmarks). Results never depend on it.</summary>
+    internal static int? StoredSteps { get; set; }
+
     // Tables of at most this many entries may stay in the kernel (StoredChoice.Inside): one driver reads them there about three
     // times as fast as a storage, another as much slower, so a product measures it. Larger ones, slower inside on both, take
     // the drivers seconds to compile; they are storages, read through the caches like the weights.
@@ -282,7 +285,7 @@ internal sealed partial class VulkanBackend
     private static int TableEntries(bool inside = false) => StoredTableEntries ?? (inside ? MostInside : 0);
 
     private VulkanKernels.StoredSpec Spec(VulkanKernels.StoredForm form, int width, int rows = 1, int depth = 0, VulkanKernels.StoredScaleForm scales = default, bool zeros = false,
-        bool inside = false) => new(form, width, rows, depth, scales, zeros, TableEntries(inside), _declareFloats, _flushes);
+        bool inside = false, int steps = 1) => new(form, width, rows, depth, scales, zeros, TableEntries(inside), _declareFloats, _flushes, Steps: steps);
 
     // The kernel of `spec` for a program, made on first use.
     private StoredProgram StoredKernelOf(VulkanKernels.StoredSpec spec, BlockProgram program)
@@ -718,13 +721,17 @@ internal sealed partial class VulkanBackend
     // ------------------------------------------------------------------ how a type is decoded
 
     // How a kernel decodes its type: the values an invocation takes at a time (few: neighbours write consecutive addresses;
-    // many: a block's scale is decoded for fewer of them), and whether small tables are inside it.
-    private readonly record struct Reading(int Lanes, bool Inside)
+    // many: a block's scale is decoded for fewer of them), whether small tables are inside it, and how many times those values
+    // it takes in one pass over its row (the experts' product by address; a power of two).
+    private readonly record struct Reading(int Lanes, bool Inside, int Steps = 1)
     {
-        public int Code => Lanes | (Inside ? 1 << 8 : 0);
+        public int Code => Lanes | (Inside ? 1 << 8 : 0) | System.Numerics.BitOperations.Log2((uint)Steps) << 9;
 
-        public static Reading Of(int code) => new(code & 0xFF, (code & (1 << 8)) != 0);
+        public static Reading Of(int code) => new(code & 0xFF, (code & (1 << 8)) != 0, 1 << (code >> 9));
     }
+
+    // The most values a pass of the experts' product takes: what the other products of few rows hold under way at a time.
+    private const int ExpertPassValues = 256;
 
     private static VulkanTuneKey ReadingKey(StoredFormat format, VulkanKernels.StoredForm form, bool scaled, int rows, int length, int outputs = 0) =>
         new(VulkanTuneOp.StoredReading, format.Id, (int)form, (scaled ? 1 : 0) | (StoredTableEntries is null ? 0 : 2), TuneSizes.Class(rows), TuneSizes.Class(length), outputs);
@@ -734,28 +741,31 @@ internal sealed partial class VulkanBackend
     private Reading ReadingOf(VulkanTuneKey key, StoredFormat format, long row, int lanes, out bool measure)
     {
         measure = false;
-        if (StoredLanes is null && TryTuned(key, out int code) && Reads(Reading.Of(code), format, row))
+        if (StoredLanes is null && StoredSteps is null && TryTuned(key, out int code) && Reads(Reading.Of(code), format, row))
         {
             return Reading.Of(code);
         }
 
-        measure = StoredLanes is null && CanTune && TunesOp(key.Op) && (format.Program(StoredFormat.MaxLanes, row)!.Lanes > 2 || format.SmallTables && StoredTableEntries is null);
-        return new Reading(format.Program(StoredLanes ?? lanes, row)!.Lanes, false);
+        measure = StoredLanes is null && StoredSteps is null && CanTune && TunesOp(key.Op) && (format.Program(StoredFormat.MaxLanes, row)!.Lanes > 2 || format.SmallTables && StoredTableEntries is null);
+        var program = format.Program(StoredLanes ?? lanes, row)!;
+        return new Reading(program.Lanes, false, StoredSteps is { } steps && VulkanKernels.StepsFit(program, steps, row) ? steps : 1);
     }
 
     private static bool Reads(Reading reading, StoredFormat format, long row) =>
-        reading.Lanes > 0 && format.Program(reading.Lanes, row)?.Lanes == reading.Lanes && (!reading.Inside || format.SmallTables && StoredTableEntries is null);
+        reading.Lanes > 0 && format.Program(reading.Lanes, row) is { } program && program.Lanes == reading.Lanes && (!reading.Inside || format.SmallTables && StoredTableEntries is null)
+        && VulkanKernels.StepsFit(program, reading.Steps, row);
 
     // Measures an operation at each number of values a program of the type gives (one only where there is no other: it decodes a
     // block's scale for every value, and was never the fastest), the nearest to the formula's first, as many as the tuning's
     // budget lasts, its small tables bound and inside. It writes its output whole and reads none of it, so it
-    // is run where it writes.
-    private Reading MeasureReading(VulkanTuneKey key, StoredFormat format, long row, Reading formula, Action<Reading> run)
+    // is run where it writes. `values`: the most of a row a pass may take, several times the program's own at the formula's
+    // number of them (0: never several).
+    private Reading MeasureReading(VulkanTuneKey key, StoredFormat format, long row, Reading formula, Action<Reading> run, int values = 0)
     {
         int fewest = format.Program(StoredFormat.MaxLanes, row)!.Lanes == 1 ? 0 : 1;
         int[] candidates = [.. Enumerable.Range(fewest, StoredFormat.LanePowers - fewest).Select(i => 1 << i)
             .OrderBy(lanes => Math.Abs(System.Numerics.BitOperations.Log2((uint)lanes) - System.Numerics.BitOperations.Log2((uint)formula.Lanes)))
-            .SelectMany(lanes => new[] { new Reading(lanes, false), new Reading(lanes, true) })
+            .SelectMany(lanes => PowersOfTwo(lanes == formula.Lanes ? values / lanes : 1).SelectMany(steps => new[] { new Reading(lanes, false, steps), new Reading(lanes, true, steps) }))
             .Where(reading => Reads(reading, format, row)).Select(reading => reading.Code)];
         return Reading.Of(Tune(key, candidates, formula.Code, code => run(Reading.Of(code))));
     }
@@ -988,7 +998,7 @@ internal sealed partial class VulkanBackend
 
     private Reading MeasureExperts(VulkanTuneKey key, Reading formula, StoredFormat format, Storage x, Storage offsets, (Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)[] experts,
         Storage y, int rows, int k, int n, StoredScales layout) =>
-        MeasureReading(key, format, k, formula, reading => RunExperts(reading, x, offsets, experts, y, rows, k, n, layout));
+        MeasureReading(key, format, k, formula, reading => RunExperts(reading, x, offsets, experts, y, rows, k, n, layout), Addresses ? ExpertPassValues : 0);
 
     // One dispatch over all the experts whose weights are stored alike, read by address, where the device has addresses.
     private void RunExpertsByAddress(Reading reading, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
@@ -1012,7 +1022,7 @@ internal sealed partial class VulkanBackend
 
                 var program = FormatOf(alike.Weight.ElementType)!.Program(reading.Lanes, k)!;
                 var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.Experts, Width, together, scales: ScaleForm(alike.Scales, layout, program.Lanes), zeros: alike.Zeros is not null,
-                    inside: reading.Inside), program);
+                    inside: reading.Inside, steps: reading.Steps), program);
                 var push = Rows(new Push(b).I(k).I(n), alike.Weight.ElementType.ByteCount(k), 0, alike.Scales, layout).Bytes;
                 DispatchExperts(kernel.Kernel, x, offsets, kernel.Tables, y, storages.AsSpan(0, 4 * count), first, rows, n, together, push);
                 first += count;

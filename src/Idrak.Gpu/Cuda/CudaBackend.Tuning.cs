@@ -66,6 +66,12 @@ internal enum TuneOp : byte
     /// after another (1); the variant is the format and the form (CudaBackend.FusedKey).
     /// </summary>
     FusedFewRows,
+
+    /// <summary>
+    /// The experts' product over stored weights (CudaBackend.StoredExpertRun): a stretch of a row at a time (1) or a unit (0);
+    /// the variant is the block program.
+    /// </summary>
+    StoredExperts,
 }
 
 /// <summary>

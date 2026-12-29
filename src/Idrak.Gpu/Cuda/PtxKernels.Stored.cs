@@ -1252,6 +1252,20 @@ internal static partial class PtxKernels
     /// <summary>Threads of a stored expert product's block: four warps, each with outputs of its own.</summary>
     internal const int StoredExpertThreads = 128;
 
+    // The values of x a thread of the experts' product has under way through a stretch, over all its rows, and the most words a
+    // stretch may have: with a stretch's decoded values and the rows' own registers, what a thread can name.
+    private const int StoredExpertTerms = 64, StoredExpertWords = 64;
+
+    /// <summary>
+    /// The stretch the experts' product walks rows of <paramref name="k"/> values by; 0 where a row holds none, where a type's
+    /// places are found as the kernel runs, or where one has more words than a thread keeps.
+    /// </summary>
+    internal static int ExpertStretch(StoredFormat format, int k)
+    {
+        int stretch = format.StretchFor(k);
+        return stretch > 0 && stretch <= k && format.Bytes(stretch) <= sizeof(uint) * StoredExpertWords ? stretch : 0;
+    }
+
     /// <summary>
     /// y[row, column] = x[row] · W[:, column] + bias[column] over each expert's rows (Backend.ExpertStoredMatMul), each
     /// expert's W stored as n rows of k values. One launch serves any number of experts: a warp takes 32 columns of
@@ -1265,9 +1279,12 @@ internal static partial class PtxKernels
     /// weights are large, so warps side by side take the same columns for other rows: what one reads is cached for the next.
     /// <paramref name="activation"/>, from 0 (across only): the experts' gated pairs (Backend.ExpertGatedPair), y = act(x · gate +
     /// its bias) · (x · up + its bias) with gated_act_f32's activation of that kind; a pass then takes half as many terms, for
-    /// both weights' values to have registers.
+    /// both weights' values to have registers. <paramref name="stretch"/>, above 0 (never across): the values of a stored row the
+    /// thread reads at a time, all their words and as many of x under way at once, their code written out for their places; it
+    /// waits for memory once a stretch, not once a unit. <paramref name="tail"/>: whether a row ends in a part of one, whose
+    /// units are then read one by one.
     /// </summary>
-    internal static string StoredExperts(in StoredSource source, int rows, int width, bool across = false, int activation = -1)
+    internal static string StoredExperts(in StoredSource source, int rows, int width, bool across = false, int activation = -1, int stretch = 0, bool tail = false)
     {
         const int Warps = StoredExpertThreads / 32;
         bool gated = activation >= 0;
@@ -1277,6 +1294,11 @@ internal static partial class PtxKernels
         if (gated && !across)
         {
             throw new ArgumentException("Gated pairs are read down their weights' columns only.");
+        }
+
+        if (across && stretch > 0)
+        {
+            throw new ArgumentException("Stretches are read along a stored row, not across them.");
         }
 
         if (across && (source.Format.Program.BlockValues != 1 || valueBytes % 4 != 0 || source.Scales.Scales))
@@ -1408,63 +1430,18 @@ internal static partial class PtxKernels
         }
 
         string ended = code.Truth();
-        s.AppendLine($"""
-                mov.u32 {position}, 0;
-            TERMS:
-                setp.ge.u32 {ended}, {position}, %k_k;
-                @{ended} bra.uni TERMS_END;
-            """);
-        var guards = new string[Unit / width];
-        for (int g = 0; g < guards.Length; g++)
+        s.AppendLine($"    mov.u32 {position}, 0;");
+        if (stretch > 0)
         {
-            guards[g] = code.Truth();
-            s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {other}, {position}, {g * width};\n    setp.lt.u32 {guards[g]}, {other}, %k_k;");
+            Stretches(source.Format.Bytes(stretch));
         }
 
-        var values = across ? Down(row) : code.Unit(s, Unit, row, position, "%k_k", source.Whole);
-        string[] upValues = gated ? Down(upRow) : [];
-        // Four terms of every row in turn: the rows' sums do not wait for one another.
-        for (int g = 0; g < Unit; g += 4)
+        if (stretch == 0 || tail)
         {
-            for (int r = 0; r < rows; r++)
-            {
-                string[] x = [code.Float32(), code.Float32(), code.Float32(), code.Float32()];
-                foreach (string value in x)
-                {
-                    // Written whatever the guard says: a register only a guarded load writes stays alive all around the loop,
-                    // and 32 of them a row are more than a thread has.
-                    s.AppendLine($"    mov.f32 {value}, {Zero};");
-                }
-
-                for (int c = 0; c < 4; c += width)
-                {
-                    s.AppendLine(width == 1
-                        ? string.Create(CultureInfo.InvariantCulture, $"    @{guards[g + c]} ld.global.f32 {x[c]}, [{inputs[r]}+{4 * (g + c)}];")
-                        : string.Create(CultureInfo.InvariantCulture, $"    @{guards[(g + c) / width]} ld.global.v{width}.f32 {{{string.Join(", ", x.AsSpan(c, width).ToArray())}}}, [{inputs[r]}+{4 * (g + c)}];"));
-                }
-
-                for (int c = 0; c < 4; c++)
-                {
-                    s.AppendLine($"    @{guards[(g + c) / width]} fma.rn.f32 {sums[r]}, {x[c]}, {values[g + c]}, {sums[r]};");
-                    if (gated)
-                    {
-                        s.AppendLine($"    @{guards[(g + c) / width]} fma.rn.f32 {ups[r]}, {x[c]}, {upValues[g + c]}, {ups[r]};");
-                    }
-                }
-            }
-        }
-
-        for (int r = 0; r < rows; r++)
-        {
-            s.AppendLine(CultureInfo.InvariantCulture, $"    add.u64 {inputs[r]}, {inputs[r]}, {4 * Unit};");
+            Units(source.Whole);
         }
 
         string here0 = code.Truth(), offset = code.Int64(), to = code.Int64();
-        s.AppendLine(CultureInfo.InvariantCulture, $"""
-                add.u32 {position}, {position}, {Unit};
-                bra.uni TERMS;
-            TERMS_END:
-            """);
         if (gated)
         {
             Biased(gateBiased, gateBias, sums, "GATE_UNBIASED");
@@ -1502,6 +1479,130 @@ internal static partial class PtxKernels
             [("ptr", "x"), ("ptr", "offsets"), ("ptr", "y"), ("ptr", "table"), ("u32", "rows"), ("u32", "experts"), ("u32", "k"), ("u32", "n"), ("u64", "rowbytes"), ("u32", "blockrows"), ("u32", "scalecolumns")],
             StoredExpertThreads, gated ? string.Create(CultureInfo.InvariantCulture, $"    .reg .f32 %f<20>;\n    .reg .pred %p<7>;\n    .reg .u32 %s_kind;\n    mov.u32 %s_kind, {activation};\n") : "",
             s);
+
+        // The multiply-adds from `position` on, a unit at a time, each term checked against the row's end.
+        void Units(int wholeStretch)
+        {
+            s.AppendLine($"""
+                TERMS:
+                    setp.ge.u32 {ended}, {position}, %k_k;
+                    @{ended} bra.uni TERMS_END;
+                """);
+            var guards = new string[Unit / width];
+            for (int g = 0; g < guards.Length; g++)
+            {
+                guards[g] = code.Truth();
+                s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {other}, {position}, {g * width};\n    setp.lt.u32 {guards[g]}, {other}, %k_k;");
+            }
+
+            var values = across ? Down(row) : code.Unit(s, Unit, row, position, "%k_k", wholeStretch);
+            string[] upValues = gated ? Down(upRow) : [];
+            // Four terms of every row in turn: the rows' sums do not wait for one another.
+            for (int g = 0; g < Unit; g += 4)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    string[] x = [code.Float32(), code.Float32(), code.Float32(), code.Float32()];
+                    foreach (string value in x)
+                    {
+                        // Written whatever the guard says: a register only a guarded load writes stays alive all around the loop,
+                        // and 32 of them a row are more than a thread has.
+                        s.AppendLine($"    mov.f32 {value}, {Zero};");
+                    }
+
+                    for (int c = 0; c < 4; c += width)
+                    {
+                        s.AppendLine(width == 1
+                            ? string.Create(CultureInfo.InvariantCulture, $"    @{guards[g + c]} ld.global.f32 {x[c]}, [{inputs[r]}+{4 * (g + c)}];")
+                            : string.Create(CultureInfo.InvariantCulture, $"    @{guards[(g + c) / width]} ld.global.v{width}.f32 {{{string.Join(", ", x.AsSpan(c, width).ToArray())}}}, [{inputs[r]}+{4 * (g + c)}];"));
+                    }
+
+                    for (int c = 0; c < 4; c++)
+                    {
+                        s.AppendLine($"    @{guards[(g + c) / width]} fma.rn.f32 {sums[r]}, {x[c]}, {values[g + c]}, {sums[r]};");
+                        if (gated)
+                        {
+                            s.AppendLine($"    @{guards[(g + c) / width]} fma.rn.f32 {ups[r]}, {x[c]}, {upValues[g + c]}, {ups[r]};");
+                        }
+                    }
+                }
+            }
+
+            for (int r = 0; r < rows; r++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    add.u64 {inputs[r]}, {inputs[r]}, {4 * Unit};");
+            }
+
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                    add.u32 {position}, {position}, {Unit};
+                    bra.uni TERMS;
+                TERMS_END:
+                """);
+        }
+
+        // The multiply-adds of the row's whole stretches: a stretch's words loaded together, and x some terms of every row in
+        // turn, as many as a thread has registers for.
+        void Stretches(int bytes)
+        {
+            int terms = Math.Max(4, Math.Min(StoredFormat.Unit, StoredExpertTerms / rows));
+            string next = code.Label(), done = code.Label(), at = code.Int64(), wholes = code.Int32();
+            s.AppendLine($"    mov.u64 {at}, {row};");
+            if (tail)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        div.u32 {wholes}, %k_k, {stretch};
+                        mul.lo.u32 {wholes}, {wholes}, {stretch};
+                        setp.eq.u32 {ended}, {wholes}, 0;
+                        @{ended} bra.uni {done};
+                    """);
+            }
+            else
+            {
+                s.AppendLine($"    mov.u32 {wholes}, %k_k;");
+            }
+
+            s.AppendLine($"{next}:");
+            code.Open(at, position, stretch);
+            var x = new string[rows, terms];
+            for (int first = 0; first < stretch; first += terms)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    for (int t = 0; t < terms; t += width)
+                    {
+                        for (int c = t; c < t + width; c++)
+                        {
+                            x[r, c] = code.Float32();
+                        }
+
+                        string registers = width == 1 ? x[r, t] : $"{{{string.Join(", ", Enumerable.Range(t, width).Select(c => x[r, c]))}}}";
+                        code.Line(string.Create(CultureInfo.InvariantCulture, $"ld.global{(width == 1 ? "" : width == 2 ? ".v2" : ".v4")}.f32 {registers}, [{inputs[r]}+{4 * (first + t)}]"));
+                    }
+                }
+
+                for (int t = 0; t < terms; t++)
+                {
+                    string value = code.Value(first + t);
+                    for (int r = 0; r < rows; r++)
+                    {
+                        code.Line($"fma.rn.f32 {sums[r]}, {x[r, t]}, {value}, {sums[r]}");
+                    }
+                }
+            }
+
+            code.Close(s);
+            s.AppendLine(CultureInfo.InvariantCulture, $"    add.u64 {at}, {at}, {bytes};\n    add.u32 {position}, {position}, {stretch};");
+            foreach (string input in inputs)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    add.u64 {input}, {input}, {4 * stretch};");
+            }
+
+            s.AppendLine($"""
+                    setp.lt.u32 {ended}, {position}, {wholes};
+                    @{ended} bra.uni {next};
+                {done}:
+                """);
+        }
 
         // Each row's sum and the thread's column of a bias, where the expert has one.
         void Biased(string given, string from, string[] to, string none)

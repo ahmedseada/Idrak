@@ -1113,6 +1113,7 @@ public sealed class Idrak.Layers.ExpertCache
   public bool IsBuilt(int e)
   public bool IsResident(int e)
   public bool Lazy { get; }
+  public bool? HostCopies { get; set; }
   public int Built { get; }
   public int Capacity { get; }
   public int Experts { get; }
@@ -1121,6 +1122,7 @@ public sealed class Idrak.Layers.ExpertCache
   public long CpuRows { get; }
   public long EvictedBytes { get; }
   public long Hits { get; }
+  public long HostCopyBytes { get; }
   public long HostRoutings { get; }
   public long Misses { get; }
   public long Uses(int e)
@@ -1341,7 +1343,7 @@ public sealed class Idrak.Layers.MaxPool2d : Idrak.Abstraction.Module
 
 public sealed class Idrak.Layers.MixtureOfExperts : Idrak.Abstraction.Module, Idrak.Layers.Abstractions.IHostRoundTrip, Idrak.Layers.Abstractions.IRoutedLayer
   public Idrak.Abstraction.Tensor? LoadBalancingLoss { get; }
-  public Idrak.Layers.ExpertCache OffloadExperts(Idrak.Abstraction.Device device, int deviceExperts, bool coldOnCpu = false, Idrak.Abstraction.Device? host = null)
+  public Idrak.Layers.ExpertCache OffloadExperts(Idrak.Abstraction.Device device, int deviceExperts, bool coldOnCpu = false, Idrak.Abstraction.Device? host = null, bool? hostCopies = null)
   public Idrak.Layers.ExpertCache? Cache { get; }
   public Idrak.Layers.FeedForward? SharedExpert { get; }
   public Idrak.Layers.Linear Router { get; }
@@ -1354,6 +1356,7 @@ public sealed class Idrak.Layers.MixtureOfExperts : Idrak.Abstraction.Module, Id
   public int ExpertsPerToken { get; }
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
   public override string ToString()
+  public override void Dispose()
   public static bool RoutesOnDevice { get; set; }
 
 public static class Idrak.Layers.ModuleExtensions
@@ -1780,6 +1783,7 @@ public static class Idrak.Models.Abstractions.ExpertPlacements
   public const string ColdCpu = "cpu"
   public const string ColdVariable = "IDRAK_MOE_COLD"
   public const string EnvironmentVariable = "IDRAK_MOE_EXPERTS"
+  public const string HostCopiesVariable = "IDRAK_MOE_HOST_COPIES"
   public const string Offload = "offload"
   public const string Resident = "resident"
   public static Idrak.Models.Abstractions.ExpertPlan OffloadPlan(Idrak.Models.Abstractions.ExpertPlacementRequest request, string placement)
@@ -1790,6 +1794,8 @@ public static class Idrak.Models.Abstractions.ExpertPlacements
   public static bool DefaultColdOnCpu { get; }
   public static bool ParseCold(string? value, string where)
   public static bool Unregister(string name)
+  public static bool? DefaultHostCopies { get; }
+  public static bool? ParseHostCopies(string? value, string where)
   public static long? DefaultCacheBytes { get; }
   public static long? ParseCacheMegabytes(string? value, string where)
   public static string DefaultName { get; }
@@ -1801,6 +1807,7 @@ public sealed record Idrak.Models.Abstractions.ExpertPlan : System.IEquatable<Id
   public ExpertPlan(string Placement, bool Offload, int DeviceExperts, bool ColdOnCpu, string Reason)
   public bool ColdOnCpu { get; init; }
   public bool Offload { get; init; }
+  public bool? HostCopies { get; init; }
   public int DeviceExperts { get; init; }
   public override string ToString()
   public string Placement { get; init; }
@@ -2782,6 +2789,7 @@ public sealed record Idrak.Models.PretrainedOptions : System.IEquatable<Idrak.Mo
   public bool Int4 { get; init; }
   public bool Int8 { get; init; }
   public bool? ColdExpertsOnCpu { get; init; }
+  public bool? ExpertHostCopies { get; init; }
   public bool? FollowMemory { get; init; }
   public bool? KeepPacked { get; init; }
   public bool? LazyLayers { get; init; }

@@ -317,6 +317,13 @@ public sealed record PretrainedOptions
     public bool? ColdExpertsOnCpu { get; init; }
 
     /// <summary>
+    /// Whether an offloaded expert copied to the device keeps its weights in system memory too, so the device makes room for
+    /// another without copying it back; null takes <see cref="ExpertPlacements.DefaultHostCopies"/> (IDRAK_MOE_HOST_COPIES;
+    /// auto: kept while system memory has room).
+    /// </summary>
+    public bool? ExpertHostCopies { get; init; }
+
+    /// <summary>
     /// The element type the run computes in: "auto" (what the device computes natively: bfloat16,
     /// float16, else float32), "float32" (everything computed in float32), "bfloat16" or "float16" (bf16, f16 for short); null
     /// takes <see cref="ElementTypes.EnvironmentVariable"/> (IDRAK_DEFAULT_DTYPE), else auto. A 16-bit run multiplies in its
@@ -677,6 +684,7 @@ public sealed class PretrainedModel : IDisposable
             expertRequest = AutoWeights.ExpertRequest(spec, loadFormat, loadContext, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
                 options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom, counted);
             expertPlan = ExpertPlacements.Get(options.ExpertPlacement ?? ExpertPlacements.DefaultName).Place(expertRequest);
+            expertPlan = expertPlan with { HostCopies = expertPlan.HostCopies ?? options.ExpertHostCopies ?? ExpertPlacements.DefaultHostCopies };
             if (expertPlan.Offload && placementTarget.Type == DeviceType.Cpu)
             {
                 expertPlan = expertPlan with { Offload = false, DeviceExperts = spec.Experts, Reason = $"every expert on {placementTarget} (the CPU's memory is the system's)" };

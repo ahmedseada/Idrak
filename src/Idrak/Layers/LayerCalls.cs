@@ -39,17 +39,6 @@ internal sealed class SharedInput
 // Several streams side by side in a tensor's last dimension.
 internal static class Streams
 {
-    /// <summary>
-    /// <paramref name="x"/> [.., streams · size] normalized a stream at a time (x / sqrt(mean(x²) + epsilon) over its size values),
-    /// then scaled by <paramref name="gain"/> + <paramref name="offset"/> [streams · size].
-    /// </summary>
-    public static Tensor Normalize(Tensor x, Tensor gain, int streams, float epsilon, float offset)
-    {
-        int width = x.Shape[^1];
-        var normed = x.Reshape(-1, width / streams).RmsNormalize(epsilon).Reshape(x.Shape);
-        return normed.GroupAffine(offset == 0f ? gain : gain + offset, null, width, 1);
-    }
-
     /// <summary><paramref name="x"/> [batch, steps, size] scaled for each stream by <paramref name="shares"/> [batch, steps, streams]: [batch, steps, streams · size].</summary>
     public static Tensor Spread(Tensor x, Tensor shares)
     {

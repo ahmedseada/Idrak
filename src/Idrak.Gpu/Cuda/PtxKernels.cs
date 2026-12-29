@@ -248,10 +248,7 @@ internal static partial class PtxKernels
         Elementwise(sb, "sigmoid_f32", ["x", "y"], [],
             $"""
             ld.global.f32 %f1, [%a_x];
-            mul.f32 %f2, %f1, {F(-1.4426950408889634f)};
-            ex2.approx.ftz.f32 %f2, %f2;
-            add.f32 %f2, %f2, {One};
-            rcp.rn.f32 %f3, %f2;
+            {SigmoidQuick("%f3", "%f1")}
             st.global.f32 [%a_y], %f3;
             """);
 

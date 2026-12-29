@@ -128,7 +128,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.TextBindings` | registry | public | — |  | sequence | Imaging, Text | Abstraction |
 | `Idrak.Abstraction.Data.TextShapers` | registry | public | — |  | — | Imaging | Abstraction |
 | `Idrak.Abstraction.Devices.Backend` | abstract class | public | Storage | CpuBackend, CudaBackend, DeferredBackend, HipBackend, VulkanBackend |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.Devices.Cpu.CpuBackend.IRangeKernel` | interface | internal | — | CpuBackend.AbsBackwardLoop, CpuBackend.AbsLoop, CpuBackend.AdamLoop, CpuBackend.AddLoop, CpuBackend.AffineLoop, CpuBackend.AxpyLoop, +37 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Devices.Cpu.CpuBackend.IRangeKernel` | interface | internal | — | CpuBackend.AbsBackwardLoop, CpuBackend.AbsLoop, CpuBackend.AdamLoop, CpuBackend.AddGatedGroupRows, CpuBackend.AddLoop, CpuBackend.AffineLoop, +41 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Devices.Cpu.CpuMath.ILaneDoubleSum` | interface | internal | — | CpuMath.DotDoubleTerms, CpuMath.SquaresDoubleTerms |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Devices.Cpu.CpuMath.ILanePair` | interface | internal | — | CpuBackend.LayerNormGradientTerms, CpuMath.SumAndDotTerms |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Devices.Cpu.CpuMath.ILaneSum` | interface | internal | — | CpuMath.DotBFloat16Terms, CpuMath.DotSByteTerms, CpuMath.DotTerms, CpuMath.ExpShiftedTerms, CpuMath.FusedDotBFloat16Terms, CpuMath.FusedDotTerms, +2 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
@@ -707,17 +707,17 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 
 ## The device contract (`Backend`)
 
-`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 155 virtual methods, 7 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
-operation (172, `Ops`) is a `NameKernel` method, the device's own kernel; `Backend.Name(...)` runs the kernel registered
+`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 159 virtual methods, 7 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
+operation (176, `Ops`) is a `NameKernel` method, the device's own kernel; `Backend.Name(...)` runs the kernel registered
 for the device in `Kernels` instead, where there is one. The rest is device plumbing: memory, copies, graphs, profiling.
 
 | Device | Methods overridden |
 |---|---|
-| `CpuBackend` | 148 of 165 |
-| `CudaBackend` | 153 of 165 |
-| `DeferredBackend` | 11 of 165 |
-| `HipBackend` | 152 of 165 |
-| `VulkanBackend` | 142 of 165 |
+| `CpuBackend` | 152 of 169 |
+| `CudaBackend` | 157 of 169 |
+| `DeferredBackend` | 11 of 169 |
+| `HipBackend` | 152 of 169 |
+| `VulkanBackend` | 146 of 169 |
 
 | Operation | Kind | Cpu | Cuda | Deferred | Hip | Vulkan |
 |---|---|---|---|---|---|---|
@@ -729,6 +729,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `AdaptiveMaxPoolKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AddBroadcastScalarKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AddDropoutKernel(6)` | virtual |  | ✓ |  | ✓ |  |
+| `AddGatedGroupsKernel(9)` | virtual | ✓ | ✓ |  |  | ✓ |
 | `AddRmsNormAffineKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AddRowVectorKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AffineKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
@@ -797,6 +798,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `GatedActivationKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatedActivationPackedKernel(9)` | virtual | ✓ | ✓ |  | ✓ |  |
 | `GatedDeltaKernel(13)` | virtual | ✓ | ✓ |  |  | ✓ |
+| `GatedGroupSumKernel(7)` | virtual | ✓ | ✓ |  |  | ✓ |
 | `GatherBFloat16ColumnsKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatherBFloat16Kernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatherKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
@@ -852,6 +854,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `ReuseQuantizedOperands(0)` | virtual |  | ✓ |  | ✓ |  |
 | `RmsNormAffineKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `RmsNormBackwardKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `RmsNormGroupsKernel(8)` | virtual | ✓ | ✓ |  |  | ✓ |
 | `RmsNormKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `RmsNormRopeKernel(14)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `RmsNormRopePairKernel(21)` | virtual |  | ✓ |  | ✓ | ✓ |
@@ -863,6 +866,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `SgdStepKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SigmoidFocalLossBackwardKernel(7)` | virtual | ✓ |  |  |  |  |
 | `SigmoidFocalLossKernel(6)` | virtual | ✓ |  |  |  |  |
+| `SiluScaledKernel(4)` | virtual | ✓ | ✓ |  |  | ✓ |
 | `SoftmaxBackwardKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SoftmaxCrossEntropyRowsKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SoftmaxKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |

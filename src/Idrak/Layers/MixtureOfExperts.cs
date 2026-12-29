@@ -140,23 +140,25 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     /// <param name="deviceExperts">The experts kept on the device at most (1 to their count).</param>
     /// <param name="coldOnCpu">Compute a cold expert's rows on the host instead of copying it in.</param>
     /// <param name="host">Where cold experts live: the CPU when null.</param>
+    /// <param name="hostCopies">Whether experts on the device keep their weights on the host too (<see cref="ExpertCache.HostCopies"/>): while it has room when null.</param>
     /// <returns>The cache.</returns>
-    public ExpertCache OffloadExperts(Device device, int deviceExperts, bool coldOnCpu = false, Device? host = null)
+    public ExpertCache OffloadExperts(Device device, int deviceExperts, bool coldOnCpu = false, Device? host = null, bool? hostCopies = null)
     {
         ArgumentNullException.ThrowIfNull(device);
         host ??= Device.Cpu;
+        Cache?.ReleaseHostCopies();
         foreach (var expert in _experts)
         {
             expert.To(host);
         }
 
-        return Cache = new ExpertCache(_experts, device, host, deviceExperts, coldOnCpu, null);
+        return Cache = new ExpertCache(_experts, device, host, deviceExperts, coldOnCpu, null, hostCopies);
     }
 
     // A lazy load's experts: each is a placeholder holding no memory until the router first picks
     // it; `build` then reads it from the checkpoint onto the device (or the host, for the CPU to compute it).
-    internal ExpertCache LazyExperts(Device device, Device host, int deviceExperts, bool coldOnCpu, Func<int, Device, FeedForward> build) =>
-        Cache = new ExpertCache(_experts, device, host, deviceExperts, coldOnCpu, build);
+    internal ExpertCache LazyExperts(Device device, Device host, int deviceExperts, bool coldOnCpu, Func<int, Device, FeedForward> build, bool? hostCopies) =>
+        Cache = new ExpertCache(_experts, device, host, deviceExperts, coldOnCpu, build, hostCopies);
 
     /// <inheritdoc />
     protected override void MoveTo(Device device)
@@ -172,6 +174,13 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         SharedExpert?.To(device);
         SharedExpertGate?.To(device);
         cache.Retarget(device);
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        Cache?.ReleaseHostCopies();
+        base.Dispose();
     }
 
     /// <summary>Experts each token is routed to.</summary>
@@ -252,7 +261,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         var probabilities = Router.Forward(x).Softmax();                             // [tokens, experts]
         if (onDevice)
         {
-            return RouteThroughKernels(input, x, probabilities, null);
+            return RouteThroughKernels(input, x, probabilities, null, null);
         }
 
         if (!kernels)
@@ -260,10 +269,23 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             backend.CountHostFallback(Ops.RouteTopK);                                 // the routing this device has no kernel for
         }
 
+        // A device that copies in the background: the read is queued, then the shared expert, which the routing does not
+        // change, so the device computes it while the host routes and copies experts in.
         long readStart = Telemetry.Start(TelemetryLevel.Operations);
-        var routed = probabilities.ToArray();
+        int[] choices;
+        float[] weights;
+        Tensor? shared = null;
+        using (var read = Autograd.IsEnabled ? null : HostRead.Begin(probabilities))
+        {
+            if (read is not null)
+            {
+                shared = SharedOutput(x, tokens, dim);
+            }
+
+            (choices, weights) = Route(read is null ? probabilities.ToArray() : read.Values(), tokens, experts, k, NormalizeTopK);
+        }
+
         Tensor.Traced("route_on_host", probabilities, readStart);                    // the host read, for a census of them
-        var (choices, weights) = Route(routed, tokens, experts, k, NormalizeTopK);
         if (cache is not null)
         {
             cache.Count(choices);
@@ -286,7 +308,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         if (expertKernels)
         {
             // The host's routing, uploaded and run through the same expert operations as the device's.
-            return RouteThroughKernels(input, x, probabilities, (choices, weights));
+            return RouteThroughKernels(input, x, probabilities, (choices, weights), shared);
         }
 
         // The rows routed to each expert, expert by expert (each token's experts are distinct, so an expert given every token
@@ -338,10 +360,9 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             : Tensor.From(weights, [tokens, 1, k], device);
         var output = routing.MatMul(slots.Reshape(tokens, k, dim));                    // Σ weight · expert output, [tokens, 1, dim]
 
-        if (SharedExpert is not null)
+        if ((shared ?? SharedOutput(x, tokens, dim)) is { } added)
         {
-            var shared = SharedExpert.Forward(x).Reshape(tokens, 1, dim);
-            output += SharedExpertGate is null ? shared : SharedExpertGate.Forward(x).Sigmoid().Reshape(tokens, 1, 1).MatMul(shared);
+            output += added;
         }
 
         LoadBalancingLoss = null;
@@ -437,7 +458,8 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     // rows (ExpertGatedPair), then its down projection (ExpertMatMul), each reading its rows from the offsets where they
     // are; the outputs go back to slot order and are weighted. Both routings give the same values bit for bit: the same
     // weights and rows (RouteTopK's are Route's), then the same operations.
-    private Tensor RouteThroughKernels(Tensor input, Tensor x, Tensor probabilities, (int[] Choices, float[] Weights)? routed)
+    // `shared` is the shared expert's part where it was launched already (null: run here).
+    private Tensor RouteThroughKernels(Tensor input, Tensor x, Tensor probabilities, (int[] Choices, float[] Weights)? routed, Tensor? shared)
     {
         int dim = Router.InFeatures, tokens = x.Shape[0], experts = Experts.Count, k = ExpertsPerToken, slots = tokens * k;
         int hidden = Experts[0].Up.OutFeatures;
@@ -491,10 +513,9 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
 
             slotOrder = outputs.EmbeddingLookup(slotRow);                             // [slots, dim], token by token
             var output = weights.MatMul(slotOrder.Reshape(tokens, k, dim));           // Σ weight · expert output, [tokens, 1, dim]
-            if (SharedExpert is not null)
+            if ((shared ?? SharedOutput(x, tokens, dim)) is { } added)
             {
-                var shared = SharedExpert.Forward(x).Reshape(tokens, 1, dim);
-                output += SharedExpertGate is null ? shared : SharedExpertGate.Forward(x).Sigmoid().Reshape(tokens, 1, 1).MatMul(shared);
+                output += added;
             }
 
             LoadBalancingLoss = null;
@@ -512,6 +533,18 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             outputs?.Dispose();
             slotOrder?.Dispose();
         }
+    }
+
+    // The shared expert's part of every token's output [tokens, 1, dim], scaled by its gate where it has one; null without one.
+    private Tensor? SharedOutput(Tensor x, int tokens, int dim)
+    {
+        if (SharedExpert is null)
+        {
+            return null;
+        }
+
+        var shared = SharedExpert.Forward(x).Reshape(tokens, 1, dim);
+        return SharedExpertGate is null ? shared : SharedExpertGate.Forward(x).Sigmoid().Reshape(tokens, 1, 1).MatMul(shared);
     }
 
     // Every expert's index, for a routing only the device knows.
@@ -750,7 +783,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     /// <paramref name="k"/> most probable experts (ties to the lowest index), listed in increasing expert order, and their
     /// weights (the probabilities, renormalized to sum to one when <paramref name="normalize"/>).
     /// </summary>
-    internal static (int[] Choices, float[] Weights) Route(float[] probabilities, int tokens, int experts, int k, bool normalize)
+    internal static (int[] Choices, float[] Weights) Route(ReadOnlySpan<float> probabilities, int tokens, int experts, int k, bool normalize)
     {
         var choices = new int[tokens * k];
         var weights = new float[tokens * k];
@@ -761,7 +794,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         best = best[..k];
         for (int i = 0; i < tokens; i++)
         {
-            var row = probabilities.AsSpan(i * experts, experts);
+            var row = probabilities.Slice(i * experts, experts);
             int count = 0;
             for (int e = 0; e < experts; e++)
             {

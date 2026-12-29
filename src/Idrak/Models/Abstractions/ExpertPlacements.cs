@@ -61,6 +61,13 @@ public sealed record ExpertPlacementRequest(Device Device, int ExpertLayers, int
 /// <param name="Reason">Why, for people: what was measured.</param>
 public sealed record ExpertPlan(string Placement, bool Offload, int DeviceExperts, bool ColdOnCpu, string Reason)
 {
+    /// <summary>
+    /// Whether an expert copied to the device keeps its weights in system memory too, so making room copies nothing back; null
+    /// (what the load's options or <see cref="ExpertPlacements.HostCopiesVariable"/> say, else) keeps them while system memory
+    /// has room (<see cref="Idrak.Layers.ExpertCache.HostCopies"/>).
+    /// </summary>
+    public bool? HostCopies { get; init; }
+
     /// <summary>"offload: 8 of 64 experts a layer on cuda:0 (…)".</summary>
     public override string ToString() => $"{Placement}: {Reason}";
 }
@@ -110,6 +117,12 @@ public static class ExpertPlacements
     /// <summary>The variable choosing what a cold expert does, <see cref="ColdCopy"/> (the default) or <see cref="ColdCpu"/>: "IDRAK_MOE_COLD".</summary>
     public const string ColdVariable = "IDRAK_MOE_COLD";
 
+    /// <summary>
+    /// The variable choosing whether experts on the device keep their weights in system memory too: "keep", "drop" or "auto" (the
+    /// default: kept while system memory has room): "IDRAK_MOE_HOST_COPIES".
+    /// </summary>
+    public const string HostCopiesVariable = "IDRAK_MOE_HOST_COPIES";
+
     private static readonly SlotTable<string, IExpertPlacement> Table = new(nameof(ExpertPlacements), comparer: StringComparer.OrdinalIgnoreCase,
         unguarded: "a placement decides where a model's experts live: falling back to another would place them otherwise than asked");
 
@@ -130,6 +143,20 @@ public static class ExpertPlacements
     /// <summary>Whether <see cref="ColdVariable"/> asks cold experts to run on the CPU (off unless it says <see cref="ColdCpu"/>).</summary>
     /// <exception cref="ArgumentException">Neither copy nor cpu.</exception>
     public static bool DefaultColdOnCpu => ParseCold(Environment.GetEnvironmentVariable(ColdVariable), ColdVariable);
+
+    /// <summary>What <see cref="HostCopiesVariable"/> says: true (keep), false (drop) or null (auto, or not set).</summary>
+    /// <exception cref="ArgumentException">None of the three.</exception>
+    public static bool? DefaultHostCopies => ParseHostCopies(Environment.GetEnvironmentVariable(HostCopiesVariable), HostCopiesVariable);
+
+    /// <summary>A host copies setting: true for keep, false for drop, null for auto or nothing given; <paramref name="where"/> names it in the error.</summary>
+    /// <exception cref="ArgumentException">None of the three.</exception>
+    public static bool? ParseHostCopies(string? value, string where) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "auto" => null,
+        "keep" => true,
+        "drop" => false,
+        _ => throw new ArgumentException($"{where} '{value}': whether experts copied to the device keep their weights in system memory too, keep, drop or auto (kept while system memory has room)."),
+    };
 
     /// <summary>A device experts setting in megabytes: a count of 0 or more, or null when nothing is given; <paramref name="where"/> names it in the error.</summary>
     /// <exception cref="ArgumentException">Not a count of 0 or more.</exception>

@@ -93,7 +93,7 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables
         int named = Ngrams.Heads * Table.Width;
         var vectors = recorded ? context!.InputFor(this, checked(t * named)).Reshape(n, t, named) : Vectors(tokens, n, t, context, flow.Device);
         var read = _read.Forward(vectors);
-        var agreement = (Streams.Normalize(read[0], _keyGain, _streams, _epsilon, _offset) * Streams.Normalize(flow, _flowGain, _streams, _epsilon, _offset))
+        var agreement = (read[0].RmsNormGroups(_keyGain, _streams, _epsilon, _offset) * flow.RmsNormGroups(_flowGain, _streams, _epsilon, _offset))
             .Reshape(n, t, _streams, size).Sum(3) * (1f / MathF.Sqrt(size));
         var gate = (agreement.Abs().Maximum(LeastAgreement).Sqrt() * agreement.Sign()).Sigmoid();
         var taken = Streams.Spread(read[1], gate);
@@ -102,7 +102,7 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables
         var history = context is not null && before > 0 ? context.StateFor(this, "history", before * width) : Tensor.Empty([n, before * width], flow.Device, zeroed: true, track: false);
         try
         {
-            var input = RowPadding.Zeroed(Streams.Normalize(taken, _inputGain, _streams, _epsilon, _offset), context);
+            var input = RowPadding.Zeroed(taken.RmsNormGroups(_inputGain, _streams, _epsilon, _offset), context);
             return taken + input.CausalDepthwise(_taps, history, Ngrams.Longest, silu: true);
         }
         finally

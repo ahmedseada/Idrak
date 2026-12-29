@@ -13,7 +13,8 @@ namespace Idrak.Layers;
 /// <para>
 /// When the router picks an expert that is not resident, it is copied in, read from the checkpoint the first time.
 /// When the cache is full, the resident expert the routing has picked least so far (the least recently picked among
-/// equals) goes back to the host first. So the experts that stay are learned from the routing's counts at run time.
+/// equals) goes back to the host first. So the experts that stay are learned from the routing's counts at run time. An
+/// expert whose weights stayed on the host too (<see cref="HostCopies"/>) leaves the device without a copy.
 /// With <see cref="ColdOnCpu"/>, a cold expert's rows are computed by the CPU from system memory instead, as llama.cpp's
 /// <c>--cpu-moe</c> does. A cold expert is still copied in once it is picked more often than the least used resident
 /// one, or while the cache has room.
@@ -31,14 +32,23 @@ public sealed class ExpertCache
     private readonly Func<int, Device, FeedForward>? _build;
     private readonly bool[] _resident, _built;
     private readonly long[] _uses, _lastUse;
+    private readonly KeptTensors?[] _onHost;                                             // a resident expert's weights on the host, where they stay
+    private readonly long _hostRoom;                                                     // see HostRoomShare; 0 where the host reports no memory
     private long _clock;
 
-    internal ExpertCache(FeedForward[] experts, Device device, Device host, int capacity, bool coldOnCpu, Func<int, Device, FeedForward>? build)
+    // Without a setting, experts' weights stay on the host while one part in this many of its memory is free: they were all
+    // there when the layer was placed apart, so keeping them takes no more than the load did.
+    private const int HostRoomShare = 16;
+
+    internal ExpertCache(FeedForward[] experts, Device device, Device host, int capacity, bool coldOnCpu, Func<int, Device, FeedForward>? build, bool? hostCopies = null)
     {
         ArgumentNullException.ThrowIfNull(experts);
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(host);
         (_experts, Device, Host, Capacity, ColdOnCpu, _build) = (experts, device, host, Math.Clamp(capacity, 1, Math.Max(1, experts.Length)), coldOnCpu, build);
+        HostCopies = hostCopies;
+        _onHost = new KeptTensors?[experts.Length];
+        _hostRoom = (host.Backend.Hardware.MemoryBytes ?? 0) / HostRoomShare;
         _resident = new bool[experts.Length];
         _built = new bool[experts.Length];
         _uses = new long[experts.Length];
@@ -64,6 +74,17 @@ public sealed class ExpertCache
     /// <summary>Whether a cold expert's rows are computed by the CPU instead of copied in.</summary>
     public bool ColdOnCpu { get; }
 
+    /// <summary>
+    /// Whether an expert copied to the device keeps its weights on the host too, so giving its place to another copies nothing
+    /// back (the weights never change): at most <see cref="Capacity"/> experts' bytes of system memory more. Null keeps them
+    /// while a sixteenth of the host's memory is free, and always those read in place from the checkpoint's file. A change
+    /// counts for the experts copied in after it.
+    /// </summary>
+    public bool? HostCopies { get; set; }
+
+    /// <summary>The bytes of resident experts kept on the host too (<see cref="HostCopies"/>).</summary>
+    public long HostCopyBytes => _onHost.Sum(k => k?.Bytes ?? 0);
+
     /// <summary>Whether experts are read from the checkpoint the first time the router picks them (a lazy load).</summary>
     public bool Lazy => _build is not null;
 
@@ -88,7 +109,7 @@ public sealed class ExpertCache
     /// <summary>The bytes of experts copied to the device (or read there from the checkpoint).</summary>
     public long CopiedBytes { get; private set; }
 
-    /// <summary>The bytes of experts moved back to the host to make room.</summary>
+    /// <summary>The bytes of experts copied back to the host to make room (none for one whose weights stayed there: <see cref="HostCopies"/>).</summary>
     public long EvictedBytes { get; private set; }
 
     /// <summary>Steps this layer routed on the host because not every expert was resident.</summary>
@@ -212,7 +233,7 @@ public sealed class ExpertCache
         {
             if (_resident[e])
             {
-                _experts[e].To(device);
+                (_onHost[e] ??= new KeptTensors()).Move(_experts[e], device, keep: false);     // what the host holds of it stays there
             }
         }
 
@@ -240,6 +261,21 @@ public sealed class ExpertCache
         return victim >= 0 || allowNone ? victim : throw new InvalidOperationException("Every resident expert is in use: the cache cannot make room.");
     }
 
+    // Whether expert e, copied in now, keeps its weights on the host: the setting, else those of a file's mapping (the
+    // system's to drop and read again, where a copy back would take memory of the process) and any other while the host has
+    // room (the system's figure, read again at most every so often).
+    private bool KeepsHostCopy(int e) => HostCopies
+        ?? (_experts[e].Up.PackedWeight is StoredWeight { Mapping: not null } || Host.Backend.AvailableMemory() is not { } free || free >= _hostRoom);
+
+    // The weights kept on the host released (the layer is disposed, or its experts are placed anew).
+    internal void ReleaseHostCopies()
+    {
+        foreach (var kept in _onHost)
+        {
+            kept?.Dispose();
+        }
+    }
+
     private void Load(int e)
     {
         if (!_built[e])
@@ -248,7 +284,7 @@ public sealed class ExpertCache
         }
         else
         {
-            _experts[e].To(Device);
+            (_onHost[e] ??= new KeptTensors()).Move(_experts[e], Device, KeepsHostCopy(e));
         }
 
         long bytes = Bytes(_experts[e]);
@@ -260,8 +296,7 @@ public sealed class ExpertCache
 
     private void Evict(int e)
     {
-        long bytes = Bytes(_experts[e]);
-        _experts[e].To(Host);
+        long bytes = (_onHost[e] ??= new KeptTensors()).Move(_experts[e], Host, keep: false);
         _resident[e] = false;
         EvictedBytes += bytes;
         ExpertTraffic.CountEvicted(bytes);

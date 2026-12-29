@@ -81,12 +81,16 @@ internal static partial class VulkanKernels
     /// <param name="Declare">Whether the kernel declares that its floats keep subnormals and round to nearest (KernelBuilder.KeepFloats).</param>
     /// <param name="Flushes">Whether the device flushes subnormals: operations that could meet one keep it themselves.</param>
     /// <param name="Staged">Sums an invocation hands over at a time (<see cref="StoredForm.TransposedSplit"/>): what workgroup memory holds of every invocation's.</param>
+    /// <param name="Steps">
+    /// The program's lanes an invocation takes in one pass over its row, one after another (<see cref="StoredForm.Experts"/>):
+    /// their loads are under way together, so a sum waits for memory once in so many. A row is a whole number of such passes.
+    /// </param>
     internal readonly record struct StoredSpec(StoredForm Form, int Width, int Rows = 1, int Depth = 0, StoredScaleForm Scales = StoredScaleForm.None, bool Zeros = false,
-        int Inline = 0, bool Declare = false, bool Flushes = false, int Staged = 0)
+        int Inline = 0, bool Declare = false, bool Flushes = false, int Staged = 0, int Steps = 1)
     {
         /// <summary>The kernel's name for a program: its form, the program's signature and the shape choices.</summary>
         public string Name(BlockProgram program) =>
-            $"stored_{Form.ToString().ToLowerInvariant()}_{program.Signature[..12]}_w{Width}_r{Rows}_d{Depth}_{Scales.ToString().ToLowerInvariant()}{(Zeros ? "_zeros" : "")}";
+            $"stored_{Form.ToString().ToLowerInvariant()}_{program.Signature[..12]}_w{Width}_r{Rows}_d{Depth}_{Scales.ToString().ToLowerInvariant()}{(Zeros ? "_zeros" : "")}{(Steps > 1 ? $"_s{Steps}" : "")}";
     }
 
     /// <summary>A kernel over stored values and what its tables storage holds (empty: it binds none).</summary>
@@ -263,13 +267,42 @@ internal static partial class VulkanKernels
         /// <summary>
         /// <paramref name="body"/>(position, values) for each of the first <paramref name="count"/> values of a row in turn, a
         /// program's lanes at a time; what a block shares (its scale) is worked out once a block. Lanes past
-        /// <paramref name="count"/> in its last step are the row's own padding.
+        /// <paramref name="count"/> in its last step are the row's own padding. With <paramref name="steps"/> above 1
+        /// (<see cref="StepsFit"/>), so many times the lanes at a time, from one block or several.
         /// </summary>
-        public void Each(Val row, Val scaleRow, Val count, bool wholeBlocks, Action<Val, Val[]> body)
+        public void Each(Val row, Val scaleRow, Val count, bool wholeBlocks, Action<Val, Val[]> body, int steps = 1)
         {
             var start = Start(row);
             (Val, Val?)? ofRow = _form == StoredScaleForm.Row ? ScaleAt(scaleRow, _k.Int(0)) : null;
             int values = _program.BlockValues;
+            if (steps > 1)
+            {
+                int taken = steps * _program.Lanes;
+                Val[] Shared(Val block) => _emitter.Block(start + block.AsUInt() * _k.UInt((uint)_program.BlockBytes));
+                IEnumerable<Val> Taken(Val[] shared, Val block, Val index, int size) => Enumerable.Range(0, size / _program.Lanes).Select(i => i * _program.Lanes)
+                    .SelectMany(i => Scaled(_emitter.Values(shared, index + i), scaleRow, block * values + index + i, ofRow));
+                _k.For(_k.Int(0), count / values, Math.Max(1, taken / values), block =>
+                {
+                    if (taken < values)
+                    {
+                        var shared = Shared(block);
+                        _k.For(_k.Int(0), _k.Int(values), taken, index => body(block * values + index, [.. Taken(shared, block, index, taken)]));
+                        return;
+                    }
+
+                    // One block after another: the emitter keeps what the last one shares.
+                    var together = new List<Val>(taken);
+                    for (int b = 0; b < taken / values; b++)
+                    {
+                        var number = block + b;
+                        together.AddRange(Taken(Shared(number), number, _k.Int(0), values));
+                    }
+
+                    body(block * values, [.. together]);
+                });
+                return;
+            }
+
             _k.For(_k.Int(0), wholeBlocks ? count / values : (count + (values - 1)) / values, block =>
             {
                 var first = block * values;
@@ -285,6 +318,16 @@ internal static partial class VulkanKernels
             });
         }
     }
+
+    /// <summary>Whether rows of <paramref name="row"/> values are whole passes of <paramref name="steps"/> times <paramref name="program"/>'s lanes, each whole blocks or a whole part of one.</summary>
+    internal static bool StepsFit(BlockProgram program, int steps, long row)
+    {
+        int taken = steps * program.Lanes;
+        return steps == 1 || row % taken == 0 && (taken % program.BlockValues == 0 || program.BlockValues % taken == 0);
+    }
+
+    // The inputs an invocation of the experts' product has under way at a time, over all its rows.
+    private const int StoredExpertTerms = 64;
 
     // y[m, first + j] = x[m, k] · W's row j, for the `count` rows bound (outputs `first` on, of n): an invocation an output
     // column, over blocks of Rows rows of x; every output one FMA chain along k from +0, as the float32 kernels'. Transposed:
@@ -654,18 +697,28 @@ internal static partial class VulkanKernels
             var sums = starts.Select(_ => k.Local(0f)).ToArray();
             weight.Each(j, j, depth, wholeBlocks: true, (at, values) =>
             {
-                for (int r = 0; r < starts.Length; r++)
+                // Some terms of every row in turn, their inputs loaded together.
+                int terms = Math.Max(4, StoredExpertTerms / starts.Length);
+                var inputs = starts.Select(start => start + at).ToArray();
+                var running = sums.Select(sum => sum.V).ToArray();
+                for (int first = 0; first < values.Length; first += terms)
                 {
-                    var input = starts[r] + at;
-                    var sum = sums[r].V;
-                    for (int i = 0; i < values.Length; i++)
+                    int last = Math.Min(values.Length, first + terms);
+                    var loaded = inputs.Select(input => Enumerable.Range(first, last - first).Select(i => x[input + i]).ToArray()).ToArray();
+                    for (int r = 0; r < running.Length; r++)
                     {
-                        sum = k.Fma(x[input + i], values[i], sum);
+                        for (int i = first; i < last; i++)
+                        {
+                            running[r] = k.Fma(loaded[r][i - first], values[i], running[r]);
+                        }
                     }
-
-                    sums[r].V = sum;
                 }
-            });
+
+                for (int r = 0; r < running.Length; r++)
+                {
+                    sums[r].V = running[r];
+                }
+            }, spec.Steps);
             k.If(k.HasAddress(table, place + 6), () =>
             {
                 var bias = k.Addressed(table, place + 6)[j];
