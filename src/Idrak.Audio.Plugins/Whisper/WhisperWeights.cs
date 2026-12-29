@@ -18,7 +18,7 @@ internal static class WhisperWeights
             throw new InvalidDataException($"The checkpoint's '{name}' is {Tensor.FormatShape(shape)}; [{length}] was expected.");
         }
 
-        return Tensor.Persistent(store.Read(name), [length], device, requiresGrad: true);
+        return StoredWeights.Load(store, name, device, requiresGrad: true);
     }
 
     /// <summary>A 2-D tensor [rows, columns] as a parameter (an embedding table, a position table), or a fixed table without gradient.</summary>
@@ -30,7 +30,7 @@ internal static class WhisperWeights
             throw new InvalidDataException($"The checkpoint's '{name}' is {Tensor.FormatShape(shape)}; [{rows}, {columns}] was expected.");
         }
 
-        return Tensor.Persistent(store.Read(name), [rows, columns], device, requiresGrad: trained);
+        return StoredWeights.Load(store, name, device, requiresGrad: trained);
     }
 
     /// <summary>A layer normalization from <c>{name}.weight</c> and <c>{name}.bias</c> (recorded in <paramref name="layout"/>).</summary>
@@ -62,7 +62,6 @@ internal static class WhisperWeights
     /// </summary>
     public static Linear PackedQkv(ITensorStore store, string prefix, int dim, EncoderWeights weights, Device device, WhisperLayout? layout = null)
     {
-        var packed = new float[dim * 3 * dim];
         var bias = new float[3 * dim];
         bool anyBias = false;
         Span<bool> stored = stackalloc bool[3];
@@ -76,12 +75,6 @@ internal static class WhisperWeights
                 throw new InvalidDataException($"The checkpoint's '{name}' is {Tensor.FormatShape(shape)}; [{dim}, {dim}] was expected.");
             }
 
-            var values = store.ReadTransposed(name);                          // [in, out]
-            for (int i = 0; i < dim; i++)
-            {
-                values.AsSpan(i * dim, dim).CopyTo(packed.AsSpan(i * 3 * dim + p * dim, dim));
-            }
-
             string biasName = prefix + parts[p] + ".bias";
             if (store.Contains(biasName))
             {
@@ -91,8 +84,9 @@ internal static class WhisperWeights
         }
 
         // The three keep one precision: the one each stored tensor allows (a bfloat16 or float16 checkpoint's own, as stored).
-        var kept = StoredWeights.Kept(store, weights, parts.Select(part => prefix + part + ".weight"));
-        var linear = StoredWeights.Linear(packed, dim, 3 * dim, anyBias ? Tensor.Persistent(bias, [3 * dim], device, requiresGrad: true) : null, kept, device);
+        string[] names = [.. parts.Select(part => prefix + part + ".weight")];
+        var kept = StoredWeights.Kept(store, weights, names);
+        var linear = StoredWeights.Joined(store, names, dim, anyBias ? Tensor.Persistent(bias, [3 * dim], device, requiresGrad: true) : null, kept, device);
         layout?.AddPacked(prefix, linear, dim, stored);
         return linear;
     }

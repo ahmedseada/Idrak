@@ -199,7 +199,8 @@ internal sealed class CreateCommand : Command
         spec["architecture"] = architecture;
         int seed = context.Seed ?? ((int?)file["seed"] ?? 0);
         IDisposable model;
-        var options = new Idrak.Audio.SpeechCreateOptions { Device = Idrak.Abstraction.Device.Cpu, Seed = seed, Overwrite = context.Flag("--overwrite") };
+        var type = ModelWork.ParseType("--dtype", context.Option("--dtype") ?? (string?)file["dtype"] ?? "f32");
+        var options = new Idrak.Audio.SpeechCreateOptions { Device = Idrak.Abstraction.Device.Cpu, Seed = seed, WeightType = type, Overwrite = context.Flag("--overwrite") };
         bool synthesizer = Idrak.Audio.Abstractions.SpeechSynthesisFamilies.Find(architecture) is not null;
         try
         {

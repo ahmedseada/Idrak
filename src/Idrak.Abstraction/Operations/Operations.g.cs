@@ -2698,26 +2698,26 @@ public static partial class Ops
     /// <see cref="Backend.ExpertMatMul"/> over experts' weights kept as stored: for each expert e, its rows of y [rows, n] =
     /// x · weight_e + bias_e, each weight [k, n] read as <see cref="Backend.StoredMatMul"/> reads it, all of one type and layout.
     /// </summary>
-    public static readonly Operation<OperationKernels.ExpertStoredMatMul> ExpertStoredMatMul = new("ExpertStoredMatMul", OperationIndex.ExpertStoredMatMul, KernelSource.Host) { IndexParameters = ["offsets"] };
+    public static readonly Operation<OperationKernels.ExpertStoredMatMul> ExpertStoredMatMul = new("ExpertStoredMatMul", OperationIndex.ExpertStoredMatMul, KernelSource.Host) { IndexParameters = ["offsets"], TypeParameter = "experts" };
 
     /// <summary>
     /// <see cref="Backend.KeyValueWrite"/> into a cache of <c>type</c>'s blocks: source [heads·steps, dim] stored with the
     /// type's encoder at positions position[0] + step of cache [heads, capacity, words], each cached row whole blocks from a
     /// whole word (<see cref="ElementType.RowWords"/>), a row's values past <c>dim</c> zeros.
     /// </summary>
-    public static readonly Operation<OperationKernels.KeyValueWriteStored> KeyValueWriteStored = new("KeyValueWriteStored", OperationIndex.KeyValueWriteStored, KernelSource.Host);
+    public static readonly Operation<OperationKernels.KeyValueWriteStored> KeyValueWriteStored = new("KeyValueWriteStored", OperationIndex.KeyValueWriteStored, KernelSource.Host) { TypeParameter = "type" };
 
     /// <summary>
     /// y [rows, dim] = the first <c>dim</c> values of <c>rows</c> cached rows as <see cref="Backend.KeyValueWriteStored"/> stores them, widened to float32.
     /// </summary>
-    public static readonly Operation<OperationKernels.KeyValueExpandStored> KeyValueExpandStored = new("KeyValueExpandStored", OperationIndex.KeyValueExpandStored, KernelSource.Host);
+    public static readonly Operation<OperationKernels.KeyValueExpandStored> KeyValueExpandStored = new("KeyValueExpandStored", OperationIndex.KeyValueExpandStored, KernelSource.Host) { TypeParameter = "type" };
 
     /// <summary>
     /// <see cref="Backend.AttentionDecode"/> (tiled: <c>tiled</c>, for many query rows) over a cache of
     /// <c>type</c>'s blocks, keys and values [heads, capacity, words] as <see cref="Backend.KeyValueWriteStored"/> stores
     /// them, decoded as they are read.
     /// </summary>
-    public static readonly Operation<OperationKernels.AttentionStored> AttentionStored = new("AttentionStored", OperationIndex.AttentionStored, KernelSource.Host);
+    public static readonly Operation<OperationKernels.AttentionStored> AttentionStored = new("AttentionStored", OperationIndex.AttentionStored, KernelSource.Host) { TypeParameter = "type" };
 
     /// <summary>Every operation, by <see cref="Operation.Index"/>.</summary>
     public static IReadOnlyList<Operation> All { get; } =

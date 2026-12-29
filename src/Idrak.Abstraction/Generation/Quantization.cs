@@ -111,6 +111,27 @@ public interface IPackedWeight : IDisposable
     void DequantizeInto(Storage destination);
 
     /// <summary>
+    /// Writes the float weights of columns [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>)
+    /// alone, [rows, <paramref name="count"/>], into <paramref name="destination"/> (on the same device): the values
+    /// <see cref="DequantizeInto"/> gives them, without expanding the others. False, having written nothing, when the format
+    /// expands the whole matrix only (the default).
+    /// </summary>
+    /// <param name="first">The first column.</param>
+    /// <param name="count">The columns.</param>
+    /// <param name="destination">At least rows · <paramref name="count"/> values.</param>
+    bool ExpandColumns(int first, int count, Storage destination) => false;
+
+    /// <summary>
+    /// Writes those columns' float weights to the host, each column's rows after another ([<paramref name="count"/>, rows]):
+    /// what reads a large weight a piece at a time (an adapter's norms, a saved file). The default reads what
+    /// <see cref="ExpandColumns"/> gives; false, having written nothing, when that is false.
+    /// </summary>
+    /// <param name="first">The first column.</param>
+    /// <param name="count">The columns.</param>
+    /// <param name="destination">Exactly their values.</param>
+    bool ReadColumns(int first, int count, Span<float> destination) => PackedColumns.Read(this, first, count, destination);
+
+    /// <summary>
     /// The tensors holding the weights (packed words, scales): the layer lists them as its <see cref="Module.Buffers"/>, so
     /// <c>Idrak.ModuleFiles.Save</c> writes them exactly as they are (and <c>Idrak.ModuleFiles.Load</c> reads them
     /// back into a model holding the same format), and offloading treats them as frozen weights.
@@ -179,6 +200,91 @@ public interface IKernelPackedWeight : IPackedWeight, IRecordable
     bool TransposedProduct(Tensor g, Storage dx, int m, int k, int n, float beta, Storage? dt, Storage? a, int rank);
 }
 
+// A range of a packed weight's columns, without the others.
+internal static class PackedColumns
+{
+    // The columns expanded on the device, then brought to the host turned ([count, rows]).
+    public static bool Read(IPackedWeight weight, int first, int count, Span<float> destination)
+    {
+        MatrixPieces.CheckColumns(weight.Rows, weight.Columns, first, count, destination.Length);
+        if (destination.IsEmpty)
+        {
+            return true;
+        }
+
+        var backend = weight.Device.Backend;
+        var part = backend.Allocate(destination.Length, zeroed: false);
+        try
+        {
+            if (!weight.ExpandColumns(first, count, part))
+            {
+                return false;
+            }
+
+            MatrixPieces.Download(backend, part, weight.Rows, count, destination);
+            return true;
+        }
+        finally
+        {
+            part.Release();
+        }
+    }
+
+    // What expands a packed matrix [rows, columns] made of the words of columns first.. of a larger one.
+    public delegate void Expander(Storage packed, int first, int columns, Storage destination);
+
+    // The columns of a matrix whose rows are packed `perWord` columns to a word, each row starting on one: the words that
+    // hold them are gathered into a small packed matrix, which the format's own kernel expands as it does the whole one.
+    public static bool Expand(Tensor packed, int perWord, int rows, int columns, int first, int count, Storage destination, Expander expand)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        if (destination.Length < (long)rows * count)
+        {
+            throw new ArgumentException($"{destination.Length} values cannot hold [{rows}, {count}].", nameof(destination));
+        }
+
+        MatrixPieces.CheckColumns(rows, columns, first, count, (long)rows * count);
+        if (rows == 0 || count == 0)
+        {
+            return true;
+        }
+
+        var backend = packed.Backend;
+        int stride = (columns + perWord - 1) / perWord, word = first / perWord, words = (first + count + perWord - 1) / perWord - word;
+        int start = word * perWord, wide = Math.Min(columns - start, words * perWord);   // the columns those words hold
+        Storage? part = null, dense = null;
+        try
+        {
+            part = backend.Allocate(checked(rows * words), zeroed: false);
+            backend.Copy2D(packed.Storage, word, stride, part, 0, words, rows, words, accumulate: false);
+            if (wide == count)
+            {
+                expand(part, start, wide, destination);
+                return true;
+            }
+
+            dense = backend.Allocate(checked(rows * wide), zeroed: false);
+            expand(part, start, wide, dense);
+            backend.Copy2D(dense, first - start, wide, destination, 0, count, rows, count, accumulate: false);
+            return true;
+        }
+        finally
+        {
+            part?.Release();
+            dense?.Release();
+        }
+    }
+
+    // The scales of those columns: [groups, stride] cut to [groups, columns].
+    public static Storage Scales(Tensor scales, int groups, int stride, int first, int columns)
+    {
+        var backend = scales.Backend;
+        var part = backend.Allocate(checked(groups * columns), zeroed: false);
+        backend.Copy2D(scales.Storage, first, stride, part, 0, columns, groups, columns, accumulate: false);
+        return part;
+    }
+}
+
 /// <summary>
 /// A base for a packed weight format of one's own (<see cref="IPackedWeight"/>): it implements <see cref="Name"/>,
 /// <see cref="Rows"/>, <see cref="Columns"/>, <see cref="Bytes"/>, <see cref="Dequantize"/>, <see cref="Buffers"/>,
@@ -241,6 +347,12 @@ public abstract class PackedWeight : IPackedWeight
         using var w = Dequantize();
         w.Backend.Copy(w.Storage, destination, Rows * Columns);
     }
+
+    /// <inheritdoc />
+    public virtual bool ExpandColumns(int first, int count, Storage destination) => false;
+
+    /// <inheritdoc />
+    public virtual bool ReadColumns(int first, int count, Span<float> destination) => PackedColumns.Read(this, first, count, destination);
 
     /// <summary>The format in messages: "int8", "4-bit", "bfloat16".</summary>
     public virtual string Description => Name;
@@ -740,6 +852,21 @@ public sealed class Int8Weight : PackedWeight, IKernelPackedWeight
     public override void DequantizeInto(Storage destination) => Packed.Backend.Int8Dequantize(Packed.Storage, Scales.Storage, destination, Rows, Columns);
 
     /// <inheritdoc />
+    public override bool ExpandColumns(int first, int count, Storage destination) =>
+        PackedColumns.Expand(Packed, 4, Rows, Columns, first, count, destination, (packed, start, columns, dense) =>
+        {
+            var scales = PackedColumns.Scales(Scales, 1, Columns, start, columns);
+            try
+            {
+                Packed.Backend.Int8Dequantize(packed, scales, dense, Rows, columns);
+            }
+            finally
+            {
+                scales.Release();
+            }
+        });
+
+    /// <inheritdoc />
     protected override void MoveTo(Device device, Func<Tensor, Device, Tensor> move)
     {
         Packed = move(Packed, device);
@@ -1206,6 +1333,22 @@ public sealed class Int4Weight : PackedWeight, IKernelPackedWeight
     public override void DequantizeInto(Storage destination) => Packed.Backend.Int4Dequantize(Packed.Storage, Scales.Storage, destination, Rows, Columns);
 
     /// <inheritdoc />
+    public override bool ExpandColumns(int first, int count, Storage destination) =>
+        PackedColumns.Expand(Packed, 8, Rows, Columns, first, count, destination, (packed, start, columns, dense) =>
+        {
+            // A scale per group of rows and column, for every column its words have room for.
+            var scales = PackedColumns.Scales(Scales, (Rows + GroupSize - 1) / GroupSize, (Columns + 7) / 8 * 8, start, (columns + 7) / 8 * 8);
+            try
+            {
+                Packed.Backend.Int4Dequantize(packed, scales, dense, Rows, columns);
+            }
+            finally
+            {
+                scales.Release();
+            }
+        });
+
+    /// <inheritdoc />
     protected override void MoveTo(Device device, Func<Tensor, Device, Tensor> move)
     {
         Packed = move(Packed, device);
@@ -1295,7 +1438,12 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
             throw new ArgumentException($"bfloat16 weights need a matrix, got {Tensor.FormatShape(weight.Shape)}.", nameof(weight));
         }
 
-        return FromValues(weight.ToArray(), weight.Shape[0], weight.Shape[1], weight.Device);
+        int columns = weight.Shape[1];
+        return FromRows(weight.Shape[0], columns, weight.Device, (first, _, rows) =>
+        {
+            weight.CopyTo(rows, checked(first * columns));                  // a block of rows at a time to the host
+            return true;
+        })!;
     }
 
     /// <summary>Rounds host values [rows, columns] to bfloat16 (to nearest, ties to even) and uploads only those.</summary>
@@ -1400,7 +1548,8 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
     /// transpose: the weights [rows, columns], or [columns, rows] when <paramref name="transposed"/> (a tied head from its
     /// table), with the bits <see cref="FromValues(ReadOnlySpan{float}, int, int, Device)"/> makes from the whole matrix (or
     /// its transpose), value by value. Null when <paramref name="read"/> cannot read the first block (the source does not
-    /// read part of a tensor).
+    /// read part of a tensor). A block is a piece of <see cref="ComputeResources.WeightPieceBytes"/>; a device with memory of
+    /// its own is given each as it is rounded, so its weights are not held on the host either.
     /// </summary>
     /// <param name="rows">The rows of the matrix read.</param>
     /// <param name="columns">Its columns.</param>
@@ -1413,9 +1562,45 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
     /// <exception cref="InvalidDataException">A block after the first could not be read.</exception>
     public static unsafe BFloat16Weight? FromRows(int rows, int columns, Device device, Func<int, int, Span<float>, bool> read, bool transposed = false)
     {
+        ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(read);
-        int block = Math.Max(1, Math.Min(rows, (1 << 22) / Math.Max(1, columns)));   // about 16 MB of float32 a block
-        return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
+        if (device.Type != DeviceType.Cpu && rows > 0 && columns > 0)
+        {
+            float[] values = [];
+            try
+            {
+                return FromPieces(rows, columns, device, (first, count, rounded) =>
+                {
+                    if (values.Length < rounded.Length)
+                    {
+                        System.Buffers.ArrayPool<float>.Shared.Return(values);
+                        values = [];
+                        values = System.Buffers.ArrayPool<float>.Shared.Rent(rounded.Length);
+                    }
+
+                    if (!read(first, count, values.AsSpan(0, rounded.Length)))
+                    {
+                        return false;
+                    }
+
+                    fixed (ushort* to = rounded)
+                    {
+                        RoundRows(values, count, columns, to, columns);
+                    }
+
+                    return true;
+                }, transposed, sizeof(float));
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(values);
+            }
+        }
+
+        int block = Math.Min(Math.Max(1, rows), ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows));
+        float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(checked(block * columns));      // returned in finally, as the next
+        ushort[] rounded = System.Buffers.ArrayPool<ushort>.Shared.Rent(transposed ? buffer.Length : 0);
+        try
         {
             float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(block * columns);      // returned in finally
             try
@@ -1431,44 +1616,163 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
                             return r0 == 0 ? false : throw new InvalidDataException($"Rows [{r0}, {r0 + n}) of [{rows}, {columns}] could not be read after the rows before them.");
                         }
 
-                        if (transposed)
+                        if (!transposed)
                         {
-                            // Each worker writes its own result rows (the block's columns), reading the block's rows in turn.
-                            HostParallel.For(columns, Math.Max(1, Abstraction.Devices.Cpu.CpuTuning.ParallelElements / n), (first, last) =>
-                            {
-                                for (int j = first; j < last; j++)
-                                {
-                                    ushort* row = pinned + (long)j * stride + start;
-                                    for (int r = 0; r < n; r++)
-                                    {
-                                        row[r] = Round(buffer[r * columns + j]);
-                                    }
-                                }
-                            });
+                            RoundRows(buffer, n, columns, pinned + (long)start * stride, stride);
                             continue;
                         }
 
-                        HostParallel.For(n, Math.Max(1, Abstraction.Devices.Cpu.CpuTuning.ParallelElements / Math.Max(1, columns)), (first, last) =>
+                        fixed (ushort* turned = rounded)
                         {
-                            for (int r = first; r < last; r++)
-                            {
-                                ushort* row = pinned + (long)(start + r) * stride;
-                                for (int j = 0; j < columns; j++)
-                                {
-                                    row[j] = Round(buffer[r * columns + j]);
-                                }
-                            }
-                        });
+                            RoundRows(buffer, n, columns, turned, columns);
+                            Turn(turned, n, columns, pinned + start, stride);
+                        }
                     }
                 }
 
                 return true;
-            }
-            finally
+            });
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+            System.Buffers.ArrayPool<ushort>.Shared.Return(rounded);
+        }
+    }
+
+    /// <summary>
+    /// bfloat16 weights from the stored bfloat16 rows of a matrix [rows, columns], as <see cref="FromRows"/> makes them from
+    /// float32 ones: neither widened nor rounded, and given to a device with memory of its own a piece of
+    /// <see cref="ComputeResources.WeightPieceBytes"/> at a time. Null when <paramref name="read"/> cannot read the first block.
+    /// </summary>
+    /// <param name="rows">The rows of the matrix read.</param>
+    /// <param name="columns">Its columns.</param>
+    /// <param name="device">Where the weights are created.</param>
+    /// <param name="read">
+    /// Copies the bits of rows [first, first + count) row-major into the span it gets, as <see cref="CopyStoredBits"/> does
+    /// (its arguments: first, count, destination), and returns true; false when it cannot, which only the first block may answer.
+    /// </param>
+    /// <param name="transposed">Make the weights of the transpose, [columns, rows].</param>
+    /// <exception cref="InvalidDataException">A block after the first could not be read.</exception>
+    public static BFloat16Weight? FromStoredRows(int rows, int columns, Device device, Func<int, int, Span<ushort>, bool> read, bool transposed = false)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentOutOfRangeException.ThrowIfNegative(rows);
+        ArgumentOutOfRangeException.ThrowIfNegative(columns);
+        return rows == 0 || columns == 0
+            ? FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (_, _) => true)
+            : FromPieces(rows, columns, device, read, transposed, sizeof(ushort));
+    }
+
+    // `n` rows of `columns` values rounded into rows of the result, each `stride` after the one before.
+    private static unsafe void RoundRows(float[] values, int n, int columns, ushort* result, int stride)
+    {
+        nint to = (nint)result;
+        HostParallel.For(n, Math.Max(1, Abstraction.Devices.Cpu.CpuTuning.ParallelElements / Math.Max(1, columns)), (first, last) =>
+        {
+            for (int r = first; r < last; r++)
             {
-                System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+                Abstraction.Devices.BFloat16Bits.Round(values.AsSpan(r * columns, columns), new Span<ushort>((ushort*)to + (long)r * stride, columns));
             }
         });
+    }
+
+    // `n` rows of `columns` 16-bit values as `columns` rows of the result, each `stride` after the one before: a tile of the rows
+    // at a time, so the strided reads stay in cache.
+    private static unsafe void Turn(ushort* values, int n, int columns, ushort* result, int stride)
+    {
+        nint from = (nint)values, to = (nint)result;
+        int tile = Abstraction.Devices.Cpu.CpuTuning.TransposeSide;
+        HostParallel.For(columns, Math.Max(1, Abstraction.Devices.Cpu.CpuTuning.ParallelElements / n), (first, last) =>
+        {
+            for (int t = 0; t < n; t += tile)
+            {
+                int end = Math.Min(n, t + tile);
+                for (int c = first; c < last; c++)
+                {
+                    ushort* row = (ushort*)to + (long)c * stride, column = (ushort*)from + c;
+                    for (int r = t; r < end; r++)
+                    {
+                        row[r] = column[(long)r * columns];
+                    }
+                }
+            }
+        });
+    }
+
+    // The packed weights made a block of 16-bit rows at a time, each given to the device before the next is read. The blocks of
+    // a transposed weight are pairs of its columns, whose words are copied between the others' on the device. `valueBytes`: of a
+    // value where it is read, which the pieces are measured by.
+    private static unsafe BFloat16Weight? FromPieces(int rows, int columns, Device device, Func<int, int, Span<ushort>, bool> read, bool transposed, int valueBytes)
+    {
+        int height = transposed ? columns : rows, width = transposed ? rows : columns, stride = (width + 1) / 2 * 2;
+        long rowBytes = (long)columns * sizeof(ushort);
+        int block = Math.Min(rows, ComputeResources.WeightPieceRows((long)columns * valueBytes, rows));
+        block = device.Backend.QueuedUploadBytes is { } most && most >= rowBytes ? (int)Math.Min(block, most / rowBytes) : block;
+        block = transposed ? Math.Max(2, block / 2 * 2) : block;
+        var packed = Tensor.Empty([checked(height * stride) / 2], device, track: false);
+        bool placed = !transposed && stride == columns;                      // read as the packed rows lie
+        float[] words = System.Buffers.ArrayPool<float>.Shared.Rent(checked((transposed ? columns * block : block * stride) / 2));
+        ushort[] values = System.Buffers.ArrayPool<ushort>.Shared.Rent(placed ? 0 : checked(block * columns));
+        Storage? part = null;                                                // a transposed block, before it is spread over the rows
+        bool made = false;
+        try
+        {
+            for (int first = 0; first < rows; first += block)
+            {
+                int n = Math.Min(block, rows - first), step = transposed ? (n + 1) / 2 * 2 : stride;
+                var piece = words.AsSpan(0, (transposed ? columns : n) * step / 2);
+                if (!read(first, n, placed ? MemoryMarshal.Cast<float, ushort>(piece) : values.AsSpan(0, n * columns)))
+                {
+                    return first == 0 ? null : throw new InvalidDataException($"Rows [{first}, {first + n}) of [{rows}, {columns}] could not be read after the rows before them.");
+                }
+
+                fixed (float* to = piece)
+                fixed (ushort* from = values)
+                {
+                    ushort* target = (ushort*)to;
+                    if (transposed)
+                    {
+                        Turn(from, n, columns, target, step);
+                    }
+
+                    for (int r = 0; !transposed && !placed && r < n; r++)
+                    {
+                        new ReadOnlySpan<ushort>(from + (long)r * columns, columns).CopyTo(new Span<ushort>(target + (long)r * step, columns));
+                    }
+
+                    int across = transposed ? n : columns;
+                    for (int r = 0; across < step && r < (transposed ? columns : n); r++)
+                    {
+                        target[(long)r * step + across] = 0;                 // the padding of an odd row
+                    }
+                }
+
+                if (!transposed)
+                {
+                    device.Backend.UploadRange(piece, packed.Storage, checked((int)((long)first * stride / 2)));
+                    continue;
+                }
+
+                part ??= device.Backend.Allocate(checked(columns * block / 2), zeroed: false);
+                device.Backend.UploadRange(piece, part, 0);
+                device.Backend.Copy2D(part, 0, step / 2, packed.Storage, first / 2, stride / 2, columns, step / 2, accumulate: false);
+            }
+
+            made = true;
+            return new BFloat16Weight(packed, height, width);
+        }
+        finally
+        {
+            part?.Release();
+            System.Buffers.ArrayPool<ushort>.Shared.Return(values);
+            System.Buffers.ArrayPool<float>.Shared.Return(words);
+            if (!made)
+            {
+                packed.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -1525,10 +1829,7 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
         {
             for (int r = first; r < last; r++)
             {
-                for (int j = 0; j < columns; j++)
-                {
-                    halves[r * stride + j] = Round(source[r * columns + j]);
-                }
+                Abstraction.Devices.BFloat16Bits.Round(new ReadOnlySpan<float>(source + (long)r * columns, columns), halves.AsSpan(r * stride, columns));
             }
         });
 
@@ -1549,6 +1850,10 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
 
     /// <inheritdoc />
     public override void DequantizeInto(Storage destination) => Packed.Backend.BFloat16Dequantize(Packed.Storage, destination, Rows, Columns);
+
+    /// <inheritdoc />
+    public override bool ExpandColumns(int first, int count, Storage destination) =>
+        PackedColumns.Expand(Packed, 2, Rows, Columns, first, count, destination, (packed, _, columns, dense) => Packed.Backend.BFloat16Dequantize(packed, dense, Rows, columns));
 
     /// <inheritdoc />
     protected override void MoveTo(Device device, Func<Tensor, Device, Tensor> move) => Packed = move(Packed, device);
@@ -1659,6 +1964,10 @@ public sealed class Float16Weight : PackedWeight, IRecordable
 
     /// <inheritdoc />
     public override void DequantizeInto(Storage destination) => Packed.Backend.Float16Dequantize(Packed.Storage, destination, Rows, Columns);
+
+    /// <inheritdoc />
+    public override bool ExpandColumns(int first, int count, Storage destination) =>
+        PackedColumns.Expand(Packed, 2, Rows, Columns, first, count, destination, (packed, _, columns, dense) => Packed.Backend.Float16Dequantize(packed, dense, Rows, columns));
 
     /// <inheritdoc />
     protected override void MoveTo(Device device, Func<Tensor, Device, Tensor> move) => Packed = move(Packed, device);

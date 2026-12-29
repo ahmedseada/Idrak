@@ -448,6 +448,38 @@ public static class GgufModel
 
         public float[] ReadTransposed(string name)
         {
+            var shape = _names[name].Shape;
+            var values = GC.AllocateUninitializedArray<float>(checked(shape[0] * (shape.Length > 1 ? shape[1] : 1)));
+            ReadTransposed(name, values);
+            return values;
+        }
+
+        public void ReadInto(string name, bool transposed, Span<float> destination)
+        {
+            if (transposed)
+            {
+                ReadTransposed(name, destination);
+                return;
+            }
+
+            // A matrix's rows a piece at a time into place; a tensor ReadRows does not read in part is read whole.
+            var shape = _names[name].Shape;
+            if (shape.Length == 2 && destination.Length == checked(shape[0] * shape[1]) && ReadRows(name, 0, shape[0], destination))
+            {
+                return;
+            }
+
+            var values = Read(name);
+            if (values.Length != destination.Length)
+            {
+                throw new ArgumentException($"'{name}' has {values.Length} values, the destination {destination.Length}.", nameof(destination));
+            }
+
+            values.CopyTo(destination);
+        }
+
+        private unsafe void ReadTransposed(string name, Span<float> destination)
+        {
             var source = _names[name];
             string gguf = source.Gguf;
             var shape = source.Shape;
@@ -461,8 +493,12 @@ public static class GgufModel
             int rows = shape[0], columns = shape[1], start = Math.Max(0, source.Expert) * rows;   // an expert's first row
             int? heads = Permuted(gguf);
             int headDim = heads is { } h ? rows / h : 1, half = headDim / 2;
-            var values = GC.AllocateUninitializedArray<float>(checked(rows * columns));
-            int chunkRows = Math.Max(1, (1 << 22) / Math.Max(1, columns));
+            if (destination.Length != checked(rows * columns))
+            {
+                throw new ArgumentException($"'{name}' has {rows * columns} values, the destination {destination.Length}.", nameof(destination));
+            }
+
+            int chunkRows = ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows);
             float[] chunk = System.Buffers.ArrayPool<float>.Shared.Rent(chunkRows * columns);
             byte[] raw = System.Buffers.ArrayPool<byte>.Shared.Rent(checked((int)(chunkRows * _file.RowBytes(gguf))));
             try
@@ -471,24 +507,28 @@ public static class GgufModel
                 {
                     int n = Math.Min(chunkRows, rows - r0), first = r0;
                     _file.ReadRows(gguf, start + r0, chunk.AsSpan(0, n * columns), raw);
-                    Idrak.Abstraction.Devices.HostParallel.For(columns, Math.Max(1, (1 << 14) / n), (c0, c1) =>
+                    fixed (float* pinned = destination)
                     {
-                        const int Tile = 64;
-                        for (int t0 = 0; t0 < n; t0 += Tile)
+                        float* values = pinned;                                 // a lambda takes no span: the destination stays pinned here
+                        Idrak.Abstraction.Devices.HostParallel.For(columns, Math.Max(1, (1 << 14) / n), (c0, c1) =>
                         {
-                            int t1 = Math.Min(n, t0 + Tile);
-                            for (int c = c0; c < c1; c++)
+                            const int Tile = 64;
+                            for (int t0 = 0; t0 < n; t0 += Tile)
                             {
-                                int column = c * rows;
-                                for (int r = t0; r < t1; r++)
+                                int t1 = Math.Min(n, t0 + Tile);
+                                for (int c = c0; c < c1; c++)
                                 {
-                                    int from = first + r;
-                                    int to = heads is null ? from : from - from % headDim + (from % headDim % 2) * half + from % headDim / 2;
-                                    values[column + to] = chunk[r * columns + c];
+                                    float* column = values + (long)c * rows;
+                                    for (int r = t0; r < t1; r++)
+                                    {
+                                        int from = first + r;
+                                        int to = heads is null ? from : from - from % headDim + (from % headDim % 2) * half + from % headDim / 2;
+                                        column[to] = chunk[r * columns + c];
+                                    }
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
             }
             finally
@@ -497,8 +537,7 @@ public static class GgufModel
                 System.Buffers.ArrayPool<byte>.Shared.Return(raw);
             }
 
-            Subtract(values, source.Offset);
-            return values;
+            Subtract(destination, source.Offset);
         }
 
         // A matrix of any type but the library's F32, F16 and BF16, read with nothing added to its values, is kept as
@@ -515,31 +554,97 @@ public static class GgufModel
                 return false;
             }
 
-            var source = _names[name];
-            string gguf = source.Gguf;
-            int rows = source.Shape[0];
-            long rowBytes = _file.RowBytes(gguf);
-            if (destination.Length != rows * rowBytes)
+            return ReadStoredRows(name, 0, _names[name].Shape[0], destination);
+        }
+
+        public bool ReadStoredRows(string name, int first, int count, Span<byte> destination)
+        {
+            if (StoredTypeOf(name) is null)
             {
                 return false;
             }
 
-            long first = (long)Math.Max(0, source.Expert) * rows;
+            var source = _names[name];
+            string gguf = source.Gguf;
+            int rows = source.Shape[0];
+            long rowBytes = _file.RowBytes(gguf);
+            if (first < 0 || count < 0 || first > rows - count || destination.Length != count * rowBytes)
+            {
+                return false;
+            }
+
+            ReadInOrder(gguf, (long)Math.Max(0, source.Expert) * rows, rows, first, count, destination, checked((int)rowBytes));
+            return true;
+        }
+
+        // Rows first.. of a matrix whose stored rows start at `start` of the tensor gguf, in Hugging Face's order: llama.cpp
+        // stores Llama's q / k rows with each head's two rotary halves interleaved (row t of a head, half a and place i in it,
+        // is stored as the head's row 2i + a). Whole rows are moved, a head's at a time through one pooled buffer.
+        private void ReadInOrder(string gguf, long start, int rows, int first, int count, Span<byte> destination, int rowBytes)
+        {
             if (Permuted(gguf) is not { } heads)
             {
-                _file.ReadStoredRows(gguf, first, destination);
-                return true;
+                _file.ReadStoredRows(gguf, start + first, destination);
+                return;
             }
 
-            var stored = GC.AllocateUninitializedArray<byte>(destination.Length);
-            _file.ReadStoredRows(gguf, first, stored);
-            int headDim = rows / heads, half = headDim / 2, width = checked((int)rowBytes);
-            for (int from = 0; from < rows; from++)
+            int headDim = rows / heads, half = headDim / 2;
+            byte[] stored = System.Buffers.ArrayPool<byte>.Shared.Rent(checked(headDim * rowBytes));
+            try
             {
-                int to = from - from % headDim + from % headDim % 2 * half + from % headDim / 2;
-                stored.AsSpan(from * width, width).CopyTo(destination.Slice(to * width, width));
+                for (int done = 0; done < count;)
+                {
+                    int head = (first + done) / headDim * headDim, from = first + done - head, to = Math.Min(headDim, from + count - done);
+                    var block = stored.AsSpan(0, headDim * rowBytes);
+                    _file.ReadStoredRows(gguf, start + head, block);
+                    for (int t = from; t < to; t++, done++)
+                    {
+                        int at = t % half * 2 + t / half;
+                        block.Slice(at * rowBytes, rowBytes).CopyTo(destination.Slice(done * rowBytes, rowBytes));
+                    }
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(stored);
+            }
+        }
+
+        // Rows of a matrix dequantized a piece of them at a time: the values Read gives, without the whole matrix.
+        public bool ReadRows(string name, int first, int count, Span<float> destination)
+        {
+            var source = _names[name];
+            string gguf = source.Gguf;
+            var info = _file.Tensors[gguf];
+            if (source.Shape.Length != 2 || info.Dimensions[0] != source.Shape[1] || source.Shape[1] % GgufFile.BlockSize(info.Type, gguf).Values != 0)
+            {
+                return false;                                               // a vector, one stored in another shape, blocks across rows
             }
 
+            int rows = source.Shape[0], columns = source.Shape[1];
+            if (first < 0 || count < 0 || first > rows - count || destination.Length < (long)count * columns)
+            {
+                throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + (long)count}) of '{name}' [{rows}, {columns}] into {destination.Length} values.");
+            }
+
+            int rowBytes = checked((int)_file.RowBytes(gguf)), piece = ComputeResources.WeightPieceRows(rowBytes, count);
+            byte[] raw = System.Buffers.ArrayPool<byte>.Shared.Rent(checked(Math.Max(1, Math.Min(piece, count)) * rowBytes));
+            try
+            {
+                for (int done = 0; done < count; done += piece)
+                {
+                    int n = Math.Min(piece, count - done);
+                    var bytes = raw.AsSpan(0, n * rowBytes);
+                    ReadInOrder(gguf, (long)Math.Max(0, source.Expert) * rows, rows, first + done, n, bytes, rowBytes);
+                    GgufFile.Dequantize(info.Type, bytes, destination.Slice(done * columns, n * columns));
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(raw);
+            }
+
+            Subtract(destination[..(count * columns)], source.Offset);
             return true;
         }
 

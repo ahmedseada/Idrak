@@ -425,7 +425,18 @@ public sealed record PretrainedOptions
 /// <param name="Shape">Its shape in the checkpoint (the tensor's transpose when <paramref name="Transposed"/>).</param>
 /// <param name="Tensor">The model's tensor.</param>
 /// <param name="Transposed">Whether the checkpoint stores the tensor's transpose (a projection [in, out] stored [out, in]).</param>
-public sealed record StoredTensor(string Name, int[] Shape, Tensor Tensor, bool Transposed);
+public sealed record StoredTensor(string Name, int[] Shape, Tensor Tensor, bool Transposed)
+{
+    /// <summary>
+    /// The weight when the model keeps it in its file's format: <see cref="Tensor"/> is then its stored values
+    /// (<see cref="StoredWeight.StoredValues"/>, the checkpoint's rows in their type, without the scales). Null for a tensor of
+    /// floats.
+    /// </summary>
+    public StoredWeight? Kept { get; init; }
+
+    // The layer it belongs to, whose adapter is folded in when the model is saved.
+    internal Module? Owner { get; init; }
+}
 
 /// <summary>
 /// Where the time of <see cref="PretrainedModel.Load"/> went, by stage: wall time on the loading thread (work spread over
@@ -503,6 +514,14 @@ public sealed class PretrainedModel : IDisposable
 
     /// <summary>Anything approximated while reading the model (see <see cref="PretrainedFamilies.CommonSpec"/>).</summary>
     public IReadOnlyList<string> Notes { get; }
+
+    /// <summary>
+    /// The weights the last save (<see cref="SaveHuggingFace(string, ElementType, SafeTensorType, IReadOnlyDictionary{string, Tensor}, Func{StoredTensor, float[]})"/>)
+    /// wrote in another type than the one asked for, because that type has no encoder: those an adapter was merged into, whose
+    /// stored bytes hold the weight before it, and those stored in another type. Empty when every weight the type holds was
+    /// written in it.
+    /// </summary>
+    public IReadOnlyList<WidenedWeight> Widened { get; private set; } = [];
 
     /// <summary>
     /// What the packed-weight cache did for this load (<see cref="PretrainedOptions.PackedCache"/>): the int8 or int4 weights
@@ -965,7 +984,7 @@ public sealed class PretrainedModel : IDisposable
         using (var drawn = new PretrainedModel(folder, config, spec, network, tokenizer, null, [], spec.MaxPositions, family, cpu, null))
         {
             var extra = (vision?.Tensors ?? []).Concat(parts.SelectMany(p => p.Tensors));
-            drawn.WriteTensors(folder, options.WeightType, options.Type, extra.Select(t => (t.Name, t.Shape, (Func<float[]>)(() => t.Values))));
+            drawn.WriteTensors(folder, options.WeightType, options.Type, extra.Select(t => SavedTensor.From(t.Name, t.Shape, () => t.Values)));
         }
 
         foreach (var (name, text) in (vision?.Files ?? new Dictionary<string, string>()).Concat(parts.SelectMany(p => p.Files)))
@@ -1357,11 +1376,12 @@ public sealed class PretrainedModel : IDisposable
     private List<StoredTensor> StoredTensorsOf(bool packed)
     {
         var tensors = new List<StoredTensor>();
-        void Add(string name, Tensor tensor)
+        void Add(string name, Tensor tensor, StoredWeight? kept, Module owner)
         {
             string stored = CheckpointName(name);
-            bool transposed = Architecture.Transposed(name) && tensor.Rank == 2;
-            tensors.Add(new StoredTensor(stored, transposed ? [tensor.Shape[1], tensor.Shape[0]] : [.. tensor.Shape], tensor, transposed));
+            // A weight kept as stored has the checkpoint's rows already, but for a projection in a checkpoint that stores it [in, out].
+            bool transposed = tensor.Rank == 2 && (kept is null ? Architecture.Transposed(name) : owner is ILinearLayer && !Architecture.Transposed(name));
+            tensors.Add(new StoredTensor(stored, transposed ? [tensor.Shape[1], tensor.Shape[0]] : [.. tensor.Shape], tensor, transposed) { Kept = kept, Owner = owner });
         }
 
         foreach (var (path, module) in NamedModules())
@@ -1370,14 +1390,14 @@ public sealed class PretrainedModel : IDisposable
             {
                 if (layer.Bias is { } bias)
                 {
-                    Add($"{path}.bias", bias);
+                    Add($"{path}.bias", bias, null, module);
                 }
             }
             else if (module is INamedWeights named && (packed || module is not Embedding { Format: not "float32" }))
             {
                 foreach (var (name, tensor) in named.NamedWeights())
                 {
-                    Add($"{path}.{name}", tensor);
+                    Add($"{path}.{name}", tensor, named.StoredWeightOf(name), module);
                 }
             }
         }
@@ -1405,7 +1425,8 @@ public sealed class PretrainedModel : IDisposable
                 throw new InvalidDataException($"A deferred load reads '{name}' for a tensor of {count} values, which the checkpoint does not hold as such; load the model whole.");
             }
 
-            DeferredTensors.SetSource(stored.Tensor, name, values => (transposed ? store.ReadTransposed(name) : store.Read(name)).AsSpan(0, values.Length).CopyTo(values));
+            DeferredTensors.SetSource(stored.Tensor, name, values => store.ReadInto(name, transposed, values),
+                (columns, first, rows, values) => store.ReadRows(name, transposed != columns, first, rows, values));
         }
 
         if (Network.Parameters().FirstOrDefault(p => DeferredTensors.IsDeferred(p) && DeferredTensors.SourceOf(p) is null) is { } unread)
@@ -1532,7 +1553,7 @@ public sealed class PretrainedModel : IDisposable
         var partStored = _partTensors.Values.SelectMany(t => t).ToHashSet(StringComparer.Ordinal);
         config.CheckModulesToSave((Vision?.StoredTensors ?? Enumerable.Empty<string>()).Concat(partStored).ToHashSet(StringComparer.Ordinal));
         using var reader = SafeTensorsReader.Open(Path.Combine(folder, "adapter_model.safetensors"));
-        var found = new List<(Module Module, IAdaptableLinear Layer, string A, string B, string? Magnitude)>();
+        var found = new List<(IAdaptableLinear Layer, string A, string B, string? Magnitude)>();
         var used = new HashSet<string>(StringComparer.Ordinal);
         var vision = PeftAdapterConfig.VisionTensors(reader, Vision?.StoredTensors, used);
         foreach (var (name, value) in PeftAdapterConfig.VisionTensors(reader, partStored, used))
@@ -1544,7 +1565,7 @@ public sealed class PretrainedModel : IDisposable
             if (module is IAdaptableLinear linear && Architecture.TensorName($"{path}.weight") is { } weight
                 && config.Names(reader, weight[..^".weight".Length]) is var (a, b, magnitude))
             {
-                found.Add((module, linear, a, b, magnitude));
+                found.Add((linear, a, b, magnitude));
                 used.UnionWith(new[] { a, b, magnitude }.OfType<string>());
             }
         }
@@ -1558,7 +1579,7 @@ public sealed class PretrainedModel : IDisposable
             Network.Freeze();
         }
 
-        foreach (var (module, linear, a, b, magnitude) in found)
+        foreach (var (linear, a, b, magnitude) in found)
         {
             int rank = reader.Tensors[a].Shape[0];
             bool fits = linear.Adapter switch
@@ -1574,14 +1595,13 @@ public sealed class PretrainedModel : IDisposable
 
             if (linear.Adapter is null)
             {
-                if (magnitude is null)
-                {
-                    module.AddLora(rank, config.Alpha, l => ReferenceEquals(l, linear), freezeBase: false);
-                }
-                else
-                {
-                    module.AddDora(rank, config.Alpha, l => ReferenceEquals(l, linear), freezeBase: false);
-                }
+                // Made from the file's tensors: AddDora would read the whole base weight for a magnitude the file gives.
+                var device = linear.Device;
+                var a2 = Tensor.Persistent(HostParallel.Transpose(reader.Read(a), rank, linear.InFeatures), [linear.InFeatures, rank], device, requiresGrad: true);
+                var b2 = Tensor.Persistent(HostParallel.Transpose(reader.Read(b), linear.OutFeatures, rank), [rank, linear.OutFeatures], device, requiresGrad: true);
+                linear.Adapter = magnitude is null ? new LoraAdapter(a2, b2, rank, config.Scale)
+                    : new DoraAdapter(a2, b2, Tensor.Persistent(reader.Read(magnitude), [linear.OutFeatures], device, requiresGrad: true), rank, config.Scale);
+                continue;
             }
 
             var peft = linear.Adapter as IPeftAdapter ?? throw new InvalidOperationException($"{linear} has no adapter in peft's layout (IPeftAdapter: LoRA, DoRA).");
@@ -1607,7 +1627,10 @@ public sealed class PretrainedModel : IDisposable
     /// <summary>
     /// Writes the model as a Hugging Face checkpoint (model.safetensors in <paramref name="type"/>, with config.json,
     /// the tokenizer and chat template files copied from the original folder): LoRA adapters are merged into the
-    /// weights first. The model must hold float32 weights (load it without Int8 / Int4 / BFloat16 to export).
+    /// weights. Weights kept as their file stores them (<see cref="KeptWeights"/>) and those of a deferred model
+    /// (<see cref="PretrainedOptions.Deferred"/>) are read, merged and written a piece at a time, and the model stays as it is
+    /// (their adapters attached), so the model is never held in float32. The model must not hold weights packed for speed
+    /// (load it without Int8 / Int4 / BFloat16 to export).
     /// </summary>
     public void SaveHuggingFace(string folder, SafeTensorType type = SafeTensorType.BF16) => SaveHuggingFace(folder, type, null);
 
@@ -1632,14 +1655,16 @@ public sealed class PretrainedModel : IDisposable
     /// <see cref="SaveHuggingFace(string, SafeTensorType, IReadOnlyDictionary{string, Tensor}, Func{StoredTensor, float[]})"/>
     /// with the matrices in <paramref name="type"/>, any element type registered in <see cref="SafeTensorTypes"/> that has an
     /// encoder, and the tensors it does not hold in <paramref name="rest"/> (<see cref="SafeTensorsWriter"/> says which): the
-    /// folder loads back with the type registered, its weights kept as stored where the device multiplies them.
+    /// folder loads back with the type registered, its weights kept as stored where the device multiplies them. The matrices
+    /// the model keeps in <paramref name="type"/> are copied byte for byte (those an adapter changes are encoded again), and
+    /// for those alone the type needs no encoder.
     /// </summary>
     /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>).</exception>
-    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotSupportedException">The type has no encoder and the model keeps no weight in it, or it holds no weights.</exception>
     public void SaveHuggingFace(string folder, ElementType type, SafeTensorType rest = SafeTensorType.F32, IReadOnlyDictionary<string, Tensor>? vision = null,
         Func<StoredTensor, float[]>? values = null)
     {
-        SafeTensorsWriter.DTypeOf(type);                                    // refused before anything is written
+        SafeTensorsWriter.DTypeOf(type, values is null ? [.. StoredTensors().Select(t => Saved(t, null))] : []);   // refused before anything is written
         Save(folder, type, rest, vision, values);
     }
 
@@ -1647,15 +1672,16 @@ public sealed class PretrainedModel : IDisposable
     {
         using var source = Vision is null && _partTensors.Count == 0 ? null : CheckpointFormats.For(Folder).Open(Folder);
         var visionTensors = Vision is null ? [] : Vision.StoredTensors.Order(StringComparer.Ordinal).Select(name =>
-            vision is not null && vision.TryGetValue(name, out var trained) ? (name, [.. trained.Shape], (Func<float[]>)trained.ToArray)
-            : _vision.TryGetValue(name, out var kept) ? (name, kept.Shape, () => kept.Values)
-            : (name, source!.ShapeOf(name), (Func<float[]>)(() => source!.Read(name)))).ToList();
+            vision is not null && vision.TryGetValue(name, out var trained) ? SavedTensor.From(name, trained)
+            : _vision.TryGetValue(name, out var kept) ? SavedTensor.From(name, kept.Shape, () => kept.Values)
+            : SavedTensor.From(name, source!, name)).ToList();
         // The parts' tensors: the kept trained ones (KeepTrainedParts), else the checkpoint's, as stored.
         var partTensors = _partTensors.Values.SelectMany(owned => owned).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name =>
-            _parts.TryGetValue(name, out var kept) ? (name, kept.Shape, (Func<float[]>)(() => kept.Values))
-            : (name, source!.ShapeOf(name), (Func<float[]>)(() => source!.Read(name)))).ToList();
+            _parts.TryGetValue(name, out var kept) ? SavedTensor.From(name, kept.Shape, () => kept.Values) : SavedTensor.From(name, source!, name)).ToList();
         WriteTensors(folder, matrices, type, [.. visionTensors, .. partTensors], values);
         string target = Path.GetFullPath(folder);
+        // The config's description of quantized weights goes with them: plain floats are described by none.
+        bool plain = matrices is null || WeightEncoding.PlainFormat(matrices) is not null;
         foreach (string file in Directory.GetFiles(Folder))
         {
             string name = Path.GetFileName(file);
@@ -1668,38 +1694,36 @@ public sealed class PretrainedModel : IDisposable
             {
                 File.Copy(file, destination, overwrite: true);
             }
+
+            if (plain && name == "config.json" && JsonNode.Parse(File.ReadAllText(file)) is JsonObject described && described.Remove("quantization_config"))
+            {
+                File.WriteAllText(destination, described.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            }
         }
     }
 
-    // model.safetensors of the network (LoRA merged first), each weight under its checkpoint name and layout.
+    // model.safetensors of the network (LoRA merged), each weight under its checkpoint name and layout.
     // `matrices`: the element type of the matrices, or null for every tensor in `type`.
-    private void WriteTensors(string folder, ElementType? matrices, SafeTensorType type, IEnumerable<(string Name, int[] Shape, Func<float[]> Values)>? extra = null,
-        Func<StoredTensor, float[]>? values = null)
+    private void WriteTensors(string folder, ElementType? matrices, SafeTensorType type, IEnumerable<SavedTensor>? extra = null, Func<StoredTensor, float[]>? values = null)
     {
-        if (Network.Descendants().OfType<IPackableLinear>().Any(l => l.PackedWeight is not null) || Network.Descendants().OfType<Embedding>().Any(e => e.Format != "float32"))
+        if (Network.Descendants().OfType<IPackableLinear>().Any(l => l.PackedWeight is not (null or StoredWeight))
+            || Network.Descendants().OfType<Embedding>().Any(e => e.BFloat16 is not null || e.Head?.PackedWeight is not (null or StoredWeight)))
         {
-            throw new InvalidOperationException("Exporting needs float32 weights: load the model without Int8, Int4, BFloat16, PackedFormatName, WeightTypes or KeepPacked (then LoadAdapter) to merge and save.");
+            throw new InvalidOperationException("Exporting needs float32 weights, or weights kept in an element type (as their file stores them, or named by WeightTypes): load the model without Int8, Int4, BFloat16 or another packed format (then LoadAdapter) to merge and save.");
         }
 
-        Network.MergeLora();
+        // An adapter on a weight that is not in memory as floats is folded in as the weight is written (Saved); the others now.
+        var apart = values is not null ? [] : StoredTensors().Where(t => t.Kept is not null || DeferredTensors.IsDeferred(t.Tensor)).Select(t => t.Owner).ToHashSet();
+        foreach (var linear in Network.Descendants().OfType<IAdaptableLinear>().Where(l => l.Adapter is not null && !apart.Contains(l as Module)).ToList())
+        {
+            linear.MergeAdapter();
+        }
+
         Directory.CreateDirectory(folder);
-        // The header is written from the shapes; each tensor is copied to the host (and transposed) only when it is written.
-        var tensors = new List<(string, int[], Func<float[]>)>();
-        foreach (var stored in StoredTensors())
-        {
-            var tensor = stored.Tensor;
-            tensors.Add((stored.Name, stored.Shape, () =>
-            {
-                var read = values?.Invoke(stored) ?? tensor.ToArray();
-                return stored.Transposed ? HostParallel.Transpose(read, tensor.Shape[0], tensor.Shape[1]) : read;
-            }));
-        }
-
-        foreach (var item in extra ?? [])
-        {
-            tensors.Add(item);
-        }
-
+        // The header is written from the shapes; each tensor comes to the host a piece at a time as it is written.
+        List<SavedTensor> tensors = [.. StoredTensors().Select(t => Saved(t, values)), .. extra ?? []];
+        var widened = new List<SavedTensor>();
+        Widened = [];
         string path2 = Path.Combine(folder, "model.safetensors");
         string temporary = path2 + ".writing";
         var metadata = new Dictionary<string, string> { ["format"] = "pt" };
@@ -1709,10 +1733,70 @@ public sealed class PretrainedModel : IDisposable
         }
         else
         {
-            SafeTensorsWriter.Write(temporary, tensors, matrices, metadata, type);
+            SafeTensorsWriter.Write(temporary, tensors, matrices, metadata, type, null, SafeTensorsReader.WeightBlockSize(Config), widened);
         }
 
         File.Move(temporary, path2, overwrite: true);                 // a model saved over its own file reads it to the end first
+        Widened = [.. widened.Select(t => new WidenedWeight(t.Name, matrices!.Name, type.ToString(), t.Changed))];
+    }
+
+    // The checkpoint's name of a tensor a deferred model has not read (nor written over since), when its store is open.
+    private string? SourceOf(Tensor tensor) => _source is not null && DeferredTensors.IsUnread(tensor) && DeferredTensors.SourceOf(tensor) is { } name && _source.Contains(name) ? name : null;
+
+    // A weight as it is written: from `values` when given, as its file stores it when it is kept so or not read yet, else the
+    // tensor's; with its layer's adapter folded in.
+    private SavedTensor Saved(StoredTensor stored, Func<StoredTensor, float[]>? values)
+    {
+        var tensor = stored.Tensor;
+        if (values is not null)
+        {
+            return SavedTensor.From(stored.Name, stored.Shape, () =>
+            {
+                var read = values(stored);
+                return stored.Transposed ? HostParallel.Transpose(read, tensor.Shape[0], tensor.Shape[1]) : read;
+            });
+        }
+
+        var layer = tensor.Rank == 2 ? stored.Owner as IAdaptableLinear : null;
+        if (stored.Kept is not null ? !stored.Transposed : SourceOf(tensor) is { } name && _source!.ShapeOf(name).AsSpan().SequenceEqual(stored.Shape))
+        {
+            var saved = stored.Kept is { } kept ? SavedTensor.From(stored.Name, kept) : SavedTensor.From(stored.Name, _source!, SourceOf(tensor)!);
+            if (layer?.Adapter is not { } adapter)
+            {
+                return saved;
+            }
+
+            if (stored.Kept is not null || stored.Transposed)               // the rows are the outputs, which the adapter is cut by
+            {
+                return SavedTensor.Merged(saved, layer, adapter);
+            }
+        }
+
+        return stored.Kept is null && (layer?.Adapter is null || !DeferredTensors.IsDeferred(tensor)) ? SavedTensor.From(stored.Name, tensor, stored.Transposed)
+            : SavedTensor.From(stored.Name, stored.Shape, () => Whole(stored, layer));
+    }
+
+    // A weight kept or not read yet in a layout that is not read by outputs: whole, with its adapter folded in on the CPU.
+    private static float[] Whole(StoredTensor stored, IAdaptableLinear? layer)
+    {
+        float[] values;                                                     // [in, out]
+        using (var expanded = stored.Kept?.Dequantize())
+        {
+            values = (expanded ?? stored.Tensor).ToArray();
+        }
+
+        int rows = stored.Kept?.Rows ?? stored.Tensor.Shape[0], columns = stored.Kept?.Columns ?? stored.Tensor.Shape[1];
+        if (layer?.Adapter is { } adapter)
+        {
+            using (Autograd.NoGrad())
+            using (new TensorScope())
+            {
+                var here = adapter.MoveTo(static t => Tensor.From(t.ToArray(), t.Shape, Idrak.Abstraction.Device.Cpu));
+                values = here.Merge(layer, Tensor.From(values, [rows, columns], Idrak.Abstraction.Device.Cpu)).ToArray();
+            }
+        }
+
+        return stored.Shape[0] == rows && stored.Shape[1] == columns && (stored.Kept is not null || !stored.Transposed) ? values : HostParallel.Transpose(values, rows, columns);
     }
 
     /// <inheritdoc />

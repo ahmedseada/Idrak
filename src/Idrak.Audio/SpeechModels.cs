@@ -19,6 +19,13 @@ public sealed record SpeechCreateOptions
     /// <summary>The architecture (a <see cref="SpeechFamilies"/> name); null: the spec's "architecture" (or its "architectures"[0]).</summary>
     public string? Architecture { get; init; }
 
+    /// <summary>
+    /// A registered element type the matrices are stored in (<see cref="Models.Abstractions.SafeTensorTypes"/>; it needs an encoder), the tensors it
+    /// does not hold staying float32 (<see cref="SafeTensorsWriter"/> says which); null, the default, stores every tensor in
+    /// float32, for a model that will train.
+    /// </summary>
+    public ElementType? WeightType { get; init; }
+
     /// <summary>Write into a folder that already holds files (they are replaced); otherwise such a folder is refused.</summary>
     public bool Overwrite { get; init; }
 }
@@ -69,7 +76,7 @@ public static class SpeechModels
     /// A speech model that did not exist: the family registered under the spec's architecture makes it from
     /// <paramref name="spec"/> (<see cref="ICreatableSpeechFamily.Create"/>: its tensors drawn from the seed, its config.json and
     /// other files), which is written into <paramref name="folder"/> (config.json with "architectures", model.safetensors
-    /// in float32, the tokenizer as tokenizer.json when it is an <see cref="IPretrainedTokenizer"/> and the family wrote none, the
+    /// in <see cref="SpeechCreateOptions.WeightType"/>, the tokenizer as tokenizer.json when it is an <see cref="IPretrainedTokenizer"/> and the family wrote none, the
     /// family's files) and loaded from there, so it is a model like any other: it transcribes, trains and saves.
     /// </summary>
     /// <exception cref="NotSupportedException">No family is registered under the architecture, or it makes no models from a description.</exception>
@@ -85,7 +92,7 @@ public static class SpeechModels
         var family = SpeechFamilies.Get(architecture) as ICreatableSpeechFamily
             ?? throw new NotSupportedException($"Speech family '{architecture}' cannot make a model from a description (it reads checkpoints only).");
         CheckFolder(folder, options);
-        Write(folder, architecture, family.Create(spec, tokenizer, options.Seed), tokenizer);
+        Write(folder, architecture, family.Create(spec, tokenizer, options.Seed), tokenizer, options.WeightType);
         return Load(folder, new SpeechModelOptions { Device = options.Device });
     }
 
@@ -94,23 +101,29 @@ public static class SpeechModels
         options.Architecture ?? (string?)spec["architecture"] ?? (spec["architectures"] is JsonArray { Count: > 0 } names ? (string?)names[0] : null)
             ?? throw new InvalidDataException("The speech model's spec names no architecture (\"architecture\"); pass SpeechCreateOptions.Architecture.");
 
-    // A folder that already holds files is refused unless the options overwrite it.
+    // Refused before anything is written: a folder that already holds files unless the options overwrite it, and a type
+    // that cannot be saved.
     internal static void CheckFolder(string folder, SpeechCreateOptions options)
     {
+        if (options.WeightType is { } type)
+        {
+            SafeTensorsWriter.DTypeOf(type);
+        }
+
         if (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any() && !options.Overwrite)
         {
             throw new IOException($"{folder} already holds files; choose an empty folder or overwrite.");
         }
     }
 
-    // A created model written as a model folder: config.json with "architectures", model.safetensors in float32, the
-    // family's files, and the tokenizer as tokenizer.json when it is a pretrained one and the family wrote none.
-    internal static void Write(string folder, string architecture, CreatedSpeechModel created, ITokenizer tokenizer)
+    // A created model written as a model folder: config.json with "architectures", model.safetensors in `type` (float32 when
+    // null), the family's files, and the tokenizer as tokenizer.json when it is a pretrained one and the family wrote none.
+    internal static void Write(string folder, string architecture, CreatedSpeechModel created, ITokenizer tokenizer, ElementType? type = null)
     {
         var config = (JsonObject)created.Config.DeepClone();
         config["architectures"] = new JsonArray((JsonNode)architecture);
         Directory.CreateDirectory(folder);
-        SafeTensorsWriter.Write(Path.Combine(folder, "model.safetensors"), created.Tensors, SafeTensorType.F32);
+        SafeTensorsWriter.Write(Path.Combine(folder, "model.safetensors"), created.Tensors, type ?? ElementType.Float32);
         foreach (var (name, text) in created.Files)
         {
             File.WriteAllText(Path.Combine(folder, name), text);

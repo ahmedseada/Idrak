@@ -218,10 +218,9 @@ public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadabl
             return;
         }
 
-        float[] values = WeightValues();
         var stored = StoredWeight.FromRows(type, Vocabulary, Dim, Device, (first, count, destination) =>
         {
-            values.AsSpan(first * Dim, count * Dim).CopyTo(destination);
+            ReadRows(first, count, destination);
             return true;
         }, transposed: true)!;
         Release();
@@ -249,6 +248,44 @@ public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadabl
         BFloat16?.Dispose();
         Stored?.Dispose();
         (_weight, BFloat16, Stored) = (null, null, null);
+    }
+
+    // Rows [first, first + count) of the table alone on the host.
+    internal void ReadRows(int first, int count, Span<float> destination)
+    {
+        if ((_head?.PackedWeight ?? Stored) is { } columns)
+        {
+            if (!columns.ReadColumns(first, count, destination))                      // the outputs of [dim, vocabulary] are the table's rows
+            {
+                WeightValues().AsSpan(checked(first * Dim), checked(count * Dim)).CopyTo(destination);
+            }
+
+            return;
+        }
+
+        if (_weight is not null)
+        {
+            _weight.CopyTo(destination, checked(first * Dim));
+            return;
+        }
+
+        // Its rows' words gathered and widened on the device, as the whole table would be.
+        var backend = BFloat16!.Packed.Backend;
+        int stride = (Dim + 1) / 2;
+        Storage? packed = null, rows = null;
+        try
+        {
+            packed = backend.Allocate(checked(count * stride), zeroed: false);
+            rows = backend.Allocate(checked(count * Dim), zeroed: false);
+            backend.Copy2D(BFloat16.Packed.Storage, checked(first * stride), stride, packed, 0, stride, count, stride, accumulate: false);
+            backend.BFloat16Dequantize(packed, rows, count, Dim);
+            backend.DownloadRange(rows, 0, destination);
+        }
+        finally
+        {
+            packed?.Release();
+            rows?.Release();
+        }
     }
 
     internal void ToBFloat16()
@@ -291,7 +328,11 @@ public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadabl
         }
         else
         {
-            BFloat16 = BFloat16Weight.FromValues(WeightValues(), Vocabulary, Dim, head.Device);
+            BFloat16 = BFloat16Weight.FromRows(Vocabulary, Dim, head.Device, (first, count, rows) =>
+            {
+                ReadRows(first, count, rows);
+                return true;
+            });
         }
 
         head.SharedTable = null;
@@ -314,11 +355,19 @@ public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadabl
             return;
         }
 
-        using (var w = h.Dequantize())
+        var weight = Tensor.Empty([Vocabulary, Dim], h.Device, track: false);
+        try
         {
-            _weight = Tensor.Persistent(w.ToArray(), [Vocabulary, Dim], w.Device, trainable);
+            h.DequantizeInto(weight.Storage);
+        }
+        catch
+        {
+            weight.Dispose();
+            throw;
         }
 
+        weight.RequiresGrad = trainable;
+        _weight = weight;
         h.Dispose();
         BFloat16 = null;
     }
@@ -334,7 +383,14 @@ public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadabl
 
     /// <inheritdoc />
     /// <remarks>"weight", the [vocabulary, dim] table.</remarks>
-    IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights() => [("weight", Weight)];
+    /// <remarks>Of a table stored in an element type, its own or the head's it reads: the stored values, [vocabulary, dim] in their type.</remarks>
+    IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights() => [("weight", StoredTable?.StoredValues ?? Weight)];
+
+    /// <inheritdoc />
+    StoredWeight? INamedWeights.StoredWeightOf(string name) => name == "weight" ? StoredTable : null;
+
+    // The table where it is stored in an element type: the layer's own, or the weights of the head it reads.
+    private StoredWeight? StoredTable => (_head?.PackedWeight ?? Stored) as StoredWeight;
 
     /// <inheritdoc />
     /// <remarks>None: a lookup reads only the rows it needs, which system memory serves without copying the whole table.</remarks>

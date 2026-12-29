@@ -276,6 +276,29 @@ public static class ComputeResources
         ? long.Parse(chunk, System.Globalization.CultureInfo.InvariantCulture) << 20 : null;
 
     /// <summary>
+    /// How much of a weight is held besides the weight itself while it is read, converted, uploaded or written: a large
+    /// tensor goes through host memory a piece of about this size at a time (whole rows; at least one), never whole.
+    /// A device that queues smaller uploads (<see cref="Devices.Backend.QueuedUploadBytes"/>) is given pieces of that size.
+    /// Default: 16 MiB. IDRAK_WEIGHT_PIECE_MB sets it in MiB.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Not positive.</exception>
+    public static long WeightPieceBytes
+    {
+        get;
+        set => field = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "A piece of a weight takes at least a byte.");
+    } = EnvironmentMebibytes("IDRAK_WEIGHT_PIECE_MB") is { } piece and > 0 ? piece : 16L << 20;
+
+    /// <summary>
+    /// The rows of a piece (<see cref="WeightPieceBytes"/>) of a matrix of <paramref name="rows"/> rows of
+    /// <paramref name="rowBytes"/> bytes: a multiple of <paramref name="multiple"/>, at least one of it, at most the rows rounded up to it.
+    /// </summary>
+    public static int WeightPieceRows(long rowBytes, int rows, int multiple = 1)
+    {
+        long most = ((long)rows + multiple - 1) / multiple, fit = WeightPieceBytes / Math.Max(1, checked(rowBytes * multiple));
+        return checked((int)(Math.Clamp(fit, 1, Math.Max(1, most)) * multiple));
+    }
+
+    /// <summary>
     /// The stack each GPU thread is given when a device opens: the driver reserves it for every thread the device can run
     /// at once. Null (the default): none beyond what a kernel needs (the driver raises it for any kernel that needs more,
     /// and the library's kernels need none); a value sets it. IDRAK_GPU_STACK_BYTES sets it.

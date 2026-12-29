@@ -22,6 +22,9 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Every upload takes the synchronous copy (for --bench-gemv, to compare the two paths).</summary>
     internal static bool SynchronousUploads;
 
+    /// <inheritdoc />
+    public override long? QueuedUploadBytes => SynchronousUploads || Volatile.Read(ref _stagingFailed) ? null : AsyncUploadBytes;
+
     /// <summary>Uploads to the device that took the staging ring (for tests and diagnostics).</summary>
     internal long AsyncUploads;
 

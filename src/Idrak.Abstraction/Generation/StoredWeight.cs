@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Diagnostics;
 using Idrak.Abstraction.Formats;
@@ -59,6 +61,97 @@ public sealed partial class StoredWeight : PackedWeight, IRecordable
             values?.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// <see cref="FromStored"/> of stored rows that <paramref name="read"/> gives a piece at a time, straight into the
+    /// weight's own memory where the process reaches it (the CPU: one piece, the whole weight), else through one host buffer
+    /// of about <see cref="ComputeResources.WeightPieceBytes"/>: so a large weight is never held twice while it is read.
+    /// Null, with nothing kept, when <paramref name="read"/> refuses the first piece.
+    /// </summary>
+    /// <param name="type">The type the rows are stored in.</param>
+    /// <param name="rows">The inputs: values a stored row holds.</param>
+    /// <param name="columns">The outputs: stored rows.</param>
+    /// <param name="scaling">The scales stored beside the values, or null.</param>
+    /// <param name="device">Where the weight is created.</param>
+    /// <param name="read">
+    /// Writes stored rows [first, first + count) into the span it gets (its arguments: first, count, destination), in order
+    /// from the first, and returns true; false when it cannot, which only the first piece may answer.
+    /// </param>
+    /// <exception cref="ArgumentException">As <see cref="FromStored"/>.</exception>
+    /// <exception cref="System.IO.InvalidDataException">A piece after the first could not be read.</exception>
+    public static StoredWeight? FromRows(ElementType type, int rows, int columns, StoredScaling? scaling, Device device, Func<int, int, Span<byte>, bool> read)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(read);
+        CheckRows(type, rows);
+        var layout = CheckScaling(scaling, rows, columns);
+        Tensor? values = null;
+        try
+        {
+            values = Tensor.Empty([columns, rows], device, type, track: false);
+            if (!Fill(values, type.ByteCount(rows), columns, read))
+            {
+                values.Dispose();
+                return null;
+            }
+
+            return WithScales(values, scaling, layout, rows, columns, device);
+        }
+        catch
+        {
+            values?.Dispose();
+            throw;
+        }
+    }
+
+    // The storage's rows of `rowBytes` bytes written by `read`: in place in host memory, else a piece of whole rows that
+    // starts on a word at a time through one pooled buffer.
+    private static bool Fill(Tensor values, long rowBytes, int count, Func<int, int, Span<byte>, bool> read)
+    {
+        var storage = values.Storage;
+        if (count == 0 || rowBytes == 0)
+        {
+            return true;
+        }
+
+        // In host memory one piece is the whole weight (cut only where a span of bytes could not hold it).
+        var host = storage.Evicted ? null : storage as IHostStorage;
+        int multiple = sizeof(float) / (int)System.Numerics.BigInteger.GreatestCommonDivisor(rowBytes, sizeof(float));
+        int piece = host is null ? ComputeResources.WeightPieceRows(rowBytes, count, multiple)
+            : (int)Math.Min(count, Math.Max(1, (1L << 30) / checked(rowBytes * multiple)) * multiple);
+        float[]? words = host is null ? ArrayPool<float>.Shared.Rent(checked((int)((Math.Min(piece, count) * rowBytes + sizeof(float) - 1) / sizeof(float)))) : null;
+        try
+        {
+            for (int first = 0; first < count; first += piece)
+            {
+                int n = Math.Min(piece, count - first), length = checked((int)(n * rowBytes)), used = (length + sizeof(float) - 1) / sizeof(float);
+                int offset = checked((int)(first * rowBytes / sizeof(float)));
+                var target = words is null ? host!.HostMemory.Slice(offset, used) : words.AsSpan(0, used);
+                var bytes = MemoryMarshal.AsBytes(target);
+                bytes[length..].Clear();                                    // what the last word holds past the values
+                if (!read(first, n, bytes[..length]))
+                {
+                    return first == 0 ? false : throw new System.IO.InvalidDataException($"Rows [{first}, {first + n}) of {count} {storage.ElementType.Name} rows could not be read after the rows before them.");
+                }
+
+                if (words is not null)
+                {
+                    values.Backend.UploadRange(target, storage, offset);
+                }
+            }
+        }
+        finally
+        {
+            if (words is not null)
+            {
+                ArrayPool<float>.Shared.Return(words);
+            }
+        }
+
+        storage.Written();
+        return true;
     }
 
     /// <summary>
@@ -170,6 +263,124 @@ public sealed partial class StoredWeight : PackedWeight, IRecordable
 
     /// <summary>Which scale each stored value takes.</summary>
     public StoredScales Layout { get; }
+
+    /// <summary>
+    /// Copies the stored bytes of rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of
+    /// <see cref="StoredValues"/> (each output's row of inputs) to the host: only those rows leave the device.
+    /// </summary>
+    /// <param name="first">The first stored row.</param>
+    /// <param name="count">The rows.</param>
+    /// <param name="destination">Exactly their bytes (<see cref="ElementType.ByteCount"/> of <see cref="Rows"/> values each).</param>
+    public void ReadStoredRows(int first, int count, Span<byte> destination)
+    {
+        long rowBytes = Type.ByteCount(Rows), start = first * rowBytes;
+        if (first < 0 || count < 0 || first > Columns - count || destination.Length != count * rowBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + (long)count}) of {Columns} rows of {rowBytes} bytes into {destination.Length} bytes.");
+        }
+
+        if (destination.IsEmpty)
+        {
+            return;
+        }
+
+        var storage = _values.Storage;
+        if (Mapping is { } mapping)
+        {
+            mapping.Bytes(start, destination.Length).CopyTo(destination);
+            return;
+        }
+
+        int offset = checked((int)(start / sizeof(float))), skip = (int)(start % sizeof(float));
+        int used = checked((int)((skip + (long)destination.Length + sizeof(float) - 1) / sizeof(float)));
+        if (storage is IHostStorage host && !storage.Evicted)
+        {
+            MemoryMarshal.AsBytes(host.HostMemory.Slice(offset, used)).Slice(skip, destination.Length).CopyTo(destination);
+            return;
+        }
+
+        if (skip == 0 && destination.Length % sizeof(float) == 0)
+        {
+            Device.Backend.DownloadRange(storage, offset, MemoryMarshal.Cast<byte, float>(destination));
+            return;
+        }
+
+        float[] words = ArrayPool<float>.Shared.Rent(used);
+        try
+        {
+            Device.Backend.DownloadRange(storage, offset, words.AsSpan(0, used));
+            MemoryMarshal.AsBytes(words.AsSpan(0, used)).Slice(skip, destination.Length).CopyTo(destination);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(words);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The outputs' stored rows widened on the host, each value as the products read it: from the memory they lie in where the
+    /// host reaches it (its own, a file's mapping), else through one buffer of their stored bytes.
+    /// </remarks>
+    public override unsafe bool ReadColumns(int first, int count, Span<float> destination)
+    {
+        Devices.MatrixPieces.CheckColumns(Rows, Columns, first, count, destination.Length);
+        if (destination.IsEmpty)
+        {
+            return true;
+        }
+
+        var storage = _values.Storage;
+        long rowBytes = Type.ByteCount(Rows), start = first * rowBytes;
+        int length = checked((int)(count * rowBytes));
+        if (Mapping is { } mapping)
+        {
+            HostParallel.Decode(Type, mapping.Bytes(start, length), destination);
+        }
+        else if (storage is IHostStorage host && !storage.Evicted)
+        {
+            fixed (float* words = host.HostMemory)                          // a large weight's bytes are more than a span counts
+            {
+                HostParallel.Decode(Type, new ReadOnlySpan<byte>((byte*)words + start, length), destination);
+            }
+        }
+        else
+        {
+            byte[] bytes = ArrayPool<byte>.Shared.Rent(length);
+            try
+            {
+                ReadStoredRows(first, count, bytes.AsSpan(0, length));
+                HostParallel.Decode(Type, bytes.AsSpan(0, length), destination);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(bytes);
+            }
+        }
+
+        if (_scales is not null)
+        {
+            // Only the scales of these rows leave the device.
+            int from = Layout.IndexOf(first, 0), scales = Layout.IndexOf(first + count - 1, Rows - 1) + 1 - from;
+            float[] values = ArrayPool<float>.Shared.Rent(2 * scales);
+            try
+            {
+                Span<float> by = values.AsSpan(0, scales), zeros = _zeros is null ? default : values.AsSpan(scales, scales);
+                _scales.CopyTo(by, from);
+                _zeros?.CopyTo(zeros, from);
+                Layout.Apply(destination, Rows, first, by, zeros, from);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(values);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>The scales, zero points and their layout on the host, or null for a weight stored without any.</summary>
+    public StoredScaling? ReadScaling() => _scales is null ? null : new StoredScaling(_scales.ToArray(), _zeros?.ToArray(), Layout);
 
     /// <summary>
     /// The file mapping the stored values are read from in place (<see cref="FromMapped"/>), or null when

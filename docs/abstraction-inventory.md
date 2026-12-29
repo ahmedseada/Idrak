@@ -11,8 +11,8 @@ scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.
 
 | Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced |
 |---|---|---|---|---|---|
-| `Idrak.Abstraction` | 199 | 19 | 70 | 288 | 0 |
-| `Idrak` | 59 | 5 | 23 | 87 | 0 |
+| `Idrak.Abstraction` | 200 | 19 | 70 | 289 | 0 |
+| `Idrak` | 59 | 6 | 25 | 90 | 0 |
 | `Idrak.Gpu` | 5 | 0 | 1 | 6 | 0 |
 | `Idrak.Imaging` | 0 | 0 | 0 | 0 | 0 |
 | `Idrak.Text` | 25 | 0 | 13 | 38 | 0 |
@@ -261,10 +261,11 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Generation.TokenizerLoaders` | registry | public | — |  | char, word | Abstraction, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Generation.ToolCallFormats` | registry | public | — |  | json, pythonic | Text, Text.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.TuningMetrics` | registry | public | — |  | cer, contains, exact, f1, number, wer | Abstraction, Audio, Text | Abstraction |
+| `Idrak.Abstraction.IBlockEmitter<T>` | interface | public | — | — |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.ICommandSandbox` | interface | public | — | ContainerSandbox, ProcessCommandSandbox |  | Abstraction, Reinforcement.Plugins, Text | Abstraction |
 | `Idrak.Abstraction.ICommandSession` | interface | public | — | ProcessCommandSession |  | Abstraction, Reinforcement.Plugins, Text | Abstraction |
 | `Idrak.Abstraction.IConfigurableKind` | interface | public | — | AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, AttentionPositionBiases.BuiltInKind, +129 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Data, Idrak, Imaging, Mcp, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.IKind` | interface | public | — | AdamW8BitKind, AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, +188 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.IKind` | interface | public | — | AdamW8BitKind, AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, +190 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.IKind<TRequest, T>` | interface | public | — | AttentionPositionBiases.BuiltInKind, AudioFeatureExtractors.Kind, BoxesScoresDecoder, ChatTemplates.GuardedReader, ClassicControlPlugin.ClassicKind, CodingEnvironmentKind, +38 |  | Abstraction, Audio, Audio.Plugins, Data, Idrak, Imaging, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.ILibraryRegistrations` | interface | public | — | LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, +6 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.IOptionSchema` | interface | public | — | CSharpRewards.BuildReward, CSharpRewards.TestsReward, ClassicControlPlugin.ClassicKind, ClippedRatioLoss, CodingRewards.RoundsReward, CodingRewards.TestsPassedReward, +18 |  | Abstraction, Reinforcement, Reinforcement.Plugins, Text | Abstraction |
@@ -382,7 +383,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.IGgufArchitecture` | interface | public | — | GemmaGguf.Mapping, GgufArchitecture, LlamaArchitectures.LlamaGguf |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IGgufChatTemplate` | interface | public | — | GgufChatTemplate |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IGgufTokenizer` | interface | public | — | GgufTokenizerFormats.Converter |  | Idrak | Idrak |
-| `Idrak.Models.Abstractions.IGgufType` | interface | public | — | GgufFile.BuiltInType, GgufType.BlockwiseType, GgufTypes.GuardedType |  | Idrak | Idrak |
+| `Idrak.Models.Abstractions.IGgufType` | interface | public | — | GgufFile.BuiltInType, GgufType.BlockwiseType, GgufType.ProgramType, GgufTypes.GuardedType |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IMappedTensorStore` | interface | public | — | GgufModel.GgufTensors, SafeTensorsReader |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.INetworkBuildingArchitecture` | interface | public | Module | — |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IPreTokenizer` | interface | public | — | TokenizerComponents.GuardedPreTokenizer, TokenizerComponents.PreTokenizer |  | Idrak | Idrak |
@@ -406,6 +407,9 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.PretrainedArchitectures` | registry | public | — |  | — | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.PretrainedEncoders` | registry | public | — |  | — | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.PretrainedSeq2Seq` | registry | public | — |  | — | Idrak, Text.Plugins | Idrak |
+| `Idrak.Models.Abstractions.SafeTensorScales` | registry | public | — |  | scale, scale_inv | Idrak | Idrak |
+| `Idrak.Models.Abstractions.SafeTensorTypes` | registry | public | — |  | BF16, BOOL, F16, F32, F8_E4M3, F8_E5M2, I16, I32, +6 | Idrak | Idrak |
+| `Idrak.Models.Abstractions.SavedTensor` | abstract class | public | Tensor | SavedTensor.Adapted, SavedTensor.Kept, SavedTensor.OfStore, SavedTensor.Produced, SavedTensor.Transposed, SavedTensor.Whole |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.TokenizerFiles` | registry | public | — |  | sentencepiece, tokenizer.json, vocab.txt | Idrak | Idrak |
 | `Idrak.Models.Abstractions.TokenizerModels` | registry | public | — |  | BPE, Unigram, WordPiece | Idrak | Idrak |
 | `Idrak.Models.Abstractions.TokenizerTrainers` | registry | public | — |  | bpe, unigram, wordpiece | Idrak | Idrak |
@@ -658,17 +662,17 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 
 ## The device contract (`Backend`)
 
-`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 145 virtual methods, 6 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
-operation (164, `Ops`) is a `NameKernel` method, the device's own kernel; `Backend.Name(...)` runs the kernel registered
+`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 151 virtual methods, 7 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
+operation (170, `Ops`) is a `NameKernel` method, the device's own kernel; `Backend.Name(...)` runs the kernel registered
 for the device in `Kernels` instead, where there is one. The rest is device plumbing: memory, copies, graphs, profiling.
 
 | Device | Methods overridden |
 |---|---|
-| `CpuBackend` | 139 of 155 |
-| `CudaBackend` | 141 of 155 |
-| `DeferredBackend` | 11 of 155 |
-| `HipBackend` | 142 of 155 |
-| `VulkanBackend` | 131 of 155 |
+| `CpuBackend` | 145 of 161 |
+| `CudaBackend` | 141 of 161 |
+| `DeferredBackend` | 11 of 161 |
+| `HipBackend` | 142 of 161 |
+| `VulkanBackend` | 131 of 161 |
 
 | Operation | Kind | Cpu | Cuda | Deferred | Hip | Vulkan |
 |---|---|---|---|---|---|---|
@@ -694,6 +698,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `AttentionSpansBackwardKernel(19)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionSpansKernel(15)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionSpansStridedKernel(18)` | virtual |  | ✓ |  | ✓ |  |
+| `AttentionStoredKernel(14)` | virtual | ✓ |  |  |  |  |
 | `AttentionTiledBackwardKernel(16)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionTiledKernel(13)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `AttentionTiledStridedBackwardKernel(19)` | virtual | ✓ |  |  |  |  |
@@ -735,6 +740,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `ExpandStoredKernel(7)` | virtual | ✓ |  |  |  | ✓ |
 | `ExpertGatedPairKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `ExpertMatMulKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `ExpertStoredMatMulKernel(8)` | virtual | ✓ |  |  |  |  |
 | `ExtremumBackwardKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `FillKernel(3)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `Float16DequantizeKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
@@ -760,9 +766,11 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `Interpolate2dKernel(11)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `InvSqrtKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `KernelFellBack(3)` | virtual |  |  |  |  | ✓ |
+| `KeyValueExpandStoredKernel(5)` | virtual | ✓ |  |  |  |  |
 | `KeyValueWriteBFloat16Kernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `KeyValueWriteInt8Kernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `KeyValueWriteKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `KeyValueWriteStoredKernel(8)` | virtual | ✓ |  |  |  |  |
 | `LayerNormBackwardKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `LayerNormFusedKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `LayerNormTrainKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
@@ -810,7 +818,9 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `SoftmaxBackwardKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SoftmaxCrossEntropyRowsKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SoftmaxKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `StoredGatherKernel(9)` | virtual | ✓ |  |  |  |  |
 | `StoredMatMulKernel(9)` | virtual | ✓ |  |  |  | ✓ |
+| `StoredMatMulTransposedKernel(9)` | virtual | ✓ |  |  |  |  |
 | `StridedCopyKernel(5)` | virtual | ✓ |  |  |  |  |
 | `SumAxisKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumColumnsKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |

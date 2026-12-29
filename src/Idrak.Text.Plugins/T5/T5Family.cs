@@ -93,8 +93,7 @@ internal static class T5Layers
 
     /// <summary>The shared token embedding: shared.weight, else a stack's embed_tokens.weight.</summary>
     public static Embedding Shared(ITensorStore store, Sizes sizes, Device device) =>
-        Embedding.FromWeights(Tensor.Persistent(Checked(store, SharedName(store), [sizes.Vocabulary, sizes.Width], transposed: false), [sizes.Vocabulary, sizes.Width], device,
-            requiresGrad: true));
+        Embedding.FromWeights(Loaded(store, SharedName(store), [sizes.Vocabulary, sizes.Width], transposed: false, device));
 
     private static string SharedName(ITensorStore store) =>
         new[] { "shared.weight", "encoder.embed_tokens.weight", "decoder.embed_tokens.weight" }.FirstOrDefault(store.Contains)
@@ -242,18 +241,13 @@ internal static class T5Layers
     private static Linear Fused(ITensorStore store, string attention, Sizes sizes, Device device)
     {
         int w = sizes.Width, inner = sizes.Heads * sizes.HeadWidth;
-        var weight = new float[w * 3 * inner];
-        string[] parts = ["q", "k", "v"];
-        for (int part = 0; part < 3; part++)
+        string[] names = [.. new[] { "q", "k", "v" }.Select(part => $"{attention}.{part}.weight")];
+        foreach (string name in names)
         {
-            var values = Checked(store, $"{attention}.{parts[part]}.weight", [w, inner], transposed: true);     // [in, out]
-            for (int row = 0; row < w; row++)
-            {
-                values.AsSpan(row * inner, inner).CopyTo(weight.AsSpan(row * 3 * inner + part * inner, inner));
-            }
+            Check(store, name, [w, inner], transposed: true);
         }
 
-        return Linear.FromWeights(Tensor.Persistent(weight, [w, 3 * inner], device, requiresGrad: true));
+        return StoredWeights.Joined(store, names, w, null, WeightFormat.Float32, device);
     }
 
     // The feed-forward: wi (ReLU) and wo, or the gate wi_0, the up projection wi_1 and wo (gated), no biases.
@@ -276,13 +270,26 @@ internal static class T5Layers
 
     // A dense layer [inputs, outputs] from Hugging Face's [outputs, inputs] weight, no bias.
     private static Linear Dense(ITensorStore store, string name, int inputs, int outputs, Device device) =>
-        Linear.FromWeights(Tensor.Persistent(Checked(store, name, [inputs, outputs], transposed: true), [inputs, outputs], device, requiresGrad: true));
+        Linear.FromWeights(Loaded(store, name, [inputs, outputs], transposed: true, device));
 
     private static RMSNorm Norm(ITensorStore store, string name, Sizes sizes, Device device) =>
-        RMSNorm.FromWeights(Tensor.Persistent(Checked(store, name, [sizes.Width], transposed: false), [sizes.Width], device, requiresGrad: true), sizes.Epsilon);
+        RMSNorm.FromWeights(Loaded(store, name, [sizes.Width], transposed: false, device), sizes.Epsilon);
 
-    // The tensor's values in `shape` (Idrak's layout): read as stored, or transposed from [shape[1], shape[0]].
+    // The tensor in `shape` (Idrak's layout) as a parameter on the device: as stored, or transposed from [shape[1], shape[0]].
+    private static Tensor Loaded(ITensorStore store, string name, int[] shape, bool transposed, Device device)
+    {
+        Check(store, name, shape, transposed);
+        return StoredWeights.Load(store, name, device, shape, transposed, requiresGrad: true);
+    }
+
+    // Its values.
     private static float[] Checked(ITensorStore store, string name, int[] shape, bool transposed)
+    {
+        Check(store, name, shape, transposed);
+        return transposed ? store.ReadTransposed(name) : store.Read(name);
+    }
+
+    private static void Check(ITensorStore store, string name, int[] shape, bool transposed)
     {
         if (!store.Contains(name))
         {
@@ -295,8 +302,6 @@ internal static class T5Layers
         {
             throw new InvalidDataException($"The T5 tensor {name} is [{string.Join(", ", stored)}]; the configuration makes it [{string.Join(", ", expected)}].");
         }
-
-        return transposed ? store.ReadTransposed(name) : store.Read(name);
     }
 
     private static T Keep<T>(List<IDisposable> built, T part)

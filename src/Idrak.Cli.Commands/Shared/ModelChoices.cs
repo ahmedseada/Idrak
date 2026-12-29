@@ -341,8 +341,10 @@ internal static class ModelChoices
     /// of the context), and the choice is said; <paramref name="autoWeights"/> false keeps float32 then (a reference
     /// model, a conversion). <paramref name="keepPacked"/> false expands weights the file stores in a format of their own (a
     /// model loaded to be written in another type); null takes the setting (<see cref="PretrainedOptions.KeepPacked"/>).
+    /// <paramref name="deferred"/> opens the model without reading a weight (<see cref="PretrainedOptions.Deferred"/>: a model
+    /// that is only written again).
     /// </remarks>
-    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null, bool autoWeights = true, bool? keepPacked = null)
+    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null, bool autoWeights = true, bool? keepPacked = null, bool deferred = false)
     {
         device ??= context.Device;
         string folder = Resolve(context, choice.Model);
@@ -366,6 +368,7 @@ internal static class ModelChoices
                 HeadFormatName = HeadFormat(choice.HeadWeights),
                 MaxPositions = choice.Context,
                 MergeAdapter = choice.Adapter,
+                Deferred = deferred,
                 AutoWeights = auto,
                 KeepPacked = keepPacked,
                 AutoWeightsContext = choice.Context ?? DefaultContext,

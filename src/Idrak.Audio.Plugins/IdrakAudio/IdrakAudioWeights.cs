@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Layers;
+using Idrak.Models;
 
 namespace Idrak.Audio.Plugins.IdrakAudio;
 
@@ -43,7 +44,7 @@ internal sealed class IdrakAudioWeights
     public Linear Linear(string prefix, int inputs, int outputs, string? weightName = null, string? biasName = null, bool bias = true)
     {
         string name = _root + (weightName ?? prefix + ".weight");
-        float[] values;
+        float[]? values = null;
         if (_trained is not null && _trained.TryGetValue(name, out var kept))
         {
             Check(name, kept.Shape, [outputs, inputs]);
@@ -52,14 +53,14 @@ internal sealed class IdrakAudioWeights
         else if (_store is not null)
         {
             Expect(name, [outputs, inputs]);
-            values = _store.ReadTransposed(name);                                // [inputs, outputs]
         }
         else
         {
             values = Normal(inputs * outputs, _scale / MathF.Sqrt(inputs));
         }
 
-        var weight = Add(name, values, [inputs, outputs], [outputs, inputs], transposed: true);
+        var weight = values is null ? Add(name, StoredWeights.Load(_store!, name, _device, transposed: true, requiresGrad: true), [outputs, inputs], transposed: true)
+            : Add(name, values, [inputs, outputs], [outputs, inputs], transposed: true);
         return Idrak.Layers.Linear.FromWeights(weight, bias ? Bias(biasName ?? prefix + ".bias", outputs) : null);
     }
 
@@ -147,7 +148,11 @@ internal sealed class IdrakAudioWeights
 
     private Tensor Add(string name, float[] values, int[] shape, int[] stored, bool transposed)
     {
-        var tensor = Tensor.Persistent(values, shape, _device, requiresGrad: true);
+        return Add(name, Tensor.Persistent(values, shape, _device, requiresGrad: true), stored, transposed);
+    }
+
+    private Tensor Add(string name, Tensor tensor, int[] stored, bool transposed)
+    {
         _entries.Add((name, tensor, stored, transposed));
         return tensor;
     }

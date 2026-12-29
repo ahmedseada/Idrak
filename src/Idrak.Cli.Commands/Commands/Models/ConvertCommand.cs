@@ -26,17 +26,20 @@ internal sealed class ConvertCommand : Command
 
         Options:
           -o, --out DIR  OUT as an option
-              --type T   the element type of the written weights (default bf16): any type with an encoder and a
-                         safetensors dtype (float8_e4m3, int8, a plug-in's); one other than bf16, f16 and f32 holds
-                         the matrices, and norms, biases and matrices of another width stay float32
+              --type T   the element type of the written weights (default bf16): any registered type with an
+                         encoder (float8_e4m3, int8, a plug-in's), or the one IN stores its matrices in (q8_0,
+                         q4_k), whose bytes are copied unchanged; one other than bf16, f16 and f32 holds the
+                         matrices, and norms, biases and matrices of another width stay float32
           -f, --force    write into a folder that is not empty
               --dry-run  say what would be written
 
-        GGUF weights are dequantized (float32 in memory, one model at a time) and written in --type.
+        The weights are read, converted and written a piece at a time (IDRAK_WEIGHT_PIECE_MB), so a model of any size
+        converts in little memory.
 
         Examples:
           idrak convert ./qwen3-0.6b-q8_0.gguf ./qwen3-0.6b
           idrak convert Qwen/Qwen3-0.6B -o ./qwen-f32 --type f32
+          idrak convert ./qwen3-0.6b-q8_0.gguf ./qwen3-0.6b-q8 --type q8_0
 
         Gaps: writing GGUF files (the library reads GGUF but has no writer) and language models as .ikm packages (a
         package holds a network built from a builder description; a pretrained decoder is not loaded from one yet).
@@ -74,9 +77,10 @@ internal sealed class ConvertCommand : Command
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        using (var model = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, null, null, null, null), autoWeights: false, keepPacked: false))
+        IReadOnlyList<string> widened;
+        using (var model = ModelWork.LoadToSave(context, local.Folder, null, out _))
         {
-            ModelWork.SaveHuggingFace(model, output, type);
+            widened = ModelWork.SaveHuggingFace(context, model, output, type);
         }
 
         long bytes = ModelCache.FolderBytes(output);
@@ -88,6 +92,7 @@ internal sealed class ConvertCommand : Command
             ["out"] = output,
             ["type"] = ModelWork.NameOf(type),
             ["bytes"] = bytes,
+            ["notes"] = new JsonArray([.. widened.Select(n => (JsonNode?)JsonValue.Create(n))]),
             ["files"] = new JsonArray([.. Directory.GetFiles(output).Select(Path.GetFileName).Order(StringComparer.Ordinal).Select(f => (JsonNode?)JsonValue.Create(f))]),
         });
         return ExitCodes.Ok;

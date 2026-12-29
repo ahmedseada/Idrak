@@ -443,35 +443,93 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
             return DeferredTensors.Placeholder(shape.Aggregate(1, (a, b) => checked(a * b)));
         }
 
-        // Transposed while reading: one full array per tensor instead of the stored order plus its transpose.
         bool transposed = architecture.Transposed(name);
-        long start = Stopwatch.GetTimestamp();
-        var values = transposed ? reader.ReadTransposed(stored) : reader.Read(stored);
-        long read = Stopwatch.GetTimestamp();
-        _readTicks += read - start;
-        if (transposed && Adapter is not null && stored.EndsWith(".weight", StringComparison.Ordinal))
+        if (Updated(name, stored) is { } module)
         {
-            Adapter.AddTo(stored[..^".weight".Length], values, shape[0], shape[1]);
-            _mergeTicks += Stopwatch.GetTimestamp() - read;
+            // The adapter's update is added to the stored rows, a piece at a time, before each is turned into its place.
+            var merged = new float[shape[0] * shape[1]];
+            if (!MatrixPieces.Fill(merged, shape[0], (columns, first, count, piece) => ReadPiece(name, shape, columns, first, count, piece)))
+            {
+                var rows = Timed(() =>                                      // a store that reads a tensor whole only
+                {
+                    var values = new float[merged.Length];
+                    reader.ReadInto(stored, transposed: false, values);
+                    return values;
+                });
+                AddTo(module, 0, rows, shape);
+                merged = HostParallel.Transpose(rows, shape[1], shape[0]);
+            }
+
+            return merged;
         }
 
-        return values;
+        // Transposed while reading: one full array per tensor instead of the stored order plus its transpose.
+        return Timed(() => transposed ? reader.ReadTransposed(stored) : reader.Read(stored));
     }
 
-    // A tensor read as stored (no transposition, no adapter adding to it): its rows are the store's rows.
-    private bool AsStored(string name, string stored) =>
-        !Deferred && !architecture.Transposed(name) && (Adapter is null || !stored.EndsWith(".weight", StringComparison.Ordinal) || !Adapter.Updates(stored[..^".weight".Length]));
+    // The checkpoint module whose stored rows (its outputs) the adapter updates as they are read, or null.
+    private string? Updated(string name, string stored) =>
+        Adapter is not null && architecture.Transposed(name) && stored.EndsWith(".weight", StringComparison.Ordinal) && stored[..^".weight".Length] is var module && Adapter.Updates(module)
+            ? module : null;
 
-    public bool ReadRows(string name, IReadOnlyList<int> shape, int first, int count, Span<float> destination)
+    private T Timed<T>(Func<T> read)
     {
-        if (Stored(name, shape) is not { } stored || !AsStored(name, stored))
+        long start = Stopwatch.GetTimestamp();
+        var result = read();
+        _readTicks += Stopwatch.GetTimestamp() - start;
+        return result;
+    }
+
+    // The adapter's update of a [inputs, outputs] weight added to its stored rows first.. (each output's inputs).
+    private void AddTo(string module, int first, Span<float> rows, IReadOnlyList<int> shape)
+    {
+        long start = Stopwatch.GetTimestamp();
+        Adapter!.AddTo(module, first, rows, shape[0], shape[1]);
+        _mergeTicks += Stopwatch.GetTimestamp() - start;
+    }
+
+    public bool ReadInto(string name, IReadOnlyList<int> shape, Span<float> destination)
+    {
+        // An adapter's update is added a piece at a time: read by pieces.
+        if (Deferred || Stored(name, shape) is not { } stored || Updated(name, stored) is not null)
         {
             return false;
         }
 
         long start = Stopwatch.GetTimestamp();
-        bool read = reader.ReadRows(stored, first, count, destination);
+        reader.ReadInto(stored, architecture.Transposed(name), destination);
         _readTicks += Stopwatch.GetTimestamp() - start;
+        return true;
+    }
+
+    public bool ReadRows(string name, IReadOnlyList<int> shape, int first, int count, Span<float> destination) => ReadPiece(name, shape, columns: false, first, count, destination);
+
+    public bool ReadColumns(string name, IReadOnlyList<int> shape, int first, int count, Span<float> destination) => ReadPiece(name, shape, columns: true, first, count, destination);
+
+    // Rows or columns of the weight [shape], in the order the store reads them in one pass (false for the other one), with the
+    // adapter's update: it is made by outputs, which are the rows a transposed weight is stored by.
+    private bool ReadPiece(string name, IReadOnlyList<int> shape, bool columns, int first, int count, Span<float> destination)
+    {
+        if (Deferred || shape.Count == 0 || Stored(name, shape) is not { } stored)
+        {
+            return false;
+        }
+
+        bool transposed = architecture.Transposed(name) != columns;
+        var module = Updated(name, stored);
+        if (module is not null && transposed)
+        {
+            return false;
+        }
+
+        long start = Stopwatch.GetTimestamp();
+        bool read = reader.ReadRows(stored, transposed, first, count, destination);
+        _readTicks += Stopwatch.GetTimestamp() - start;
+        if (read && module is not null)
+        {
+            AddTo(module, first, destination[..checked(count * shape[0])], shape);
+        }
+
         return read;
     }
 
@@ -527,18 +585,33 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
             return null;
         }
 
-        var bytes = GC.AllocateUninitializedArray<byte>(checked((int)type.ByteCount((long)k * n)));
-        long start = Stopwatch.GetTimestamp();
-        bool read = store.ReadStored(stored, bytes);
-        _readTicks += Stopwatch.GetTimestamp() - start;
-        if (!read)
+        // Read a piece at a time straight into the weight's memory (or through one buffer to the device's): never held twice.
+        long begun = Stopwatch.GetTimestamp(), reading = 0;
+        var weight = Abstraction.Generation.StoredWeight.FromRows(type, k, n, store.ScalingOf(stored), device, (first, count, destination) =>
         {
-            return null;
+            long start = Stopwatch.GetTimestamp();
+            bool read = store.ReadStoredRows(stored, first, count, destination) || first == 0 && count == n && store.ReadStored(stored, destination);
+            reading += Stopwatch.GetTimestamp() - start;
+            return read;
+        });
+        if (weight is null)
+        {
+            // A store that hands out whole tensors only, for a device filled a piece at a time.
+            var bytes = GC.AllocateUninitializedArray<byte>(checked((int)type.ByteCount((long)k * n)));
+            long start = Stopwatch.GetTimestamp();
+            bool read = store.ReadStored(stored, bytes);
+            reading += Stopwatch.GetTimestamp() - start;
+            if (!read)
+            {
+                _readTicks += reading;
+                return null;
+            }
+
+            weight = Abstraction.Generation.StoredWeight.FromStored(type, bytes, k, n, store.ScalingOf(stored), device);
         }
 
-        long begun = Stopwatch.GetTimestamp();
-        var weight = Abstraction.Generation.StoredWeight.FromStored(type, bytes, k, n, store.ScalingOf(stored), device);
-        _uploadTicks += Stopwatch.GetTimestamp() - begun;
+        _readTicks += reading;
+        _uploadTicks += Stopwatch.GetTimestamp() - begun - reading;
         _kept++;
         _keptBytes += weight.Bytes;
         return weight;
@@ -677,9 +750,10 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
             return null;
         }
 
-        // A bfloat16 tensor's bits are the weights' bits (FromValues rounds each float32 copy back to itself), so they go
-        // to the device as 16-bit values, transposed as such where the layout needs it. Not when the adapter updates the
-        // tensor: its values change, so they are merged in float32 and rounded, as Read and the interface's default do.
+        // A bfloat16 tensor's bits are the weights' bits (FromValues rounds each float32 copy back to itself), so they are
+        // copied as 16-bit values, transposed as such where the layout needs it: in place in host memory, a piece of rows at a
+        // time to a device with its own. Not when the adapter updates the tensor: its values change, so they are merged in
+        // float32 and rounded, as Read and the interface's default do.
         bool storedTransposed = architecture.Transposed(name);
         bool merged = storedTransposed && Adapter is not null && stored.EndsWith(".weight", StringComparison.Ordinal)
             && Adapter.Updates(stored[..^".weight".Length]);
@@ -699,11 +773,19 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         {
             int rows = transposed ? shape[1] : shape[0], columns = transposed ? shape[0] : shape[1];
             long begun = Stopwatch.GetTimestamp(), reading = 0;
-            var weight = BFloat16Weight.FromBits(rows, columns, device, (Span<ushort> bits, int stride) =>
+            bool turned = storedTransposed != transposed;
+            var weight = device.Type == DeviceType.Cpu ? null : BFloat16Weight.FromStoredRows(turned ? columns : rows, turned ? rows : columns, device, (first, count, bits) =>
             {
                 long start = Stopwatch.GetTimestamp();
-                bool copied = bits16.ReadBFloat16(stored, storedTransposed != transposed, bits, stride);
-                reading = Stopwatch.GetTimestamp() - start;
+                bool copied = bits16.ReadBFloat16Rows(stored, first, count, bits);
+                reading += Stopwatch.GetTimestamp() - start;
+                return copied;
+            }, turned);
+            weight ??= BFloat16Weight.FromBits(rows, columns, device, (Span<ushort> bits, int stride) =>
+            {
+                long start = Stopwatch.GetTimestamp();
+                bool copied = bits16.ReadBFloat16(stored, turned, bits, stride);
+                reading += Stopwatch.GetTimestamp() - start;
                 return copied;
             });
             _readTicks += reading;
@@ -714,10 +796,10 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
             }
         }
 
-        // A float32 or float16 matrix as stored (an embedding table, or its transpose for a tied head): rounded a block of
-        // rows at a time, never held as float32 whole or transposed.
-        if (shape.Count == 2 && AsStored(name, stored)
-            && BFloat16Weight.FromRows(shape[0], shape[1], device, (first, count, destination) => ReadRows(name, shape, first, count, destination), transposed) is { } rounded)
+        // Any other matrix (an embedding table, its transpose for a tied head, a projection stored by its outputs, with the
+        // adapter's update when there is one): rounded a block of rows or of columns at a time, never held as float32 whole
+        // or transposed.
+        if (Rounded(name, shape, device, transposed) is { } rounded)
         {
             return rounded;
         }
@@ -726,6 +808,21 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         return transposed
             ? BFloat16Weight.FromValues(HostParallel.Transpose(values, shape[0], shape[1]), shape[1], shape[0], device)
             : BFloat16Weight.FromValues(values, shape[0], shape[1], device);
+    }
+
+    // The matrix `name` rounded to bfloat16 as it is read, by its rows or by its columns; null when it is read whole only.
+    private BFloat16Weight? Rounded(string name, IReadOnlyList<int> shape, Device device, bool transposed)
+    {
+        if (shape.Count != 2)
+        {
+            return null;
+        }
+
+        long begun = Stopwatch.GetTimestamp(), apart = _readTicks + _mergeTicks;
+        var weight = BFloat16Weight.FromRows(shape[0], shape[1], device, (first, count, destination) => ReadPiece(name, shape, columns: false, first, count, destination), transposed)
+            ?? BFloat16Weight.FromRows(shape[1], shape[0], device, (first, count, destination) => ReadPiece(name, shape, columns: true, first, count, destination), !transposed);
+        _uploadTicks += Stopwatch.GetTimestamp() - begun - (_readTicks + _mergeTicks - apart);    // the weights' memory, the rounding and the upload
+        return weight;
     }
 
     // The stored name of the weight `name` [shape] (marked used), or null when the checkpoint does not have it.

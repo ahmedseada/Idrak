@@ -1203,11 +1203,7 @@ internal static class ElementConversions
 
     public static void BFloat16FromFloat32(ReadOnlySpan<float> source, Span<byte> destination)
     {
-        var halves = MemoryMarshal.Cast<byte, ushort>(destination);
-        for (int i = 0; i < source.Length; i++)
-        {
-            halves[i] = Devices.BFloat16Bits.Round(source[i]);
-        }
+        Devices.BFloat16Bits.Round(source, MemoryMarshal.Cast<byte, ushort>(destination));
     }
 
     public static void Float16ToFloat32(ReadOnlySpan<byte> source, Span<float> destination) =>

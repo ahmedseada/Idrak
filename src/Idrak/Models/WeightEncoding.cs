@@ -4,16 +4,18 @@
 using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Idrak.Abstraction.Formats;
 using Idrak.Models.Abstractions;
 
 namespace Idrak.Models;
 
 // Weights stored as any registered element type: what the safetensors reader and writer and the module files (.ikw) share.
 // Values are encoded and decoded in units, the fewest whole blocks that end on a byte, so the parts of a tensor are
-// independent: spread over the threads, through one pooled buffer of bytes, never a second copy of the tensor.
+// independent: spread over the threads, a piece of rows at a time (ComputeResources.WeightPieceBytes), never a second copy
+// of the tensor.
 internal static class WeightEncoding
 {
-    private const int ChunkValues = 1 << 22, Grain = 1 << 16;
+    private const int Grain = 1 << 16;                                      // the fewest values worth a thread of their own
 
     // The values of the fewest whole blocks that end on a byte boundary (int4: 2; a block of whole bytes: the block).
     public static int Unit(ElementType type) => checked(type.BlockSize * (8 / (int)BigInteger.GreatestCommonDivisor(type.BlockBits, 8)));
@@ -35,16 +37,27 @@ internal static class WeightEncoding
     // Whether matrices of the type are saved with a scale per row (integers, whose codes alone hold no fractions).
     public static bool TakesRowScales(ElementType type) => type is { IsInteger: true, BlockSize: 1 };
 
+    // Whether bytes stored as `stored` are bytes of `target`: the same type, or one registered again that reads them alike
+    // (its block and its decoder, or its conversion, the same).
+    public static bool Same(ElementType stored, ElementType target) => ReferenceEquals(stored, target)
+        || stored.BlockSize == target.BlockSize && stored.BlockBits == target.BlockBits && stored.IsInteger == target.IsInteger
+            && (stored.Decoder, target.Decoder) switch
+            {
+                ({ } a, { } b) => a.Signature == b.Signature,
+                (null, null) => stored.ToFloat32 is { } convert && convert == target.ToFloat32,
+                _ => false,
+            };
+
     // Whether a file saved in `type` is read by the type registered as `registered`: one of its name and block, unless both
     // describe their decoding and it differs.
     public static bool ReadsAs(ElementType type, ElementType registered) => ReferenceEquals(type, registered)
         || registered.BlockSize == type.BlockSize && registered.BlockBits == type.BlockBits && registered.Name.Equals(type.Name, StringComparison.OrdinalIgnoreCase)
             && (type.Decoder is not { } a || registered.Decoder is not { } b || a.Signature == b.Signature);
 
-    // Refuses a type a weight cannot be saved in.
-    public static void CheckSaves(ElementType type)
+    // Refuses a type a weight cannot be saved in; `copied`: one whose stored bytes may be copied needs no encoder.
+    public static void CheckSaves(ElementType type, bool copied = false)
     {
-        if (type.FromFloat32 is null)
+        if (type.FromFloat32 is null && !copied)
         {
             throw new NotSupportedException($"The element type {type.Name} has no encoder (ElementType.Encoder, ElementType.Writer or ElementType.FromFloat32), and no general method writes it "
                 + $"(BlockWriters, '{BlockWriters.Generic}'): weights are read in it, not saved.");
@@ -63,19 +76,69 @@ internal static class WeightEncoding
 
     // The scale of each row that makes its largest finite magnitude the integer type's largest value (1 for a row of zeros): a NaN
     // or an infinity takes its own code and leaves the others' as they are.
-    public static float[] RowScales(float[] values, int columns, ElementType type)
+    private static unsafe void RowScales(ReadOnlySpan<float> values, int columns, ElementType type, Span<float> scales)
     {
         float largest = (float)type.MaxValue;
-        var scales = new float[values.Length / columns];
-        HostParallel.For(scales.Length, Math.Max(1, Grain / columns), (first, last) =>
+        fixed (float* input = values)
+        fixed (float* output = scales)
         {
-            for (int r = first; r < last; r++)
+            nint source = (nint)input, target = (nint)output;
+            HostParallel.For(scales.Length, Math.Max(1, Grain / columns), (first, last) =>
             {
-                float scale = Magnitude(values.AsSpan(r * columns, columns)) / largest;
-                scales[r] = scale > 0 ? scale : 1f;
-            }
-        });
+                for (int r = first; r < last; r++)
+                {
+                    float scale = Magnitude(new ReadOnlySpan<float>((float*)source + (long)r * columns, columns)) / largest;
+                    ((float*)target)[r] = scale > 0 ? scale : 1f;
+                }
+            });
+        }
+    }
+
+    // The same of a tensor's every row, read a piece at a time.
+    public static float[] RowScales(SavedTensor tensor, ElementType type)
+    {
+        var scales = new float[tensor.Rows];
+        ReadPieces(tensor, (first, values) => RowScales(values, tensor.Columns, type, scales.AsSpan(first, values.Length / tensor.Columns)));
         return scales;
+    }
+
+    private delegate void Piece(int firstRow, ReadOnlySpan<float> values);
+
+    // Every row of a tensor a piece at a time, in place where its values lie in host memory, else through one pooled buffer.
+    private static void ReadPieces(SavedTensor tensor, Piece take)
+    {
+        int rows = tensor.Rows, columns = tensor.Columns;
+        if (rows == 0 || columns == 0)
+        {
+            return;
+        }
+
+        int piece = ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows);
+        float[]? buffer = null;
+        try
+        {
+            for (int first = 0; first < rows; first += piece)
+            {
+                int n = Math.Min(piece, rows - first);
+                var values = tensor.RowsInPlace(first, n);
+                if (values.IsEmpty)
+                {
+                    buffer ??= ArrayPool<float>.Shared.Rent(checked(Math.Min(piece, rows) * columns));
+                    var read = buffer.AsSpan(0, n * columns);
+                    tensor.ReadRows(first, n, read);
+                    values = read;
+                }
+
+                take(first, values);
+            }
+        }
+        finally
+        {
+            if (buffer is not null)
+            {
+                ArrayPool<float>.Shared.Return(buffer);
+            }
+        }
     }
 
     private static float Magnitude(ReadOnlySpan<float> values)
@@ -105,90 +168,98 @@ internal static class WeightEncoding
         return most;
     }
 
-    // values = values · scale, or (values − zero) · scale.
-    public static void Scale(Span<float> values, float scale, float? zero = null)
+    // The format whose codec writes the type: the codecs write the formats' own bytes, a method chosen for the type its own.
+    private static WeightFormat? CodecOf(ElementType type) => BlockWriters.For(type) is null ? PlainFormat(type) : null;
+
+    // A tensor's values as `type` to the file, a piece of rows at a time. rowScales: a scale per row the values are divided by,
+    // or null; with `fill` they are computed here, as each piece is read, and are complete when this returns.
+    public static void Write(PieceWriter file, SavedTensor tensor, ElementType type, float[]? rowScales = null, bool fill = false)
     {
-        int i = 0;
-        var by = new Vector<float>(scale);
-        if (zero is { } z)
+        int columns = tensor.Columns;
+        bool same = CodecOf(type) == WeightFormat.Float32 && BitConverter.IsLittleEndian;
+        ReadPieces(tensor, (first, values) =>
         {
-            var from = new Vector<float>(z);
-            for (; i <= values.Length - Vector<float>.Count; i += Vector<float>.Count)
+            if (same)
             {
-                ((new Vector<float>(values[i..]) - from) * by).CopyTo(values[i..]);
+                file.Write(MemoryMarshal.AsBytes(values));                    // the values are the stored bytes
+                return;
             }
 
-            for (; i < values.Length; i++)
+            if (fill)
             {
-                values[i] = (values[i] - z) * scale;
+                RowScales(values, columns, type, rowScales.AsSpan(first, values.Length / columns));
             }
 
-            return;
-        }
+            int length = checked((int)type.ByteCount(values.Length));
+            byte[] bytes = file.Rent(length);
+            try
+            {
+                Encode(values, type, bytes.AsSpan(0, length), columns, rowScales, first);
+            }
+            catch
+            {
+                PieceWriter.Return(bytes);
+                throw;
+            }
 
-        for (; i <= values.Length - Vector<float>.Count; i += Vector<float>.Count)
-        {
-            (new Vector<float>(values[i..]) * by).CopyTo(values[i..]);
-        }
+            file.Write(bytes, length);
+        });
+    }
 
-        for (; i < values.Length; i++)
+    // A tensor's stored bytes to the file as they are, a piece of rows at a time.
+    public static void Copy(PieceWriter file, SavedTensor tensor)
+    {
+        long rowBytes = tensor.StoredType!.ByteCount(tensor.Columns);
+        int rows = tensor.Rows, piece = ComputeResources.WeightPieceRows(rowBytes, rows);
+        for (int first = 0; first < rows && rowBytes > 0; first += piece)
         {
-            values[i] *= scale;
+            int n = Math.Min(piece, rows - first), length = checked((int)(n * rowBytes));
+            byte[] bytes = file.Rent(length);
+            try
+            {
+                tensor.ReadStoredRows(first, n, bytes.AsSpan(0, length));
+            }
+            catch
+            {
+                PieceWriter.Return(bytes);
+                throw;
+            }
+
+            file.Write(bytes, length);
         }
     }
 
-    // The values (whole units) as `type` to the stream, a chunk at a time; with a scale per row of `columns`, value / scale.
-    public static void Write(Stream stream, float[] values, ElementType type, int columns = 0, float[]? rowScales = null)
+    // Values (whole units) as `type`, on every thread; with rowScales, those of rows firstRow.. of `columns`, value / scale.
+    private static unsafe void Encode(ReadOnlySpan<float> values, ElementType type, Span<byte> bytes, int columns, float[]? rowScales, int firstRow)
     {
-        var plain = BlockWriters.For(type) is null ? PlainFormat(type) : null; // the codecs write the formats' own bytes, a chosen method its own
-        if (plain == WeightFormat.Float32 && BitConverter.IsLittleEndian)
+        var codec = CodecOf(type) is { } format ? WeightCodec.For(format) : null;
+        int unit = Unit(type), unitBytes = checked((int)type.ByteCount(unit)), units = values.Length / unit;
+        fixed (float* input = values)
+        fixed (byte* output = bytes)
         {
-            for (var rest = values.AsSpan(); !rest.IsEmpty;)                  // the values are the stored bytes
+            nint source = (nint)input, target = (nint)output;
+            HostParallel.For(units, Math.Max(1, Grain / unit), (lo, hi) =>
             {
-                int n = Math.Min(1 << 28, rest.Length);
-                stream.Write(MemoryMarshal.AsBytes(rest[..n]));
-                rest = rest[n..];
-            }
-
-            return;
-        }
-
-        var codec = plain is { } format ? WeightCodec.For(format) : null;
-        int unit = Unit(type), unitBytes = checked((int)type.ByteCount(unit)), units = values.Length / unit, chunk = Math.Max(1, ChunkValues / unit);
-        byte[] bytes = ArrayPool<byte>.Shared.Rent(checked(Math.Max(1, Math.Min(units, chunk)) * unitBytes));
-        try
-        {
-            for (int first = 0; first < units; first += chunk)
-            {
-                int n = Math.Min(chunk, units - first), start = first;
-                HostParallel.For(n, Math.Max(1, Grain / unit), (lo, hi) =>
+                int from = lo * unit;
+                var part = new ReadOnlySpan<float>((float*)source + from, (hi - lo) * unit);
+                var encoded = new Span<byte>((byte*)target + (long)lo * unitBytes, (hi - lo) * unitBytes);
+                if (codec is not null)
                 {
-                    int from = (start + lo) * unit;
-                    var part = values.AsSpan(from, (hi - lo) * unit);
-                    var target = bytes.AsSpan(lo * unitBytes, (hi - lo) * unitBytes);
-                    if (codec is not null)
-                    {
-                        codec.Encode(part, target);
-                    }
-                    else if (rowScales is null)
-                    {
-                        type.Encode(part, target);
-                    }
-                    else
-                    {
-                        EncodeScaled(part, from, target, type, columns, rowScales);
-                    }
-                });
-                stream.Write(bytes, 0, n * unitBytes);
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(bytes);
+                    codec.Encode(part, encoded);
+                }
+                else if (rowScales is null)
+                {
+                    type.Encode(part, encoded);
+                }
+                else
+                {
+                    EncodeScaled(part, from, encoded, type, columns, rowScales.AsSpan(firstRow));
+                }
+            });
         }
     }
 
-    private static void EncodeScaled(ReadOnlySpan<float> values, int from, Span<byte> target, ElementType type, int columns, float[] rowScales)
+    private static void EncodeScaled(ReadOnlySpan<float> values, int from, Span<byte> target, ElementType type, int columns, ReadOnlySpan<float> rowScales)
     {
         float[] scaled = ArrayPool<float>.Shared.Rent(values.Length);
         try
@@ -223,32 +294,103 @@ internal static class WeightEncoding
     }
 
     // The stored bytes as float32 (whole blocks, from a unit's start), on every thread for a large part.
-    public static unsafe void Decode(ElementType type, ReadOnlySpan<byte> bytes, Span<float> values)
+    public static void Decode(ElementType type, ReadOnlySpan<byte> bytes, Span<float> values)
     {
-        int unit = Unit(type), units = values.Length / unit;
-        if (values.Length < 2 * Grain || units < 2)
+        if (!BitConverter.IsLittleEndian && PlainFormat(type) is { } format)
         {
-            type.Decode(bytes, values);
+            WeightCodec.For(format).Decode(bytes, values);                    // little-endian on every machine
             return;
         }
 
-        int unitBytes = checked((int)type.ByteCount(unit)), count = values.Length, length = bytes.Length;
-        if (length < type.ByteCount(count))
+        HostParallel.Decode(type, bytes, values);
+    }
+}
+
+// Writes a file's pieces in order, the next one made while the last is written: at most two of them are held.
+internal sealed class PieceWriter(Stream stream) : IDisposable
+{
+    private const int Small = 1 << 18;                                      // written at once: not worth handing to another thread
+
+    private Task? _writing;
+
+    // A buffer to fill and give to Write (which returns it to the pool), or to Return.
+    public byte[] Rent(int length) => ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
+
+    public static void Return(byte[] buffer) => ArrayPool<byte>.Shared.Return(buffer);
+
+    // Writes the first `length` bytes of a rented buffer, which it takes.
+    public void Write(byte[] buffer, int length)
+    {
+        try
         {
-            throw new ArgumentException($"{count} {type.Name} values take {type.ByteCount(count)} bytes; {length} given.", nameof(bytes));
+            Finish();
+            if (length <= Small)
+            {
+                stream.Write(buffer, 0, length);
+            }
+        }
+        catch
+        {
+            Return(buffer);
+            throw;
         }
 
-        // The workers cannot capture spans: they read and write the pinned memory through pointers.
-        fixed (byte* input = bytes)
-        fixed (float* output = values)
+        if (length <= Small)
         {
-            nint source = (nint)input, target = (nint)output;
-            HostParallel.For(units, Math.Max(1, Grain / unit), (lo, hi) =>
+            Return(buffer);
+            return;
+        }
+
+        _writing = Task.Run(() =>
+        {
+            try
             {
-                long from = (long)lo * unitBytes;
-                int start = lo * unit, end = hi == units ? count : hi * unit;   // the last part takes the blocks past the last unit
-                type.Decode(new ReadOnlySpan<byte>((byte*)source + from, (int)(length - from)), new Span<float>((float*)target + start, end - start));
-            });
+                stream.Write(buffer, 0, length);
+            }
+            finally
+            {
+                Return(buffer);
+            }
+        });
+    }
+
+    // Writes bytes from where they lie: written when this returns.
+    public void Write(ReadOnlySpan<byte> bytes)
+    {
+        Finish();
+        stream.Write(bytes);
+    }
+
+    // The next piece goes to `position` of the file (one that seeks).
+    public void MoveTo(long position)
+    {
+        Finish();
+        if (stream.Position != position)
+        {
+            stream.Position = position;
+        }
+    }
+
+    // Waits for the piece being written; its error is thrown here.
+    public void Finish()
+    {
+        if (_writing is { } writing)
+        {
+            _writing = null;
+            writing.GetAwaiter().GetResult();
+        }
+    }
+
+    // Waits for the piece being written, whose error is lost here: the writer calls Finish when all went well.
+    public void Dispose()
+    {
+        try
+        {
+            Finish();
+        }
+        catch (Exception)
+        {
+            // Another error is on its way already.
         }
     }
 }

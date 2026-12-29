@@ -491,7 +491,7 @@ public sealed class ClipVisionTower : Module
     {
         int d = config.Dim, f = config.FfDim;
         Tensor Read(string name, int[] shape, bool transposed = false) =>
-            Tensor.Persistent(transposed ? store.ReadTransposed(prefix + name) : store.Read(prefix + name), shape, device);
+            StoredWeights.Load(store, prefix + name, device, shape, transposed);
         Linear Dense(string name, int inputs, int outputs) => Linear.FromWeights(Read($"{name}.weight", [inputs, outputs], true), Read($"{name}.bias", [outputs]));
         LayerNorm Norm(string name) => LayerNorm.FromWeights(Read($"{name}.weight", [d]), Read($"{name}.bias", [d]), config.LayerNormEpsilon);
 
@@ -501,21 +501,15 @@ public sealed class ClipVisionTower : Module
         {
             string l = $"encoder.layers.{i}";
             // q, k and v side by side in one [d, 3d] projection, as MultiHeadAttention reads them.
-            var weight = new float[d * 3 * d];
             var bias = new float[3 * d];
             string[] parts = ["q_proj", "k_proj", "v_proj"];
             for (int p = 0; p < 3; p++)
             {
-                var w = store.ReadTransposed($"{prefix}{l}.self_attn.{parts[p]}.weight");
-                for (int row = 0; row < d; row++)
-                {
-                    Array.Copy(w, row * d, weight, row * 3 * d + p * d, d);
-                }
-
                 store.Read($"{prefix}{l}.self_attn.{parts[p]}.bias").CopyTo(bias, p * d);
             }
 
-            var qkv = Linear.FromWeights(Tensor.Persistent(weight, [d, 3 * d], device), Tensor.Persistent(bias, [3 * d], device));
+            var qkv = StoredWeights.Joined(store, [.. parts.Select(part => $"{prefix}{l}.self_attn.{part}.weight")], d, Tensor.Persistent(bias, [3 * d], device), WeightFormat.Float32, device);
+            qkv.Freeze();
             var attention = MultiHeadAttention.FromWeights(qkv, Dense($"{l}.self_attn.out_proj", d, d), config.Heads);
             built[i] = TransformerEncoderLayer.FromLayers(Norm($"{l}.layer_norm1"), attention, Norm($"{l}.layer_norm2"), Dense($"{l}.mlp.fc1", d, f), Dense($"{l}.mlp.fc2", f, d),
                 ClipVisionConfig.ActivationLayer(config.Activation));
@@ -574,7 +568,7 @@ public sealed class LlavaProjector : Module
     /// <summary>Builds it from <c>linear_1</c> and <c>linear_2</c> under <paramref name="prefix"/>.</summary>
     public static LlavaProjector FromTensors(ITensorStore store, string prefix, int inputs, int width, string activation, bool bias, Device device)
     {
-        Linear Dense(string name, int i, int o) => Linear.FromWeights(Tensor.Persistent(store.ReadTransposed($"{prefix}{name}.weight"), [i, o], device),
+        Linear Dense(string name, int i, int o) => Linear.FromWeights(StoredWeights.Load(store, $"{prefix}{name}.weight", device, [i, o], transposed: true),
             bias ? Tensor.Persistent(store.Read($"{prefix}{name}.bias"), [o], device) : null);
         return new LlavaProjector(Dense("linear_1", inputs, width), ClipVisionConfig.ActivationLayer(activation), Dense("linear_2", width, width));
     }

@@ -260,6 +260,13 @@ internal abstract partial class DesktopTests : Tests
             Check((bool)ModelsJson(["diff", TestData("gguf/tiny-qwen3-q8.gguf"), converted, .. c])["same"]!, "converted tensors equal the GGUF file's");
             Check(ModelsCli(["convert", hf, Path.Combine(folder, "x.gguf"), .. c]).Code == 1, "writing GGUF is a stated gap");
 
+            // In the type the GGUF file stores its matrices in: their bytes copied, about the file's size.
+            string same = Path.Combine(folder, "converted-q8");
+            var copied = ModelsJson(["convert", TestData("gguf/tiny-qwen3-q8.gguf"), same, "--type", "q8_0", .. c]);
+            Check((string?)copied["type"] == "Q8_0" && new FileInfo(Path.Combine(same, "model.safetensors")).Length < new FileInfo(Path.Combine(converted, "model.safetensors")).Length / 2, $"convert --type q8_0: {copied}");
+            Check((bool)ModelsJson(["diff", TestData("gguf/tiny-qwen3-q8.gguf"), same, .. c])["same"]!, "the copied tensors equal the GGUF file's");
+            Check(ModelsCli(["convert", hf, Path.Combine(folder, "none"), "--type", "q8_0", .. c]).Code == 1, "float weights are not saved in a type without an encoder");
+
             // An adapter with non-zero updates, merged: only the adapted projections change.
             string adapter = Path.Combine(folder, "adapter");
             using (var model = PretrainedModel.Load(hf, new PretrainedOptions { Device = Device.Cpu }))
@@ -283,6 +290,7 @@ internal abstract partial class DesktopTests : Tests
             var diff = ModelsJson(["diff", hf, merged, .. c]);
             var changed = diff["differing"]!.AsArray().Select(d => (string)d!["name"]!).ToList();
             Check(changed.Count == 4 && changed.All(n => n.Contains("q_proj", StringComparison.Ordinal) || n.Contains("v_proj", StringComparison.Ordinal)), $"merged changes: {string.Join(", ", changed)}");
+            Check(merge["notes"]!.AsArray().Any(n => ((string)n!).Contains("merged into 4 weights", StringComparison.Ordinal)), $"merge says what it changed: {merge}");
             Check(ModelsCli(["merge", hf, folder, "-o", Path.Combine(folder, "m2"), .. c]).Code == 2, "a folder without an adapter is a usage error");
         }
         finally

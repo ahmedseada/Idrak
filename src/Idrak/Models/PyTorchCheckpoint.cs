@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.IO.Compression;
+using System.Numerics;
 using System.Text;
 
 namespace Idrak.Models;
@@ -15,7 +17,7 @@ namespace Idrak.Models;
 /// call, only those that rebuild a tensor or a dictionary (<c>collections.OrderedDict</c>,
 /// <c>torch._utils._rebuild_tensor_v2</c>, <c>_rebuild_parameter</c>, the <c>torch.*Storage</c> types). Any other
 /// name or opcode is refused, naming it: a pickle that would run code is never run. The values are read from the zip's
-/// storage entries when a tensor is read, one tensor at a time.
+/// storage entries when a tensor is read, into the memory it is kept in or a piece of rows at a time.
 /// </summary>
 /// <remarks>
 /// Names are the dictionary keys joined by '.'. A checkpoint that wraps its weights (<c>{"model": state_dict, ...}</c>
@@ -34,6 +36,7 @@ public sealed class PyTorchCheckpointReader : ITensorStore
     private readonly string _prefix;
     private readonly Dictionary<string, TensorEntry> _tensors;
     private readonly Lock _gate = new();
+    private readonly Dictionary<string, OpenStorage> _open = new(StringComparer.Ordinal);
 
     private PyTorchCheckpointReader(string path, ZipArchive zip, string prefix, Dictionary<string, TensorEntry> tensors, string? root)
     {
@@ -147,101 +150,402 @@ public sealed class PyTorchCheckpointReader : ITensorStore
     };
 
     /// <inheritdoc />
-    public float[] Read(string name)
+    public float[] Read(string name) => ReadWhole(name, transposed: false);
+
+    /// <inheritdoc />
+    public float[] ReadTransposed(string name) => ReadWhole(name, transposed: true);
+
+    private float[] ReadWhole(string name, bool transposed)
     {
-        var entry = Entry(name);
-        long count = 1;
-        foreach (int d in entry.Shape)
-        {
-            count *= d;
-        }
-
-        var values = new float[count];
-        if (count == 0)
-        {
-            return values;
-        }
-
-        int size = Size(entry.Storage.Type);
-        long first = entry.Offset, last = entry.Offset;                         // the span of storage elements the view touches
-        for (int d = 0; d < entry.Shape.Length; d++)
-        {
-            long reach = (entry.Shape[d] - 1) * entry.Stride[d];
-            if (reach < 0)
-            {
-                first += reach;
-            }
-            else
-            {
-                last += reach;
-            }
-        }
-
-        if (first < 0 || last >= entry.Storage.Elements)
-        {
-            throw new InvalidDataException($"{Path}: tensor '{name}' reaches elements {first} to {last} of a storage of {entry.Storage.Elements}.");
-        }
-
-        var raw = new byte[(last - first + 1) * size];
-        lock (_gate)
-        {
-            var zipEntry = _zip.GetEntry(_prefix + "data/" + entry.Storage.Key)
-                ?? throw new InvalidDataException($"{Path} has no storage '{entry.Storage.Key}' for tensor '{name}'.");
-            using var stream = zipEntry.Open();
-            Skip(stream, first * size);
-            stream.ReadExactly(raw);
-        }
-
-        if (IsContiguous(entry.Shape, entry.Stride))
-        {
-            Convert(raw, 0, entry.Storage.Type, values, 0, values.Length);
-            return values;
-        }
-
-        // A strided view: each element gathered by its index's offset.
-        var index = new int[entry.Shape.Length];
-        for (long i = 0; i < count; i++)
-        {
-            long at = entry.Offset - first;
-            for (int d = 0; d < index.Length; d++)
-            {
-                at += index[d] * entry.Stride[d];
-            }
-
-            Convert(raw, at * size, entry.Storage.Type, values, i, 1);
-            for (int d = index.Length - 1; d >= 0 && ++index[d] == entry.Shape[d]; d--)
-            {
-                index[d] = 0;
-            }
-        }
-
+        var values = new float[Elements(Entry(name).Shape)];
+        ReadInto(name, transposed, values);
         return values;
     }
 
+    /// <summary>
+    /// Reads the tensor straight into <paramref name="destination"/>: a float32 one whose values lie in order from the file into
+    /// place, any other (another type, a view with steps, a matrix read transposed) through one buffer of
+    /// <see cref="ComputeResources.WeightPieceBytes"/>.
+    /// </summary>
     /// <inheritdoc />
-    public void Dispose() => _zip.Dispose();
-
-    private TensorEntry Entry(string name) =>
-        _tensors.TryGetValue(name, out var entry) ? entry : throw new InvalidDataException($"{Path} has no tensor '{name}'.");
-
-    private static bool IsContiguous(int[] shape, long[] stride)
+    public void ReadInto(string name, bool transposed, Span<float> destination)
     {
-        long expected = 1;
-        for (int d = shape.Length - 1; d >= 0; d--)
+        var entry = Entry(name);
+        if (Elements(entry.Shape) != destination.Length)
         {
-            if (shape[d] != 1 && stride[d] != expected)
+            throw new ArgumentException($"'{name}' has {Elements(entry.Shape)} values, the destination {destination.Length}.", nameof(destination));
+        }
+
+        var (shape, stride) = Ordered(name, entry, transposed);
+        Read(name, entry, shape, stride, entry.Offset, destination);
+    }
+
+    /// <inheritdoc />
+    public bool ReadRows(string name, int first, int count, Span<float> destination) => ReadRows(name, transposed: false, first, count, destination);
+
+    /// <inheritdoc />
+    public bool ReadRows(string name, bool transposed, int first, int count, Span<float> destination)
+    {
+        var entry = Entry(name);
+        if (entry.Shape.Length == 0 || transposed && entry.Shape.Length != 2)
+        {
+            return false;
+        }
+
+        var (shape, stride) = Ordered(name, entry, transposed);
+
+        if (first < 0 || count < 0 || first > shape[0] - count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + (long)count}) of '{name}' {Tensor.FormatShape(shape)}.");
+        }
+
+        // Part of its rows are one stretch of the storage only when they lie farthest apart in it; else each piece would pass
+        // over the whole tensor.
+        for (int d = 1; d < shape.Length && count < shape[0]; d++)
+        {
+            if (shape[d] > 1 && Math.Abs(stride[d]) > Math.Abs(stride[0]))
             {
                 return false;
             }
+        }
 
-            expected *= shape[d];
+        shape[0] = count;
+        Read(name, entry, shape, stride, entry.Offset + first * stride[0], destination[..checked((int)Elements(shape))]);
+        return true;
+    }
+
+    /// <summary>
+    /// Two names of one stored tensor (a tied head saved as the embedding it is) are the same without reading it; others are
+    /// compared a piece at a time where both give their rows, and the reading stops at the first difference.
+    /// </summary>
+    /// <inheritdoc />
+    public bool SameValues(string first, string second)
+    {
+        TensorEntry a = Entry(first), b = Entry(second);
+        if (!a.Shape.AsSpan().SequenceEqual(b.Shape))
+        {
+            return false;
+        }
+
+        if (a.Storage == b.Storage && a.Offset == b.Offset && a.Stride.AsSpan().SequenceEqual(b.Stride))
+        {
+            return true;
+        }
+
+        int rows = a.Shape.Length == 0 ? 1 : a.Shape[0];
+        long columns = rows == 0 ? 0 : Elements(a.Shape) / rows;
+        if (columns == 0)
+        {
+            return true;
+        }
+
+        int piece = Math.Min(rows, ComputeResources.WeightPieceRows(columns * 2 * sizeof(float), rows)), length = checked(piece * (int)columns);
+        float[] buffer = ArrayPool<float>.Shared.Rent(checked(2 * length));
+        try
+        {
+            for (int row = 0; row < rows; row += piece)
+            {
+                int count = Math.Min(piece, rows - row), n = count * (int)columns;
+                Span<float> left = buffer.AsSpan(0, n), right = buffer.AsSpan(length, n);
+                if (!ReadRows(first, row, count, left) || !ReadRows(second, row, count, right))
+                {
+                    return Read(first).AsSpan().SequenceEqual(Read(second));
+                }
+
+                if (!left.SequenceEqual(right))
+                {
+                    return false;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(buffer);
         }
 
         return true;
     }
 
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            foreach (var open in _open.Values)
+            {
+                open.Stream.Dispose();
+            }
+
+            _open.Clear();
+            _zip.Dispose();
+        }
+    }
+
+    private static long Elements(int[] shape)
+    {
+        long count = 1;
+        foreach (int d in shape)
+        {
+            count = checked(count * d);
+        }
+
+        return count;
+    }
+
+    // The view's lengths and steps in the order it is read, copies of its own; transposed, a matrix's two change places.
+    private (int[] Shape, long[] Stride) Ordered(string name, TensorEntry entry, bool transposed)
+    {
+        int[] shape = [.. entry.Shape];
+        long[] stride = [.. entry.Stride];
+        if (transposed)
+        {
+            if (shape.Length != 2)
+            {
+                throw new InvalidDataException($"{Path}: tensor '{name}' {Tensor.FormatShape(shape)} is no matrix to read transposed.");
+            }
+
+            Array.Reverse(shape);
+            Array.Reverse(stride);
+        }
+
+        return (shape, stride);
+    }
+
+    // One axis of a view: its length, and how far apart its neighbours lie in the storage and in the result.
+    private readonly record struct Axis(int Count, long From, long To);
+
+    // The view of `shape` and `stride` from storage element `offset` into `destination`, row-major. Its axes are taken from the
+    // farthest apart in the storage to the closest, so the file is read forwards, and those that run on into each other as one.
+    private void Read(string name, TensorEntry entry, int[] shape, long[] stride, long offset, Span<float> destination)
+    {
+        if (destination.IsEmpty)
+        {
+            return;
+        }
+
+        long low = entry.Offset, high = entry.Offset;                          // the storage elements the whole tensor touches
+        for (int d = 0; d < entry.Shape.Length; d++)
+        {
+            long reach = (entry.Shape[d] - 1) * entry.Stride[d];
+            low += Math.Min(reach, 0);
+            high += Math.Max(reach, 0);
+        }
+
+        if (low < 0 || high >= entry.Storage.Elements)
+        {
+            throw new InvalidDataException($"{Path}: tensor '{name}' reaches elements {low} to {high} of a storage of {entry.Storage.Elements}.");
+        }
+
+        var axes = new List<Axis>(shape.Length);
+        long from = offset, to = 0, step = 1;
+        for (int d = shape.Length - 1; d >= 0; step *= shape[d], d--)
+        {
+            if (shape[d] > 1)
+            {
+                bool backwards = stride[d] < 0;                                // walked from its other end
+                from += backwards ? (shape[d] - 1) * stride[d] : 0;
+                to += backwards ? (shape[d] - 1) * step : 0;
+                axes.Add(new Axis(shape[d], Math.Abs(stride[d]), backwards ? -step : step));
+            }
+        }
+
+        axes = [.. axes.OrderByDescending(axis => axis.From)];
+        for (int i = axes.Count - 1; i > 0; i--)
+        {
+            Axis inner = axes[i], outer = axes[i - 1];
+            if (outer.From == inner.From * inner.Count && outer.To == inner.To * inner.Count)
+            {
+                axes[i - 1] = inner with { Count = checked(inner.Count * outer.Count) };
+                axes.RemoveAt(i);
+            }
+        }
+
+        Copy(name, entry.Storage, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(axes), from, destination, checked((int)to));
+    }
+
+    private void Copy(string name, StorageRef storage, ReadOnlySpan<Axis> axes, long from, Span<float> destination, int to)
+    {
+        int size = Size(storage.Type), most = (int)Math.Clamp(ComputeResources.WeightPieceBytes / Math.Max(size, sizeof(float)), 1, Array.MaxLength / sizeof(double));
+        if (axes.Length == 0 || axes.Length == 1 && axes[0] is { From: 1, To: 1 })
+        {
+            CopyRun(name, storage, from, destination.Slice(to, axes.Length == 0 ? 1 : axes[0].Count), size, most);
+            return;
+        }
+
+        var outer = axes[0];
+        var rest = axes[1..];
+        long inner = 1;                                                        // the elements one step of the outer axis touches
+        foreach (var axis in rest)
+        {
+            inner += (axis.Count - 1) * axis.From;
+        }
+
+        if (inner > most)
+        {
+            for (int i = 0; i < outer.Count; i++)
+            {
+                Copy(name, storage, rest, from + i * outer.From, destination, checked((int)(to + i * outer.To)));
+            }
+
+            return;
+        }
+
+        int piece = outer.From == 0 ? outer.Count : (int)Math.Min(outer.Count, (most - inner) / outer.From + 1), longest = (int)((piece - 1) * outer.From + inner);
+        float[] values = ArrayPool<float>.Shared.Rent(longest);
+        byte[]? raw = storage.Type == StorageType.Float32 ? null : ArrayPool<byte>.Shared.Rent(checked(longest * size));
+        try
+        {
+            Span<Axis> part = [.. axes];
+            for (int i = 0; i < outer.Count; i += piece)
+            {
+                part[0] = outer with { Count = Math.Min(piece, outer.Count - i) };
+                var read = values.AsSpan(0, (int)((part[0].Count - 1) * outer.From + inner));
+                Load(name, storage, from + i * outer.From, read, size, raw);
+                Scatter(read, part, destination, checked((int)(to + i * outer.To)));
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(values);
+            if (raw is not null)
+            {
+                ArrayPool<byte>.Shared.Return(raw);
+            }
+        }
+    }
+
+    // Values that lie in order: float32 ones from the file into place, others converted a piece at a time.
+    private void CopyRun(string name, StorageRef storage, long from, Span<float> destination, int size, int most)
+    {
+        if (storage.Type == StorageType.Float32)
+        {
+            Load(name, storage, from, destination, size, null);
+            return;
+        }
+
+        byte[] raw = ArrayPool<byte>.Shared.Rent(checked(Math.Min(most, destination.Length) * size));
+        try
+        {
+            for (int i = 0; i < destination.Length; i += most)
+            {
+                Load(name, storage, from + i, destination.Slice(i, Math.Min(most, destination.Length - i)), size, raw);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(raw);
+        }
+    }
+
+    // Storage elements [from, from + values.Length) as float32, through `raw` when they are stored as another type.
+    private void Load(string name, StorageRef storage, long from, Span<float> values, int size, byte[]? raw)
+    {
+        var bytes = raw is null ? System.Runtime.InteropServices.MemoryMarshal.AsBytes(values) : raw.AsSpan(0, values.Length * size);
+        ReadBytes(name, storage, from * size, bytes);
+        if (raw is not null)
+        {
+            Convert(bytes, storage.Type, values);
+        }
+    }
+
+    // Each value of a stretch of the storage to its place in the result.
+    private static void Scatter(ReadOnlySpan<float> source, ReadOnlySpan<Axis> axes, Span<float> destination, int to)
+    {
+        if (axes.Length == 0)
+        {
+            destination[to] = source[0];
+            return;
+        }
+
+        var (count, from, step) = axes[0];
+        if (axes.Length == 1)
+        {
+            if (from == 1 && step == 1)
+            {
+                source[..count].CopyTo(destination[to..]);
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                destination[(int)(to + i * step)] = source[(int)(i * from)];
+            }
+
+            return;
+        }
+
+        if (axes.Length == 2 && step == 1 && axes[1] is { From: 1, To: > 0 } across)
+        {
+            MatrixPieces.Transpose(source, (int)from, destination[to..], (int)across.To, count, across.Count);
+            return;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            Scatter(source[(int)(i * from)..], axes[1..], destination, (int)(to + i * step));
+        }
+    }
+
+    // A storage's entry as it was left open: the pieces of a tensor, and the tensors of a storage, follow each other in it, and
+    // an entry the zip cannot seek in is not passed over again for each.
+    private sealed class OpenStorage(Stream stream, long length)
+    {
+        public Stream Stream { get; } = stream;
+
+        public long Length { get; } = length;
+
+        public long Position;
+    }
+
+    private void ReadBytes(string name, StorageRef storage, long at, Span<byte> bytes)
+    {
+        lock (_gate)
+        {
+            if (_open.Remove(storage.Key, out var open) && at < open.Position && !open.Stream.CanSeek)
+            {
+                open.Stream.Dispose();
+                open = null;
+            }
+
+            if (open is null)
+            {
+                var zipEntry = _zip.GetEntry(_prefix + "data/" + storage.Key)
+                    ?? throw new InvalidDataException($"{Path} has no storage '{storage.Key}' for tensor '{name}'.");
+                open = new OpenStorage(zipEntry.Open(), zipEntry.Length);
+            }
+
+            bool kept = false;
+            try
+            {
+                Skip(open.Stream, at - open.Position);
+                open.Stream.ReadExactly(bytes);
+                open.Position = at + bytes.Length;
+                if (open.Position < open.Length)                               // one read to its end is done with
+                {
+                    _open.Add(storage.Key, open);
+                    kept = true;
+                }
+            }
+            finally
+            {
+                if (!kept)
+                {
+                    open.Stream.Dispose();
+                }
+            }
+        }
+    }
+
+    private TensorEntry Entry(string name) =>
+        _tensors.TryGetValue(name, out var entry) ? entry : throw new InvalidDataException($"{Path} has no tensor '{name}'.");
+
     private static void Skip(Stream stream, long bytes)
     {
+        if (bytes == 0)
+        {
+            return;
+        }
+
         if (stream.CanSeek)
         {
             stream.Seek(bytes, SeekOrigin.Current);
@@ -269,21 +573,20 @@ public sealed class PyTorchCheckpointReader : ITensorStore
         _ => 1,
     };
 
-    // `count` values of `type` from raw[byteOffset..] into target[at..].
-    private static void Convert(byte[] raw, long byteOffset, StorageType type, float[] target, long at, long count)
+    // The bytes of values of `type` as float32.
+    private static void Convert(ReadOnlySpan<byte> source, StorageType type, Span<float> destination)
     {
-        var source = raw.AsSpan((int)byteOffset);
-        var destination = target.AsSpan((int)at, (int)count);
         switch (type)
         {
             case StorageType.Float32:
-                System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(source[..(destination.Length * 4)]).CopyTo(destination);
+                System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(source).CopyTo(destination);
                 break;
             case StorageType.Float16:
-                for (int i = 0; i < destination.Length; i++) destination[i] = (float)BinaryPrimitives.ReadHalfLittleEndian(source[(2 * i)..]);
+                WeightEncoding.Decode(ElementType.Float16, source, destination);
+                QuietNaNs(destination);
                 break;
             case StorageType.BFloat16:
-                StoredFloats.WidenBFloat16(source, destination);
+                WeightEncoding.Decode(ElementType.BFloat16, source, destination);
                 break;
             case StorageType.Float64:
                 for (int i = 0; i < destination.Length; i++) destination[i] = (float)BinaryPrimitives.ReadDoubleLittleEndian(source[(8 * i)..]);
@@ -303,6 +606,26 @@ public sealed class PyTorchCheckpointReader : ITensorStore
             default:                                                             // uint8 and bool
                 for (int i = 0; i < destination.Length; i++) destination[i] = source[i];
                 break;
+        }
+    }
+
+    // Every NaN a quiet one, its sign and payload kept, as a conversion from Half to float gives it.
+    private static void QuietNaNs(Span<float> values)
+    {
+        var quiet = new Vector<int>(0x00400000);
+        int i = 0;
+        for (; i <= values.Length - Vector<float>.Count; i += Vector<float>.Count)
+        {
+            var part = new Vector<float>(values[i..]);
+            if (!Vector.EqualsAll(part, part))
+            {
+                Vector.ConditionalSelect(Vector.Equals(part, part), part, Vector.AsVectorSingle(Vector.AsVectorInt32(part) | quiet)).CopyTo(values[i..]);
+            }
+        }
+
+        foreach (ref float value in values[i..])
+        {
+            value = float.IsNaN(value) ? BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(value) | 0x00400000) : value;
         }
     }
 

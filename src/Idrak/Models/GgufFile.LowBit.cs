@@ -8,7 +8,7 @@ namespace Idrak.Models;
 // The low-bit ggml types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, TQ1_0, TQ2_0 and MXFP4,
 // one block at a time as ggml's dequantize_row_* functions and gguf-py's dequantize_blocks give them: every product in
 // their float32 order (a scale's own products first, then the grid value, then its sign), so the values are theirs bit
-// for bit. The grids come from GgufGrids; the blocks are split across threads by DequantizeBuiltIn.
+// for bit. The grids come from GgufGrids; GgufFile.Dequantize splits the blocks across threads.
 public sealed partial class GgufFile
 {
     // MXFP4's E2M1 values doubled (ggml's kvalues_mxfp4); its block scale is ggml_e8m0_to_fp32_half.

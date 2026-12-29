@@ -52,6 +52,25 @@ public interface ITensorStore : IDisposable
     }
 
     /// <summary>
+    /// Reads the tensor <paramref name="name"/> into <paramref name="destination"/>: the values <see cref="Read"/> gives, or
+    /// <see cref="ReadTransposed"/> when <paramref name="transposed"/>. Stores override it to write them there directly, so a
+    /// tensor read into the memory it is kept in is never held twice; the default copies the array.
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="transposed">Whether a matrix is read transposed, [columns, rows].</param>
+    /// <param name="destination">As many values as the tensor has.</param>
+    void ReadInto(string name, bool transposed, Span<float> destination)
+    {
+        var values = transposed ? ReadTransposed(name) : Read(name);
+        if (values.Length != destination.Length)
+        {
+            throw new ArgumentException($"'{name}' has {values.Length} values, the destination {destination.Length}.", nameof(destination));
+        }
+
+        values.CopyTo(destination);
+    }
+
+    /// <summary>
     /// Reads rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the tensor
     /// <paramref name="name"/> (its outermost dimension) as float32 values into <paramref name="destination"/>, row-major, as
     /// <see cref="Read"/> gives them: so a large tensor (an embedding table) is read a block of rows at a time and never held
@@ -63,6 +82,20 @@ public interface ITensorStore : IDisposable
     /// <param name="count">The rows.</param>
     /// <param name="destination">At least <paramref name="count"/> rows of values.</param>
     bool ReadRows(string name, int first, int count, Span<float> destination) => false;
+
+    /// <summary>
+    /// <see cref="ReadRows(string, int, int, Span{float})"/> of the tensor as <see cref="ReadInto"/> gives it: rows of a matrix's
+    /// transpose when <paramref name="transposed"/> (its columns, each one's values after another). A store answers for the
+    /// order it reads in one pass (a matrix kept by rows gives its rows, a view kept by columns its columns) and false,
+    /// having written nothing, for the other: the caller then takes the columns of what it wants instead of its rows, or the
+    /// whole. The default gives rows as stored only.
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="transposed">Whether the rows are those of the matrix transposed.</param>
+    /// <param name="first">The first row.</param>
+    /// <param name="count">The rows.</param>
+    /// <param name="destination">At least <paramref name="count"/> rows of values.</param>
+    bool ReadRows(string name, bool transposed, int first, int count, Span<float> destination) => !transposed && ReadRows(name, first, count, destination);
 
     /// <summary>
     /// A text that changes whenever the stored values of the tensor <paramref name="name"/> may change (the file holding it,
@@ -103,4 +136,16 @@ public interface IBFloat16TensorStore : ITensorStore
     /// <param name="destination">At least (result rows - 1) · stride + result columns values.</param>
     /// <param name="stride">The distance between the starts of the result's rows, at least its columns.</param>
     bool ReadBFloat16(string name, bool transposed, Span<ushort> destination, int stride);
+
+    /// <summary>
+    /// Copies rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the 2-D tensor
+    /// <paramref name="name"/>, stored as bfloat16, one after another as <see cref="ReadBFloat16"/> copies their values, so a
+    /// device with memory of its own is given them a piece at a time. False, having written nothing, when the store does not
+    /// hold these bits or cannot read part of a tensor (the default).
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="first">The first row.</param>
+    /// <param name="count">The rows.</param>
+    /// <param name="destination">Exactly the rows' values.</param>
+    bool ReadBFloat16Rows(string name, int first, int count, Span<ushort> destination) => false;
 }

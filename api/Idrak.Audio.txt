@@ -1553,6 +1553,7 @@ public static class Idrak.Audio.SpeechAlignments
 
 public sealed record Idrak.Audio.SpeechCreateOptions : System.IEquatable<Idrak.Audio.SpeechCreateOptions>
   public Idrak.Abstraction.Device? Device { get; init; }
+  public Idrak.Abstraction.ElementType? WeightType { get; init; }
   public SpeechCreateOptions()
   public bool Overwrite { get; init; }
   public int Seed { get; init; }

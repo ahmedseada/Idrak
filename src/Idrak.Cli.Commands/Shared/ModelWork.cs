@@ -64,13 +64,15 @@ internal static class ModelWork
     }
 
     /// <summary>The element type named by <c>--type</c> (default bf16), which weights are written in.</summary>
-    public static ElementType Type(CommandContext context) => ParseType("--type", context.Option("--type") ?? "bf16");
+    public static ElementType Type(CommandContext context) => ParseType("--type", context.Option("--type") ?? "bf16", copies: true);
 
     /// <summary>
-    /// The element type <paramref name="value"/> names, by its name (bf16, f16, f32, int8, or a plug-in's) or its safetensors
-    /// dtype's (F8_E4M3), when safetensors weights can be written in it; else a usage error of <paramref name="option"/>.
+    /// The element type <paramref name="value"/> names, by its name (bf16, f16, f32, int8, q8_0, or a plug-in's) or its
+    /// safetensors dtype's (F8_E4M3), when safetensors weights can be written in it; else a usage error of
+    /// <paramref name="option"/>. With <paramref name="copies"/> a type without an encoder is taken too: the weights the model
+    /// stores in it are copied (and refused by the save when there are none).
     /// </summary>
-    public static ElementType ParseType(string option, string value)
+    public static ElementType ParseType(string option, string value, bool copies = false)
     {
         value = value.Trim();
         var type = ElementTypes.Find(value) ?? SafeTensorTypes.All.FirstOrDefault(d => d.Name.Equals(value, StringComparison.OrdinalIgnoreCase))?.Type;
@@ -81,7 +83,11 @@ internal static class ModelWork
 
         try
         {
-            SafeTensorsWriter.DTypeOf(type);
+            if (!copies || type.FromFloat32 is not null || type.ToFloat32 is null || SafeTensorTypes.For(type) is null or { Use: SafeTensorUse.Buffer })
+            {
+                SafeTensorsWriter.DTypeOf(type);
+            }
+
             return type;
         }
         catch (NotSupportedException e)                                       // no encoder, no dtype of it (NotRegisteredException), or a buffer's type
@@ -91,23 +97,72 @@ internal static class ModelWork
     }
 
     /// <summary>The dtype <paramref name="type"/> is written under in a safetensors file ("BF16").</summary>
-    public static string NameOf(ElementType type) => SafeTensorsWriter.DTypeOf(type).Name;
+    public static string NameOf(ElementType type) => (SafeTensorTypes.For(type) ?? SafeTensorsWriter.DTypeOf(type)).Name;
 
     // Every type weights can be written in: those with a dtype of their own, then any other registered one that has a dtype.
     private static IEnumerable<string> SavedTypes() => SafeTensorTypes.All.Select(d => d.Type).Concat(ElementTypes.All)
         .Where(t => t.FromFloat32 is not null && SafeTensorTypes.For(t) is { Use: not SafeTensorUse.Buffer }).Select(t => t.Name).Distinct();
 
     /// <summary>
-    /// Writes a float32 model as a Hugging Face folder; a model read from GGUF loses the marker of its prepared folder, so
-    /// the copy reads as an ordinary safetensors model.
+    /// The model in <paramref name="folder"/>, to be written again: its weights are not read now but a piece at a time as
+    /// they are written, with the adapter in <paramref name="adapter"/> (when given) folded in as they are. A family that
+    /// cannot be opened so (it builds its own network, or its adapter reaches weights no layer names) is loaded whole.
+    /// <paramref name="merged"/> says what the adapter changed.
     /// </summary>
-    public static void SaveHuggingFace(PretrainedModel model, string folder, ElementType type)
+    public static PretrainedModel LoadToSave(CommandContext context, string folder, string? adapter, out string? merged)
+    {
+        PretrainedModel? model = null;
+        try
+        {
+            model = ModelChoices.Load(context, new ModelChoices.ModelChoice(folder, null, null, null, null), autoWeights: false, deferred: true);
+            int layers = adapter is null ? 0 : model.LoadAdapter(adapter);
+            if (adapter is null || layers > 0)
+            {
+                merged = adapter is null ? null : $"adapter {adapter} merged into {layers} weights.";
+                return model;
+            }
+        }
+        catch (Exception e) when (e is InvalidDataException or InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            context.Detail($"The weights cannot be read as they are written ({e.Message}); loading the model whole.");
+        }
+
+        model?.Dispose();
+        model = ModelChoices.Load(context, new ModelChoices.ModelChoice(folder, null, null, null, adapter), autoWeights: false);
+        merged = model.Notes.FirstOrDefault(n => n.StartsWith("adapter ", StringComparison.Ordinal));
+        return model;
+    }
+
+    private const int NamedWeights = 8;
+
+    /// <summary>
+    /// Writes a model as a Hugging Face folder; a model read from GGUF loses the marker of its prepared folder, so
+    /// the copy reads as an ordinary safetensors model. Weights written in a wider type than asked for
+    /// (<see cref="PretrainedModel.Widened"/>) are said in the output, by layer and type: the first few, and with -v all.
+    /// Returns a note for each, for the JSON.
+    /// </summary>
+    public static IReadOnlyList<string> SaveHuggingFace(CommandContext context, PretrainedModel model, string folder, ElementType type)
     {
         model.SaveHuggingFace(folder, type);
+        foreach (var alike in model.Widened.GroupBy(w => (w.Type, w.Written, w.Merged)))
+        {
+            string[] names = [.. alike.Select(w => w.Name)];
+            string more = names.Length > NamedWeights ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" and {names.Length - NamedWeights:N0} more (-v names them)") : "";
+            context.Write(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Note: {names.Length:N0} {(names.Length == 1 ? "weight is" : "weights are")} written as {alike.Key.Written}, not {alike.Key.Type}, ")
+                + $"which has no encoder ({(alike.Key.Merged ? "the adapter was merged in" : "not stored in it before")}): {string.Join(", ", names.Take(NamedWeights))}{more}.");
+        }
+
+        foreach (var widened in model.Widened)
+        {
+            context.Detail(widened.ToString());
+        }
+
         string marker = Path.Combine(folder, "gguf.json");
         if (File.Exists(marker))
         {
             File.Delete(marker);
         }
+
+        return [.. model.Widened.Select(w => w.ToString())];
     }
 }

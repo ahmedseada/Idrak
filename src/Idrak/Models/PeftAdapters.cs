@@ -206,76 +206,86 @@ internal sealed class AdapterMerge : IDisposable
     /// <summary>Whether the adapter has an update for the checkpoint module <paramref name="module"/> (which <see cref="AddTo"/> would add).</summary>
     public bool Updates(string module) => _config.Names(_reader, module) is not null;
 
+    // One module's update as the pieces of its weight are read: scale · A [r, inputs], B [outputs, r] and DoRA's magnitude [outputs].
+    private sealed record Update(string Module, float[] Down, float[] Up, float[]? Magnitude, int Rank);
+
+    private Update? _update;                                                  // the module read last
+
     /// <summary>
-    /// Adds scale · (B·A)ᵀ to <paramref name="weight"/> ([inputs, outputs], Idrak's layout) when the adapter has
-    /// lora_A [r, inputs] and lora_B [outputs, r] for the checkpoint module <paramref name="module"/>; for DoRA, then scales
-    /// each output column to its magnitude: W' = m ⊙ (W + s·A·B) / ‖W + s·A·B‖ (see <see cref="DoraAdapter"/>).
+    /// Adds scale · B·A to <paramref name="rows"/>, the rows of outputs from <paramref name="first"/> on of a weight the
+    /// checkpoint stores [<paramref name="outputs"/>, <paramref name="inputs"/>], when the adapter has lora_A [r, inputs] and
+    /// lora_B [outputs, r] for the checkpoint module <paramref name="module"/>; for DoRA, then scales each output's row to its
+    /// magnitude: W' = m ⊙ (W + s·B·A) / ‖W + s·B·A‖ (see <see cref="DoraAdapter"/>). An output needs no other, so a large
+    /// weight is updated a piece at a time as it is read, with the values the whole one would get.
     /// </summary>
-    public void AddTo(string module, float[] weight, int inputs, int outputs)
+    public unsafe void AddTo(string module, int first, Span<float> rows, int inputs, int outputs)
     {
-        if (_config.Names(_reader, module) is not var (a, b, magnitude))
+        if (rows.IsEmpty || Of(module, inputs, outputs) is not { } update)
         {
             return;
         }
 
-        _used.Add(a);
+        var (_, down, up, magnitude, rank) = update;
+        fixed (float* pinned = rows)
+        {
+            nint at = (nint)pinned;
+            Idrak.Abstraction.Devices.HostParallel.For(rows.Length / inputs, Math.Max(1, (1 << 16) / checked(inputs * (rank + 1))), (from, to) =>
+            {
+                for (int r = from; r < to; r++)
+                {
+                    var row = new Span<float>((float*)at + (long)r * inputs, inputs);
+                    int output = first + r;
+                    for (int k = 0; k < rank; k++)
+                    {
+                        AddScaled(row, down.AsSpan(k * inputs, inputs), up[output * rank + k]);
+                    }
+
+                    if (magnitude is not null)
+                    {
+                        double norm = 0;
+                        foreach (float value in row)
+                        {
+                            norm += (double)value * value;
+                        }
+
+                        StoredScales.Scale(row, (float)(magnitude[output] / Math.Sqrt(norm)));
+                    }
+                }
+            });
+        }
+    }
+
+    // The update of `module`, read when its first piece is; null when the adapter has none.
+    private Update? Of(string module, int inputs, int outputs)
+    {
+        if (_update is { } last && last.Module == module)
+        {
+            return last;
+        }
+
+        if (_config.Names(_reader, module) is not var (a, b, magnitude))
+        {
+            return null;
+        }
+
         _used.Add(b);
         if (magnitude is not null)
         {
             _used.Add(magnitude);
         }
 
-        var down = _reader.Read(a);                                           // [r, inputs]
-        int rank = down.Length / inputs;
-        var up = Idrak.Abstraction.Devices.HostParallel.Transpose(_reader.Read(b), outputs, rank); // [r, outputs]
-        float scale = _config.Scale;
-        Parallel.For(0, inputs, i =>
+        var down = _reader.Read(a);
+        StoredScales.Scale(down, _config.Scale);
+        _update = new Update(module, down, _reader.Read(b), magnitude is null ? null : _reader.Read(magnitude), down.Length / inputs);
+        if (_used.Add(a))
         {
-            var row = weight.AsSpan(i * outputs, outputs);
-            for (int k = 0; k < rank; k++)
-            {
-                float factor = down[k * inputs + i] * scale;
-                if (factor == 0)
-                {
-                    continue;
-                }
-
-                AddScaled(row, up.AsSpan(k * outputs, outputs), factor);
-            }
-        });
-        if (magnitude is not null)
-        {
-            var m = _reader.Read(magnitude);
-            var norms = new double[outputs];
-            for (int i = 0; i < inputs; i++)
-            {
-                for (int o = 0; o < outputs; o++)
-                {
-                    double v = weight[i * outputs + o];
-                    norms[o] += v * v;
-                }
-            }
-
-            var factors = new float[outputs];
-            for (int o = 0; o < outputs; o++)
-            {
-                factors[o] = (float)(m[o] / Math.Sqrt(norms[o]));
-            }
-
-            Parallel.For(0, inputs, i =>
-            {
-                var row = weight.AsSpan(i * outputs, outputs);
-                for (int o = 0; o < outputs; o++)
-                {
-                    row[o] *= factors[o];
-                }
-            });
+            Merged++;                                                         // once, however often the weight is read
         }
 
-        Merged++;
+        return _update;
     }
 
-    // row += source · factor
+    // row += source · factor where source is not 0: an input the update leaves alone keeps its bits.
     private static void AddScaled(Span<float> row, ReadOnlySpan<float> source, float factor)
     {
         int j = 0;
@@ -286,7 +296,7 @@ internal sealed class AdapterMerge : IDisposable
             var f = new System.Numerics.Vector<float>(factor);
             for (int v = 0; v < rows.Length; v++)
             {
-                rows[v] += sources[v] * f;
+                rows[v] = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.Equals(sources[v], System.Numerics.Vector<float>.Zero), rows[v], rows[v] + sources[v] * f);
             }
 
             j = rows.Length * System.Numerics.Vector<float>.Count;
@@ -294,7 +304,10 @@ internal sealed class AdapterMerge : IDisposable
 
         for (; j < row.Length; j++)
         {
-            row[j] += source[j] * factor;
+            if (source[j] != 0)
+            {
+                row[j] += source[j] * factor;
+            }
         }
     }
 
