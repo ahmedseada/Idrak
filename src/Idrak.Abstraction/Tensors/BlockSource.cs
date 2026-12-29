@@ -29,14 +29,14 @@ internal static class BlockSource
                 continue;
             }
 
-            register.Append(CultureInfo.InvariantCulture, $"\n        // {name}: {program.BlockValues} values in {program.BlockBytes} bytes\n");
+            register.Append(CultureInfo.InvariantCulture, $"\n        // {name}: {program.BlockValues} values in {program.BlockBytes} bytes{(program.Encodes ? ", stored" : "")}\n");
             foreach (int width in (ReadOnlySpan<int>)[8, 4])
             {
-                var code = BlockCode.TryCreate(program, width) ?? throw new NotSupportedException($"{name}'s program has no vector code: it encodes, or reads an address from its data.");
+                var code = BlockCode.TryCreate(program, width) ?? throw new NotSupportedException($"{name}'s program has no vector code: it reads an address from its data.");
                 var parts = new List<string>();
                 for (int p = 0; p < code.Parts.Count; p++)
                 {
-                    string method = string.Create(CultureInfo.InvariantCulture, $"Decode{number}{(width == 8 ? "Wide" : "")}{(code.Parts.Count > 1 ? $"Part{p}" : "")}");
+                    string method = string.Create(CultureInfo.InvariantCulture, $"{(program.Encodes ? "Encode" : "Decode")}{number}{(width == 8 ? "Wide" : "")}{(code.Parts.Count > 1 ? $"Part{p}" : "")}");
                     parts.Add(method);
                     methods.Append(CultureInfo.InvariantCulture, $"\n    // {name}, {width} values a vector\n");
                     Method(methods, method, code, code.Parts[p]);
@@ -185,6 +185,7 @@ internal static class BlockSource
                 BlockOp.Less => wide ? $"Avx2.CompareGreaterThan({b}, {a})" : $"Vector128.LessThan({a}, {b})",
                 BlockOp.Select => wide ? $"Avx2.BlendVariable({c}, {b}, {a})" : $"Vector128.ConditionalSelect({a}, {b}, {c})",
                 BlockOp.ToFloat => wide ? $"Avx.ConvertToVector256Single({a}).AsInt32()" : $"Vector128.ConvertToSingle({a}).AsInt32()",
+                BlockOp.ToInt => wide ? $"Avx.ConvertToVector256Int32({a}.AsSingle())" : $"CompiledBlocks.Nearest({a}.AsSingle())",
                 BlockOp.FloatAdd => Real("Add", "+"),
                 BlockOp.FloatSubtract => Real("Subtract", "-"),
                 BlockOp.FloatMultiply => Real("Multiply", "*"),

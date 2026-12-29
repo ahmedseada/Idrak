@@ -191,7 +191,7 @@ public sealed class BlockProgram
     private string? _signature;
     private BlockEvaluator? _evaluator;
     private volatile BlockRunner? _compiled;
-    private volatile bool _compileTried;
+    private volatile bool _compileTried, _shippedSought;
     private readonly Lock _compiling = new();
     private long _decoded;
 
@@ -224,11 +224,55 @@ public sealed class BlockProgram
         return mine < theirs;
     }
 
+    // The same for an encoder against a type's own storing; false too where they do not store the same bytes.
+    internal bool IsFasterThan(ElementEncoder other)
+    {
+        if (Compile() is not { } compiled)
+        {
+            return false;
+        }
+
+        int blocks = Math.Max(1, (1 << 13) / BlockValues);
+        var random = new Random(1);
+        var values = new float[blocks * BlockValues];
+        for (int i = 0; i < values.Length; i++)
+        {
+            // Ordinary values, and among them the ends: large, small, zero and infinite ones.
+            values[i] = (random.NextSingle() - 0.5f) * (i % 7 == 0 ? MathF.Pow(2f, random.Next(-140, 128)) : 2f);
+            values[i] = (i % 97) switch { 0 => 0f, 1 => -0f, 2 => float.PositiveInfinity, _ => values[i] };
+        }
+
+        byte[] stored = new byte[checked(blocks * BlockBytes)], theirs = new byte[stored.Length];
+        long mine = long.MaxValue, others = long.MaxValue;
+        for (int run = 0; run < 8; run++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            compiled.Encode(values, stored);
+            long middle = Stopwatch.GetTimestamp();
+            other(values, theirs);
+            (mine, others) = (Math.Min(mine, middle - start), Math.Min(others, Stopwatch.GetTimestamp() - middle));
+        }
+
+        return mine < others && stored.AsSpan().SequenceEqual(theirs);
+    }
+
     // The program's vector code, made by the thread whose values reach the count that pays for it; null before, and where
     // there is none.
     private BlockRunner? Compiled(int values)
     {
-        return _compileTried ? _compiled : Interlocked.Add(ref _decoded, values) >= CompileAfter ? Compile() : null;
+        return _compileTried ? _compiled : Interlocked.Add(ref _decoded, values) >= CompileAfter || IsShipped() ? Compile() : null;
+    }
+
+    // Whether its vector code came with the library or an app: nothing to make, so it runs from the first values. Looked up once.
+    private bool IsShipped()
+    {
+        if (_shippedSought)
+        {
+            return false;                                                  // the first look compiled it, or there is none
+        }
+
+        _shippedSought = true;
+        return CompiledBlocks.Width > 0 && CompiledBlocks.Find(this, CompiledBlocks.Width) is not null;
     }
 
     private BlockRunner? Compile()
@@ -460,6 +504,7 @@ public sealed class BlockProgram
 
     /// <summary>Encodes <paramref name="source"/> (whole blocks) into <paramref name="destination"/> on the CPU, many blocks at a time with vectors.</summary>
     /// <exception cref="ArgumentException">Not whole blocks, or too few bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Encode(ReadOnlySpan<float> source, Span<byte> destination)
     {
         if (!Encodes)
@@ -471,6 +516,12 @@ public sealed class BlockProgram
         if (source.Length % BlockValues != 0 || destination.Length < (long)blocks * BlockBytes)
         {
             throw new ArgumentException($"{source.Length} values into {destination.Length} bytes are not whole blocks of {BlockValues} values in {BlockBytes} bytes.", nameof(source));
+        }
+
+        if (Compiled(source.Length) is { } compiled)
+        {
+            compiled.Encode(source, destination);
+            return;
         }
 
         (_evaluator ??= new BlockEvaluator(this)).Run(source, destination, blocks);

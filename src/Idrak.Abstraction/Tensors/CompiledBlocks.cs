@@ -12,8 +12,9 @@ using System.Runtime.Intrinsics.X86;
 namespace Idrak.Abstraction;
 
 /// <summary>
-/// A <see cref="BlockProgram"/>'s decoding as a CPU's vector code: <paramref name="groups"/> groups of whole blocks from
-/// <paramref name="source"/> widened into <paramref name="destination"/>. Written by <see cref="CompiledBlocks.ToCSharp"/>.
+/// A <see cref="BlockProgram"/> as a CPU's vector code: <paramref name="groups"/> groups of whole blocks from
+/// <paramref name="source"/> widened into <paramref name="destination"/>, or an encoder's values stored as its blocks' words
+/// (a block a lane on both sides). Written by <see cref="CompiledBlocks.ToCSharp"/>.
 /// </summary>
 /// <param name="source">The stored blocks.</param>
 /// <param name="destination">The values.</param>
@@ -53,12 +54,12 @@ public static class CompiledBlocks
     internal static BlockKernel[]? Find(BlockProgram program, int width) => Shipped.GetValueOrDefault((program.Signature, width));
 
     /// <summary>
-    /// The decoders of <paramref name="programs"/> (each with a name for its comment) as a C# file: a static class
+    /// The decoders and encoders in <paramref name="programs"/> (each with a name for its comment) as a C# file: a static class
     /// <paramref name="className"/> in <paramref name="namespaceName"/> whose <c>Register()</c> makes the library use them,
     /// with code for vectors of 8 values and of 4, so the file serves every CPU. A program an application changes gives
     /// another signature: its old code is no longer used, and the file is written again.
     /// </summary>
-    /// <exception cref="NotSupportedException">A program that has no vector code: an encoder, or one whose addresses are read from the data.</exception>
+    /// <exception cref="NotSupportedException">A program that has no vector code: one whose addresses are read from the data.</exception>
     public static string ToCSharp(string namespaceName, string className, IEnumerable<(string Name, BlockProgram Program)> programs) =>
         BlockSource.Write(namespaceName, className, programs);
 
@@ -67,6 +68,14 @@ public static class CompiledBlocks
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe Vector128<int> Find(int* table, Vector128<int> index) =>
         Vector128.Create(table[index.GetElement(0)], table[index.GetElement(1)], table[index.GetElement(2)], table[index.GetElement(3)]);
+
+    /// <summary>Each lane's nearest integer, an even one where two are as near (generated code calls it).</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> Nearest(Vector128<float> a) =>
+        Sse2.IsSupported ? Sse2.ConvertToVector128Int32(a)
+        : System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported ? System.Runtime.Intrinsics.Arm.AdvSimd.ConvertToInt32RoundToEven(a)
+        : Vector128.ConvertToInt32(Vector128.Round(a));
 
     /// <summary>Each lane shifted left by its own count (generated code calls it).</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -101,7 +110,7 @@ internal sealed unsafe class BlockRunner
     private readonly BlockKernel[] _parts;
     private readonly int[][] _tables;                                      // pinned
     private readonly nint[] _addresses;                                    // of the tables; pinned
-    private readonly int _values, _bytes, _blockValues, _blockBytes;
+    private readonly int _values, _bytes, _blockValues, _blockBytes, _width;
 
     /// <summary>The program's vector code: the one shipped for it, else made here where the runtime can; null when there is neither.</summary>
     public static BlockRunner? TryCreate(BlockProgram program) => TryCreate(program, CompiledBlocks.Width, shipped: true, generated: true);
@@ -109,7 +118,7 @@ internal sealed unsafe class BlockRunner
     /// <summary><see cref="TryCreate(BlockProgram)"/> for a vector width and the kinds of code to look for (tests).</summary>
     public static BlockRunner? TryCreate(BlockProgram program, int width, bool shipped, bool generated)
     {
-        if (width == 0 || program.Encodes || program.Lanes != 1)
+        if (width == 0 || program.Lanes != 1 && !program.Encodes)
         {
             return null;
         }
@@ -125,7 +134,7 @@ internal sealed unsafe class BlockRunner
 
     private BlockRunner(BlockProgram program, int width, BlockKernel[] parts)
     {
-        _parts = parts;
+        (_parts, _width) = (parts, width);
         (_values, _bytes) = BlockCode.Group(program, width);
         (_blockValues, _blockBytes) = (program.BlockValues, program.BlockBytes);
         _tables = new int[program.Tables.Count][];
@@ -186,6 +195,123 @@ internal sealed unsafe class BlockRunner
 
         GC.KeepAlive(this);                                                // the tables the code reads
     }
+
+    /// <summary>An encoder's whole blocks of <paramref name="source"/> stored into <paramref name="destination"/>, a block a lane.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void Encode(ReadOnlySpan<float> source, Span<byte> destination)
+    {
+        int width = _width, words = _values / width, blocks = source.Length / _blockValues, whole = blocks / width;
+        destination = destination[..checked(blocks * _blockBytes)];        // nothing past the blocks is written
+        int groups = Math.Clamp(ValuesAtOnce / (_blockValues * width), 1, Math.Max(1, (blocks + width - 1) / width));
+        float[] values = ArrayPool<float>.Shared.Rent(groups * _blockValues * width), stored = ArrayPool<float>.Shared.Rent(groups * _values);
+        try
+        {
+            fixed (float* s = source, v = values, d = stored)
+            {
+                for (int first = 0; first * width < blocks; first += groups)
+                {
+                    int some = Math.Min(groups, whole - first), last = blocks - (first + groups) * width;
+                    bool padded = last < 0 && some < groups && blocks > whole * width;
+                    byte* from = (byte*)v;
+                    if (_blockValues == 1 && !padded)
+                    {
+                        from = (byte*)(s + first * width);                 // a value a block: side by side as they are
+                    }
+                    else
+                    {
+                        for (int g = 0; g < some; g++)
+                        {
+                            int at = (first + g) * width * _blockValues;
+                            Devices.Cpu.CpuBackend.TransposeRows(source.Slice(at, width * _blockValues), _blockValues, values.AsSpan(g * width * _blockValues, width * _blockValues), width, width, _blockValues);
+                        }
+
+                        if (padded)
+                        {
+                            var rest = source[(whole * width * _blockValues)..];
+                            var lanes = values.AsSpan(some * width * _blockValues, width * _blockValues);
+                            lanes.Clear();
+                            for (int i = 0; i < rest.Length; i++)
+                            {
+                                lanes[i % _blockValues * width + i / _blockValues] = rest[i];
+                            }
+                        }
+                    }
+
+                    int run = some + (padded ? 1 : 0);
+                    Run(from, d, run);
+                    for (int g = 0; g < run; g++)
+                    {
+                        int start = (first + g) * width;
+                        Store((int*)(d + g * _values), words, Math.Min(width, blocks - start), destination[(start * _blockBytes)..]);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(values);
+            ArrayPool<float>.Shared.Return(stored);
+        }
+
+        GC.KeepAlive(this);
+    }
+
+    // The words of `count` blocks, given word by word with the blocks side by side, written block after block.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private void Store(int* lanes, int words, int count, Span<byte> destination)
+    {
+        int width = _width, bytes = _blockBytes;
+        if (count == width && bytes % 4 == 0 && words >= 4)
+        {
+            StoreWords(lanes, words, width, destination);
+            return;
+        }
+
+        if (count == width && bytes is 1 or 2 && destination.Length >= 16)
+        {
+            var low = Vector128.Load(lanes).AsUInt32();
+            var halves = Vector128.Narrow(low, width == 8 ? Vector128.Load(lanes + 4).AsUInt32() : low);
+            ulong given = (bytes == 2 ? halves.AsUInt64() : Vector128.Narrow(halves, halves).AsUInt64()).ToScalar();
+            ref byte to = ref MemoryMarshal.GetReference(destination);
+            if (bytes == 2 && width == 8)
+            {
+                halves.AsByte().StoreUnsafe(ref to);
+            }
+            else if (bytes == 2 || width == 8)
+            {
+                Unsafe.WriteUnaligned(ref to, given);
+            }
+            else
+            {
+                Unsafe.WriteUnaligned(ref to, (uint)given);
+            }
+
+            return;
+        }
+
+        // A word past its block's end is written over by the next block's, and never leaves the last one.
+        for (int b = 0; b < count; b++)
+        {
+            for (int w = 0; w < words; w++)
+            {
+                int at = b * bytes + 4 * w, value = lanes[w * width + b];
+                if (at + 4 <= destination.Length)
+                {
+                    Unsafe.WriteUnaligned(ref destination[at], value);
+                }
+                else
+                {
+                    for (int i = 0; i < Math.Min(4, bytes - 4 * w); i++)
+                    {
+                        destination[at + i] = (byte)(value >> (8 * i));
+                    }
+                }
+            }
+        }
+    }
+
+    private static void StoreWords(int* lanes, int words, int width, Span<byte> destination) =>
+        Devices.Cpu.CpuBackend.TransposeRows(new ReadOnlySpan<float>(lanes, words * width), width, MemoryMarshal.Cast<byte, float>(destination[..(words * width * 4)]), words, words, width);
 
     private void Run(byte* source, float* destination, int groups)
     {

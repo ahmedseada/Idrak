@@ -8,6 +8,9 @@ namespace Idrak.Abstraction;
 // vectors (3 values a block and 8 lanes: 8 blocks), written out: every position in it is known, so what follows from the
 // positions alone is worked out here, the bytes a vector needs are one load and one shuffle, and equal work (a block's scale,
 // bytes read again for other bits) is done once. A long program is several parts, each giving some of the vectors.
+// An encoder is the same with a block a lane: a group is as many blocks as a vector has lanes, its source their values side
+// by side (value v of each block, then value v + 1), and its vectors are the blocks' words, side by side too (BlockRunner
+// turns both).
 internal sealed class BlockCode
 {
     private const int NodesAPart = 1500;                                   // the JIT stops keeping locals in registers past about a thousand
@@ -23,7 +26,7 @@ internal sealed class BlockCode
     /// <summary>The program's code for vectors of <paramref name="width"/> values, or null where an operation of it has none.</summary>
     public static BlockCode? TryCreate(BlockProgram program, int width)
     {
-        if (program.Encodes || program.Lanes != 1)
+        if (program.Lanes != 1 && !program.Encodes)                       // an encoder's lanes are its words
         {
             return null;
         }
@@ -42,15 +45,17 @@ internal sealed class BlockCode
     {
         (_program, Width) = (program, width);
         (Values, Bytes) = Group(program, width);
-        int steps = Values / width, atOnce = Math.Max(1, NodesAPart / Math.Max(1, program.Instructions.Length));
+        int steps = Values / width, length = Math.Max(1, program.Instructions.Length);
+        int atOnce = program.Encodes ? (steps + (length - 1) / NodesAPart) / (1 + (length - 1) / NodesAPart) : Math.Max(1, NodesAPart / length);
         var parts = new List<Part>();
         for (int first = 0; first < steps; first += atOnce)
         {
             var graph = new Graph(this);
             var outputs = new int[Math.Min(atOnce, steps - first)];
+            int[]? words = program.Encodes ? Evaluate(graph, 0) : null;    // an encoder's vectors all come from one pass
             for (int s = 0; s < outputs.Length; s++)
             {
-                outputs[s] = Vector(graph, (first + s) * width);
+                outputs[s] = words is null ? Evaluate(graph, (first + s) * width)[program.Outputs[0]] : words[program.Outputs[first + s]];
             }
 
             Count(graph.Nodes, outputs);
@@ -74,6 +79,11 @@ internal sealed class BlockCode
     /// <summary>The values and stored bytes of a group: whole vectors, and enough bytes that a vector's load never leaves them.</summary>
     public static (int Values, int Bytes) Group(BlockProgram program, int width)
     {
+        if (program.Encodes)
+        {
+            return (checked(program.Outputs.Length * width), checked(program.BlockValues * width * sizeof(float)));
+        }
+
         int blocks = 1;
         while ((long)blocks * program.BlockValues % width != 0 || (long)blocks * program.BlockBytes < 16)
         {
@@ -215,6 +225,10 @@ internal sealed class BlockCode
                     return a;                                              // a vector's bits are its value here
                 case BlockOp.HalfToFloat:
                     return Half(a);
+                case BlockOp.ToHalf:
+                    return ToHalf(a);
+                case BlockOp.ToInt:
+                    return Rounded(a);
                 case BlockOp.Add or BlockOp.Or or BlockOp.Xor when y is not null && Array.TrueForAll(y, v => v == 0):
                 case BlockOp.Subtract when y is not null && Array.TrueForAll(y, v => v == 0):
                     return a;
@@ -275,6 +289,29 @@ internal sealed class BlockCode
         // The constant that is a sum's low bits: x + constant, where x ends in at least as many zeros as the constant has bits.
         private int[]? Low(int node) => Nodes[node] is { Kind: Kind.Operation, Op: BlockOp.Add or BlockOp.Or } sum && Known(sum.B) is { } constant
             && Nodes[sum.B].Most >> Nodes[sum.A].Zeros == 0 ? constant : null;
+
+        // The nearest whole number, an even one where two are as near: the processor's own rounding, then what it leaves to the
+        // program (0 for a NaN, the largest integer for what is past it; the lowest is the processor's answer already).
+        private int Rounded(int a)
+        {
+            int whole = Add(new Node { Kind = Kind.Operation, Op = BlockOp.ToInt, A = a });
+            int capped = Operation(BlockOp.Select, Operation(BlockOp.FloatLess, a, Constant(BitConverter.SingleToInt32Bits(2147483648f))), whole, Constant(int.MaxValue));
+            return Operation(BlockOp.Select, Operation(BlockOp.Less, Constant(0x7F800000), Operation(BlockOp.And, a, Constant(int.MaxValue))), Constant(0), capped);
+        }
+
+        // A float's nearest half: a normal one by its exponent rebased and its low 13 bits rounded to even, a subnormal one by a
+        // float sum whose last place is a subnormal's, and past the largest an infinity (a NaN keeps its upper bits).
+        private int ToHalf(int a)
+        {
+            int magnitude = Operation(BlockOp.And, a, Constant(int.MaxValue)), upper = Operation(BlockOp.ShiftRight, magnitude, Constant(13));
+            int normal = Operation(BlockOp.ShiftRight, Operation(BlockOp.Add, Operation(BlockOp.Add, magnitude, Constant(unchecked((int)0xC8000FFF))), Operation(BlockOp.And, upper, Constant(1))), Constant(13));
+            int small = Operation(BlockOp.Subtract, Operation(BlockOp.FloatAdd, magnitude, Constant(0x3F000000)), Constant(0x3F000000));
+            int special = Operation(BlockOp.Select, Operation(BlockOp.Less, Constant(0x7F800000), magnitude),
+                Operation(BlockOp.Or, Operation(BlockOp.And, upper, Constant(0x3FF)), Constant(0x7E00)), Constant(0x7C00));
+            int value = Operation(BlockOp.Select, Operation(BlockOp.Less, magnitude, Constant(0x38800000)), small,
+                Operation(BlockOp.Select, Operation(BlockOp.Less, magnitude, Constant(0x47800000)), normal, special));
+            return Operation(BlockOp.Or, value, Operation(BlockOp.And, Operation(BlockOp.ShiftRight, a, Constant(16)), Constant(0x8000)));
+        }
 
         // The half's exponent and mantissa moved to a float's places, times 2^112: exact, its subnormals too; an infinity or a
         // NaN takes the float's exponent of all ones.
@@ -373,7 +410,7 @@ internal sealed class BlockCode
     }
 
     // The vector of values at positions first.. of a group.
-    private int Vector(Graph graph, int first)
+    private int[] Evaluate(Graph graph, int first)
     {
         int width = Width;
         var index = new int[width];
@@ -396,6 +433,12 @@ internal sealed class BlockCode
                 case BlockOp.Index:
                     node[i] = graph.Constant(index);
                     break;
+                case BlockOp.Value:                                        // that value of each lane's block
+                    int from = code[x.A].Value * width * sizeof(float);
+                    node[i] = graph.Add(new Node { Kind = Kind.Bytes, Lanes = width == 8 ? [from, from + 16] : [from] });
+                    break;
+                case BlockOp.Load when _program.Encodes:
+                    throw new UnsupportedException();
                 case BlockOp.Load:
                     var at = graph.Nodes[node[x.A]];
                     if (at.Kind != Kind.Constant)
@@ -421,6 +464,6 @@ internal sealed class BlockCode
             }
         }
 
-        return node[_program.Outputs[0]];
+        return node;
     }
 }

@@ -49,6 +49,7 @@ public sealed class ElementType : IKind
         Name = "float32", Summary = "32-bit IEEE float, what every operation computes in", BlockBits = 32, IsFloat = true, IsSigned = true, Kernels = ["*"],
         ToFloat32 = ElementConversions.Float32ToFloat32, FromFloat32 = ElementConversions.Float32FromFloat32,
         Decoder = BlockProgram.Create(1, 4, (b, i) => b.Single(0)),
+        Encoder = BlockProgram.CreateEncoder(1, 4, b => [b.Value(0).AsInt()]),
     };
 
     /// <summary>bfloat16: float32's high 16 bits (8 exponent bits, 7 mantissa bits).</summary>
@@ -58,6 +59,12 @@ public sealed class ElementType : IKind
         Kernels = ["BFloat16MatMul", "GatherBFloat16", "GatherBFloat16Columns", "PackBFloat16"],
         ToFloat32 = ElementConversions.BFloat16ToFloat32, FromFloat32 = ElementConversions.BFloat16FromFloat32,
         Decoder = BlockProgram.Create(1, 2, (b, i) => b.UInt16(0).BFloat16ToFloat()),
+        Encoder = BlockProgram.CreateEncoder(1, 2, b =>
+        {
+            var bits = b.Value(0).AsInt();
+            var nearest = (bits + 0x7FFF + ((bits >> 16) & 1)) >> 16;
+            return [b.Select((bits & int.MaxValue) > 0x7F800000, (bits >> 16) | 0x40, nearest)];   // a NaN stays one
+        }),
     };
 
     /// <summary>IEEE half (5 exponent bits, 10 mantissa bits).</summary>
@@ -66,6 +73,7 @@ public sealed class ElementType : IKind
         Name = "float16", Summary = "16-bit IEEE half (rounded to nearest, ties to even)", BlockBits = 16, IsFloat = true, IsSigned = true, Kernels = [],
         ToFloat32 = ElementConversions.Float16ToFloat32, FromFloat32 = ElementConversions.Float16FromFloat32,
         Decoder = BlockProgram.Create(1, 2, (b, i) => b.Half(0)),
+        Encoder = BlockProgram.CreateEncoder(1, 2, b => [b.Value(0).ToHalf()]),
     };
 
     /// <summary>fp8 E4M3 (the "fn" form: no infinity, ±448 at most, one NaN code a sign).</summary>
@@ -74,6 +82,7 @@ public sealed class ElementType : IKind
         Name = "float8_e4m3", Summary = "8-bit float E4M3fn: 4 exponent bits, 3 mantissa bits, no infinity, ±448 at most (an overflow gives NaN)", BlockBits = 8,
         IsFloat = true, IsSigned = true, Kernels = [],
         ToFloat32 = ElementConversions.E4M3ToFloat32, FromFloat32 = ElementConversions.E4M3FromFloat32,
+        Encoder = Float8Encoder(mantissa: 3, bias: 7, overflow: 0x7F),
     };
 
     /// <summary>fp8 E5M2 (a half's high byte: infinities and NaNs as a half's).</summary>
@@ -82,7 +91,22 @@ public sealed class ElementType : IKind
         Name = "float8_e5m2", Summary = "8-bit float E5M2: a half's high byte, 5 exponent bits, 2 mantissa bits, with infinities", BlockBits = 8,
         IsFloat = true, IsSigned = true, Kernels = [],
         ToFloat32 = ElementConversions.E5M2ToFloat32, FromFloat32 = ElementConversions.E5M2FromFloat32,
+        Encoder = Float8Encoder(mantissa: 2, bias: 15, overflow: 0x7C),
     };
+
+    // An 8-bit float of the sign, 7 - mantissa exponent bits and the mantissa, rounded to nearest (ties to even): float32's
+    // bits rounded at the mantissa and its exponent moved to the type's bias, or whole steps below its smallest normal value;
+    // past the largest value the code `overflow` (a NaN or infinity), and a NaN the code 0x7F.
+    private static BlockProgram Float8Encoder(int mantissa, int bias, int overflow) => BlockProgram.CreateEncoder(1, 1, b =>
+    {
+        int shift = 23 - mantissa;
+        var bits = b.Value(0).AsInt();
+        var size = bits & int.MaxValue;
+        var normal = ((size + ((1 << (shift - 1)) - 1) + ((size >> shift) & 1)) >> shift) - ((127 - bias) << mantissa);
+        var small = (b.Value(0).Abs() * (float)(1L << (bias - 1 + mantissa))).Round();
+        var code = b.Select(size < (128 - bias) << 23, small, b.Min(normal, b.Int(overflow)));
+        return [b.Select(size > 0x7F800000, b.Int(0x7F), code) | ((bits >> 24) & 0x80)];
+    });
 
     /// <summary>64-bit signed integer (indices past 2³¹, read through int32 kernels by a counted conversion).</summary>
     public static readonly ElementType Int64 = new()
@@ -488,8 +512,35 @@ public sealed class ElementType : IKind
             throw new ArgumentException($"{source.Length} {Name} values take {ByteCount(source.Length)} bytes; {destination.Length} given.", nameof(destination));
         }
 
+        if (Encoder is { } program && !ReferenceEquals(encode.Target, program) && StoresFaster(program, encode, source.Length) && source.Length % program.BlockValues == 0)
+        {
+            program.Encode(source, destination);
+            return;
+        }
+
         encode(source, destination);
     }
+
+    // As UsesProgram, for storing: the type's encoder rather than its own FromFloat32, where it writes the same bytes and is the
+    // faster on this machine.
+    private bool StoresFaster(BlockProgram program, ElementEncoder own, int values)
+    {
+        if (_storesFaster != 0)
+        {
+            return _storesFaster > 0;
+        }
+
+        if (Interlocked.Add(ref _encoded, values) >= TimeAfter && Interlocked.Exchange(ref _storingTimed, 1) == 0)
+        {
+            _storesFaster = program.IsFasterThan(own) ? 1 : -1;
+        }
+
+        return false;
+    }
+
+    private long _encoded;
+    private int _storingTimed;
+    private volatile int _storesFaster;                                    // 1: the encoder, -1: FromFloat32, 0: not known yet
 
     /// <summary>"int32 (32 bits a value)", "q4_k (4.5 bits a value, blocks of 256)".</summary>
     public string Describe() => BlockSize > 1

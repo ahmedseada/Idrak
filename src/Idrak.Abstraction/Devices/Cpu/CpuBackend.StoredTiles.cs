@@ -204,7 +204,7 @@ internal sealed partial class CpuBackend
 
     // to[c · toStride + r] = from[r · fromStride + c]: 8 rows at a time, each 8 × 8 values in registers (4 × 4 on other CPUs).
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void TransposeRows(ReadOnlySpan<float> from, int fromStride, Span<float> to, int toStride, int rows, int columns)
+    internal static void TransposeRows(ReadOnlySpan<float> from, int fromStride, Span<float> to, int toStride, int rows, int columns)
     {
         int r = 0;
         if (Avx.IsSupported && rows >= 8 && columns >= 8)

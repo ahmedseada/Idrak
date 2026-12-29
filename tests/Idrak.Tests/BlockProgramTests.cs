@@ -16,6 +16,7 @@ internal abstract partial class DesktopTests : Tests
         ("block programs: types an app defines from a decoder alone (5 bits a value with a codebook, 3 values in 7 bytes, 12-bit floats) multiply as the float32 weights bit for bit on every device that stores decoded formats", AppDefinedTypes),
         ("block programs: the input's gradient through stored weights equals the float32 weights' bit for bit on the CPU and within rounding on a device, with nothing expanded whole", StoredGradients),
         ("block programs: the CPU's compiled vector code gives the interpreted values bit for bit, for every registered type and made-up ones, from one block to many (blocks that fill no whole vector, shifts and tables read from the data)", CompiledPrograms),
+        ("block programs: a type's encoder as the CPU's vector code stores the interpreter's bytes, 8 blocks at a time and 4, whole vectors of blocks or a rest (halves, whole numbers past their range, NaNs, words that share a block's end)", CompiledEncoders),
         ("block programs: the decoders shipped as C# are what the types' programs give (--write-decoders)", ShippedDecodersAreCurrent),
         ("block programs: the CPU's stored product gives the float32 product's bits whichever vectors run it (8 lanes, 4 as on ARM, or a panel), for few rows and many, widths that fill no vector, and a scale a row", StoredProductVectors),
         ("block programs: a type described both ways stores and reads a key/value cache on every device (a row's padding zeros, blocks ending within a word), attends as the float32 cache over its values, and its tables and experts give the float32 ones'", TypedCacheAndTables),
@@ -356,7 +357,7 @@ internal abstract partial class DesktopTests : Tests
         var library = new[] { ElementType.Float32, ElementType.BFloat16, ElementType.Float16, ElementType.Float8E4M3, ElementType.Float8E5M2, ElementType.Int8, ElementType.UInt8, ElementType.Int4,
             ElementType.Int2, ElementType.UInt2, ElementType.Int16, ElementType.UInt16, ElementType.Int32, ElementType.Bool };
         yield return ("src/Idrak.Abstraction/Tensors/ElementDecoders.g.cs",
-            CompiledBlocks.ToCSharp("Idrak.Abstraction", "ElementDecoders", library.Where(t => t.Decoder is not null).Select(t => (t.Name, t.Decoder!))));
+            CompiledBlocks.ToCSharp("Idrak.Abstraction", "ElementDecoders", [.. library.Where(t => t.Decoder is not null).Select(t => (t.Name, t.Decoder!)), .. library.Where(t => t.Encoder is not null).Select(t => (t.Name, t.Encoder!))]));
         yield return ("src/Idrak/Models/GgufDecoders.g.cs", CompiledBlocks.ToCSharp("Idrak.Models", "GgufCompiledDecoders",
             ElementTypes.Names.Select(n => ElementTypes.Get(n)).Where(t => t.Decoder is not null && !library.Contains(t)).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t => (t.Name, t.Decoder!))));
     }
@@ -433,6 +434,100 @@ internal abstract partial class DesktopTests : Tests
 
                         Check(SameFloats(expected.ToArray(), given.ToArray(), out int at), $"{name} [{n}, {k}], {m} rows, {lanes?.ToString() ?? "the machine's"} lanes{(scaled ? ", scaled" : "")}: output {at} differs");
                     }
+                }
+            }
+        }
+    }
+
+    private static void CompiledEncoders(Device device)
+    {
+        BlockValue Clamp(BlockBuilder b, BlockValue value, int least, int most) => b.Max(b.Min(value, b.Int(most)), b.Int(least));
+
+        BlockValue Largest(BlockBuilder b, int values)
+        {
+            var most = b.Value(0).Abs();
+            for (int i = 1; i < values; i++)
+            {
+                most = b.Max(most, b.Value(i).Abs());
+            }
+
+            return most;
+        }
+
+        // `bits` bits a value under one scale of the block, a float32 or a half, its codes packed tight.
+        BlockProgram Packed(int values, int bits, bool half)
+        {
+            int start = half ? 2 : 4, bytes = start + (values * bits + 7) / 8, most = (1 << (bits - 1)) - 1;
+            return BlockProgram.CreateEncoder(values, bytes, b =>
+            {
+                var words = Enumerable.Repeat(b.Int(0), (bytes + 3) / 4).ToArray();
+                var scale = Largest(b, values) * (1f / most);
+                var inverse = b.Select(b.Float(0f) < scale, b.Float(1f) / scale, b.Float(0f));
+                words[0] = half ? scale.ToHalf() : scale.AsInt();
+                for (int i = 0; i < values; i++)
+                {
+                    var code = Clamp(b, (b.Value(i) * inverse).Round(), -most, most) & ((1 << bits) - 1);
+                    int at = start * 8 + i * bits;
+                    words[at / 32] |= code << (at % 32);
+                    if (at % 32 + bits > 32)
+                    {
+                        words[at / 32 + 1] |= code >> (32 - at % 32);
+                    }
+                }
+
+                return words;
+            });
+        }
+
+        (string Name, BlockProgram Program)[] encoders =
+        [
+            ("3 bits, 8 values", Packed(8, 3, half: false)), ("4 bits, 32 values, a half", Packed(32, 4, half: true)), ("5 bits, 32 values, a half", Packed(32, 5, half: true)),
+            ("7 bits, 3 values", Packed(3, 7, half: false)), ("8 bits, 64 values", Packed(64, 8, half: false)), ("6 bits, 256 values", Packed(256, 6, half: true)),
+            ("a half", BlockProgram.CreateEncoder(1, 2, b => [b.Value(0).ToHalf()])),
+            ("a whole number", BlockProgram.CreateEncoder(1, 4, b => [b.Value(0).Round()])),
+            ("a byte", BlockProgram.CreateEncoder(1, 1, b => [Clamp(b, b.Value(0).Round(), -128, 127) & 255])),
+            ("two in three bytes", BlockProgram.CreateEncoder(2, 3, b => [(Clamp(b, b.Value(0).Round(), -2048, 2047) & 0xFFF) | ((Clamp(b, b.Value(1).Round(), -2048, 2047) & 0xFFF) << 12)])),
+            .. ElementTypes.Names.Select(n => (n, ElementTypes.Get(n).Encoder)).Where(t => t.Encoder is not null).Select(t => (t.n, t.Encoder!)),
+        ];
+        var random = new Random(31);
+        bool vectors = CompiledBlocks.Width > 0, code = System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled;
+        foreach (var (name, program) in encoders)
+        {
+            var own = ElementTypes.Find(name) is { Encoder: { } described } type && ReferenceEquals(described, program) ? type.FromFloat32 : null;
+            foreach (int width in vectors ? CompiledBlocks.Width == 8 ? new[] { 8, 4 } : [4] : [])
+            {
+                var made = BlockRunner.TryCreate(program, width, shipped: false, generated: true);
+                Check(made is not null || !code, $"{name}: no {width}-lane code");
+                foreach (int blocks in made is null ? [] : new[] { 1, 3, 4, 5, 8, 9, 31, 64, 301 })
+                {
+                    var values = new float[blocks * program.BlockValues];
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        values[i] = random.Next(12) switch
+                        {
+                            0 => BitConverter.Int32BitsToSingle(random.Next() * 2 + random.Next(2)),         // any bits
+                            1 => (random.Next(4096) + 0.5f) * (random.Next(2) == 0 ? 1f : -1f),              // halfway between whole numbers
+                            2 => BitConverter.Int32BitsToSingle(((random.Next(0x33000000, 0x47900000) >> 12) << 12) | (random.Next(2) << 31)),   // halfway between halves
+                            3 => BitConverter.Int32BitsToSingle(((random.Next(0x3A000000, 0x47900000) >> 19) << 19) | (random.Next(2) << 31)),   // halfway between 8-bit floats
+                            _ => (random.NextSingle() - 0.5f) * 4f,
+                        };
+                    }
+
+                    byte[] expected = new byte[blocks * program.BlockBytes + 5], given = new byte[expected.Length];
+                    expected.AsSpan().Fill(0xA5);
+                    given.AsSpan().Fill(0xA5);                              // nothing past the blocks is written
+                    new BlockEvaluator(program).Run(values, expected, blocks);
+                    if (own is not null)
+                    {
+                        byte[] plain = new byte[blocks * program.BlockBytes];
+                        own(values, plain);
+                        int off = plain.AsSpan().CommonPrefixLength(expected);
+                        Check(off == plain.Length, $"{name}: {(off < plain.Length ? values[off / program.BlockBytes] : 0f):R} is stored as {expected[off]}, not {(off < plain.Length ? plain[off] : 0)} as its own conversion does");
+                    }
+
+                    made!.Encode(values, given);
+                    int at = expected.AsSpan().CommonPrefixLength(given);
+                    Check(at == expected.Length, $"{name}, {blocks} blocks, {width} lanes: byte {at} (block {at / program.BlockBytes}) is {(at < given.Length ? given[at] : 0)}, not {(at < given.Length ? expected[at] : 0)}");
                 }
             }
         }

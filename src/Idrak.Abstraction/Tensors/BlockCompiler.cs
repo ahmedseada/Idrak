@@ -161,7 +161,7 @@ internal static unsafe class BlockCompiler
                     break;
                 default:
                     Emit(node.A);
-                    bool real = node.Op is BlockOp.FloatAdd or BlockOp.FloatSubtract or BlockOp.FloatMultiply or BlockOp.FloatDivide or BlockOp.FloatLess;
+                    bool real = node.Op is BlockOp.FloatAdd or BlockOp.FloatSubtract or BlockOp.FloatMultiply or BlockOp.FloatDivide or BlockOp.FloatLess or BlockOp.ToInt;
                     Real();
                     if (node.B >= 0)
                     {
@@ -175,7 +175,7 @@ internal static unsafe class BlockCompiler
                     }
 
                     il.Emit(OpCodes.Call, node.Op is BlockOp.ShiftLeft or BlockOp.ShiftRight or BlockOp.ShiftRightSigned ? isa.ShiftEach(node.Op) : isa.Operation(node.Op));
-                    if (real || node.Op == BlockOp.ToFloat)
+                    if (real && node.Op != BlockOp.ToInt || node.Op == BlockOp.ToFloat)
                     {
                         il.Emit(OpCodes.Call, isa.FromFloats);
                     }
@@ -302,6 +302,7 @@ internal static unsafe class BlockCompiler
                 [BlockOp.Select] = ((Func<Vector256<int>, Vector256<int>, Vector256<int>, Vector256<int>>)Vector256.ConditionalSelect).Method,
                 [BlockOp.ToFloat] = ((Func<Vector256<int>, Vector256<float>>)Vector256.ConvertToSingle).Method,
                 [BlockOp.FloatAdd] = Floats(Vector256.Add), [BlockOp.FloatSubtract] = Floats(Vector256.Subtract), [BlockOp.FloatMultiply] = Floats(Vector256.Multiply),
+                [BlockOp.ToInt] = ((Func<Vector256<float>, Vector256<int>>)Avx.ConvertToVector256Int32).Method,
                 [BlockOp.FloatDivide] = Floats(Vector256.Divide), [BlockOp.FloatLess] = Floats(Vector256.LessThan),
             };
         }
@@ -397,6 +398,7 @@ internal static unsafe class BlockCompiler
                 [BlockOp.Select] = ((Func<Vector128<int>, Vector128<int>, Vector128<int>, Vector128<int>>)Vector128.ConditionalSelect).Method,
                 [BlockOp.ToFloat] = ((Func<Vector128<int>, Vector128<float>>)Vector128.ConvertToSingle).Method,
                 [BlockOp.FloatAdd] = Floats(Vector128.Add), [BlockOp.FloatSubtract] = Floats(Vector128.Subtract), [BlockOp.FloatMultiply] = Floats(Vector128.Multiply),
+                [BlockOp.ToInt] = ((Func<Vector128<float>, Vector128<int>>)CompiledBlocks.Nearest).Method,
                 [BlockOp.FloatDivide] = Floats(Vector128.Divide), [BlockOp.FloatLess] = Floats(Vector128.LessThan),
             };
         }
