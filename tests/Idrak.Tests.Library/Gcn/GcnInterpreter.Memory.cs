@@ -26,6 +26,9 @@ internal sealed class GcnMemory
         public int[]? Writer { get; set; }
 
         public long[]? Reader { get; set; }
+
+        /// <summary>The bytes the waves' lanes have loaded, a byte as often as it was read.</summary>
+        public long Loaded { get; set; }
     }
 
     private readonly List<Storage> storages = [];
@@ -49,6 +52,9 @@ internal sealed class GcnMemory
 
     /// <summary>The bytes of the storage mapped at <paramref name="address"/>.</summary>
     public byte[] Bytes(ulong address) => storages.First(s => s.Address == address).Data;
+
+    /// <summary>The bytes loaded from the storage mapped at <paramref name="address"/>, a byte as often as it was read.</summary>
+    public long Loaded(ulong address) => storages.First(s => s.Address == address).Loaded;
 
     /// <summary>A copy of <paramref name="count"/> values from <paramref name="address"/>.</summary>
     public T[] Read<T>(ulong address, int count) where T : unmanaged
@@ -251,6 +257,7 @@ internal sealed partial class GcnMachine
     {
         var storage = Global(address, into.Length, wave, i, lane, out int offset);
         storage.Data.AsSpan(offset, into.Length).CopyTo(into);
+        storage.Loaded += into.Length;
         if (TrackRaces)
         {
             storage.Writer ??= new int[storage.Data.Length];

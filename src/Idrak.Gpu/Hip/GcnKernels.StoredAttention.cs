@@ -14,8 +14,8 @@ internal static partial class GcnKernels
     /// <summary>The name of the attention kernels over a stored cache.</summary>
     internal const string StoredAttentionKernel = "stored_attention";
 
-    /// <summary>The programs an attention over stored blocks reads with: keys several values at a time, values one.</summary>
-    internal sealed record StoredAttention(BlockProgram Keys, BlockProgram Values, bool Unaligned);
+    /// <summary>The programs an attention over stored blocks reads with: keys several values at a time (<see cref="StoredForm.WholeBlocks"/>), values one.</summary>
+    internal sealed record StoredAttention(BlockProgram Keys, BlockProgram Values, bool Unaligned, bool WholeBlocks = false);
 
     /// <summary>Attention over a stored cache, a query row (and a split of its keys) a block: attention_decode_f32's arguments, `words` after the scale, the programs' tables after the counters.</summary>
     internal static GcnKernelSource StoredAttentionRows(StoredAttention stored) => AttentionRows(StoredAttentionKernel, AttentionCache.Stored, spans: false, stored: stored);
@@ -68,7 +68,7 @@ internal static partial class GcnKernels
 
             int lanes = _stored.Keys.Lanes, together = Math.Min(4, lanes) == 4 ? 4 : 1;
             var held = new int[dots.Length];
-            StoredWalk(_w, _stored.Keys, _stored.Unaligned, _keyTables, keys, offset, "0", _stop, new((e, value) =>
+            StoredWalk(_w, _stored.Keys, _stored.Unaligned, _stored.WholeBlocks, _keyTables, keys, offset, "0", _stop, new((e, value) =>
             {
                 for (int r = 0; r < dots.Length; r++)
                 {
