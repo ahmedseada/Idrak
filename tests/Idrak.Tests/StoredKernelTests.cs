@@ -4,6 +4,7 @@
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Operations;
+using Idrak.Gpu;
 using Idrak.Gpu.Cuda;
 using Idrak.Gpu.Vulkan;
 
@@ -21,6 +22,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
         ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts'", OnTheDevice(StoredExpertProducts)),
         ("stored kernels: experts' gated pairs over float32 weights (more of them than a launch takes, some without rows, some with biases) are the two products and the device's gated activation bit for bit, the CPU's bit for bit for ReLU and within 1e-6 (1 + |gate|) (1 + |up|) for SiLU, GELU and tanh", ExpertGatedPairs),
+        ("stored kernels: hundreds of experts together, most without rows, over a run of x's rows that starts past the first and ends before the last, give each expert's own bits (stored and float32, products and gated pairs), other rows untouched, with few address tables kept", OnTheDevice(ExpertsTogether)),
         ("stored kernels: attention over a cache of any type, few rows and tiled, with a window and a soft cap, for head sizes that fill a warp's lanes and that do not, is the widened cache's", OnTheDevice(StoredCacheAttention)),
         ("stored kernels: attention with heads of any width (up to past what shared memory holds) over float32, int8, bfloat16 and an element type's caches, one step and many, rows of different lengths, windows and caps, is the plain sum's", OnTheDevice(WideHeads)),
         ("stored kernels: every stored operation replays inside a recorded graph, its kernels compiled as it records, the position read on the device", OnTheDevice(StoredOperationsRecord)),
@@ -528,6 +530,117 @@ internal abstract partial class DesktopTests : Tests
                 float most = Enumerable.Range(0, given.Length).Max(i => MathF.Abs(given[i] - host[i]) / ((1 + MathF.Abs(gates[i])) * (1 + MathF.Abs(ups[i]))));
                 Check(most <= 1e-6f, $"{what}: an output is {most} (1 + |gate|) (1 + |up|) from the CPU's");
             }
+        }
+    }
+
+    // Experts that share an operation give what each gives alone: the operation finds a row's expert among all of them.
+    private static void ExpertsTogether(Device device)
+    {
+        const int Experts = 300, Rows = 90, First = 5, End = 83, N = 40;
+        const float Untouched = 1234.5f;
+        var random = new Random(181);
+        var backend = device.Backend;
+        int most = AddressTables.MostTables;
+        AddressTables.MostTables = 3;                                      // each expert alone takes a table: they leave and come back
+        try
+        {
+            // The rows of a few experts, the ends of the mixture among them; every other expert's rows are none.
+            int[] picked = [0, 1, 17, 18, 130, 255, 256, 299], counts = [1, 9, 2, 30, 1, 17, 15, 3], cuts = new int[Experts + 1];
+            for (int e = 0, row = First; e <= Experts; e++)
+            {
+                cuts[e] = row;
+                row += Array.IndexOf(picked, e) is >= 0 and var at ? counts[at] : 0;
+            }
+
+            Check(cuts[^1] == End, $"the experts' rows end at {cuts[^1]}, not {End}");
+            string[] names = ["q4_0", "q4_k", "iq2_xxs", "made_up_17byte"];
+            ElementType?[] types = [null, .. StoredKernelTypes(device).Where(t => names.Contains(t.Name) && WeightStorage.Multiplies(backend, t)), ElementType.Int8];
+            foreach (var type in types)
+            {
+                using var scope = new TensorScope();
+                string what = $"{type?.Name ?? "float32"} on {device}";
+                int k = 256;
+                bool scaled = type is { BlockSize: 1 };
+                var layout = scaled ? new StoredScales(1, 32, k / 32) : default;
+                Storage Hold(float[] data) => Tensor.From(data, [data.Length], device).Storage;
+                var x = Tensor.From(RandomFloats(random, Rows * k), [Rows, k], device);
+                var owners = new List<StoredWeight>();
+                try
+                {
+                    // A few weights in turns, as many as tell the experts apart.
+                    var weights = Enumerable.Range(0, 7).Select((Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias) (int i) =>
+                    {
+                        var bias = i % 3 == 1 ? null : Hold(RandomFloats(random, N));
+                        if (type is null)
+                        {
+                            return (Hold(RandomFloats(random, k * N)), null, null, bias);
+                        }
+
+                        owners.Add(StoredWeight.FromStored(type, RandomBlocks(type, N * k, random).Bytes, k, N, null, device));
+                        return (owners[^1].StoredValues.Storage, scaled ? Hold(RandomFloats(random, N * k / 32)) : null, scaled ? Hold(RandomFloats(random, N * k / 32)) : null, bias);
+                    }).ToArray();
+                    Tensor Output() => Tensor.From(Enumerable.Repeat(Untouched, Rows * N).ToArray(), [Rows, N], device);
+                    float[] Run(int[] offsets, int from, int count, int activation)
+                    {
+                        var y = Output();
+                        Into(y, Tensor.Indices(offsets, device).Storage, from, count, activation);
+                        return y.ToArray();
+                    }
+
+                    void Into(Tensor y, Storage starts, int from, int count, int activation)
+                    {
+                        var chosen = Enumerable.Range(from, count).Select(e => weights[e % weights.Length]);
+                        if (activation >= 0)
+                        {
+                            backend.ExpertGatedPair(x.Storage, starts, [.. Enumerable.Range(from, count).Select(e => (weights[e % 7].Weight, weights[e % 7].Bias, weights[(e + 1) % 7].Weight, weights[(e + 1) % 7].Bias))],
+                                y.Storage, Rows, k, N, activation);
+                        }
+                        else if (type is null)
+                        {
+                            backend.ExpertMatMul(x.Storage, starts, [.. chosen.Select(w => (w.Weight, w.Bias))], y.Storage, Rows, k, N);
+                        }
+                        else
+                        {
+                            backend.ExpertStoredMatMul(x.Storage, starts, [.. chosen.Select(w => (w.Weight, w.Scales, w.Zeros, w.Bias))], y.Storage, Rows, k, N, layout);
+                        }
+                    }
+
+                    foreach (int activation in type is null ? new[] { -1, 0, 1, 2, 3 } : [-1])
+                    {
+                        string kind = activation < 0 ? $"{what}: products" : $"{what}: gated pairs, activation {activation}";
+                        float[] together = Run(cuts, 0, Experts, activation), again = Run(cuts, 0, Experts, activation);
+                        Check(SameFloats(together, again, out int off), $"{kind}: output {off} differs a second time");
+                        Check(together.AsSpan(0, First * N).IndexOfAnyExcept(Untouched) < 0 && together.AsSpan(End * N).IndexOfAnyExcept(Untouched) < 0, $"{kind}: rows of no expert were written");
+                        foreach (int e in picked)
+                        {
+                            float[] alone = Run([cuts[e], cuts[e + 1]], e, 1, activation);
+                            Check(SameFloats(alone[(cuts[e] * N)..(cuts[e + 1] * N)], together[(cuts[e] * N)..(cuts[e + 1] * N)], out off),
+                                $"{kind}: expert {e}, output {off} of its {cuts[e + 1] - cuts[e]} rows is not the one it gives alone");
+                        }
+
+                        // A recording is the first to ask for these experts' addresses, and others' take their tables' places before it is replayed.
+                        var recorded = Output();
+                        var starts = Tensor.Indices(cuts, device).Storage;
+                        using var graph = ComputeGraph.Capture(device, () => Into(recorded, starts, 2, Experts, activation));
+                        Check(graph.IsRecorded == backend.SupportsGraphs, $"{kind}: not recorded ({graph.FailureReason})");
+                        for (int i = 3; i < 7; i++)
+                        {
+                            Run(cuts, i, Experts, activation);
+                        }
+
+                        graph.Replay();
+                        Check(SameFloats(recorded.ToArray(), Run(cuts, 2, Experts, activation), out off), $"{kind}: output {off} of a recorded operation is not the direct one's");
+                    }
+                }
+                finally
+                {
+                    owners.ForEach(w => w.Dispose());
+                }
+            }
+        }
+        finally
+        {
+            AddressTables.MostTables = most;
         }
     }
 

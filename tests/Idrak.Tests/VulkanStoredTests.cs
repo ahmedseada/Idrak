@@ -32,6 +32,7 @@ internal abstract partial class DesktopTests : Tests
         ("vulkan stored: decoding attention over a cache whose type has a small table gives the float32 cache's result at every workgroup width, split and number of values at a time", VulkanStoredAttentionWidths),
         ("vulkan stored: a kernel an app registers for one element type runs in place of the generated one, for that type alone, until it is removed", VulkanStoredOwnKernel),
         ("vulkan stored: a model whose weights and cache are kept as stored generates: its Q8_0 weights give the expanded model's loss, ids and log-probabilities, a cache of any described type those of the same cache expanded, to rounding, with nothing more on the host", VulkanStoredModel),
+        ("vulkan stored: experts whose weights one dispatch reads by address give the bits of a dispatch an expert, the way of a device without buffer addresses (products of any type, float32 ones, gated pairs)", VulkanExpertsByAddress),
         ("vulkan stored: stored products, lookups and attention recorded in a graph replay with new inputs as they run directly", VulkanStoredGraph),
         ("vulkan stored: while the driver builds the kernel that writes a cache's type the CPU writes the same rows and no graph is ready to record; then the kernel does, and a graph recorded before it is there builds it", VulkanBuildsBeside),
     ];
@@ -131,6 +132,111 @@ internal abstract partial class DesktopTests : Tests
         finally
         {
             VulkanBackend.BuildWait = wait;
+        }
+    }
+
+    private static void VulkanExpertsByAddress(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } shared)
+        {
+            return;
+        }
+
+        if (!shared.Addresses)
+        {
+            Console.WriteLine($"    {device}: no buffer device addresses here: a dispatch an expert is its only way (nothing to compare)");
+            return;
+        }
+
+        const int Rows = 70, N = 48, K = 256;
+        int[] cuts = [2, 2, 3, 40, 40, 40, 57, 64, 64, 66, 68];
+        int experts = cuts.Length - 1;
+        bool? before = VulkanBackend.AddressesOverride;
+        VulkanBackend apart;
+        VulkanBackend.AddressesOverride = false;
+        try
+        {
+            apart = VulkanBackend.CreateSeparate(device.Ordinal, preferMapped: true);
+        }
+        finally
+        {
+            VulkanBackend.AddressesOverride = before;
+        }
+
+        int wait = VulkanBackend.BuildWait;
+        VulkanBackend.BuildWait = -1;
+        try
+        {
+            Check(!apart.Addresses, $"{device}: a backend made with addresses off has none");
+            ElementType?[] types = [null, .. StoredKernelTypes(device)];
+            foreach (var type in types)
+            {
+                int k = type is null ? K : WholeBlocks(type, K);
+                bool scaled = type is { BlockSize: 1 };
+                var layout = scaled ? new StoredScales(1, 32, (k + 31) / 32) : default;
+                (string What, float[] Values)[] Run(VulkanBackend backend)
+                {
+                    var random = new Random(191);
+                    var owned = new List<Storage>();
+                    Storage On(float[] values)
+                    {
+                        owned.Add(FloatsOn(backend, values));
+                        return owned[^1];
+                    }
+
+                    try
+                    {
+                        long host = backend.HostCalls;
+                        Storage x = On(RandomFloats(random, Rows * k)), offsets = StoredOn(backend, ElementType.Int32, MemoryMarshal.AsBytes(cuts.AsSpan()).ToArray(), cuts.Length);
+                        owned.Add(offsets);
+                        var biases = Enumerable.Range(0, experts).Select(e => e % 3 == 1 ? null : On(RandomFloats(random, N))).ToArray();
+                        var results = new List<(string, float[])>();
+                        if (type is null)
+                        {
+                            Storage[] gates = [.. Enumerable.Range(0, experts).Select(_ => On(RandomFloats(random, k * N)))], ups = [.. Enumerable.Range(0, experts).Select(_ => On(RandomFloats(random, k * N)))];
+                            var y = On(new float[Rows * N]);
+                            backend.ExpertMatMul(x, offsets, [.. gates.Select((w, e) => (w, biases[e]))], y, Rows, k, N);
+                            results.Add(("float32 products", Read(backend, y, Rows * N)));
+                            for (int activation = 0; activation < 4; activation++)
+                            {
+                                backend.ExpertGatedPair(x, offsets, [.. gates.Select((w, e) => (w, biases[e], ups[e], biases[^(e + 1)]))], y, Rows, k, N, activation);
+                                results.Add(($"gated pairs, activation {activation}", Read(backend, y, Rows * N)));
+                            }
+                        }
+                        else
+                        {
+                            foreach (bool zeros in scaled ? new[] { false, true } : [false])
+                            {
+                                var weights = Enumerable.Range(0, experts).Select(_ => StoredOn(backend, type, RandomBlocks(type, N * k, random).Bytes, N * k)).ToArray();
+                                owned.AddRange(weights);
+                                Storage? Parts(bool any) => any ? On(RandomFloats(random, N * ((k + 31) / 32))) : null;
+                                var y = On(new float[Rows * N]);
+                                backend.ExpertStoredMatMul(x, offsets, [.. weights.Select((w, e) => (w, Parts(scaled), Parts(zeros), biases[e]))], y, Rows, k, N, layout);
+                                results.Add(($"{type.Name} products{(zeros ? ", zero points" : "")}", Read(backend, y, Rows * N)));
+                            }
+                        }
+
+                        Check(backend.HostCalls == host, $"{device}, {type?.Name ?? "float32"}: experts took the host fallback");
+                        return [.. results];
+                    }
+                    finally
+                    {
+                        owned.ForEach(s => s.Release());
+                    }
+                }
+
+                foreach (var ((what, values), (_, expected)) in Run(shared).Zip(Run(apart)))
+                {
+                    int bad = Enumerable.Range(0, values.Length).FirstOrDefault(i => BitConverter.SingleToInt32Bits(values[i]) != BitConverter.SingleToInt32Bits(expected[i]), -1);
+                    Check(bad < 0, $"{device}, {what}: output {bad} is {values[Math.Max(bad, 0)]:R} by address, {expected[Math.Max(bad, 0)]:R} with a dispatch an expert");
+                    Check(expected.Any(v => v != 0f), $"{device}, {what}: nothing was written");
+                }
+            }
+        }
+        finally
+        {
+            VulkanBackend.BuildWait = wait;
+            apart.Shutdown();
         }
     }
 

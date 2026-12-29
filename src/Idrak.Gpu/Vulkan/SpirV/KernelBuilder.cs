@@ -62,7 +62,7 @@ internal sealed partial class KernelBuilder
     private ulong _writes;
     private readonly List<(string Name, ScalarKind Kind)> _push = [];
     private readonly uint _pushStruct, _pushVariable;
-    private readonly uint _bufferPointer, _bufferElement;
+    private readonly uint _bufferBlock, _bufferPointer, _bufferElement;
     private readonly Dictionary<BuiltIn, uint> _builtIns = [];
     private readonly Dictionary<(BuiltIn, int), Val> _builtInValues = [];
     private int _sharedBytes;
@@ -93,6 +93,7 @@ internal sealed partial class KernelBuilder
         _m.MemberDecorate(block, 0, Decoration.Offset, 0);
         _m.Name(block, "Words");
         _m.MemberName(block, 0, "data");
+        _bufferBlock = block;
         _bufferPointer = _m.TypePointer(StorageClass.StorageBuffer, block);
         _bufferElement = _m.TypePointer(StorageClass.StorageBuffer, TypeOf(ScalarKind.Float));
     }
@@ -131,6 +132,21 @@ internal sealed partial class KernelBuilder
         _bindingVariables.Add(variable);
         return new Buf(this, variable, _bindingNames.Count - 1);
     }
+
+    /// <summary>
+    /// The buffer whose 64-bit address <paramref name="table"/> holds at word <paramref name="at"/> (its low word, then its
+    /// high one), only read: a dispatch is told apart of the storages behind the addresses it passes. For devices that report
+    /// buffer addresses.
+    /// </summary>
+    public Buf Addressed(Buf table, Val at)
+    {
+        _m.Addresses();
+        uint pair = _m.Value(SpirvOp.CompositeConstruct, _m.TypeVector(TypeOf(ScalarKind.UInt), 2), table.UInt(at).Id, table.UInt(at + 1).Id);
+        return new Buf(this, _m.Value(SpirvOp.Bitcast, _m.TypePointer(StorageClass.PhysicalStorageBuffer, _bufferBlock), pair), -1);
+    }
+
+    /// <summary>Whether <paramref name="table"/> holds an address at word <paramref name="at"/> (else zero: none given).</summary>
+    public Val HasAddress(Buf table, Val at) => (table.UInt(at) | table.UInt(at + 1)).Ne(UInt(0));
 
     // Records that the kernel stores into binding `binding` (the runtime orders dispatches by what they write).
     internal void Written(int binding) => _writes |= 1UL << binding;
@@ -690,14 +706,20 @@ internal sealed partial class KernelBuilder
         }
     }
 
-    internal uint BufferElement(uint variable, Val index)
+    internal uint BufferElement(uint variable, Val index) => BufferElement(variable, index, _bufferElement);
+
+    // Word `index` of the buffer at an address (Addressed), loaded as aligned to a word.
+    internal uint AddressedLoad(uint pointer, Val index) =>
+        _m.Value(SpirvOp.Load, TypeOf(ScalarKind.Float), BufferElement(pointer, index, _m.TypePointer(StorageClass.PhysicalStorageBuffer, TypeOf(ScalarKind.Float))), 0x2, 4);
+
+    private uint BufferElement(uint variable, Val index, uint type)
     {
         if (index.Kind is not (ScalarKind.Int or ScalarKind.UInt))
         {
             throw new InvalidOperationException("SPIR-V kernel: buffer index must be an integer.");
         }
 
-        return _m.Value(SpirvOp.AccessChain, _bufferElement, variable, _m.ConstantInt(0), index.Id);
+        return _m.Value(SpirvOp.AccessChain, type, variable, _m.ConstantInt(0), index.Id);
     }
 
     internal uint SharedElement(uint variable, Val index, StorageClass storage = StorageClass.Workgroup) =>
@@ -953,9 +975,15 @@ internal sealed class Buf(KernelBuilder builder, uint variable, int binding)
     /// <summary>Word <paramref name="index"/> as a float.</summary>
     public Val this[Val index]
     {
-        get => new(builder, builder.Module.Value(SpirvOp.Load, builder.TypeOf(ScalarKind.Float), builder.BufferElement(variable, index)), ScalarKind.Float);
+        get => new(builder, binding < 0 ? builder.AddressedLoad(variable, index)
+            : builder.Module.Value(SpirvOp.Load, builder.TypeOf(ScalarKind.Float), builder.BufferElement(variable, index)), ScalarKind.Float);
         set
         {
+            if (binding < 0)
+            {
+                throw new InvalidOperationException("SPIR-V kernel: a buffer read by address is not written (dispatches are ordered by the bindings they write).");
+            }
+
             builder.Written(binding);
             builder.Module.Code(SpirvOp.Store, builder.BufferElement(variable, index), value.AsFloat().Id);
         }

@@ -247,12 +247,21 @@ public abstract class Module : ITensorOwner
 
     void ITensorOwner.MoveTo(Device device) => MoveTo(device);
 
-    /// <summary>Releases the device memory held by the parameters.</summary>
+    /// <summary>
+    /// Releases the device memory held by the parameters and buffers, and disposes the children, each of which may hold more than
+    /// those (tables shared by several layers, masks).
+    /// </summary>
     public virtual void Dispose()
     {
-        foreach (var p in Parameters().Concat(Buffers()))
+        List<Tensor> tensors = [.. Parameters(), .. Buffers()];               // listed first: a disposed child may name none
+        foreach (var child in Children())
         {
-            p.Dispose();
+            child.Dispose();
+        }
+
+        foreach (var tensor in tensors)
+        {
+            tensor.Dispose();
         }
 
         GC.SuppressFinalize(this);

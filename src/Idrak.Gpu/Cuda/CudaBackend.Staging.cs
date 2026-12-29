@@ -76,6 +76,52 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
+    // What was queued before the graph being recorded (BeginCapture), for the uploads made while it records.
+    private IntPtr _beforeRecording;
+
+    // An upload while this thread records a graph, of something that lives past it (a table made during the recording:
+    // LongLivedAllocations): at once, outside the graph. The work stream takes only what the replays run, and the synchronous
+    // copy waits for that stream, which a recording forbids; so it goes over the copy stream, after the work queued before the
+    // recording, which may still use the block. Any other upload would freeze the values of this one step in a block every
+    // replay may write again: it takes the synchronous copy, and the recording fails.
+    private bool TryUploadBesideRecording(ReadOnlySpan<float> source, Storage destination, int destinationOffset = 0)
+    {
+        if (source.IsEmpty || t_longLived == 0 || Environment.CurrentManagedThreadId != Volatile.Read(ref _captureThread))
+        {
+            return false;
+        }
+
+        IntPtr stream = CopyStream();
+        Check(cuStreamWaitEvent(stream, _beforeRecording, 0), nameof(cuStreamWaitEvent));
+        fixed (float* p = source)
+        {
+            Check(cuMemcpyHtoDAsync(P(destination) + ((ulong)destinationOffset * sizeof(float)), p, (nuint)source.Length * sizeof(float), stream), nameof(cuMemcpyHtoDAsync));
+            Check(cuStreamSynchronize(stream), nameof(cuStreamSynchronize));                  // the caller's span is free again on return
+        }
+
+        return true;
+    }
+
+    // Marks the work queued so far, before a recording begins.
+    private void MarkBeforeRecording()
+    {
+        _beforeRecording = TakeOffloadEvent();
+        Check(cuEventRecord(_beforeRecording, _stream), nameof(cuEventRecord));
+    }
+
+    private void DropRecordingMark()
+    {
+        if (_beforeRecording != IntPtr.Zero)
+        {
+            lock (_pool)
+            {
+                _offloadEvents.Push(_beforeRecording);                     // a later record replaces its state
+            }
+
+            _beforeRecording = IntPtr.Zero;
+        }
+    }
+
     private static IntPtr CreateEvent()
     {
         Check(cuEventCreate(out IntPtr e, EventDisableTiming), nameof(cuEventCreate));

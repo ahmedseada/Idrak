@@ -552,7 +552,7 @@ internal abstract partial class Tests
         var entries = Idrak.Gpu.Cuda.PtxKernels.Entries(source);
         var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCounts;
         // The launches' arguments (CudaBackend.Routing.cs): the routing's pointers, scalars and thread count.
-        int slots = Idrak.Gpu.Cuda.PtxKernels.ExpertsPerLaunch;
+        const int Addresses = Idrak.Gpu.Cuda.PtxKernels.ExpertAddresses;
         var expected = new Dictionary<string, int>
         {
             ["route_choose_f32"] = 7, ["route_counts_f32"] = 4, ["route_offsets_f32"] = 5, ["route_place_f32"] = 7,
@@ -608,8 +608,8 @@ internal abstract partial class Tests
             int Times(string text) => product.Split(text).Length - 1;
             Check(Times("fma.rn.f32") == rows * 32 && Times("add.rn.f32") == rows && !product.Contains("mul.f32", StringComparison.Ordinal) && !product.Contains("mul.rn.f32", StringComparison.Ordinal),
                 $"the experts' float32 products, {rows} rows a warp: one fma.rn chain a row over 32 terms a pass, the bias added by add.rn (nothing to contract)");
-            Check(Times(".param .u64 ") >= 4 * slots && Enumerable.Range(0, slots).All(j => product.Contains($"weight{j}]", StringComparison.Ordinal) && product.Contains($"bias{j}]", StringComparison.Ordinal)),
-                $"the experts' float32 products, {rows} rows a warp: every expert's addresses read where the walk reaches it");
+            Check(Times("ld.global.u64") == Addresses && Times("[p_table]") == 1,
+                $"the experts' float32 products, {rows} rows a warp: an expert's {Addresses} addresses are read from the table, however many experts there are");
         }
 
         for (int kind = 0; kind < 4; kind++)
@@ -629,8 +629,7 @@ internal abstract partial class Tests
                 int Times(string part) => text.Split(part).Length - 1;
                 Check(Times("fma.rn.f32") == rows * 2 * 16 && Times("add.rn.f32") == 2 * rows && Times("mul.f32") == rows && text.Contains($"mov.u32 %s_kind, {kind};", StringComparison.Ordinal),
                     $"{what}: an fma.rn chain for the gate and one for the up weights over 16 terms a pass, their biases by add.rn, one product after the activation");
-                Check(Enumerable.Range(0, slots).All(j => new[] { "gate", "up", "gatebias", "upbias" }.All(name => text.Contains($"[p_{name}{j}]", StringComparison.Ordinal))),
-                    $"{what}: every expert's addresses read where the walk reaches it");
+                Check(Times("ld.global.u64") == Addresses && Times("[p_table]") == 1, $"{what}: an expert's {Addresses} addresses are read from the table");
                 var labels = Lines(gated).Where(l => l.EndsWith(':')).ToList();
                 Check(labels.Count == labels.Distinct().Count(), $"{what}: a label defined twice ({string.Join(" ", labels)})");
             }

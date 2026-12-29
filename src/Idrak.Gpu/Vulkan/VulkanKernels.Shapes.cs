@@ -29,8 +29,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[flat output index] (+)= x[Σ_d coordinate_d · inStride_d] over the output shape (6 dimensions, padded in front
-        // with size 1 and stride 0).
+        // y[flat output index] (+)= x[first + Σ_d coordinate_d · inStride_d] over the output shape (6 dimensions, padded in
+        // front with size 1 and stride 0).
         yield return ("permute", () =>
         {
             var k = new KernelBuilder("permute", Block);
@@ -47,7 +47,7 @@ internal static partial class VulkanKernels
                 strides[d] = k.PushInt($"stride{d}");
             }
 
-            var accumulate = k.PushInt("accumulate");
+            var (accumulate, first) = (k.PushInt("accumulate"), k.PushInt("first"));
             var total = shape[0];
             for (int d = 1; d < PermuteRank; d++)
             {
@@ -57,7 +57,7 @@ internal static partial class VulkanKernels
             Grid(k, total, i =>
             {
                 var rest = i;
-                var offset = k.Int(0);
+                var offset = first;
                 for (int d = PermuteRank - 1; d >= 0; d--)
                 {
                     offset = offset + rest % shape[d] * strides[d];

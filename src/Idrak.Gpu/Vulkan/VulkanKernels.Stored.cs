@@ -44,6 +44,9 @@ internal static partial class VulkanKernels
         /// <summary>One expert's product over its rows.</summary>
         Expert,
 
+        /// <summary>Every expert's product over its rows, their weights read by address.</summary>
+        Experts,
+
         /// <summary>Float32 rows stored with a type's encoder at a cache's positions.</summary>
         CacheWrite,
 
@@ -70,7 +73,7 @@ internal static partial class VulkanKernels
     /// <summary>What a kernel over stored values is made for, its programs apart.</summary>
     /// <param name="Form">The operation.</param>
     /// <param name="Width">Invocations a workgroup.</param>
-    /// <param name="Rows">Rows of x an invocation multiplies (<see cref="StoredForm.Direct"/>).</param>
+    /// <param name="Rows">Rows of x an invocation multiplies (<see cref="StoredForm.Direct"/>, <see cref="StoredForm.Experts"/>).</param>
     /// <param name="Depth">Rows of k staged a step (<see cref="StoredForm.Tile"/>); the parts of a sum (<see cref="StoredForm.TransposedSplit"/>).</param>
     /// <param name="Scales">The scales' form.</param>
     /// <param name="Zeros">Whether there are zero points.</param>
@@ -111,6 +114,7 @@ internal static partial class VulkanKernels
                 StoredForm.ExpandTransposed => StoredExpand(name, spec, program, transposed: true),
                 StoredForm.Gather => StoredGather(name, spec, program),
                 StoredForm.Expert => StoredExpert(name, spec, program),
+                StoredForm.Experts => StoredExperts(name, spec, program),
                 StoredForm.CacheWrite => StoredCacheWrite(name, spec, program),
                 StoredForm.CacheExpand => StoredCacheExpand(name, spec, program),
                 _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.Form, "No kernel of this form."),
@@ -178,6 +182,13 @@ internal static partial class VulkanKernels
             (_k, _program, Tables) = (k, program, tables);
             _emitter = new SpirvBlockEmitter(k, program, cache, tables, flushes);
             (_rowBytes, _skip) = (rowBytes, k.UInt(0));
+        }
+
+        // One of many weights, its storage and scales read by address, with tables the kernel declared.
+        public StoredRows(KernelBuilder k, StoredSpec spec, BlockProgram program, BlockTables tables, Buf weight, Buf? scales, Buf? zeros)
+        {
+            (_k, _program, _form, Tables, _scales, _zeros) = (k, program, spec.Scales, tables, scales, zeros);
+            _emitter = new SpirvBlockEmitter(k, program, weight, tables, spec.Flushes);
         }
 
         public BlockTables Tables { get; }
@@ -618,6 +629,58 @@ internal static partial class VulkanKernels
             }
         }), k.GroupsX);
         return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
+
+    // Every expert's product in one dispatch (ExpertRuns), the weights with their scales and biases read by address: an
+    // invocation an output, decoding its row of an expert's weight once for that expert's rows among its spec.Rows.
+    private static StoredKernel StoredExperts(string name, StoredSpec spec, BlockProgram program)
+    {
+        var k = new KernelBuilder(name, spec.Width);
+        if (spec.Declare)
+        {
+            k.KeepFloats();
+        }
+
+        var (x, offsets, table) = (k.Buffer("x"), k.Buffer("offsets"), k.Buffer("table"));
+        var tables = new BlockTables(k, spec.Inline, program);
+        var y = k.Buffer("y");
+        var (rows, first, experts, depth, n) = (k.PushInt("rows"), k.PushInt("first"), k.PushInt("experts"), k.PushInt("k"), k.PushInt("n"));
+        ExpertRuns(k, spec.Width, spec.Rows, offsets, rows, first, experts, n, (place, from, to, j) =>
+        {
+            var weight = new StoredRows(k, spec, program, tables, k.Addressed(table, place), spec.Scales == StoredScaleForm.None ? null : k.Addressed(table, place + 2),
+                spec.Zeros ? k.Addressed(table, place + 4) : null);
+            weight.Push();
+            var starts = Enumerable.Range(0, spec.Rows).Select(r => k.Min(from + r, to - 1) * depth).ToArray();
+            var sums = starts.Select(_ => k.Local(0f)).ToArray();
+            weight.Each(j, j, depth, wholeBlocks: true, (at, values) =>
+            {
+                for (int r = 0; r < starts.Length; r++)
+                {
+                    var input = starts[r] + at;
+                    var sum = sums[r].V;
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        sum = k.Fma(x[input + i], values[i], sum);
+                    }
+
+                    sums[r].V = sum;
+                }
+            });
+            k.If(k.HasAddress(table, place + 6), () =>
+            {
+                var bias = k.Addressed(table, place + 6)[j];
+                foreach (var sum in sums)
+                {
+                    sum.V = k.AddRounded(sum.V, bias);
+                }
+            });
+            for (int r = 0; r < sums.Length; r++)
+            {
+                var (at, sum) = (from + r, sums[r]);
+                k.If(at < to, () => y[at * n + j] = sum.V);
+            }
+        });
+        return new StoredKernel(k.Build(), tables.Words);
     }
 
     /// <summary>The fewest blocks of <paramref name="bytes"/> bytes that end on a word: what one invocation of a cache's write stores.</summary>

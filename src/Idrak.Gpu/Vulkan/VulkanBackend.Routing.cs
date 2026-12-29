@@ -6,7 +6,8 @@ namespace Idrak.Gpu.Vulkan;
 // The mixture-of-experts operations (VulkanKernels.Routing.cs) on the device:
 // - the routing in four dispatches: each token's choices and weights, each expert's count, the offsets, then the rows
 //   grouped by expert;
-// - each expert's gated pair and product in one indirect dispatch per expert. Its rows are read from the offsets
+// - the experts' gated pairs and products: where the device reads storages by address (VulkanBackend.Addresses.cs), one
+//   dispatch each for all the experts; elsewhere one indirect dispatch per expert. Its rows are read from the offsets
 //   where they are, and its workgroups come from expert_sizes, run first on the same offsets. So an expert without rows
 //   dispatches no workgroup, and one with few rows only the blocks it has.
 // The sizes are made by each operation from its own offsets, not kept from the routing: the host routing (option B) gives
@@ -57,6 +58,25 @@ internal sealed partial class VulkanBackend
             return;
         }
 
+        if (rows == 0 || n == 0 || experts.Length == 0)
+        {
+            return;
+        }
+
+        if (Addresses)
+        {
+            var storages = new Storage?[VulkanKernels.ExpertAddresses * experts.Length];
+            for (int e = 0; e < experts.Length; e++)
+            {
+                (storages[4 * e], storages[4 * e + 1], storages[4 * e + 2], storages[4 * e + 3]) = (experts[e].Gate, experts[e].Up, experts[e].GateBias, experts[e].UpBias);
+            }
+
+            int together = ExpertRowsTogether(rows, experts.Length);
+            DispatchExperts(ExpertKernel(gated: true, together), x, offsets, null, hidden, storages, first: 0, rows, n, together,
+                new Push(stackalloc byte[12]).I(k).I(n).I(activation).Bytes);
+            return;
+        }
+
         var dispatches = ExpertSizes(offsets, experts.Length);
         var kernel = Kernel("expert_gated_pair");
         Span<byte> push = stackalloc byte[24];
@@ -80,6 +100,25 @@ internal sealed partial class VulkanBackend
         if (!fit)
         {
             base.ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);
+            return;
+        }
+
+        if (rows == 0 || n == 0 || experts.Length == 0)
+        {
+            return;
+        }
+
+        if (Addresses)
+        {
+            var storages = new Storage?[VulkanKernels.ExpertAddresses * experts.Length];
+            for (int e = 0; e < experts.Length; e++)
+            {
+                (storages[4 * e], storages[4 * e + 3]) = (experts[e].Weight, experts[e].Bias);
+            }
+
+            int together = ExpertRowsTogether(rows, experts.Length);
+            DispatchExperts(ExpertKernel(gated: false, together), x, offsets, null, y, storages, first: 0, rows, n, together,
+                new Push(stackalloc byte[12]).I(k).I(n).I(0).Bytes);
             return;
         }
 

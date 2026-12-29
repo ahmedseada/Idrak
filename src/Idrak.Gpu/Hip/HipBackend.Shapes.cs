@@ -155,8 +155,28 @@ internal sealed unsafe partial class HipBackend
 
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
+        if (!Permute(x, 0, y, outShape, inStrides, accumulate))
+        {
+            base.PermuteKernel(x, y, outShape, inStrides, accumulate);
+        }
+    }
+
+    /// <summary>A strided view made contiguous: the permutations' kernel, whose strides may be any, from the view's first element.</summary>
+    public override void StridedCopyKernel(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
+    {
+        Span<int> sizes = stackalloc int[GcnKernels.ShapePermuteRank], steps = stackalloc int[GcnKernels.ShapePermuteRank];
+        int rank = StridedShapes.Merge(shape, strides, offset, sizes, steps, out int count);
+        if (rank < 0 || count > 0 && !Permute(x, offset, y, sizes[..rank], steps[..rank], accumulate: false))
+        {
+            base.StridedCopyKernel(x, offset, shape, strides, y);
+        }
+    }
+
+    // The permutation of x from element `first` on, on permute_f32; false when it cannot run here (the host's).
+    private bool Permute(Storage x, long first, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
+    {
         const int R = GcnKernels.ShapePermuteRank;
-        long n = 1, last = 0;
+        long n = 1, last = first;
         bool fits = outShape.Length <= R && outShape.Length == inStrides.Length;
         for (int d = 0; fits && d < outShape.Length; d++)
         {
@@ -168,19 +188,18 @@ internal sealed unsafe partial class HipBackend
 
         if (!fits || ShapeKernel("permute_f32") is not { } f)
         {
-            base.PermuteKernel(x, y, outShape, inStrides, accumulate);
-            return;
+            return false;
         }
 
         if (n == 0)
         {
-            return;
+            return true;
         }
 
         // Right-aligned to six dimensions; the unused leading ones of size 1 and stride 0 (CUDA's arguments).
         Span<ulong> arguments = stackalloc ulong[2 + 2 * R + 2];
         int pad = R - outShape.Length;
-        arguments[0] = P(x);
+        arguments[0] = P(x) + ((ulong)first * sizeof(float));
         arguments[1] = P(y);
         for (int d = 0; d < R; d++)
         {
@@ -191,6 +210,7 @@ internal sealed unsafe partial class HipBackend
         arguments[2 + 2 * R] = accumulate ? 1UL : 0UL;
         arguments[3 + 2 * R] = (uint)n;
         LaunchShape(f, (int)n, Cost(f.Name, variant: accumulate).Flops * n, arguments);
+        return true;
     }
 
     // The strided copy on copy2d_f32 (adding, within one storage, or with a pitch narrower than a row): false when it

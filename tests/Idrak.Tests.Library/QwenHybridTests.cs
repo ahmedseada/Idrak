@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("qwen hybrid: matrices inside larger tensors (an expert of a stack, rows in turns) are read alone, as values, transposed, as bfloat16 and as the stored bytes of any type with their scales, and are placed in the file; wrong ones are refused", SlicedStore),
         ("qwen hybrid: Qwen4, Qwen3.5 and its mixture of experts give transformers' logits from checkpoints in the published layout; what is left unread is noted", HybridReference),
         ("qwen hybrid: cached decoding gives the full pass's logits, one token at a time, in pieces and from a saved position", HybridCached),
+        ("qwen hybrid: recorded decoding steps, the experts routed on the device and the n-gram rows written before each replay, give the logits of steps run as they are", HybridRecorded),
         ("qwen hybrid: checkpoints with every matrix, stack and table part in a type (q8_0, q4_0, q4_k, iq2_xxs, a made-up one) stay in it and give the logits of the values they store", HybridStored),
         ("qwen hybrid: experts and layers off the device, read on first use, the table in memory: the logits of the model held whole", HybridPlaced),
         ("qwen hybrid: a deferred model names its weights and tables as the checkpoint does, and the slices put its stacks together again", HybridDeferred),
@@ -385,6 +386,33 @@ internal abstract partial class Tests
         faults.Throw();
     }
 
+    internal static void HybridRecorded(Device device)
+    {
+        var faults = new FaultList();
+        foreach (string name in HybridModels)
+        {
+            faults.Try(name, () =>
+            {
+                using var model = PretrainedModel.Load(HybridModel(name), new PretrainedOptions { Device = device });
+                HybridSteps(name, model, HybridIds(name), device);
+            });
+        }
+
+        faults.Throw();
+    }
+
+    // Steps of a model run as they are and replayed, in a context its key selector reads whole.
+    private static void HybridSteps(string what, PretrainedModel model, int[] ids, Device device)
+    {
+        int capacity = model.Network.Descendants().OfType<CompressedKeySelector>().Select(s => s.Budget).DefaultIfEmpty(ids.Length).Min();
+        int[] fed = ids[..Math.Min(ids.Length, capacity)];
+        float[] direct = SteppedLogits(model.Network, model.Spec.Vocabulary, fed, 1, 3, capacity, device, record: false, out _);
+        float[] replayed = SteppedLogits(model.Network, model.Spec.Vocabulary, fed, 1, 3, capacity, device, record: true, out var step);
+        AssertClose(direct, replayed, 1e-4f * Math.Max(1f, direct.Max(MathF.Abs)), $"{what}: replayed steps");
+        bool records = device.Backend.SupportsGraphs && (model.Spec.Experts == 0 || device.Backend.RoutesExperts && MixtureOfExperts.RoutesOnDevice);
+        Check(step!.IsRecorded == records, $"{what}: the step is {(step.IsRecorded ? "" : "not ")}recorded ({step.FailureReason})");
+    }
+
     // ---------------------------------------------------------------------------------------------- stored types
 
     internal static void HybridStored(Device device)
@@ -432,6 +460,7 @@ internal abstract partial class Tests
 
                         using var context = new DecodingContext(device, 1, 64);
                         AssertClose(expected, HybridFed(kept, ids, device, context, 9, 1, 1, 29), 5e-3f * Math.Max(1f, expected.Max(MathF.Abs)), $"{what}, cached");
+                        HybridSteps(what, kept, ids, device);
                     });
                 }
             }

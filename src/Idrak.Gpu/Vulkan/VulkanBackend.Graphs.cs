@@ -16,16 +16,40 @@ namespace Idrak.Gpu.Vulkan;
 // A recorded step must stay valid when replayed later: what changes between replays lives in device memory (decoding
 // positions, the sampler's step), and the storages it uses stay where they are. Storages the recording frees belong to the
 // graph (they are not reused by other work while the graph exists, and go back to the pool when it is destroyed);
-// allocations during the recording reuse those first, in recording order like the commands. The graph starts with a
+// allocations during the recording reuse those first, in recording order like the commands, but for long-lived ones (a
+// table made and uploaded during it: a replay would write over it). The graph starts with a
 // barrier (after whatever ran before it) and ends with one (before whatever follows, the host included), so the queue's
 // barrier bookkeeping needs nothing per command of the graph.
 //
 // While recording, the backend's queue lock is held, so other threads' work waits instead of landing in the graph. An
-// upload during the recording happens at once (as on CUDA): into mapped memory by the host, else through the staging
-// buffer on the queue, outside the graph. Reading device memory during the recording fails (nothing recorded has run),
-// which also turns a host fallback into a failed recording: ComputeGraph then re-runs the step instead.
-internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
+// upload during the recording happens at once (as a long-lived storage's does on CUDA): into mapped memory by the host,
+// else through the staging buffer on the queue, outside the graph. Reading device memory during the recording fails
+// (nothing recorded has run), which also turns a host fallback into a failed recording: ComputeGraph then re-runs the step.
+internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILongLivedAllocations
 {
+    [ThreadStatic]
+    private static int t_longLived;
+
+    IDisposable ILongLivedAllocations.LongLivedAllocations()
+    {
+        t_longLived++;
+        return new LongLived();
+    }
+
+    private sealed class LongLived : IDisposable
+    {
+        private bool _done;
+
+        public void Dispose()
+        {
+            if (!_done)
+            {
+                _done = true;
+                t_longLived--;
+            }
+        }
+    }
+
     // The recording in progress (null when none).
     private Capture? _capture;
 

@@ -107,10 +107,10 @@ public sealed partial class RMSNorm : Module, INamedWeights
 /// </summary>
 public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCacheInfo, IPositionLimit
 {
-    private Tensor _cos = null!;
-    private Tensor _sin = null!;
+    private RopeTable? _turns;
     private readonly Dictionary<int, Tensor> _masks = [];
     private Tensor? _iota;
+    private readonly List<Tensor> _shorterIotas = [];                        // a recorded step may still read them
 
     // The query, key and value projections, built once: read by every forward without a new array per call.
     private readonly Linear[] _projections;
@@ -121,7 +121,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <param name="kvHeads">Key/value heads (a divisor of <paramref name="heads"/>; equal to it for standard attention).</param>
     /// <param name="headDim">Size of each head.</param>
     /// <param name="rope">Rotary embedding settings, or null for none.</param>
-    /// <param name="maxPositions">Longest sequence (the size of the rotary tables).</param>
+    /// <param name="maxPositions">Longest sequence (the rotary tables grow up to it with the positions used).</param>
     /// <param name="qkvBias">Biases on the query, key and value projections.</param>
     /// <param name="outputBias">A bias on the output projection.</param>
     /// <param name="qkNormEpsilon">RMS-normalize each head's queries and keys (with this epsilon), or null.</param>
@@ -176,7 +176,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         MaxPositions = maxPositions;
         if (rope is not null)
         {
-            (_cos, _sin) = RopeTables.Acquire(rope, headDim, maxPositions, query.Device);
+            _turns = RopeTable.Acquire(rope, headDim, query.Device);
         }
     }
 
@@ -444,7 +444,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
                     : "Packed rows hold images laid out without the packing (open the image scope while the packing is in effect).");
             }
 
-            var (iq, ik, iv) = Project(input, rotary?.Index ?? packing?.Positions ?? Positions(t), packed: packing is not null || rotary is not null, rotary: rotary);
+            var (iq, ik, iv) = Project(input, rotary?.Index ?? packing?.Positions ?? Positions(t), t, packed: packing is not null || rotary is not null, rotary: rotary);
             var attendedImages = AttendSpans(iq, ik!, iv!, images, offset: 0, rowStarts: null);
             ActivationMemory.Compress(iq, ik!, iv!);
             return Merge(attendedImages, input);
@@ -466,7 +466,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         }
 
         var positions = packing?.Positions ?? Positions(t);
-        var (q, keys, values) = Project(input, rotary?.Index ?? positions, packed: packing is not null || rotary is not null, rotary: rotary);
+        var (q, keys, values) = Project(input, rotary?.Index ?? positions, t, packed: packing is not null || rotary is not null, rotary: rotary);
         Tensor k = keys!, v = values!;
         if (packing is not null)
         {
@@ -528,7 +528,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
                 throw new NotSupportedException("A step of an attention layer with a position bias cannot be recorded as a graph (its bias rows follow the position on the host); decode it step by step.");
             }
 
-            var (bq, bk, bv) = Project(input, context.RotaryPositions ?? context.Positions!, cache, context.PositionOf(cache));
+            var (bq, bk, bv) = Project(input, context.RotaryPositions ?? context.Positions!, context.PositionReach, cache, context.PositionOf(cache));
             if (bk is not null)
             {
                 cache.Layout.Write(bk, bv!, cache, context.PositionOf(cache));
@@ -575,7 +575,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
                 throw new NotSupportedException("Rows of different lengths need the windowed attention kernels (IDRAK_WINDOW_KERNELS is off); this layer has a sliding window or soft-capped scores.");
             }
 
-            var (rq, rk, rv) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.TokenPositions!, packed: true, rotary: rotary);
+            var (rq, rk, rv) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.TokenPositions!, context.PositionReach, packed: true, rotary: rotary);
             cache.Layout.Write(rk!, rv!, cache, context.PositionOf(cache));
             var rows = rowLayout.AttendRows(rq, cache, context, t, ScoreScale, context.TokenStarts!, KvHeads, Variant)
                        ?? throw new NotSupportedException($"Rows of different lengths need attention from per-row starts, which {input.Device} does not provide for head size {HeadDim}{(PlainCausal ? "" : " with a sliding window or soft-capped scores")} (Backend.SupportsAttentionRows).");
@@ -584,7 +584,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 
         // The rotary positions: the pass's own rows (images on several axes), the context's (after them), or the positions.
         bool perToken = rotary is not null || context.RotaryPositions is { } rp && n > 1 && rp.Size == n * t;
-        var (q, k, v) = Project(input, rotary?.Index ?? context.RotaryPositions ?? positions, cache, context.PositionOf(cache), packed: perToken, rotary: rotary);
+        var (q, k, v) = Project(input, rotary?.Index ?? context.RotaryPositions ?? positions, context.PositionReach, cache, context.PositionOf(cache), packed: perToken, rotary: rotary);
         float scale = ScoreScale;
         if (k is not null)
         {
@@ -626,14 +626,14 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
                 throw new NotSupportedException($"Rows of different lengths need a key/value cache format that attends from per-row starts (IRowStartsLayout: float32, bfloat16, one made from an element type), not {cache.Layout.Name}.");
             }
 
-            var (rq, rk, rv) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.TokenPositions!, packed: true, rotary: rotary);
+            var (rq, rk, rv) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.TokenPositions!, context.PositionReach, packed: true, rotary: rotary);
             cache.Layout.Write(rk!, rv!, cache, context.PositionOf(cache));
             q = rq;
         }
         else
         {
             bool perToken = rotary is not null || context.RotaryPositions is { } rp && n > 1 && rp.Size == n * t;
-            var (pq, k, v) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.Positions!, cache, context.PositionOf(cache), packed: perToken,
+            var (pq, k, v) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.Positions!, context.PositionReach, cache, context.PositionOf(cache), packed: perToken,
                 rotary: rotary);   // k and v null: already in the cache
             if (k is not null)
             {
@@ -714,7 +714,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     // rows (b · kv + kv') · group · t + g · t + i, so the scores read as [n, heads, t, t] take the bias as it is.
     private Tensor BiasedForward(Tensor input, int n, int t)
     {
-        var (q, keys, values) = Project(input, Positions(t));
+        var (q, keys, values) = Project(input, Positions(t), t);
         var raw = q.MatMul(keys!, transposeB: true);                             // [n·kv, group·t, t]
         float scale = ScoreScale;
         if (_softcap is { } cap)
@@ -743,13 +743,14 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     // Projections → q [n·kv, group·t, d] (the query heads sharing a key/value head are stacked), k and v [n·kv, t, d];
     // with a (float32 or bfloat16) cache, inference writes k and v into it in the same pass and returns them null.
     // packed: positions hold one entry per token of the [n, t] batch (PackedSequences) instead of one per step.
+    // reach: every position is below it, now and whenever a recording of the pass is replayed: the rotary tables' rows.
     // rotary: the pass's own rotary rows (images on several axes; positions then index them, one per token), else the
     // layer's tables.
-    private (Tensor Q, Tensor? K, Tensor? V) Project(Tensor input, Tensor positions, KeyValueCache? cache = null, Tensor? position = null, bool packed = false,
+    private (Tensor Q, Tensor? K, Tensor? V) Project(Tensor input, Tensor positions, int reach, KeyValueCache? cache = null, Tensor? position = null, bool packed = false,
         (Tensor Cos, Tensor Sin, Tensor Index)? rotary = null)
     {
         int n = input.Shape[0], t = input.Shape[1], d = HeadDim;
-        var (cosTable, sinTable) = rotary is { } rows ? (rows.Cos, rows.Sin) : (_cos, _sin);
+        var (cosTable, sinTable) = rotary is { } rows ? (rows.Cos, rows.Sin) : _turns is null ? (null!, null!) : _turns.Rows(reach, MaxPositions);
         var projected = Linear.ForwardMany(input, _projections);
         if (!Autograd.IsEnabled && !packed && RMSNorm.NormRopeHeads(projected[0], projected[1], projected[2], Heads, KvHeads, d, QueryNorm, KeyNorm,
                 Rope is null ? null : cosTable, Rope is null ? null : sinTable, positions, Rope?.Interleaved ?? false,
@@ -827,7 +828,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     // A whole pass over the positions a selector chose.
     private Tensor SelectedForward(Tensor input, int n, int t, KeyChoice choice)
     {
-        var (q, keys, values) = Project(input, Positions(t));
+        var (q, keys, values) = Project(input, Positions(t), t);
         return Merge(AttendChosen(q, keys!, values!, choice, n, t), input);
     }
 
@@ -887,11 +888,27 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     {
         if (_iota is null || _iota.Size < t || _iota.Device != Query.Device)
         {
-            _iota?.Dispose();
-            _iota = Tensor.Persistent([.. Enumerable.Range(0, MaxPositions).Select(i => (float)i)], [MaxPositions], Query.Device, requiresGrad: false);
+            int count = RopeTable.Grown(_iota?.Size ?? 0, t, MaxPositions);
+            if (_iota is not null)
+            {
+                _shorterIotas.Add(_iota);
+            }
+
+            using (Query.Device.Backend.LongLivedAllocations())
+            {
+                _iota = Tensor.Persistent([.. Enumerable.Range(0, count).Select(i => (float)i)], [count], Query.Device, requiresGrad: false);
+            }
         }
 
         return _iota;
+    }
+
+    private void DropIotas()
+    {
+        _iota?.Dispose();
+        _iota = null;
+        _shorterIotas.ForEach(i => i.Dispose());
+        _shorterIotas.Clear();
     }
 
     // A [repeats·t, t] causal mask (0 on and below the diagonal, -1e9 above; with a window, also -1e9 from the window's
@@ -928,10 +945,10 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     protected override void MoveTo(Device device)
     {
         base.MoveTo(device);
-        if (Rope is not null && _cos.Device != device)
+        if (_turns is not null && _turns.Device != device)
         {
-            RopeTables.Release(Rope, HeadDim, MaxPositions, _cos.Device);
-            (_cos, _sin) = RopeTables.Acquire(Rope, HeadDim, MaxPositions, device);
+            _turns.Release();
+            _turns = RopeTable.Acquire(Rope!, HeadDim, device);
         }
 
         // The masks and positions made on the old device are made again on the new one when needed.
@@ -941,25 +958,21 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         }
 
         _masks.Clear();
-        _iota?.Dispose();
-        _iota = null;
+        DropIotas();
     }
 
     /// <inheritdoc />
     public override void Dispose()
     {
-        if (Rope is not null && _cos is not null)
-        {
-            RopeTables.Release(Rope, HeadDim, MaxPositions, _cos.Device);
-            _cos = _sin = null!;
-        }
+        _turns?.Release();
+        _turns = null;
 
         foreach (var mask in _masks.Values)
         {
             mask.Dispose();
         }
 
-        _iota?.Dispose();
+        DropIotas();
         if (_bias is IOwnedPositionBias owned && !SharesPositionBias)
         {
             owned.Module.Dispose();                                                     // its kept bias too (its parameters again: a no-op)
@@ -1433,66 +1446,133 @@ public sealed class Scale(float factor) : Module
 }
 
 /// <summary>
-/// The rotary cos/sin tables ([positions, half]), one per settings, head size, length and device, shared by every
-/// attention layer that uses them (a model's layers all do) and freed when the last of those layers is disposed.
+/// The rotary cos/sin tables ([positions, half]) of one setting, head size and device, shared by every attention layer that uses
+/// them (a model's layers all do) and freed when the last of those layers is disposed. They hold the positions used so far, not
+/// the most a model allows (a million rows for a few hundred used): <see cref="Rows"/> makes them larger when a pass goes further.
 /// </summary>
-internal static class RopeTables
+internal sealed class RopeTable
 {
-    private sealed class Entry(Tensor cos, Tensor sin)
-    {
-        public Tensor Cos { get; } = cos;
-        public Tensor Sin { get; } = sin;
-        public int Users;
-    }
+    private const int FirstRows = 1024, Growth = 4;
 
-    private static readonly Dictionary<(RopeSettings, int, int, Device), Entry> Tables = new();
+    private static readonly Dictionary<(RopeSettings, int, Device), RopeTable> Tables = new();
     private static readonly Lock Gate = new();
 
-    public static (Tensor Cos, Tensor Sin) Acquire(RopeSettings rope, int headDim, int maxPositions, Device device)
-    {
-        var key = (rope, headDim, maxPositions, device);
-        lock (Gate)
-        {
-            if (!Tables.TryGetValue(key, out var entry))
-            {
-                // The scaled frequencies (per position for a scaling that depends on it), and the attention factor on both
-                // tables, as transformers multiplies cos and sin by it.
-                var scaled = rope.Scaled(headDim);
-                int half = scaled.Frequencies.Length;
-                double factor = scaled.AttentionFactor;
-                var cos = new float[maxPositions * half];
-                var sin = new float[maxPositions * half];
-                Parallel.For(0, maxPositions, ComputeResources.ParallelOptions, p =>
-                {
-                    var frequencies = scaled.FrequenciesAt?.At(p) ?? scaled.Frequencies;
-                    for (int i = 0; i < half; i++)
-                    {
-                        double angle = p * frequencies[i];
-                        cos[p * half + i] = (float)(PortableMath.Cos(angle) * factor);
-                        sin[p * half + i] = (float)(PortableMath.Sin(angle) * factor);
-                    }
-                });
-                entry = new Entry(Tensor.Persistent(cos, [maxPositions, half], device, requiresGrad: false),
-                    Tensor.Persistent(sin, [maxPositions, half], device, requiresGrad: false));
-                Tables[key] = entry;
-            }
+    private readonly (RopeSettings Rope, int HeadDim, Device Device) _key;
+    private readonly RopeScalingResult _scaled;
+    private readonly List<Pair> _made = [];                                  // every size made: a recorded step reads the one it was recorded with
+    private volatile Pair? _now;
+    private int _users;
 
-            entry.Users++;
-            return (entry.Cos, entry.Sin);
+    private sealed record Pair(Tensor Cos, Tensor Sin, int Rows)
+    {
+        public void Dispose()
+        {
+            Cos.Dispose();
+            Sin.Dispose();
         }
     }
 
-    public static void Release(RopeSettings rope, int headDim, int maxPositions, Device device)
+    private RopeTable(RopeSettings rope, int headDim, Device device) => (_key, _scaled) = ((rope, headDim, device), rope.Scaled(headDim));
+
+    /// <summary>The setting's table on a device; <see cref="Release"/> it once for each time it was acquired.</summary>
+    public static RopeTable Acquire(RopeSettings rope, int headDim, Device device)
     {
-        var key = (rope, headDim, maxPositions, device);
         lock (Gate)
         {
-            if (Tables.TryGetValue(key, out var entry) && --entry.Users == 0)
+            if (!Tables.TryGetValue((rope, headDim, device), out var table))
             {
-                Tables.Remove(key);
-                entry.Cos.Dispose();
-                entry.Sin.Dispose();
+                Tables[(rope, headDim, device)] = table = new RopeTable(rope, headDim, device);
             }
+
+            table._users++;
+            return table;
+        }
+    }
+
+    /// <summary>Gives the table back; the last one to do so frees it.</summary>
+    public void Release()
+    {
+        lock (Gate)
+        {
+            if (--_users > 0)
+            {
+                return;
+            }
+
+            Tables.Remove(_key);
+            _now = null;
+        }
+
+        _made.ForEach(p => p.Dispose());                                     // nobody holds the table any more
+        _made.Clear();
+    }
+
+    /// <summary>Where the table is.</summary>
+    public Device Device => _key.Device;
+
+    /// <summary>Pairs of a head's values turned: the values of a row.</summary>
+    public int Half => _scaled.Frequencies.Length;
+
+    /// <summary>Rows held now (tests and diagnostics).</summary>
+    internal int Held => _now?.Rows ?? 0;
+
+    /// <summary>The rows a table of <paramref name="now"/> grows to for <paramref name="wanted"/> of them, at most <paramref name="most"/> (but never fewer than wanted).</summary>
+    public static int Grown(int now, int wanted, int most) => Math.Max(wanted, (int)Math.Min(most, Math.Max(FirstRows, Math.Max((long)now * Growth, wanted))));
+
+    /// <summary>
+    /// The tables with at least <paramref name="positions"/> rows; made at most <paramref name="most"/> rows long ahead of use. A
+    /// row's values do not depend on how many there are. A shorter table is kept while the setting is in use (all of them together
+    /// a third of the longest): other threads' passes and recorded steps may still read it.
+    /// </summary>
+    public (Tensor Cos, Tensor Sin) Rows(int positions, int most)
+    {
+        var now = _now;
+        while (now is null || now.Rows < positions)
+        {
+            // Made outside the gate: a thread that records a step holds its device's queue and may wait here for the gate, while
+            // an upload under the gate would wait for that queue.
+            var longer = Make(Grown(now?.Rows ?? 0, positions, most));
+            bool taken;
+            lock (Gate)
+            {
+                now = _now;
+                if (taken = now is null || now.Rows < longer.Rows)
+                {
+                    _made.Add(longer);
+                    _now = now = longer;
+                }
+            }
+
+            if (!taken)
+            {
+                longer.Dispose();                                            // another thread made one as long meanwhile
+            }
+        }
+
+        return (now.Cos, now.Sin);
+    }
+
+    private Pair Make(int rows)
+    {
+        // The scaled frequencies (per position for a scaling that depends on it), and the attention factor on both tables, as
+        // transformers multiplies cos and sin by it.
+        int half = Half;
+        double factor = _scaled.AttentionFactor;
+        var cos = new float[checked(rows * half)];
+        var sin = new float[rows * half];
+        Parallel.For(0, rows, ComputeResources.ParallelOptions, p =>
+        {
+            var frequencies = _scaled.FrequenciesAt?.At(p) ?? _scaled.Frequencies;
+            for (int i = 0; i < half; i++)
+            {
+                double angle = p * frequencies[i];
+                cos[p * half + i] = (float)(PortableMath.Cos(angle) * factor);
+                sin[p * half + i] = (float)(PortableMath.Sin(angle) * factor);
+            }
+        });
+        using (Device.Backend.LongLivedAllocations())
+        {
+            return new Pair(Tensor.Persistent(cos, [rows, half], Device, requiresGrad: false), Tensor.Persistent(sin, [rows, half], Device, requiresGrad: false), rows);
         }
     }
 }

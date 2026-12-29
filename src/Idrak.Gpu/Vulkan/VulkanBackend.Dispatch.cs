@@ -243,10 +243,11 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         Enqueue(kernel, 0, 0, 0, storages, pushConstants, default, counts, countsOffset);
     }
 
-    // Records a dispatch (Dispatch, DispatchIndirect): the counts' block, when indirect, joins the command's blocks as one
-    // it reads, so a barrier orders it after the command that wrote the counts.
+    // Records a dispatch (Dispatch, DispatchIndirect, DispatchReading): the counts' block, when indirect, joins the command's
+    // blocks as one it reads, so a barrier orders it after the command that wrote the counts; so do the storages it reads by
+    // address (`reads`).
     private void Enqueue(VulkanKernel kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> pushConstants,
-        ReadOnlySpan<long> windows, Storage? counts, long countsOffset)
+        ReadOnlySpan<long> windows, Storage? counts, long countsOffset, ReadOnlySpan<Storage?> reads = default)
     {
         int bindings = kernel.Bindings;
         lock (_gate)
@@ -256,6 +257,20 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             if (counts is not null)
             {
                 blocks[bindings] = BlockOf(counts);
+            }
+
+            if (_addressedBlocks.Length < reads.Length)
+            {
+                _addressedBlocks = new VulkanBlock[reads.Length];
+            }
+
+            int addressed = 0;
+            foreach (var storage in reads)
+            {
+                if (storage is not null)
+                {
+                    _addressedBlocks[addressed++] = BlockOf(storage);
+                }
             }
 
             fixed (VkDescriptorBufferInfo* buffers = _descriptorBuffers)
@@ -289,7 +304,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
                     };
                 }
 
-                var commands = Record(blocks, kernel.Writes, kernel.Name);
+                var commands = Record(blocks, kernel.Writes, kernel.Name, reads: _addressedBlocks.AsSpan(0, addressed));
                 if (_boundPipeline != pipeline.Handle)
                 {
                     vkCmdBindPipeline(commands, PipelineBindPointCompute, pipeline.Handle);
@@ -335,6 +350,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             finally
             {
                 blocks.Clear();                                                // no blocks kept alive past the call
+                _addressedBlocks.AsSpan(0, addressed).Clear();
             }
 
             Dispatches++;
@@ -443,7 +459,8 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     // The current batch's command buffer, begun if needed, for a command that uses `blocks` (bit i of `writes` set when
     // it writes blocks[i]): a barrier first when it depends on a command of the current span (the barrier then waits
     // for every earlier command, in this batch or an earlier one, and makes its writes visible); the blocks are marked.
-    private IntPtr Record(ReadOnlySpan<VulkanBlock> blocks, ulong writes, string name = "", bool forceBarrier = false)
+    // `reads`: blocks it reads besides those.
+    private IntPtr Record(ReadOnlySpan<VulkanBlock> blocks, ulong writes, string name = "", bool forceBarrier = false, ReadOnlySpan<VulkanBlock> reads = default)
     {
         var batch = _batch;
         if (!batch.Recording)
@@ -461,6 +478,11 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         {
             var block = blocks[i];
             hazard |= block.WrittenIn == _span || ((writes >> i & 1) != 0 && block.ReadIn == _span);
+        }
+
+        foreach (var block in reads)
+        {
+            hazard |= block.WrittenIn == _span;
         }
 
         hazard |= s_barrierEveryCommand && blocks.Length > 0;
@@ -500,9 +522,15 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             block.LastUse = _recording;
         }
 
+        foreach (var block in reads)
+        {
+            (block.ReadIn, block.LastUse) = (_span, _recording);
+        }
+
         if (_capture is { } capture && ReferenceEquals(batch, capture.Batch))
         {
             CaptureBlocks(capture, blocks);                                    // a graph is recorded (VulkanBackend.Graphs.cs)
+            CaptureBlocks(capture, reads);
         }
 
         return batch.Commands;

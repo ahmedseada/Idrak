@@ -720,10 +720,31 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             return;
         }
 
+        DispatchPermute(x, 0, y, outShape, inStrides, accumulate);
+    }
+
+    /// <summary>A strided view made contiguous: the permutations' kernel, whose strides may be any, from the view's first element.</summary>
+    public override void StridedCopyKernel(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
+    {
+        Span<int> sizes = stackalloc int[VulkanKernels.PermuteRank], steps = stackalloc int[VulkanKernels.PermuteRank];
+        int count = 0, rank = Fit(x, y) ? StridedShapes.Merge(shape, strides, offset, sizes, steps, out count) : -1;
+        if (rank < 0)
+        {
+            base.StridedCopyKernel(x, offset, shape, strides, y);
+        }
+        else if (count > 0)
+        {
+            DispatchPermute(x, (int)offset, y, sizes[..rank], steps[..rank], accumulate: false);
+        }
+    }
+
+    private void DispatchPermute(Storage x, int first, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
+    {
         // Padded in front with size 1, stride 0.
+        const int Rank = VulkanKernels.PermuteRank;
         int pad = Rank - outShape.Length;
         long total = 1;
-        Span<byte> b = stackalloc byte[4 * (2 * Rank + 1)];
+        Span<byte> b = stackalloc byte[4 * (2 * Rank + 2)];
         var push = new Push(b);
         for (int d = 0; d < Rank; d++)
         {
@@ -737,7 +758,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             push = push.I(d < pad ? 0 : inStrides[d - pad]);
         }
 
-        Grid("permute", total, [x, y], push.B(accumulate).Bytes);
+        Grid("permute", total, [x, y], push.B(accumulate).I(first).Bytes);
     }
 
     public override void SumAxisKernel(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)

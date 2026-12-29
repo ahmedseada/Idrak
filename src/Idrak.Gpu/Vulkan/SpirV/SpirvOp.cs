@@ -37,6 +37,7 @@ internal enum SpirvOp : ushort
     AccessChain = 65,
     Decorate = 71,
     MemberDecorate = 72,
+    CompositeConstruct = 80,
     CompositeExtract = 81,
     ConvertFToU = 109,
     ConvertFToS = 110,
@@ -113,6 +114,7 @@ internal enum StorageClass : uint
     Function = 7,
     PushConstant = 9,
     StorageBuffer = 12,
+    PhysicalStorageBuffer = 5349,
 }
 
 /// <summary>The decorations the generator uses.</summary>

@@ -8,15 +8,18 @@ namespace Idrak.Layers;
 internal static class TokenFeed
 {
     [ThreadStatic]
-    private static (int[] Tokens, int Rows, int Steps)? t_pass;
+    private static (int[]? Tokens, int Rows, int Steps)? t_pass;
 
     public static void Set(Tensor ids)
     {
         int steps = ids.Rank == 0 ? 1 : ids.Shape[^1];
-        t_pass = (ids.ToInt32Array(), steps == 0 ? 0 : ids.Size / steps, steps);
+        t_pass = (ComputeGraph.IsCapturing ? null : ids.ToInt32Array(), steps == 0 ? 0 : ids.Size / steps, steps);
     }
 
-    /// <summary>The ids of the pass [<paramref name="rows"/>, <paramref name="steps"/>].</summary>
+    /// <summary>
+    /// The ids of the pass [<paramref name="rows"/>, <paramref name="steps"/>]; none while the pass is recorded, whose ids are
+    /// each replay's (<see cref="Abstraction.Generation.IStepInput"/>).
+    /// </summary>
     /// <exception cref="InvalidOperationException">No embedding of token ids ran before on this thread, or one of another shape.</exception>
     public static ReadOnlySpan<int> Tokens(int rows, int steps) => t_pass is { } pass && pass.Rows == rows && pass.Steps == steps ? pass.Tokens
         : throw new InvalidOperationException($"A layer reads the pass's token ids [{rows}, {steps}], and the token embedding "

@@ -597,7 +597,7 @@ internal sealed class ImageBlocks
     }
 
     // The host rotary rows of one setting, computed once per pass: pair i of token r rotates by the position of r on the
-    // axis of i (RopeTables' arithmetic, so a text token's row is bit for bit the table's).
+    // axis of i (RopeTable's arithmetic, so a text token's row is bit for bit the table's).
     private (float[] Cos, float[] Sin) RotaryRows(RopeSettings rope, int headDim)
     {
         if (_rotaryRows.TryGetValue((rope, headDim), out var rows))

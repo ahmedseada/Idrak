@@ -250,7 +250,10 @@ public sealed partial class DecodingContext : IDisposable
     // The slots the caches of the context's capacity hold now (0 before the first step), and the growths each recorded
     // step was recorded at (a step recorded before a growth reads freed caches: ReplayStep refuses it).
     private int _slots;
-    private readonly ConditionalWeakTable<ComputeGraph, StrongBox<int>> _recordedAt = new();
+    private readonly ConditionalWeakTable<ComputeGraph, Recording> _recordedAt = new();
+    private int _reserved;                                                  // how many times the slots changed: a recording holds for the slots it was made with
+    private int _furthestOffset;                                            // the largest rotary offset set so far (0: none above)
+    private readonly List<Tensor> _shorterIotas = [];                       // a recorded step may still read them
     private bool _grow = DefaultGrowCaches;
     private int _growthStart = DefaultGrowthStart;
 
@@ -471,6 +474,14 @@ public sealed partial class DecodingContext : IDisposable
     /// <summary>The slots the caches of the context's capacity hold now: 0 before the first step, <see cref="Capacity"/> when they do not grow.</summary>
     public int CacheSlots => _slots;
 
+    /// <summary>
+    /// One past the largest position the open step's tokens stand at (with <see cref="RotaryOffsets"/>, are rotated by), and those
+    /// of every replay of its recording: once a later step may pass it, the recording is made again (<see cref="IsCurrent"/>).
+    /// What a layer that looks positions up in a table of its own (rotary rows) must hold; such a table grows with it instead of
+    /// being made for every position a model allows.
+    /// </summary>
+    public int PositionReach => Math.Max(_slots, Length + _steps) + _furthestOffset;
+
     /// <summary>How many times the caches grew (<see cref="GrowCaches"/>); a step recorded before a growth is recorded again.</summary>
     public int CacheGrowths { get; private set; }
 
@@ -509,6 +520,7 @@ public sealed partial class DecodingContext : IDisposable
         if (_slots == 0 || !_caches.Values.Any(c => c.Sliding is null) && !HasRows)
         {
             _slots = slots;                                              // no cache made yet: the first ones are made at this size
+            _reserved++;                                                 // what a layer made for the slots (rotary rows) is made longer
             return false;
         }
 
@@ -533,20 +545,22 @@ public sealed partial class DecodingContext : IDisposable
         _slots = slots;
         GrowRows();
         CacheGrowths++;
+        _reserved++;
         _mask?.Dispose();
         _mask = null;
         return true;
     }
 
     /// <summary>
-    /// Whether <paramref name="graph"/>, a step recorded on this context (<see cref="CaptureStep"/>), still reads its caches:
-    /// false once they grew since (<see cref="Reserve"/>), when it is recorded again; always true for a step that is re-run
+    /// Whether <paramref name="graph"/>, a step recorded on this context (<see cref="CaptureStep"/>), still reads its caches and
+    /// what its layers made for their slots (rotary rows): false once those changed since (<see cref="Reserve"/>;
+    /// <see cref="CacheSlots"/>), when it is recorded again; always true for a step that is re-run
     /// at each replay (a device without graphs: <see cref="ComputeGraph.IsRecorded"/> false), which grows them itself.
     /// </summary>
     public bool IsCurrent(ComputeGraph graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
-        return !graph.IsRecorded || _recordedAt.TryGetValue(graph, out var at) && at.Value == CacheGrowths;   // a step re-run (no device graph) reads them anew
+        return !graph.IsRecorded || _recordedAt.TryGetValue(graph, out var at) && at.Reserved == _reserved;   // a step re-run (no device graph) reads them anew
     }
 
     /// <summary>Device memory used by the key/value caches created so far, in bytes.</summary>
@@ -879,6 +893,11 @@ public sealed partial class DecodingContext : IDisposable
             throw new InvalidOperationException("Set the row starts between steps.");
         }
 
+        if (starts is not null || _rowStarts is not null)
+        {
+            _reserved++;                                                    // a step recorded before reads the starts given up here
+        }
+
         RowStarts = starts?.ToArray();
         ForMirrors(m => m.SetRowStarts(starts));
         _rowStarts?.Dispose();
@@ -1034,6 +1053,12 @@ public sealed partial class DecodingContext : IDisposable
     private void ApplyRotary(int[]? offsets)
     {
         _rotary = offsets;
+        if (offsets is not null && offsets.Max() is var furthest && furthest > _furthestOffset)
+        {
+            _furthestOffset = furthest;                                      // past what a recorded step's tables hold: recorded again
+            _reserved++;
+        }
+
         if (offsets is not null && offsets.All(o => o == offsets[0]))
         {
             _rotaryOffset ??= Tensor.Persistent([0f], [1], Device, requiresGrad: false);
@@ -1166,8 +1191,16 @@ public sealed partial class DecodingContext : IDisposable
         {
             if (_iota is null || _iota.Size < steps)
             {
-                _iota?.Dispose();
-                _iota = Tensor.Persistent([.. Enumerable.Range(0, Capacity).Select(i => (float)i)], [Capacity], Device, requiresGrad: false);
+                if (_iota is not null)
+                {
+                    _shorterIotas.Add(_iota);
+                }
+
+                int count = Math.Max(steps, (int)Math.Min(Capacity, System.Numerics.BitOperations.RoundUpToPowerOf2((uint)steps)));      // the longest step's, not the capacity's
+                using (Device.Backend.LongLivedAllocations())
+                {
+                    _iota = Tensor.Persistent([.. Enumerable.Range(0, count).Select(i => (float)i)], [count], Device, requiresGrad: false);
+                }
             }
 
             var positions = _iota.Narrow(0, 0, steps);
@@ -1283,11 +1316,19 @@ public sealed partial class DecodingContext : IDisposable
         Reserve(Length + 1);                          // the caches grow now: the recording cannot
         Slide(1);                                     // a sliding window moves now: the recording cannot
         int length = Length;
-        var graph = ComputeGraph.Capture(Device, step, "a decoding step");
-        Length = length;   // recording does not execute the step
-        ClearStep();
-        _recordedAt.AddOrUpdate(graph, new StrongBox<int>(CacheGrowths));
-        return graph;
+        var inputs = _recordedInputs = [];
+        try
+        {
+            var graph = ComputeGraph.Capture(Device, step, "a decoding step");
+            Length = length;   // recording does not execute the step
+            ClearStep();
+            _recordedAt.AddOrUpdate(graph, new Recording(_reserved, [.. inputs]));
+            return graph;
+        }
+        finally
+        {
+            _recordedInputs = null;
+        }
     }
 
     private void ClearStep()
@@ -1323,8 +1364,23 @@ public sealed partial class DecodingContext : IDisposable
         (_stepPositionIndices, _stepTokenPositionIndices) = (null, null);
     }
 
-    /// <summary>Replays a step recorded with <see cref="CaptureStep"/> and advances the host-side length.</summary>
+    /// <summary>
+    /// Replays a step recorded with <see cref="CaptureStep"/> and advances the host-side length. A model with layers that read
+    /// something on the host by the step's tokens (<see cref="IStepInput"/>) needs them: <see cref="ReplayStep(ComputeGraph, Tensor)"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The recording holds such a layer, or its caches have grown since.</exception>
     public void ReplayStep(ComputeGraph graph, int steps = 1)
+    {
+        CheckReplay(graph, steps);
+        if (InputsOf(graph) is { Length: > 0 } inputs)
+        {
+            throw new InvalidOperationException($"The recorded step holds layers that read something on the host by the step's tokens ({inputs[0].Layer}): give the replay the token ids.");
+        }
+
+        Replay(graph, steps);
+    }
+
+    private void CheckReplay(ComputeGraph graph, int steps)
     {
         ArgumentNullException.ThrowIfNull(graph);
         if (Length + steps > Capacity)
@@ -1337,7 +1393,10 @@ public sealed partial class DecodingContext : IDisposable
             throw new InvalidOperationException($"The step was recorded over caches of {_slots} slots that have grown since or must grow for position {Length + steps} "
                 + "(DecodingContext.GrowCaches): call Reserve, and record the step again when it returns true or IsCurrent is false.");
         }
+    }
 
+    private void Replay(ComputeGraph graph, int steps)
+    {
         Slide(steps);
         int length = Length;
         graph.Replay();
@@ -1592,6 +1651,7 @@ public sealed partial class DecodingContext : IDisposable
 
         _caches.Clear();
         DisposeStates();
+        DisposeInputs();
         ReleasePagesFrom(0);
         ClearMemory();
         foreach (var window in _windows)
@@ -1601,6 +1661,8 @@ public sealed partial class DecodingContext : IDisposable
 
         _windows.Clear();
         _iota?.Dispose();
+        _shorterIotas.ForEach(i => i.Dispose());
+        _shorterIotas.Clear();
         _rotaryOffset?.Dispose();
         _rowStarts?.Dispose();
         _rowPositions?.Dispose();

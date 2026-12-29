@@ -127,13 +127,23 @@ internal sealed unsafe partial class VulkanBackend : Backend
         VkPhysicalDeviceShaderBfloat16Features bfloat16Features;
         void* features = MatrixFeatures(&matrixFeatures, &float16Features, &bfloat16Features, _sizeControl.Enabled ? &sizeFeatures : null);
 
+        // Buffer addresses only where the device reports them (VulkanBackend.Addresses.cs).
+        _addresses = ProbeAddresses(physical);
+        var addressFeatures = new VkPhysicalDeviceBufferDeviceAddressFeatures
+        {
+            SType = StructurePhysicalDeviceBufferDeviceAddressFeatures,
+            PNext = features,
+            BufferDeviceAddress = 1,
+        };
+        features = _addresses.Enabled ? &addressFeatures : features;
+
         // The memory budget only where the device reports it (VulkanBackend.MemoryBudget.cs): no features to ask for.
         _memoryBudget = UsesMemoryBudget(physical.Handle);
         fixed (byte* extensionName = "VK_KHR_push_descriptor\0"u8, sizeName = "VK_EXT_subgroup_size_control\0"u8,
             matrixName = CooperativeMatrixName, float16Name = ShaderFloat16Int8Name, bfloat16Name = ShaderBFloat16Name,
-            budgetName = "VK_EXT_memory_budget\0"u8)
+            budgetName = "VK_EXT_memory_budget\0"u8, addressName = BufferDeviceAddressName)
         {
-            byte** extensions = stackalloc byte*[6];
+            byte** extensions = stackalloc byte*[7];
             uint count = 0;
             if (push)
             {
@@ -148,6 +158,11 @@ internal sealed unsafe partial class VulkanBackend : Backend
             if (_sizeControl.Extension)
             {
                 extensions[count++] = sizeName;
+            }
+
+            if (_addresses.Extension)
+            {
+                extensions[count++] = addressName;
             }
 
             if (_matrix is { Emulated: 0 })
@@ -183,6 +198,19 @@ internal sealed unsafe partial class VulkanBackend : Backend
             fixed (byte* name = "vkCmdPushDescriptorSetKHR\0"u8)
             {
                 _pushDescriptorSet = (delegate* unmanaged<IntPtr, uint, ulong, uint, uint, VkWriteDescriptorSet*, void>)vkGetDeviceProcAddr(_device, name);
+            }
+        }
+
+        if (_addresses.Enabled)
+        {
+            fixed (byte* core = "vkGetBufferDeviceAddress\0"u8, extension = "vkGetBufferDeviceAddressKHR\0"u8)
+            {
+                _bufferAddress = (delegate* unmanaged<IntPtr, VkBufferDeviceAddressInfo*, ulong>)vkGetDeviceProcAddr(_device, _addresses.Extension ? extension : core);
+            }
+
+            if (_bufferAddress == null)
+            {
+                throw new VulkanException($"{Name} reports buffer device addresses but no vkGetBufferDeviceAddress (IDRAK_VULKAN_ADDRESSES=0 leaves them off).");
             }
         }
 
@@ -673,7 +701,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
         {
             SType = StructureBufferCreateInfo,
             Size = (ulong)bytes,
-            Usage = BufferStorage | BufferTransferSource | BufferTransferDestination | BufferIndirect,          // any block may hold a dispatch's counts
+            // Any block may hold a dispatch's counts, or be read by address.
+            Usage = BufferStorage | BufferTransferSource | BufferTransferDestination | BufferIndirect | (_addresses.Enabled ? BufferShaderDeviceAddress : 0),
             SharingMode = SharingExclusive,
         };
         Check(vkCreateBuffer(_device, &info, null, out ulong buffer), nameof(vkCreateBuffer));
@@ -699,7 +728,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         return s.Block ?? throw new InvalidOperationException("The storage was evicted (Backend.Evict); restore it first.");
     }
 
-    public override Storage Allocate(int length, bool zeroed) => AllocateBlock(length, zeroed, kept: false);
+    public override Storage Allocate(int length, bool zeroed) => AllocateBlock(length, zeroed, kept: t_longLived > 0);
 
     // A storage the backend keeps: never a block a graph being recorded has freed, which every replay of it writes again.
     private Storage AllocateKept(int length) => AllocateBlock(length, zeroed: false, kept: true);

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Generation;
+
 namespace Idrak.Layers.Abstractions;
 
 /// <summary>
@@ -74,7 +76,7 @@ public interface IRoutedLayer
 
 /// <summary>
 /// A layer whose forward pass may go beyond the device (a mixture's routing read back to the host, a pipeline boundary
-/// sending to other stages): a decoding step through it on a device where it does (<see cref="RoundTrips"/>) is not
+/// sending to other stages): a decoding step through it on a device where it does (<see cref="RoundTrips(Backend, DecodingContext)"/>) is not
 /// recorded and replayed.
 /// </summary>
 public interface IHostRoundTrip
@@ -84,6 +86,13 @@ public interface IHostRoundTrip
     /// a mixture of experts that routes where its tensors are does not.
     /// </summary>
     bool RoundTrips(Backend backend) => true;
+
+    /// <summary>
+    /// Whether an inference pass on <paramref name="backend"/> over <paramref name="context"/> does, for a layer whose answer
+    /// depends on the context (one that reads something back only for a longer sequence than the context holds):
+    /// <see cref="RoundTrips(Backend)"/> by default.
+    /// </summary>
+    bool RoundTrips(Backend backend, DecodingContext context) => RoundTrips(backend);
 }
 
 /// <summary>
