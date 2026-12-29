@@ -39,6 +39,37 @@ public readonly ref struct PackRequest(ReadOnlySpan<float> values, int rows, int
 public interface IPackedFormat : IKind<PackRequest, IPackedWeight>;
 
 /// <summary>
+/// A packed format that also packs a matrix read a block of rows at a time, so a load holds no float32 copy of it: what
+/// every element type's format does (<see cref="PackedWeightFormats.For(ElementType)"/>). A format that does not is given
+/// the whole matrix's values (<see cref="IKind{TRequest, T}.Create"/>).
+/// </summary>
+public interface IStreamedFormat : IPackedFormat
+{
+    /// <summary>
+    /// The weights [<paramref name="rows"/>, <paramref name="columns"/>] of the matrix <paramref name="read"/> reads, or of its
+    /// transpose, [columns, rows], when <paramref name="transposed"/> (an embedding table as a tied head's weights). Null
+    /// when <paramref name="read"/> cannot read the first block.
+    /// </summary>
+    /// <param name="rows">The rows of the matrix read.</param>
+    /// <param name="columns">Its columns.</param>
+    /// <param name="device">Where the weights are made.</param>
+    /// <param name="read">Reads rows [first, first + count) row-major into the span (first, count, destination); false when it cannot, for the first block only.</param>
+    /// <param name="transposed">Make the weights of the transpose.</param>
+    IPackedWeight? FromRows(int rows, int columns, Device device, Func<int, int, Span<float>, bool> read, bool transposed = false);
+
+    /// <summary><see cref="FromRows"/> of a matrix whose values are held, row-major.</summary>
+    IPackedWeight FromValues(float[] values, int rows, int columns, Device device, bool transposed = false)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return FromRows(rows, columns, device, (first, count, destination) =>
+        {
+            values.AsSpan(first * columns, count * columns).CopyTo(destination);
+            return true;
+        }, transposed) ?? throw new InvalidOperationException($"The packed format '{Name}' made no weights of [{rows}, {columns}] values.");
+    }
+}
+
+/// <summary>
 /// Weights of a <c>Linear</c> layer held in a packed format: the built-in <see cref="Int8Weight"/>,
 /// <see cref="Int4Weight"/> and <see cref="BFloat16Weight"/>, or a format defined outside Idrak (NF4, FP8, …). The layer
 /// and the fused products go through this contract instead of checking which format a layer holds: each format says how
@@ -224,8 +255,10 @@ public abstract class PackedWeight : IPackedWeight
 /// <summary>
 /// The packed weight formats by name (ignoring case): "int8", "int4" and "bfloat16" are registered; add a format of one's
 /// own (<see cref="IPackedFormat"/>) with <see cref="Register"/>, so options and tools can choose it by name. Under a
-/// built-in name the app's format overrides the library's, which stays behind it (see <see cref="SetPolicy"/>). The
-/// overload of <see cref="Pack(PackedFormat, ReadOnlySpan{float}, int, int, Device)"/> taking a
+/// built-in name the app's format overrides the library's, which stays behind it (see <see cref="SetPolicy"/>). Every
+/// other registered element type (<see cref="ElementTypes"/>) that can be read and written is a format too, by its own
+/// name, with nothing to register here (<see cref="For(ElementType)"/>, <see cref="StoredWeight"/>): float16, fp8, int2 with
+/// a scale per block, or a type an app defines. The overload of <see cref="Pack(PackedFormat, ReadOnlySpan{float}, int, int, Device)"/> taking a
 /// <see cref="PackedFormat"/> always makes the built-in weights.
 /// </summary>
 public static class PackedWeightFormats
@@ -303,12 +336,51 @@ public static class PackedWeightFormats
     /// <summary>The registered format names.</summary>
     public static IReadOnlyCollection<string> Names => Registry.Names;
 
-    /// <summary>The format registered as <paramref name="format"/>; an app's, guarded by its <see cref="SetPolicy">policy</see>.</summary>
-    /// <exception cref="NotSupportedException">No format of that name is registered.</exception>
-    public static IPackedFormat Get(ReadOnlySpan<char> format) =>
-        Registry.TryGet(format, out var found) ? found
-            : throw new NotRegisteredException(nameof(PackedWeightFormats), format.ToString(), Registry.Names,
-                $"No packed format '{format}' is registered ({string.Join(", ", Registry.Names)}); add it with PackedWeightFormats.Register.");
+    // One format a type, by the type, not its name: an app may register another over a name.
+    private static readonly ConditionalWeakTable<ElementType, ElementFormat> ByType = [];
+
+    /// <summary>
+    /// The format storing weights as <paramref name="type"/>, any registered element type or one an app holds: the format
+    /// registered under its name where there is one (the built-in int8, int4 and bfloat16), else one made from the type
+    /// itself (<see cref="StoredWeight"/>; a plain integer type with a scale per block: <see cref="ScaledTypes"/>), whose
+    /// products read the weights as stored and give the input its gradient, so adapters train over them.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public static IPackedFormat For(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return Registered(type) ?? ByType.GetValue(type, static t => new ElementFormat(TypeUses.For(t, StoredWeight.Use)));
+    }
+
+    // The format registered for `type`: the library's formats store the library's types, so a type an app registered under
+    // one of their names takes the app's own format of that name, or one made from the type.
+    private static IPackedFormat? Registered(ElementType type) =>
+        Registry.TryGet(type.Name, out var format)
+        && (Registry.Origin(type.Name) != Overrides.Library || ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type)) ? format : null;
+
+    /// <summary>
+    /// The format <paramref name="format"/> (any case) names: a registered one (an app's, guarded by its
+    /// <see cref="SetPolicy">policy</see>), else an element type's (<see cref="For(ElementType)"/>; short names too: bf16, f16,
+    /// fp8). Null when it names neither.
+    /// </summary>
+    /// <exception cref="NotSupportedException">It names a type that cannot be read or written (the message says what it lacks).</exception>
+    public static IPackedFormat? Find(ReadOnlySpan<char> format)
+    {
+        format = format.Trim();
+        bool registered = Registry.TryGet(format, out var named);
+        return registered && Registry.Origin(format.ToString()) != Overrides.Library ? named            // an app's own of that very name
+            : ElementTypes.Find(format) is { } type ? For(type) : named;
+    }
+
+    /// <summary>What a name that is no format is told: the registered formats, and that any element type's name is one.</summary>
+    internal static string Accepted => $"{string.Join(", ", Registry.Names)}, or any registered element type that can be read and written ({nameof(ElementTypes)}: float16, fp8, int2, an app's own)";
+
+    /// <summary>The format <paramref name="format"/> names (<see cref="Find"/>): a registered one, or an element type's.</summary>
+    /// <exception cref="NotRegisteredException">Neither a format nor an element type of that name is registered.</exception>
+    /// <exception cref="NotSupportedException">It names a type that cannot be read or written (the message says what it lacks).</exception>
+    public static IPackedFormat Get(ReadOnlySpan<char> format) => Find(format)
+        ?? throw new NotRegisteredException(nameof(PackedWeightFormats), format.ToString(), Registry.Names,
+            $"No packed format '{format}' is registered ({Accepted}); add it with PackedWeightFormats.Register.");
 
     /// <summary>The library's format <paramref name="format"/>, whatever an app registered over it; null when the library has none.</summary>
     public static IPackedFormat? Default(string format) => Registry.Default(format);
@@ -321,6 +393,23 @@ public static class PackedWeightFormats
     /// the error reaches the caller; <see cref="SlotPolicy.FallBack"/> retries on the library's). Packed weights are made once, so the fallback is at packing; their products do not fall back.
     /// </summary>
     public static void SetPolicy(string format, SlotPolicy policy, double shadowRate = Slot.DefaultShadowRate) => Registry.SetPolicy(format, policy, shadowRate);
+
+    // Weights stored as an element type, with nothing registered: encoded a tile, or a block of rows, at a time.
+    private sealed class ElementFormat(ElementType type) : IStreamedFormat
+    {
+        public string Name => type.Name;
+
+        public string Summary => $"{type.Describe()}: {type.Summary}";
+
+        public IReadOnlySet<string> Keys => OptionKeys.None;
+
+        public IPackedWeight Create(PackRequest request) => StoredWeight.Encode(type, request.Values, request.Rows, request.Columns, request.Device);
+
+        public IPackedWeight? FromRows(int rows, int columns, Device device, Func<int, int, Span<float>, bool> read, bool transposed = false) =>
+            StoredWeight.FromRows(type, rows, columns, device, read, transposed);
+
+        public override string ToString() => type.Name;
+    }
 
     // A built-in format: its weights from the request.
     private sealed class BuiltInFormat(string name, string summary, Func<PackRequest, IPackedWeight> pack) : IPackedFormat
@@ -1209,7 +1298,8 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
     /// values copied as they are (through <see cref="CopyStoredBits"/>), which are the weights
     /// <see cref="FromValues(ReadOnlySpan{float}, int, int, Device)"/> makes from their float32 copies, bit for bit, without
     /// those copies. On the CPU the bits are written straight into the weights' memory; on another device into one host
-    /// buffer of 16-bit values (half a float32 copy), uploaded once.
+    /// buffer of 16-bit values (half a float32 copy), uploaded once. On the deferred device (<see cref="DeferredTensors"/>)
+    /// nothing is written now: <paramref name="write"/> is kept, and called when the weights move to a device.
     /// </summary>
     /// <param name="rows">Input features (rows of the weight matrix).</param>
     /// <param name="columns">Output features (columns).</param>
@@ -1229,21 +1319,26 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
         var packed = Tensor.Empty([count / 2], device, track: false);   // every value is written below: not zeroed first
         try
         {
+            if (DeferredTensors.IsDeferred(packed))
+            {
+                string name = $"[{rows}, {columns}] weights in bfloat16";
+                DeferredTensors.SetSource(packed, name, words =>
+                {
+                    if (!Written(MemoryMarshal.Cast<float, ushort>(words)))
+                    {
+                        throw new InvalidDataException($"The values of the {name} could not be read.");
+                    }
+                });
+                return new BFloat16Weight(packed, rows, columns);
+            }
+
             var host = packed.Storage as IHostStorage;                       // in host memory: the words are written in place
             ushort[]? staged = host is null ? GC.AllocateUninitializedArray<ushort>(count) : null;
             var bits = host is not null ? MemoryMarshal.Cast<float, ushort>(host.HostMemory) : staged.AsSpan();
-            if (!write(bits, stride))
+            if (!Written(bits))
             {
                 packed.Dispose();
                 return null;
-            }
-
-            if (stride != columns)
-            {
-                for (int r = 0; r < rows; r++)
-                {
-                    bits[r * stride + columns] = 0;
-                }
             }
 
             if (staged is not null)
@@ -1257,6 +1352,25 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
         {
             packed.Dispose();
             throw;
+        }
+
+        // The rows written, and the value after each odd one zeroed.
+        bool Written(Span<ushort> bits)
+        {
+            if (!write(bits, stride))
+            {
+                return false;
+            }
+
+            if (stride != columns)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    bits[r * stride + columns] = 0;
+                }
+            }
+
+            return true;
         }
     }
 
@@ -1281,10 +1395,10 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
     {
         ArgumentNullException.ThrowIfNull(read);
         int block = Math.Max(1, Math.Min(rows, (1 << 22) / Math.Max(1, columns)));   // about 16 MB of float32 a block
-        float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(block * columns);      // returned in finally
-        try
+        return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
         {
-            return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
+            float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(block * columns);      // returned in finally
+            try
             {
                 fixed (ushort* target = bits)
                 {
@@ -1329,12 +1443,12 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
                 }
 
                 return true;
-            });
-        }
-        finally
-        {
-            System.Buffers.ArrayPool<float>.Shared.Return(buffer);
-        }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+            }
+        });
     }
 
     /// <summary>

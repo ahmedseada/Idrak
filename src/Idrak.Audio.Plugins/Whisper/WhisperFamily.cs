@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using Idrak.Layers;
 using Idrak.Models;
 
 namespace Idrak.Audio.Plugins.Whisper;
@@ -54,7 +55,13 @@ public sealed class WhisperFamily : ISpeechFamily
         {
             var decoder = WhisperDecoder.Read(checkpoint.Tensors, config, checkpoint.Options.Weights, device, "model.decoder.", layout);
             var source = new WhisperSource(folder, checkpoint.Config, generation, layout);
-            return new WhisperRecognizer(config, tokenizer, features, encoder, decoder, device, checkpoint.Options.Cache, [.. checkpoint.Notes], source,
+            if (checkpoint.Options.WeightType is { } type && !TypeRules.IsFloat32(type))
+            {
+                encoder.PackWeights(type);
+                decoder.PackWeights(type);
+            }
+
+            return new WhisperRecognizer(config, tokenizer, features, encoder, decoder, device, checkpoint.Options.Layout, [.. checkpoint.Notes], source,
                 checkpoint.Options.Language, checkpoint.Options.Task);
         }
         catch

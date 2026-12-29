@@ -96,14 +96,16 @@ internal sealed class DistillCommand : Command
               --spread NAME         with --on-policy: blocks (runs of prompts, the default) or interleaved (IDRAK_RL_SPREAD)
               --teacher-weights F   the teacher's weights: int8, int4 or bf16 (default: auto)
               --teacher-device D    the teacher's device (default: the student's), e.g. cpu, cuda:1
-          -w, --weights F           the student's base weights, kept frozen: int8, int4 (QLoRA-style, not NF4) or bf16
+          -w, --weights F           the student's base weights, kept frozen: int8, int4 (QLoRA-style, not NF4), bf16, or
+                                    any packed format, element type or rules by part (fp8, experts=int4_x32; embed=fp8)
           and these options of idrak tune train: --rank, --lora-alpha (tune's --alpha), --lr, --epochs, --max-length,
           --batch-tokens, --accumulate, --targets, --optimizer, --weight-decay, --momentum, --schedule, --warmup, --min-lr,
           --decay, --adapter-type, --adapter, --context, --matmul, --dtype, --gpu-memory, --eval, --eval-fraction, --eval-every,
           --save-every, --system, --max-rows, --no-packing, --checkpointing, --no-checkpointing, --recompute,
-          --bf16-activations, --no-activation-estimate, --no-graphs, --fp8, --cpu-optimizer, --no-dedup, --offload, and for image
-          records --data-format, --images, --image-transform, --vision, --parts and --feature-cache (a vision-language
-          teacher reads the student's images as they are prepared; its family's plug-in with -P). --json prints one JSON
+          --bf16-activations, --activation-type, --no-activation-estimate, --no-graphs, --fp8, --cpu-optimizer, --no-dedup,
+          --offload, and for image records --data-format, --images, --image-transform, --vision, --parts and
+          --feature-cache (a vision-language teacher reads the student's images as they are prepared; its family's plug-in
+          with -P). --json prints one JSON
           document at the end with the output lines.
               --cluster FILE        train as one rank of a real cluster of the topology file (idrak cluster init writes
                                     one); on a node of several workers IDRAK_RANK names this process's (--rank stays the
@@ -198,10 +200,7 @@ internal sealed class DistillCommand : Command
         string mode = onPolicy ? "on-policy" : generate ? "generate" : precompute is not null ? "precompute" : stored ? "stored logits" : "logits";
         Device? teacherDevice = context.Option("--teacher-device") is { } deviceName ? ParseDevice(deviceName) : null;
         var teacherChoice = new ModelChoices.ModelChoice(teacher, context.Option("--teacher-weights"), null, null, null);
-        if (teacherChoice.Weights?.ToLowerInvariant() is not (null or "int8" or "int4" or "bf16" or "bfloat16"))
-        {
-            throw new UsageException($"--teacher-weights {teacherChoice.Weights}: use int8, int4 or bf16.");
-        }
+        _ = ModelChoices.CheckWeights(teacherChoice.Weights, "--teacher-weights");
 
         var captured = context.Json ? new StringWriter() : null;
         var console = ToolHost.Console(context, captured ?? (context.Quiet ? TextWriter.Null : context.Output));

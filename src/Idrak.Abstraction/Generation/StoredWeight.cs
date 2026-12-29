@@ -19,15 +19,15 @@ namespace Idrak.Abstraction.Generation;
 /// (<see cref="FromStored"/>), or read in place from a checkpoint's file mapping (<see cref="FromMapped"/>),
 /// the file's own float32 rows among them.
 /// </summary>
-public sealed class StoredWeight : PackedWeight, IRecordable
+public sealed partial class StoredWeight : PackedWeight, IRecordable
 {
     private Tensor _values;
     private Tensor? _scales, _zeros;
     private int _disposed;
 
-    private StoredWeight(Tensor values, Tensor? scales, Tensor? zeros, StoredScales layout, int rows, int columns)
+    private StoredWeight(Tensor values, Tensor? scales, Tensor? zeros, StoredScales layout, int rows, int columns, int rowLength)
     {
-        (_values, _scales, _zeros, Layout, Rows, Columns) = (values, scales, zeros, layout, rows, columns);
+        (_values, _scales, _zeros, Layout, Rows, Columns, RowLength) = (values, scales, zeros, layout, rows, columns, rowLength);
     }
 
     /// <summary>
@@ -132,7 +132,7 @@ public sealed class StoredWeight : PackedWeight, IRecordable
         {
             scales = scaling is null ? null : Tensor.Persistent(scaling.Scales, [scaling.Scales.Length], device);
             zeros = scaling?.Zeros is { } zeroPoints ? Tensor.Persistent(zeroPoints, [zeroPoints.Length], device) : null;
-            return new StoredWeight(values, scales, zeros, layout, rows, columns);
+            return new StoredWeight(values, scales, zeros, layout, rows, columns, rows);
         }
         catch
         {
@@ -159,7 +159,7 @@ public sealed class StoredWeight : PackedWeight, IRecordable
     /// <summary>The element type the weights are stored in.</summary>
     public ElementType Type => _values.ElementType;
 
-    /// <summary>The stored values [columns, rows] (outputs, inputs), of <see cref="Type"/>.</summary>
+    /// <summary>The stored values [columns, <see cref="RowLength"/>] (outputs, inputs), of <see cref="Type"/>.</summary>
     public Tensor StoredValues => _values;
 
     /// <summary>The scales (<see cref="Layout"/>), or null.</summary>
@@ -207,8 +207,18 @@ public sealed class StoredWeight : PackedWeight, IRecordable
     }
 
     /// <inheritdoc />
-    public override void DequantizeInto(Storage destination) =>
-        Device.Backend.ExpandStored(_values.Storage, _scales?.Storage, _zeros?.Storage, destination, Columns, Rows, Layout);
+    public override void DequantizeInto(Storage destination)
+    {
+        if (RowLength == Rows)
+        {
+            Device.Backend.ExpandStored(_values.Storage, _scales?.Storage, _zeros?.Storage, destination, Columns, Rows, Layout);
+            return;
+        }
+
+        using var whole = Tensor.Empty([RowLength, Columns], Device, track: false);
+        Device.Backend.ExpandStored(_values.Storage, _scales?.Storage, _zeros?.Storage, whole.Storage, Columns, RowLength, Layout);
+        Device.Backend.Copy(whole.Storage, destination, Rows * Columns);     // the inputs filled up are the last rows
+    }
 
     /// <inheritdoc />
     public override IEnumerable<Tensor> Buffers()
@@ -252,7 +262,11 @@ public sealed class StoredWeight : PackedWeight, IRecordable
         var flat = input.Rank == 2 ? input : input.Reshape(-1, k);
         int m = flat.Shape[0];
         var y = Tensor.Empty([m, n], Device);
-        Device.Backend.StoredMatMul(flat.Storage, _values.Storage, _scales?.Storage, _zeros?.Storage, y.Storage, m, n, k, Layout);
+        using (var filled = Filled(flat))
+        {
+            Device.Backend.StoredMatMul((filled ?? flat).Storage, _values.Storage, _scales?.Storage, _zeros?.Storage, y.Storage, m, n, RowLength, Layout);
+        }
+
         if (Tensor.WillRecord(flat))
         {
             RecordProduct(y, flat, m, n, k);
@@ -265,7 +279,17 @@ public sealed class StoredWeight : PackedWeight, IRecordable
     // The input's gradient, recorded apart so a call that records none makes no closure.
     private void RecordProduct(Tensor y, Tensor flat, int m, int n, int k) =>
         y.Record("matmul_stored", g =>                                      // dx += dy · Wᵀ
-            Device.Backend.StoredMatMulTransposed(g.Storage, _values.Storage, _scales?.Storage, _zeros?.Storage, flat.GradStorage(), m, n, k, Layout), flat);
+        {
+            if (RowLength == k)
+            {
+                Device.Backend.StoredMatMulTransposed(g.Storage, _values.Storage, _scales?.Storage, _zeros?.Storage, flat.GradStorage(), m, n, k, Layout);
+                return;
+            }
+
+            using var whole = Tensor.Empty([m, RowLength], Device, zeroed: true, track: false);
+            Device.Backend.StoredMatMulTransposed(g.Storage, _values.Storage, _scales?.Storage, _zeros?.Storage, whole.Storage, m, n, RowLength, Layout);
+            Device.Backend.Copy2D(whole.Storage, 0, RowLength, flat.GradStorage(), 0, k, m, k, accumulate: true);
+        }, flat);
 
     /// <inheritdoc />
     public override void Dispose()
@@ -329,10 +353,15 @@ public static class WeightStorage
     {
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(type);
-        var capabilities = backend.Capabilities;
-        return type.ToFloat32 is not null && (capabilities.StoresAnyFormat || capabilities.StoresDecodedFormats && type.Decoder is not null
-            || Reads(capabilities, type) || Kernels.RegisteredFor(Ops.StoredMatMul, backend, type));
+        return type.ToFloat32 is not null && (Reads(backend.Capabilities, type) || TypeUses.Runs(type, backend, written: false, Ops.StoredMatMul));
     }
+
+    /// <summary>
+    /// Whether <paramref name="backend"/> looks rows of a table stored as <paramref name="type"/> up on the device itself
+    /// (<see cref="Ops.StoredGather"/>): where it does not, an embedding keeps a table the device reads (float32, bfloat16),
+    /// since a lookup through the host would copy the whole table every time.
+    /// </summary>
+    public static bool Gathers(Backend backend, ElementType type) => TypeUses.Runs(type, backend, written: false, Ops.StoredGather);
 
     // Whether the device's own kernels read `type`: they know a format by its name, so an app's type registered under a
     // built-in's name, with a layout of its own, is not the one they read.

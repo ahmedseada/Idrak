@@ -98,17 +98,34 @@ public static class DecoderBuilder
             bool headBFloat16 = headName is not null ? LibraryBFloat16(headName) : packedName is not null ? LibraryBFloat16(packedName) : packed == PackedFormat.BFloat16;
             bool projectionsBFloat16 = packedName is not null ? LibraryBFloat16(packedName) : packed == PackedFormat.BFloat16;
 
+            string? buildFormat = packedName ?? packed switch
+            {
+                PackedFormat.Int8 => "int8",
+                PackedFormat.Int4 => "int4",
+                PackedFormat.BFloat16 => "bfloat16",
+                _ => null,
+            };
+
+            // The policy's type for a weight, over the build's format; null leaves it as the build makes it.
+            string? Picked(string name, int inputs, int outputs, string? format) =>
+                options.Types?.TypeFor(new StoredUse(name, TypeRoles.Of(name), [inputs, outputs], options.PlacedOn ?? device, format));
+
             // A tied head's weights are the embedding table's transpose, [dim, vocabulary]: `tiedTable` gives the table's
             // float values (read once, for a head packed from floats).
-            Linear Projection(string name, int inputs, int outputs, bool bias, Func<float[]>? tiedTable = null, bool isHead = false)
+            Linear Projection(string name, int inputs, int outputs, bool bias, Func<float[]>? tiedTable = null, bool isHead = false, string? type = null)
             {
                 int[] shape = [inputs, outputs];
+                string? picked = type ?? Picked(name, inputs, outputs, isHead && headName is not null ? headName : buildFormat);
+                bool pickedFloat = picked is not null && TypeRules.IsFloat32(picked);
+                // The named format the weight is packed in, if one is named for it: the policy's, the head's or the build's.
+                var own = picked is not null ? pickedFloat ? null : PackedWeightFormats.Get(picked) : isHead && headFactory is not null ? headFactory : factory;
+                bool toBFloat16 = picked is not null ? !pickedFloat && LibraryBFloat16(picked) : isHead ? headBFloat16 : projectionsBFloat16;
                 float[] Values() => tiedTable is not null ? Transpose(tiedTable(), outputs, inputs)
                     : weights?.Read($"{name}.weight", shape) ?? (weights is null
                         ? Initial(inputs * outputs, MathF.Sqrt(6f / (inputs + outputs)))
                         : throw new InvalidDataException($"The weights have no '{name}.weight' [{inputs}, {outputs}]."));
                 var b = bias ? Tensor($"{name}.bias", [outputs], () => new float[outputs]) : null;
-                if (weights is not null && (isHead ? headBFloat16 : projectionsBFloat16))
+                if (weights is not null && toBFloat16)
                 {
                     var bits = tiedTable is not null
                         ? weights.ReadBFloat16("embed.weight", [outputs, inputs], device, transposed: true)
@@ -116,19 +133,20 @@ public static class DecoderBuilder
                     return Linear.FromPacked(bits ?? throw new InvalidDataException($"The weights have no '{(tiedTable is not null ? "embed" : name)}.weight'."), b);
                 }
 
-                if (packed is null && factory is null)
+                if (picked is null ? packed is null && factory is null : pickedFloat)
                 {
+                    bool keep = options.KeepPacked && !pickedFloat;
                     // A layer's weight the file holds as the product reads it (float32, or a format kept as stored) is read
                     // there in place where the mapping asks: the same products bit for bit, no second copy.
                     if (weights is not null && tiedTable is null && inLayer && weightMapping!.Maps(new WeightMappingRequest(device, cpuLayer, options.LazyLayers))
-                        && weights.ReadMapped($"{name}.weight", shape, device, options.KeepPacked) is { } mapped)
+                        && weights.ReadMapped($"{name}.weight", shape, device, keep) is { } mapped)
                     {
                         return Linear.FromPacked(mapped, b);
                     }
 
                     // A weight the source stores in a format of its own stays in it where the device multiplies it:
                     // the float32 product's bits, about the file's size in memory. The source counts it either way.
-                    if (weights is not null && tiedTable is null && weights.ReadStored($"{name}.weight", shape, device, options.KeepPacked) is { } kept)
+                    if (weights is not null && tiedTable is null && weights.ReadStored($"{name}.weight", shape, device, keep) is { } kept)
                     {
                         return Linear.FromPacked(kept, b);
                     }
@@ -139,13 +157,8 @@ public static class DecoderBuilder
                 // Packed weights a load keeps (PretrainedOptions.PackedCache): read back when kept for the same stored tensor,
                 // shape, format and packing version; otherwise packed, then kept. Only a format whose layout comes from where
                 // the format itself does (the library's for the built-in ones), so kept bits are always that format's.
-                bool named = isHead && headFactory is not null || factory is not null;
-                string format = isHead && headFactory is not null ? headName! : factory is not null ? packedName! : packed!.Value switch
-                {
-                    PackedFormat.Int8 => "int8",
-                    PackedFormat.Int4 => "int4",
-                    _ => "bfloat16",
-                };
+                bool named = own is not null;
+                string format = picked ?? (isHead && headFactory is not null ? headName! : buildFormat!);
                 var cache = weights is not null ? options.PackedCache : null;
                 string tensor = tiedTable is not null ? "embed.weight" : $"{name}.weight", role = tiedTable is not null ? "tied head" : "weight";
                 IPackedWeightLayout? layout = null;
@@ -179,8 +192,21 @@ public static class DecoderBuilder
                             : Int8Weight.QuantizeColumns(inputs, outputs, device, TableRows);
                     }
 
-                    return isHead && headFactory is not null ? PackedWeightFormats.Pack(headFactory, Values(), inputs, outputs, device)
-                        : factory is not null ? PackedWeightFormats.Pack(factory, Values(), inputs, outputs, device)
+                    if (weights is not null && own is IStreamedFormat streamed)
+                    {
+                        // Encoded from blocks of the checkpoint's rows where it reads them: no float32 matrix is held.
+                        return (tiedTable is not null ? weights.ReadEncoded(streamed, "embed.weight", [outputs, inputs], device, transposed: true)
+                                : weights.ReadEncoded(streamed, tensor, shape, device))
+                            ?? throw new InvalidDataException($"The weights have no '{tensor}' [{inputs}, {outputs}].");
+                    }
+
+                    if (options.PlacedOn is not null)
+                    {
+                        throw new NotSupportedException($"A deferred load reads '{tensor}' when its layer is placed, a block of rows at a time, and the packed format '{format}' takes the whole matrix at once: "
+                            + $"name an element type instead ({ScaledTypes.Of(ElementType.Int4).Name}, {ScaledTypes.Of(ElementType.Int8).Name}, fp8, bfloat16, one of your own), or load the model whole (PretrainedOptions.Deferred off, IDRAK_CLUSTER_OWN_TENSORS=0).");
+                    }
+
+                    return own is not null ? PackedWeightFormats.Pack(own, Values(), inputs, outputs, device)
                         : PackedWeightFormats.Pack(packed!.Value, Values(), inputs, outputs, device);
                 }
             }
@@ -222,33 +248,84 @@ public static class DecoderBuilder
             // other formats (int8, int4, one's own) keep a separate bfloat16 table, since the head's values differ from it;
             // HeadFormatName "bfloat16" keeps one table beside int8 or int4 projections. A bfloat16 head and table from
             // weights are read as bfloat16 (IWeightSource.ReadBFloat16): a bfloat16 checkpoint's table is then never held
-            // as float32, whole or transposed.
-            if (spec.TieEmbeddings && frozen)
+            // as float32, whole or transposed. A head stored in an element type is the only table too, where the device looks
+            // rows up in that type (WeightStorage.Gathers): a table a file stores in a format of its own (KeepPacked), a
+            // named type, or the type a policy picks for either.
+            string? tableType = Picked("embed", spec.Vocabulary, spec.Dim, frozen ? "bfloat16" : null);
+            bool tableFloat = tableType is not null && TypeRules.IsFloat32(tableType);
+            string? headType = spec.TieEmbeddings ? Picked("head", spec.Dim, spec.Vocabulary, headName ?? buildFormat) : null;
+            bool headFloat = headType is not null && TypeRules.IsFloat32(headType);
+
+            // The table stored in the element type of this name, encoded from blocks of its rows.
+            StoredWeight StoredTable(string type)
             {
-                head = Projection("head", spec.Dim, spec.Vocabulary, spec.HeadBias, EmbeddingValues, isHead: true);
+                var stored = TypeUses.For(ElementTypes.Find(type)
+                    ?? throw new NotSupportedException($"The embedding table cannot be stored as '{type}': it is a packed format with no row lookup; name an element type ({string.Join(", ", ElementTypes.Names)})."), Embedding.Use);
+                TypeUses.Check(stored, options.PlacedOn ?? device, Embedding.Use, written: false, Abstraction.Operations.Ops.StoredGather);
+                if (options.PlacedOn is not null && weights is not null)
+                {
+                    // A deferred load: encoded from the checkpoint's rows when the table is placed.
+                    return (PackedWeightFormats.For(stored) is IStreamedFormat later
+                            ? weights.ReadEncoded(later, "embed.weight", [spec.Vocabulary, spec.Dim], device, transposed: true) as StoredWeight : null)
+                        ?? throw new NotSupportedException($"A deferred load encodes the embedding table in {stored.Name} when it is placed, a block of rows at a time, and the format "
+                            + $"registered as '{stored.Name}' takes the whole table at once: load the model whole (PretrainedOptions.Deferred off, IDRAK_CLUSTER_OWN_TENSORS=0).");
+                }
+
+                return StoredWeight.FromRows(stored, spec.Vocabulary, spec.Dim, device, (first, count, destination) =>
+                {
+                    TableRows(first, count, destination);
+                    return true;
+                }, transposed: true)!;
             }
 
-            var embedding = head is { BFloat16: not null } ? Embedding.FromHead(head)
-                : frozen ? Embedding.FromBFloat16(embeddingValues is not null || weights is null
-                    ? BFloat16Weight.FromValues(EmbeddingValues(), spec.Vocabulary, spec.Dim, device)
-                    : weights.ReadBFloat16("embed.weight", [spec.Vocabulary, spec.Dim], device)
-                        ?? throw new InvalidDataException($"The weights have no 'embed.weight' [{spec.Vocabulary}, {spec.Dim}]."))
-                : Embedding.FromWeights(Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
+            // The table as the file stores it, when it is in a format of its own the load keeps and nothing names another.
+            StoredWeight? FileTable() => weights is null || frozen || tableType is not null || headType is not null ? null
+                : weights.ReadStoredTable("embed.weight", [spec.Vocabulary, spec.Dim], device, options.KeepPacked);
+            Tensor? HeadBias() => spec.HeadBias ? Tensor("head.bias", [spec.Vocabulary], () => new float[spec.Vocabulary]) : null;
+            if (spec.TieEmbeddings)
+            {
+                if (headType is null && tableType is not null && !tableFloat)
+                {
+                    // The policy names the table only: the head is that table.
+                    head = LibraryBFloat16(tableType) ? Projection("head", spec.Dim, spec.Vocabulary, spec.HeadBias, EmbeddingValues, isHead: true, type: tableType)
+                        : Linear.FromPacked(StoredTable(tableType), HeadBias());
+                }
+                else if (headType is not null ? !headFloat || tableType is not null && !tableFloat : frozen)
+                {
+                    head = Projection("head", spec.Dim, spec.Vocabulary, spec.HeadBias, EmbeddingValues, isHead: true);
+                }
+                else if (FileTable() is { } kept)
+                {
+                    head = Linear.FromPacked(kept, HeadBias());
+                }
+            }
+
+            // A stored head is the table where the table is named in its type (a table of its own would be read by the same
+            // lookup, so it would only take the memory twice), or where none is named and the device looks rows up in that
+            // type itself (else a bfloat16 or float32 table of its own looks rows up faster than the host would).
+            bool Shared(Linear packedHead) => packedHead.BFloat16 is not null ? tableType is null || LibraryBFloat16(tableType)
+                : packedHead.PackedWeight is StoredWeight one
+                    && (tableType is null ? WeightStorage.Gathers((options.PlacedOn ?? device).Backend, one.Type)
+                        : ElementTypes.Find(tableType) is { } named && !tableFloat && ReferenceEquals(TypeUses.For(named, Embedding.Use), one.Type));
+            var embedding = head is not null && Shared(head) ? Embedding.FromHead(head)
+                : tableType is not null && !tableFloat && !LibraryBFloat16(tableType) ? Embedding.FromStored(StoredTable(tableType))
+                : tableType is not null ? tableFloat ? FloatTable() : BFloat16Table()
+                : frozen && !headFloat ? BFloat16Table()
+                : !spec.TieEmbeddings && FileTable() is { } own ? Embedding.FromStored(own)
+                : FloatTable();
+
+            Embedding BFloat16Table() => Embedding.FromBFloat16(embeddingValues is not null || weights is null
+                ? BFloat16Weight.FromValues(EmbeddingValues(), spec.Vocabulary, spec.Dim, device)
+                : weights.ReadBFloat16("embed.weight", [spec.Vocabulary, spec.Dim], device)
+                    ?? throw new InvalidDataException($"The weights have no 'embed.weight' [{spec.Vocabulary}, {spec.Dim}]."));
+
+            Embedding FloatTable() =>
+                Embedding.FromWeights(Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
             embedding.Name = "embed";
             created.Add(embedding);
-            if (embedding.BFloat16 is { } table && device.Backend.Offload is { } offload)
+            if (embedding.BFloat16 is not null)
             {
-                // A separate table (beside a head of another format) is only looked up: a few rows a token, which the device
-                // reads in place from system memory, so it is the first thing to leave a full device.
-                switch (options.LookupTables ?? ComputeResources.LookupTables)
-                {
-                    case LookupTablePlacement.Automatic:
-                        offload.MarkLookupTable(table.Packed.Storage);
-                        break;
-                    case LookupTablePlacement.HostMemory:
-                        offload.PlaceOnHost(table.Packed.Storage);
-                        break;
-                }
+                embedding.Placement = options.LookupTables ?? ComputeResources.LookupTables;   // a deferred build's table: when it is placed
             }
 
             embeddingValues = null;
@@ -407,7 +484,7 @@ public static class DecoderBuilder
             created.Add(norm);
             // A float tied head reads the embedding table in place; packed tied heads were made with the embedding.
             head ??= spec.TieEmbeddings
-                ? Linear.Tied(embedding, spec.HeadBias ? Tensor("head.bias", [spec.Vocabulary], () => new float[spec.Vocabulary]) : null)
+                ? Linear.Tied(embedding, HeadBias())
                 : Projection("head", spec.Dim, spec.Vocabulary, spec.HeadBias, isHead: true);
             head.Name = "head";
             head.OutputSoftcap = spec.LogitSoftcap;

@@ -403,7 +403,7 @@ internal sealed class ClusterSimCommand : Command
                 {
                     "f32" or "float32" => WireType.Float32,
                     "bf16" or "bfloat16" => WireType.BFloat16,
-                    _ => throw new UsageException($"--wire is f32 or bf16, not '{wire}'."),
+                    _ => throw new UsageException($"--wire is f32 or bf16, not '{wire}' (any other element type travels with a scale a piece: IDRAK_CLUSTER_COMPRESSION={wire})."),
                 },
             };
         }

@@ -79,8 +79,7 @@ public static class ModelMemory
         if (embedding is not null)
         {
             long bytes = Bytes(embedding, counted);
-            parts.Add(new MemoryPart("embedding", bytes, embedding.Head is not null ? "reads the head's bfloat16 columns: no table of its own"
-                : embedding.BFloat16 is not null ? "bfloat16" : "float32"));
+            parts.Add(new MemoryPart("embedding", bytes, embedding.Head is not null ? $"reads the head's {embedding.Format} columns: no table of its own" : embedding.Format));
         }
 
         if (head is not null)
@@ -88,7 +87,7 @@ public static class ModelMemory
             long bytes = Bytes((Module)head, counted);
             string format = head.PackedWeight?.Name ?? "float32";
             parts.Add(new MemoryPart("head", bytes, head is ITiedWeights { WeightsOf: not null } ? "reads the embedding's table: no weights of its own"
-                : head is Linear { SharedTable: not null } ? $"{format}, also the embedding's table" : format));   // the library's own head and embedding share bfloat16 storage
+                : head is Linear { SharedTable: not null } ? $"{format}, also the embedding's table" : format));   // the library's own head and embedding share bfloat16 or stored weights
         }
 
         long rest = children.Where(c => !ReferenceEquals(c, embedding) && !ReferenceEquals(c, head)).Sum(c => Bytes(c, counted));
@@ -107,7 +106,7 @@ public static class ModelMemory
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(layout);
         long rows = (long)batch * spec.KvHeads * capacity;
-        long perLayer = 2 * rows * (layout.RowWidth(spec.HeadDim) + (layout is IScaledLayout ? 1 : 0)) * 4;
+        long perLayer = rows * ((long)layout.RowWidth(spec.HeadDim, keys: true) + layout.RowWidth(spec.HeadDim, keys: false) + (layout is IScaledLayout ? 2 : 0)) * 4;
         return spec.Layers * perLayer;
     }
 

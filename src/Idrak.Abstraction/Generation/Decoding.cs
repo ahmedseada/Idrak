@@ -63,20 +63,22 @@ public sealed class KeyValueCache : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(headDim);
 
         // Created outside any TensorScope: caches are usually created lazily inside a scoped prefill step.
+        ArgumentNullException.ThrowIfNull(device);
+        layout.EnsureSupported(device);
         Layout = layout;
         Format = KeyValueLayouts.FormatOf(layout);
         RowStartsLayout = layout as IRowStartsLayout;
         SlidingWindowLayout = layout as ISlidingWindowLayout;
         FusedWriteLayout = layout as IFusedWriteLayout;
         HeadDim = headDim;
-        int width = layout.RowWidth(headDim);
-        if (width <= 0)
+        int width = layout.RowWidth(headDim, keys: true), valueWidth = layout.RowWidth(headDim, keys: false);
+        if (width <= 0 || valueWidth <= 0)
         {
-            throw new InvalidOperationException($"The key/value format '{layout.Name}' gave a row width of {width} for {headDim} values per head.");
+            throw new InvalidOperationException($"The key/value format '{layout.Name}' gave a row width of {Math.Min(width, valueWidth)} for {headDim} values per head.");
         }
 
         Keys = Tensor.Empty([rows, capacity, width], device, zeroed: true, track: false);
-        Values = Tensor.Empty([rows, capacity, width], device, zeroed: true, track: false);
+        Values = Tensor.Empty([rows, capacity, valueWidth], device, zeroed: true, track: false);
         if (layout is IScaledLayout)
         {
             KeyScales = Tensor.Empty([rows, capacity], device, zeroed: true, track: false);
@@ -104,7 +106,7 @@ public sealed class KeyValueCache : IDisposable
 
     /// <summary>
     /// Cached keys, [batch·heads, capacity, headDim] (packed bytes for int8, bfloat16 pairs for bfloat16; a format of one's
-    /// own: [batch·heads, capacity, <see cref="IKeyValueLayout.RowWidth"/>]).
+    /// own: [batch·heads, capacity, <see cref="IKeyValueLayout.RowWidth(int)"/>]).
     /// </summary>
     public Tensor Keys { get; private set; }
 
@@ -387,9 +389,11 @@ public sealed partial class DecodingContext : IDisposable
     public DecodingContext(Device device, int batch, int capacity, IKeyValueLayout layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(device);
+        layout.EnsureSupported(device);
         Layout = layout;
         Format = KeyValueLayouts.FormatOf(layout);
-        _recordableLayout = layout is IRecordableLayout;
+        _recordableLayout = layout is IRecordableLayout recordable && recordable.RecordsOn(device);
         _slidingLayout = layout is ISlidingWindowLayout;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batch);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
@@ -1254,7 +1258,7 @@ public sealed partial class DecodingContext : IDisposable
     {
         if (!_recordableLayout)
         {
-            throw new InvalidOperationException($"The key/value cache format '{Layout.Name}' is not recordable (IRecordableLayout); run its steps as they are.");
+            throw new InvalidOperationException($"The key/value cache format '{Layout.Name}' is not recordable on {Device} (IRecordableLayout); run its steps as they are.");
         }
 
         if (!Recordable)

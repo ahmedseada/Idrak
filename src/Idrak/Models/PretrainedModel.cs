@@ -157,9 +157,21 @@ public sealed record PretrainedOptions
 
     /// <summary>
     /// Store the projections in the packed format registered under this name (<see cref="PackedWeightFormats.Names"/>; a
-    /// format of your own is added with <see cref="PackedWeightFormats.Register"/>). Takes precedence over Int8, Int4 and BFloat16.
+    /// format of your own is added with <see cref="PackedWeightFormats.Register"/>), or in the element type of this name, any
+    /// registered one (<see cref="ElementTypes"/>: fp8, float16, int2, one of your own), encoded a block of the checkpoint's
+    /// rows at a time as they are read. Takes precedence over Int8, Int4 and BFloat16.
     /// </summary>
     public string? PackedFormatName { get; init; }
+
+    /// <summary>
+    /// The type each part of the model is stored in, over the one format of the whole: rules by role or by weight name,
+    /// "experts=int4_x32; embed=fp8; layers.0.*=float32" (the last that matches decides; <see cref="TypeRules"/>, roles
+    /// <see cref="TypeRoles"/>), or the name of a policy an app registered (<see cref="TypePolicies"/>). Any registered packed
+    /// format or element type may be named. Null takes <see cref="TypePolicies.EnvironmentVariable"/> (IDRAK_WEIGHT_TYPES),
+    /// else the one format everywhere. A deferred load encodes such weights when it places their layers (element types and
+    /// bfloat16; the int8 and int4 packings and other formats made from a whole matrix are refused there).
+    /// </summary>
+    public string? WeightTypes { get; init; }
 
     /// <summary>
     /// Store the output head in this registered packed format (for example "bfloat16" beside int8 or int4 projections:
@@ -221,7 +233,9 @@ public sealed record PretrainedOptions
     /// weight checked against the checkpoint's header and given its tensor's place in the file, and a weight's bytes are
     /// read when its module moves to a device (<see cref="Module.To(Device)"/>), one tensor at a time. A pipeline stage
     /// (<c>PipelineStage.Place</c>) or a parameters shard (the pretrainer) so reads only its own tensors, and no process
-    /// builds or holds the whole model. The weights are float32 (no packed format, no merged adapter); a family whose
+    /// builds or holds the whole model. The weights are float32, or in the element types named for them
+    /// (<see cref="PackedFormatName"/>, <see cref="WeightTypes"/>, <see cref="BFloat16"/>), encoded from the checkpoint's rows as
+    /// a layer is placed; not int8 or int4 packings, nor a merged adapter, which need whole matrices. A family whose
     /// weights the checkpoint names do not cover (<see cref="PretrainedModel.StoredTensors"/>) is refused naming the tensor.
     /// Move the network to a device before running it (<see cref="PretrainedModel.Place"/>).
     /// </summary>
@@ -252,7 +266,10 @@ public sealed record PretrainedOptions
     /// <summary>The bytes the choice may take instead of the memory the device reports free (a budget of one's own); null measures the device.</summary>
     public long? AutoWeightsBudget { get; init; }
 
-    /// <summary>The formats the choice tries, the largest first; null for <see cref="Models.AutoWeights.Formats"/>.</summary>
+    /// <summary>
+    /// The formats the choice tries, the largest first: any registered packed format or element type; null takes
+    /// <see cref="Models.AutoWeights.EnvironmentVariable"/> (IDRAK_AUTO_WEIGHTS_FORMATS), else <see cref="Models.AutoWeights.Formats"/>.
+    /// </summary>
     public IReadOnlyList<string>? AutoWeightsFormats { get; init; }
 
     /// <summary>
@@ -347,6 +364,58 @@ public sealed record PretrainedOptions
     /// (IDRAK_LAZY_LOAD; off). <see cref="PretrainedModel.LayersBuilt"/> counts the layers built so far.
     /// </summary>
     public bool? LazyLayers { get; init; }
+
+    /// <summary>
+    /// These options with the weights stored as <paramref name="weights"/> names, one text for every choice (what a tool's
+    /// weights option takes): "int8", "int4", "bfloat16" (bf16), any registered packed format or element type
+    /// (<see cref="PackedFormatName"/>), rules by role or weight name or a registered policy (<see cref="WeightTypes"/>:
+    /// "experts=int4_x32; embed=fp8"), or "float32" (f32) and null for plain weights.
+    /// </summary>
+    /// <param name="weights">The name or the rules.</param>
+    /// <param name="source">Where they came from, as a refusal names it ("--weights").</param>
+    /// <exception cref="NotSupportedException">A name is not registered, or names a type that cannot be read or written (the message says what it lacks).</exception>
+    /// <exception cref="ArgumentException">A rule is not written as one.</exception>
+    public PretrainedOptions WithWeights(string? weights, string source = "the weights")
+    {
+        if (string.IsNullOrWhiteSpace(weights))
+        {
+            return this;
+        }
+
+        string name = weights.Trim();
+        if (name.Contains('=', StringComparison.Ordinal) || TypePolicies.Names.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            _ = TypePolicies.Get(name, source);
+            return this with { WeightTypes = name };
+        }
+
+        if (TypeRules.IsFloat32(name))
+        {
+            return this;
+        }
+
+        switch (name.ToLowerInvariant())
+        {
+            case "int8": return this with { Int8 = true };
+            case "int4": return this with { Int4 = true };
+            case "bf16" or "bfloat16": return this with { BFloat16 = true };
+        }
+
+        try
+        {
+            _ = PackedWeightFormats.Get(name);
+        }
+        catch (NotRegisteredException e)
+        {
+            throw new NotRegisteredException(e.Registry, e.Name, e.Registered, $"{source} '{weights}': {e.Message}");
+        }
+        catch (NotSupportedException e)
+        {
+            throw new NotSupportedException($"{source} '{weights}': {e.Message}", e);
+        }
+
+        return this with { PackedFormatName = name };
+    }
 
     // Whether the options name a weights' format (which wins over the choice).
     internal bool NamesFormat => Int8 || Int4 || BFloat16 || PackedFormatName is not null;
@@ -474,12 +543,17 @@ public sealed class PretrainedModel : IDisposable
     {
         long started = Stopwatch.GetTimestamp();
         options ??= new PretrainedOptions();
-        if (options.Deferred && (options.Int8 || options.Int4 || options.BFloat16 || options.PackedFormatName is not null || options.HeadFormatName is not null
-            || options.MergeAdapter is not null))
+        if (options.Deferred && (options.Int8 || options.Int4 || options.MergeAdapter is not null))
         {
-            throw new ArgumentException("A deferred load (PretrainedOptions.Deferred) reads float32 weights where they are placed: load without Int8, Int4, BFloat16, "
-                + "a packed format or a merged adapter.", nameof(options));
+            throw new ArgumentException("A deferred load (PretrainedOptions.Deferred) reads each weight a block of rows at a time when its layer is placed: load without Int8, Int4 "
+                + $"(or name an element type, PackedFormatName \"{ScaledTypes.Of(Abstraction.ElementType.Int8).Name}\" or \"{ScaledTypes.Of(Abstraction.ElementType.Int4).Name}\") and without a merged adapter.", nameof(options));
         }
+
+        // The types named, looked up before anything is read: a name nobody registered, or a type that lacks what weights need,
+        // fails here with its name.
+        var types = string.IsNullOrWhiteSpace(options.WeightTypes) ? TypePolicies.Default : TypePolicies.Get(options.WeightTypes, "WeightTypes");
+        _ = options.PackedFormatName is { } namedFormat ? PackedWeightFormats.Get(namedFormat) : null;
+        _ = options.HeadFormatName is { } namedHead ? PackedWeightFormats.Get(namedHead) : null;
 
         var format = CheckpointFormats.For(folder);
         folder = format.Prepare(folder);                            // a .gguf file: config, tokenizer and template from its metadata
@@ -523,7 +597,7 @@ public sealed class PretrainedModel : IDisposable
             // A bfloat16 checkpoint's values are bfloat16 already: float32 would hold the same values in twice the memory.
             // A run computing in 16 bits rounds its products' operands to 16 bits anyway: float32 weights would be the same
             // products in twice the memory.
-            IReadOnlyList<string> formats = options.AutoWeightsFormats
+            IReadOnlyList<string> formats = options.AutoWeightsFormats ?? AutoWeights.EnvironmentFormats
                 ?? (sixteenBits || reader.Names.Select(reader.FormatOf).OfType<WeightFormat>().GroupBy(f => f).MaxBy(g => g.Count())?.Key == WeightFormat.BFloat16
                     ? [.. AutoWeights.Formats.Where(f => f != "float32")] : AutoWeights.Formats);
             weightsChoice = AutoWeights.Choose(spec, context, options.AutoWeightsBudget ?? target.Backend.AvailableMemory(), ComputeResources.OffloadToHostMemory || mayLeaveDevice,
@@ -533,7 +607,8 @@ public sealed class PretrainedModel : IDisposable
                 "bfloat16" => options with { BFloat16 = true },
                 "int8" => options with { Int8 = true },
                 "int4" => options with { Int4 = true },
-                _ => options,
+                "float32" => options,
+                _ => options with { PackedFormatName = weightsChoice.Format },
             };
             notes.Add($"weights {weightsChoice}.");
         }
@@ -552,7 +627,7 @@ public sealed class PretrainedModel : IDisposable
         if (spec.Experts > 0 && !options.Deferred && architecture is not INetworkBuildingArchitecture)
         {
             expertRequest = AutoWeights.ExpertRequest(spec, loadFormat, loadContext, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
-                options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom);
+                options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom, types);
             expertPlan = ExpertPlacements.Get(options.ExpertPlacement ?? ExpertPlacements.DefaultName).Place(expertRequest);
             if (expertPlan.Offload && placementTarget.Type == DeviceType.Cpu)
             {
@@ -572,7 +647,7 @@ public sealed class PretrainedModel : IDisposable
             string placedFormat = loadFormat;
             int context = loadContext;
             var request = AutoWeights.PlacementRequest(spec, placedFormat, context, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
-                options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom);
+                options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, types);
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
                 // A layer holds only the experts kept on the device: the others live in system memory.
@@ -599,7 +674,8 @@ public sealed class PretrainedModel : IDisposable
         }
 
         using var adapter = options.MergeAdapter is { } adapterFolder ? new AdapterMerge(adapterFolder) : null;
-        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Deferred = options.Deferred, Progress = LoadProgress.Of(reader, options.Progress) };
+        var later = options.Deferred ? new LaterStore() : null;
+        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Later = later, Progress = LoadProgress.Of(reader, options.Progress) };
         weights.Progress?.Begin();
         var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         var packedCache = PackedWeightCache.For(options, folder);
@@ -616,8 +692,8 @@ public sealed class PretrainedModel : IDisposable
         var lazyReader = lazy ? format.Open(folder) : null;
         var buildWeights = lazyReader is not null ? new CheckpointWeights(lazyReader, architecture) : weights;
         var buildOptions = new DecoderBuildOptions { Device = buildDevice, DeviceLayers = plan is { Split: true } ? plan.DeviceLayers : null,
-            LazyLayers = lazy, Experts = expertPlan, LazyExperts = lazy, FollowMemory = follow ? (placement!, placedRequest!) : null, Int8 = options.Int8, BFloat16 = options.BFloat16, Int4 = options.Int4, PackedFormatName = options.PackedFormatName, HeadFormatName = options.HeadFormatName, LookupTables = options.LookupTables, MaxPositions = maxPositions, PackedCache = packedCache, KeepPacked = options.KeepPacked ?? WeightStorage.DefaultKeep,
-            WeightMapping = weightMapping };
+            LazyLayers = lazy, Experts = expertPlan, LazyExperts = lazy, FollowMemory = follow ? (placement!, placedRequest!) : null, Int8 = options.Int8, BFloat16 = options.BFloat16, Int4 = options.Int4, PackedFormatName = options.PackedFormatName, HeadFormatName = options.HeadFormatName, Types = types, LookupTables = options.LookupTables, MaxPositions = maxPositions, PackedCache = packedCache, KeepPacked = options.KeepPacked ?? WeightStorage.DefaultKeep,
+            WeightMapping = weightMapping, PlacedOn = options.Deferred ? placementTarget : null };
         long building = Stopwatch.GetTimestamp();
         var fileTime = reader.ReadTime;
         Sequential network;
@@ -745,7 +821,7 @@ public sealed class PretrainedModel : IDisposable
         {
             try
             {
-                model.BindDeferred(format.Open(folder));            // a store of its own, kept while the model lives
+                model.BindDeferred(format.Open(folder), later!);    // a store of its own, kept while the model lives
             }
             catch
             {
@@ -1128,13 +1204,13 @@ public sealed class PretrainedModel : IDisposable
             encoder = vision.CreateEncoder(options);
         }
 
-        if (_vision.Count == 0)
-        {
-            return encoder;
-        }
-
         try
         {
+            if (_vision.Count == 0)
+            {
+                return Packed(encoder);
+            }
+
             var tuning = vision as IVisionTuningPart
                 ?? throw new InvalidDataException($"The model carries {_vision.Count} trained vision tensors, but the vision family {vision.Family} offers no trainable parts.");
             try
@@ -1148,12 +1224,23 @@ public sealed class PretrainedModel : IDisposable
                 ImportVision(tuning, encoder);
             }
 
-            return encoder;
+            return Packed(encoder);
         }
         catch
         {
             encoder.Dispose();
             throw;
+        }
+
+        // Its projections in the type named for them, once every value is in place.
+        IVisionEncoder Packed(IVisionEncoder made)
+        {
+            if (options.WeightType is { } type && !TypeRules.IsFloat32(type))
+            {
+                _ = (made as Module ?? throw new NotSupportedException($"The vision family {vision.Family}'s encoder is not a module: its weights cannot be stored as {type}.")).PackWeights(type);
+            }
+
+            return made;
         }
     }
 
@@ -1271,7 +1358,11 @@ public sealed class PretrainedModel : IDisposable
     /// stored shape and the model's tensor (a tied head's table once, under the embedding's name). The names are the
     /// architecture's (<see cref="IPretrainedArchitecture.TensorName"/>), so this holds for any registered family.
     /// </summary>
-    public IReadOnlyList<StoredTensor> StoredTensors()
+    public IReadOnlyList<StoredTensor> StoredTensors() => StoredTensorsOf(packed: true);
+
+    // `packed` off leaves out the matrices of layers holding them in another format than float32 (a save refuses those,
+    // naming the layer and its format).
+    private List<StoredTensor> StoredTensorsOf(bool packed)
     {
         var tensors = new List<StoredTensor>();
         void Add(string name, Tensor tensor)
@@ -1283,7 +1374,14 @@ public sealed class PretrainedModel : IDisposable
 
         foreach (var (path, module) in NamedModules())
         {
-            if (module is INamedWeights named)
+            if (!packed && module is Linear { PackedWeight: not null } layer)
+            {
+                if (layer.Bias is { } bias)
+                {
+                    Add($"{path}.bias", bias);
+                }
+            }
+            else if (module is INamedWeights named && (packed || module is not Embedding { Format: not "float32" }))
             {
                 foreach (var (name, tensor) in named.NamedWeights())
                 {
@@ -1296,10 +1394,11 @@ public sealed class PretrainedModel : IDisposable
     }
 
     // A deferred build's tensors given their places in the checkpoint: every parameter must have one.
-    private void BindDeferred(ITensorStore store)
+    private void BindDeferred(ITensorStore store, LaterStore later)
     {
         _source = store;
-        foreach (var stored in StoredTensors())
+        later.Store = store;                                       // what weights in a type of their own are encoded from
+        foreach (var stored in StoredTensorsOf(packed: false))
         {
             if (!DeferredTensors.IsDeferred(stored.Tensor) || DeferredTensors.SourceOf(stored.Tensor) is not null)
             {
@@ -1585,9 +1684,9 @@ public sealed class PretrainedModel : IDisposable
     private void WriteTensors(string folder, ElementType? matrices, SafeTensorType type, IEnumerable<(string Name, int[] Shape, Func<float[]> Values)>? extra = null,
         Func<StoredTensor, float[]>? values = null)
     {
-        if (Network.Descendants().OfType<IPackableLinear>().Any(l => l.PackedWeight is not null) || Network.Descendants().OfType<Embedding>().Any(e => e.BFloat16 is not null))
+        if (Network.Descendants().OfType<IPackableLinear>().Any(l => l.PackedWeight is not null) || Network.Descendants().OfType<Embedding>().Any(e => e.Format != "float32"))
         {
-            throw new InvalidOperationException("Exporting needs float32 weights: load the model without Int8, Int4 or BFloat16 (then LoadAdapter) to merge and save.");
+            throw new InvalidOperationException("Exporting needs float32 weights: load the model without Int8, Int4, BFloat16, PackedFormatName, WeightTypes or KeepPacked (then LoadAdapter) to merge and save.");
         }
 
         Network.MergeLora();

@@ -370,7 +370,8 @@ internal static class ImageTraining
             "adamw" => new AdamW(parameters, settings.LearningRate, weightDecay: settings.WeightDecay ?? 1e-4f),
             "adam" => new Adam(parameters, settings.LearningRate, weightDecay: settings.WeightDecay ?? 0f),
             "sgd" => new Sgd(parameters, settings.LearningRate, momentum: 0.9f, weightDecay: settings.WeightDecay ?? 0f),
-            _ => throw new UsageException($"--optimizer {settings.Optimizer}: use adamw, adam or sgd."),
+            _ when OptimizerKinds.Find(optimizerName) is { } kind => kind.Create(new OptimizerRequest(parameters, new OptimizerSettings(settings.LearningRate, settings.WeightDecay ?? (optimizerName.StartsWith("adamw", StringComparison.Ordinal) ? 1e-4f : 0f)))),
+            _ => throw new UsageException($"--optimizer {settings.Optimizer}: use {string.Join(", ", OptimizerKinds.Names)}, or KIND/TYPE for the moments' element type (adamw/bfloat16)."),
         };
         int total = epochs ?? Math.Max(0, settings.Epochs - epochsDone);
         if (total == 0)

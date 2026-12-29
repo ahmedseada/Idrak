@@ -660,9 +660,12 @@ public static class ElementTypes
     /// <summary>The registered types, in the order of <see cref="Names"/>.</summary>
     public static IReadOnlyList<ElementType> All => Table.Kinds;
 
-    /// <summary>The type registered as <paramref name="name"/> (or a built-in's short name: bf16, f16, fp32, ...), or null.</summary>
+    /// <summary>
+    /// The type registered as <paramref name="name"/> (or a built-in's short name: bf16, f16, fp32, ...; or an integer type's
+    /// scaled form, "int4_x32": <see cref="ScaledTypes"/>), or null.
+    /// </summary>
     public static ElementType? Find(ReadOnlySpan<char> name) =>
-        Table.Find(name) ?? (ShortLookup.TryGetValue(name.Trim(), out var full) ? Table.Find(full) : null);
+        Table.Find(name) ?? (ShortLookup.TryGetValue(name.Trim(), out var full) ? Table.Find(full) : ScaledTypes.Find(name));
 
     /// <summary>The type registered as <paramref name="name"/> (or a built-in's short name: bf16, f16, fp32, ...).</summary>
     /// <exception cref="NotRegisteredException">None is: the message names it and the registered ones.</exception>

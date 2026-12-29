@@ -163,9 +163,35 @@ public abstract class Module : ITensorOwner
 
         // A deferred tensor is read from its source here, or stays unread on the device inside
         // DeferredTensors.StayDeferred.
-        var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device) ?? Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad);
+        var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device)
+            ?? (tensor.IsFloat32 ? Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad) : MovedWords(tensor, device));
         tensor.Dispose();
         return moved;
+    }
+
+    // A tensor of another element type than float32 (stored weights, a stored table, an expert placed apart) moved as its
+    // words: its values stay in their type, never widened to float32 on the way.
+    private static Tensor MovedWords(Tensor tensor, Device device)
+    {
+        var moved = Tensor.Empty(tensor.Shape, device, tensor.ElementType, track: false);
+        try
+        {
+            if (tensor.Storage is Idrak.Abstraction.Devices.DeferredStorage deferred)
+            {
+                Idrak.Abstraction.Devices.DeferredTensors.Fill(deferred, moved.Storage);      // read from its source now
+            }
+            else
+            {
+                tensor.Backend.CopyTo(tensor.Storage, moved.Storage, tensor.Storage.Length);
+            }
+
+            return moved;
+        }
+        catch
+        {
+            moved.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Uniform values in [-bound, bound).</summary>

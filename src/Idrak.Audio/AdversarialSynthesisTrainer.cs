@@ -85,12 +85,14 @@ public static class AdversarialSynthesisTrainer
         return Train(model, state.Train, state.Evaluation, options, output, state with { Options = options }, progress, cancellationToken, trace);
     }
 
-    // The optimizer the options name over `parameters` at `rate`: Adam and AdamW with the adversarial options' betas and
-    // epsilon (VITS's 0.8, 0.99, 1e-9), the others as the speech trainer makes them.
+    // The optimizer the options name over `parameters` at `rate`: Adam and AdamW (their moments in any type too, "adamw/bf16")
+    // with the adversarial options' betas and epsilon (VITS's 0.8, 0.99, 1e-9), the others as the speech trainer makes them.
     internal static Optimizer Optimizer(List<Tensor> parameters, SpeechTrainingOptions options, AdversarialSynthesisOptions adversarial, float rate)
     {
         var settings = new OptimizerSettings(rate, options.WeightDecay, options.Momentum);
-        if (options.Optimizer.Equals("adamw", StringComparison.OrdinalIgnoreCase) || options.Optimizer.Equals("adam", StringComparison.OrdinalIgnoreCase))
+        var kind = options.Optimizer.AsSpan();
+        kind = kind.IndexOf('/') is int slash and >= 0 ? kind[..slash].Trim() : kind.Trim();
+        if (kind.Equals("adamw", StringComparison.OrdinalIgnoreCase) || kind.Equals("adam", StringComparison.OrdinalIgnoreCase))
         {
             settings = settings with { Beta1 = adversarial.Beta1, Beta2 = adversarial.Beta2, Epsilon = adversarial.Epsilon };
         }
@@ -191,7 +193,7 @@ public static class AdversarialSynthesisTrainer
             var batch = new AdversarialSynthesisBatch(features, [.. group.Select(u => u.Frames)], [.. group.Select(u => u.Labels)], [.. group.Select(u => u.Utterance)],
                 1, run.Seed, group.Length, group.Sum(u => (long)u.Frames), group.Sum(u => (long)u.Labels.Length), forward.Checkpointing);
             using (var scope = new TensorScope())
-            using (var precision = run.BFloat16Activations == true ? ActivationMemory.CompressToBFloat16() : (ActivationMemory.Scope?)null)
+            using (var precision = run.HoldActivations())
             using (var step = model.Begin(batch, adversarial, adversarial.KeepGeneratorPass))
             {
                 step.Discriminate();
@@ -218,7 +220,7 @@ public static class AdversarialSynthesisTrainer
             var features = new Tensor?[groups.Count];
             var steps = new IAdversarialSynthesisStep?[groups.Count];
             using var outer = keep ? new TensorScope() : null;
-            using var precision = run.BFloat16Activations == true ? ActivationMemory.CompressToBFloat16() : (ActivationMemory.Scope?)null;
+            using var precision = run.HoldActivations();
             try
             {
                 for (int i = 0; i < groups.Count; i++)

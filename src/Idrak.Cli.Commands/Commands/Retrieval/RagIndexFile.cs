@@ -68,7 +68,7 @@ internal static class RagIndexFile
     private const string Format = "idrak-rag/1";
 
     /// <summary>What an index file holds about its vectors, or null for a keyword-only index.</summary>
-    internal sealed record EmbeddingInfo(string Model, string? Weights, int MaxTokens, int Dimensions);
+    internal sealed record EmbeddingInfo(string Model, string? Weights, int MaxTokens, int Dimensions, ElementType? VectorType = null);
 
     /// <summary>An opened index with its embedding model (when it has vectors); dispose to free the model.</summary>
     internal sealed class Opened(RetrievalIndex index, EmbeddingInfo? embedding, ModelEmbedder? embedder, bool ownsModel) : IDisposable
@@ -121,7 +121,7 @@ internal static class RagIndexFile
                 ["max_tokens"] = embedding.MaxTokens,
                 ["dimensions"] = embedding.Dimensions,
             };
-            var store = new VectorIndex(embedding.Dimensions, VectorMetric.Cosine);
+            var store = new VectorIndex(embedding.Dimensions, VectorMetric.Cosine, embedding.VectorType);
             store.AddRange(vectors);
             using var entry = zip.CreateEntry("embeddings.nsv").Open();
             store.Save(entry);
@@ -178,10 +178,10 @@ internal static class RagIndexFile
             return new Opened(RetrievalIndex.Load(stream, null), null, null, false);
         }
 
-        var embedding = new EmbeddingInfo((string)e["model"]!, (string?)e["weights"], (int?)e["max_tokens"] ?? 512, (int?)e["dimensions"] ?? vectors.Dimensions);
+        var embedding = new EmbeddingInfo((string)e["model"]!, (string?)e["weights"], (int?)e["max_tokens"] ?? 512, (int?)e["dimensions"] ?? vectors.Dimensions, vectors.Type);
         bool reuse = loaded is { } l && l.Model == embedding.Model && l.Weights == embedding.Weights;
         var model = reuse ? loaded!.Value.Instance : ModelChoices.Load(context, new ModelChoices.ModelChoice(embedding.Model, embedding.Weights, null, null, null));
-        var store = new InMemoryVectorStore(vectors.Dimensions, VectorMetric.Cosine);
+        var store = new InMemoryVectorStore(vectors.Dimensions, VectorMetric.Cosine, vectors.Type);      // as the file holds them
         store.UpsertAsync([.. Enumerable.Range(0, vectors.Count).Select(i => new VectorRecord(i.ToString(System.Globalization.CultureInfo.InvariantCulture), vectors[i]))])
             .AsTask().GetAwaiter().GetResult();
         var embedder = new ModelEmbedder(model, embedding.MaxTokens);

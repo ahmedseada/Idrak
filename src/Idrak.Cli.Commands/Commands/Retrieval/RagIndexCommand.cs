@@ -29,7 +29,9 @@ internal sealed class RagIndexCommand : Command
         "  -o, --out INDEX       the index file to write (required)\n" +
         "  -f, --force           replace an existing index file\n" +
         "  -m, --model MODEL     embed the chunks with MODEL for vector search (hybrid index)\n" +
-        "  -w, --weights FORMAT  the embedding model's weight format (int8, int4, bf16, ...)\n" +
+        "  -w, --weights FORMAT  the embedding model's weight format (int8, int4, bf16, any element type)\n" +
+        "      --vectors TYPE    the element type the vectors are held in, in the file and in memory (default float32):\n" +
+        "                        bf16, fp8, int8 or any registered one that can be read and written\n" +
         "      --chunk N         units per chunk (default 200 words, or 5 sentences)\n" +
         "      --overlap N       units shared by consecutive chunks (default 40 words, or 1 sentence)\n" +
         "      --sentences       count chunks in sentences rather than words\n" +
@@ -40,7 +42,7 @@ internal sealed class RagIndexCommand : Command
         "  idrak rag index ./docs -o docs.idx\n" +
         "  idrak rag index ./docs -o docs.idx -m org/model -w int8 --chunk 120 --overlap 20";
 
-    public override IReadOnlyCollection<string> ValueOptions => ["--out", "--model", "--weights", "--chunk", "--overlap", "--extensions", "--max-tokens", "--keywords"];
+    public override IReadOnlyCollection<string> ValueOptions => ["--out", "--model", "--weights", "--vectors", "--chunk", "--overlap", "--extensions", "--max-tokens", "--keywords"];
 
     public override IReadOnlyCollection<string> Flags => ["--force", "--sentences"];
 
@@ -97,11 +99,21 @@ internal sealed class RagIndexCommand : Command
         {
             if (context.Option("--model") is { } modelName)
             {
+                var vectorType = VectorType(context.Option("--vectors"));
                 var choice = ModelChoices.Choose(context, modelName);
                 model = ModelChoices.Load(context, choice);
                 recorder = new Recorder(new ModelEmbedder(model, maxTokens), context);
                 builder.Embeddings(recorder, batchSize: 32).Fusion(60, 50);
-                embedding = new RagIndexFile.EmbeddingInfo(choice.Model, choice.Weights, maxTokens, model.Spec.Dim);
+                if (vectorType is not null)
+                {
+                    builder.VectorType(vectorType);
+                }
+
+                embedding = new RagIndexFile.EmbeddingInfo(choice.Model, choice.Weights, maxTokens, model.Spec.Dim, vectorType);
+            }
+            else if (context.Option("--vectors") is not null)
+            {
+                throw new UsageException("--vectors applies to the chunks' vectors; add --model MODEL.");
             }
             else if (context.Option("--weights") is not null)
             {
@@ -123,7 +135,7 @@ internal sealed class RagIndexCommand : Command
             RagIndexFile.Save(output, index, embedding, recorder?.Vectors, extra);
             long bytes = new FileInfo(output).Length;
             string kind = keywords.Equals(KeywordIndexes.Bm25, StringComparison.OrdinalIgnoreCase) ? "BM25" : keywords;
-            string search = embedding is null ? $"keywords ({kind})" : $"keywords ({kind}) and vectors ({embedding.Model}, {embedding.Dimensions} dimensions)";
+            string search = embedding is null ? $"keywords ({kind})" : $"keywords ({kind}) and vectors ({embedding.Model}, {embedding.Dimensions} dimensions{(embedding.VectorType is { } held ? $", {held.Name}" : "")})";
             context.Write($"Indexed {documents.Count} document(s) into {index.Chunks.Count} chunks of up to {size} {(sentences ? "sentences" : "words")} ({overlap} shared) in {watch.Elapsed.TotalSeconds:F1} s");
             context.Write($"Search: {search}");
             context.Write($"Wrote {output} ({bytes / 1024.0:F1} KiB). Next: idrak rag search \"query\" --index {output}");
@@ -137,6 +149,7 @@ internal sealed class RagIndexCommand : Command
                 ["vectors"] = embedding is not null,
                 ["embedding_model"] = embedding?.Model,
                 ["dimensions"] = embedding?.Dimensions,
+                ["vector_type"] = embedding is null ? null : (embedding.VectorType ?? ElementType.Float32).Name,
                 ["chunk"] = extra["chunk"]!.DeepClone(),
                 ["seconds"] = watch.Elapsed.TotalSeconds,
             });
@@ -145,6 +158,18 @@ internal sealed class RagIndexCommand : Command
         finally
         {
             model?.Dispose();
+        }
+    }
+
+    private static ElementType? VectorType(string? name)
+    {
+        try
+        {
+            return name is null ? null : TypeUses.For(ElementTypes.Get(name), "vectors");
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException($"--vectors {name}: {e.Message}");
         }
     }
 

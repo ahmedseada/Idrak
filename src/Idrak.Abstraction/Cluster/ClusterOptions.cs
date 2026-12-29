@@ -318,7 +318,8 @@ public sealed record ClusterOptions
 
     /// <summary>
     /// How a gradient bucket is compressed on its way: a <c>GradientCompressions</c> name of Idrak.Network ("none",
-    /// "bf16", "top-k", "int8", "fp8", or a plug-in's), or null: "top-k" when <see cref="TopK"/> is set, "bf16" on a
+    /// "bf16", "top-k", "int8", "fp8", a plug-in's, or any registered element type that can be read and written, such as
+    /// "int4" or "fp8_e5m2"), or null: "top-k" when <see cref="TopK"/> is set, "bf16" on a
     /// bfloat16 <see cref="Wire"/>, else "none" (<c>IDRAK_CLUSTER_COMPRESSION</c>).
     /// </summary>
     public string? Compression { get; init; }
@@ -334,7 +335,10 @@ public sealed record ClusterOptions
     /// <summary>The compression a run uses: <see cref="Compression"/>, or the one <see cref="TopK"/> and <see cref="Wire"/> imply.</summary>
     public string CompressionName => Compression ?? (TopK > 0 ? "top-k" : Wire == WireType.BFloat16 ? "bf16" : "none");
 
-    /// <summary>How gradients travel (<c>IDRAK_CLUSTER_WIRE</c>: f32 or bf16).</summary>
+    /// <summary>
+    /// How gradients travel with no compression (<c>IDRAK_CLUSTER_WIRE</c>: f32 or bf16), the two types whose values are summed
+    /// on the way as they are, with no scale; any other element type travels as a compression (<see cref="Compression"/>).
+    /// </summary>
     public WireType Wire { get; init; } = WireType.Float32;
 
     /// <summary>The share of gradient values sent (largest first), from 0 to 1; 0 sends them all (<c>IDRAK_CLUSTER_TOPK</c>).</summary>
@@ -596,7 +600,7 @@ public sealed record ClusterOptions
                 {
                     "f32" or "float32" => WireType.Float32,
                     "bf16" or "bfloat16" => WireType.BFloat16,
-                    _ => throw Bad("IDRAK_CLUSTER_WIRE", wire, "f32 or bf16"),
+                    _ => throw Bad("IDRAK_CLUSTER_WIRE", wire, "f32 or bf16 (any other element type travels with a scale a piece: IDRAK_CLUSTER_COMPRESSION=TYPE)"),
                 },
             };
         }

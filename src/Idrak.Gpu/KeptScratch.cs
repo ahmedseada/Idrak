@@ -45,4 +45,18 @@ internal sealed class KeptScratch
             return grown;
         }
     }
+
+    /// <summary>
+    /// Gives every kept block back to its backend's pool (the next call allocates again). Only while no recorded graph and
+    /// no other thread uses them: after a measurement at the backend's start, which leaves nothing behind.
+    /// </summary>
+    public void Release()
+    {
+        lock (_gate)
+        {
+            _current?.Release();
+            _outgrown?.ForEach(storage => storage.Release());
+            (_current, _outgrown) = (null, null);
+        }
+    }
 }

@@ -51,6 +51,42 @@ public interface IWeightSource
     Abstraction.Generation.IPackedWeight? ReadStored(string name, IReadOnlyList<int> shape, Device device, bool keep) => null;
 
     /// <summary>
+    /// The table <paramref name="name"/> [ids, width] (<paramref name="shape"/>, an embedding table) kept in its file's format
+    /// on <paramref name="device"/>: a <see cref="Abstraction.Generation.StoredWeight"/> [width, ids] whose stored rows
+    /// are the table's, so an embedding looks rows up in it (<see cref="Abstraction.Generation.StoredWeight.Lookup"/>) and a head
+    /// tied to the table multiplies by the same bytes. As <see cref="ReadStored"/> decides and counts; null otherwise
+    /// (the default), and the caller reads float32 values.
+    /// </summary>
+    /// <param name="name">The table's name.</param>
+    /// <param name="shape">Its shape, [ids, width].</param>
+    /// <param name="device">Where the weights are created.</param>
+    /// <param name="keep">Whether weights may be kept as stored (<c>DecoderBuildOptions.KeepPacked</c>).</param>
+    Abstraction.Generation.StoredWeight? ReadStoredTable(string name, IReadOnlyList<int> shape, Device device, bool keep) => null;
+
+    /// <summary>
+    /// The matrix <paramref name="name"/> [rows, columns] (<paramref name="shape"/>, as <see cref="Read"/> takes it), or its
+    /// transpose [columns, rows] when <paramref name="transposed"/>, stored as <paramref name="format"/> on
+    /// <paramref name="device"/>, encoded a block of rows at a time (<see cref="ReadRows"/>) so the float32 matrix is never
+    /// held where the source can read it so, else from the whole matrix; null when the source does not have it. The weights
+    /// <paramref name="format"/> makes of <see cref="Read"/>'s values, either way.
+    /// </summary>
+    /// <param name="format">The format (<see cref="Abstraction.Generation.PackedWeightFormats.For(ElementType)"/>).</param>
+    /// <param name="name">The tensor's name.</param>
+    /// <param name="shape">Its shape, [rows, columns].</param>
+    /// <param name="device">Where the weights are created.</param>
+    /// <param name="transposed">Make the weights of the transpose, [columns, rows].</param>
+    Abstraction.Generation.IPackedWeight? ReadEncoded(Abstraction.Generation.IStreamedFormat format, string name, IReadOnlyList<int> shape, Device device, bool transposed = false)
+    {
+        ArgumentNullException.ThrowIfNull(format);
+        if (format.FromRows(shape[0], shape[1], device, (first, count, destination) => ReadRows(name, shape, first, count, destination), transposed) is { } encoded)
+        {
+            return encoded;
+        }
+
+        return Read(name, shape) is { } values ? format.FromValues(values, shape[0], shape[1], device, transposed) : null;
+    }
+
+    /// <summary>
     /// The matrix <paramref name="name"/> [rows, columns] (<paramref name="shape"/>) read in place from the checkpoint's file
     /// mapping on <paramref name="device"/> (a <see cref="Abstraction.Generation.StoredWeight"/> over the
     /// mapped bytes, whose products equal the float32 weights' bit for bit, with no second copy in memory), when the file

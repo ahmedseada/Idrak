@@ -59,13 +59,15 @@ internal sealed class TuneTool(ToolConsole console)
                    (default: off, turned on if a step runs out of device memory even with --recompute), --recompute (recompute the
                    feed-forward activations in the backward pass: a fifth less activation memory for one kernel per block;
                    default: turned on first when a step runs out of device memory), --bf16-activations (hold the activations
-                   as bfloat16 between the passes: half their memory; default: turned on second), --no-activation-estimate
+                   as bfloat16 between the passes: half their memory; default: turned on second), --activation-type TYPE (hold
+                   them in another element type: fp8, int8, a plug-in's; IDRAK_ACTIVATION_TYPE), --no-activation-estimate
                    (start from these settings and step down only when a step runs out of device memory; default: each
                    batch shape starts at the rung its estimated memory fits, IDRAK_ACTIVATION_ESTIMATE), --no-packing,
                    --no-graphs, --fp8 (the frozen base's forward products in FP8, checked against bfloat16 first),
                    --adapter DIR (continue training an adapter), --time-steps (time a few steps instead of training),
                    --cpu-optimizer (the optimizer's update on the CPU, its state in system memory),
-                   --optimizer adamw|adam|adamw8bit|sgd, --weight-decay 0, --momentum 0.9 (sgd),
+                   --optimizer adamw|adam|adamw8bit|sgd (adamw/TYPE and adam/TYPE hold their moments in an element type:
+                   adamw/bf16, adamw/fp8; under 8 bits coarser), --weight-decay 0, --momentum 0.9 (sgd),
                    --schedule cosine|linear|constant|wsd, --warmup 0.03 (fraction of the steps), --min-lr 0, --decay 0.2 (wsd),
                    --loss sft|dpo|orpo|simpo (dpo, orpo, simpo: preference rows with prompt, chosen and rejected), --beta B
                    (dpo 0.1, orpo's lambda 0.1, simpo 2), --margin G (simpo 1), --adapter-type lora|dora
@@ -91,8 +93,9 @@ internal sealed class TuneTool(ToolConsole console)
                    taken, nothing generated; auto: the distinct answers in the data; accuracy and recall per answer)
         Chat:      --system S, --max-new N, --temperature T (0: greedy)
         Model:     --cuda | --gpu | --cpu | --device cuda:N | vulkan:N (default: the best GPU found, else the CPU; any CUDA
-                   GPU works, the faster kernels load where the GPU has them), --int8 | --int4 | --bf16 (base weights), --context N,
-                   --kv8 | --kv16 | --kv FORMAT (float32, int8, bfloat16), --no-think, --offload, --gpu-memory GiB,
+                   GPU works, the faster kernels load where the GPU has them), --int8 | --int4 | --bf16 | --weights F (base
+                   weights: any packed format, element type or rules such as "experts=int4;embed=fp8"), --context N,
+                   --kv8 | --kv16 | --kv FORMAT (float32, int8, bfloat16 or any element type), --no-think, --offload, --gpu-memory GiB,
                    --dtype auto | float32 | bf16 | f16 (the element type the products compute in: auto, the default, what the GPU
                    computes natively, said per device; IDRAK_DEFAULT_DTYPE), --matmul fp32|bf16|fp8 (the products' precision over it),
                    --device-layers N | auto (chat and evaluate of a model larger than the GPU: N layers on it, the rest computed by
@@ -112,7 +115,7 @@ internal sealed class TuneTool(ToolConsole console)
         "--min-lr", "--decay", "--loss", "--beta", "--margin", "--adapter-type", "--gpu-memory", "--matmul", "--samples", "--batch", "--max-new",
         "--metric", "--choices", "--temperature", "--eval-fraction", "--system", "--kind", "--max-rows", "--seed", "--min-chars", "--max-chars",
         "--balance", "--data-format", "--images", "--image-transform", "--vision", "--vision-option", "--parts", "--feature-cache", "--metric-every",
-        "--metric-samples", "--audio", "--audio-prompt", "--resume-from", "--device-layers", "--moe-experts", "--dtype",
+        "--metric-samples", "--audio", "--audio-prompt", "--resume-from", "--device-layers", "--moe-experts", "--dtype", "--weights", "--activation-type",
     ];
 
     /// <summary>The flags.</summary>
@@ -132,7 +135,7 @@ internal sealed class TuneTool(ToolConsole console)
     public static readonly string[] SessionValueOptions =
     [
         "--rank", "--alpha", "--lr", "--max-length", "--batch-tokens", "--accumulate", "--targets", "--optimizer", "--weight-decay", "--momentum", "--schedule",
-        "--warmup", "--min-lr", "--decay", "--adapter-type", "--adapter", "--context", "--matmul", "--gpu-memory", "--dtype",
+        "--warmup", "--min-lr", "--decay", "--adapter-type", "--adapter", "--context", "--matmul", "--gpu-memory", "--dtype", "--activation-type",
     ];
 
     /// <summary>The flags of train that set up a fine-tuning session (the activations' memory, the packing, FP8, the optimizer's place, offloading).</summary>
@@ -145,6 +148,7 @@ internal sealed class TuneTool(ToolConsole console)
     private readonly List<string> positional = [];
     private IKeyValueLayout? kvLayout;
     private bool int8, bf16, int4, kv8, kv16, noThink, profileTraining, offload;
+    private string? weightType;                                             // --weights: any other packed format, element type or rules
     private bool shuffleRows = true, dedupRows = true, mixByWeight;
     private int context = 4096, samples = 100, maxNew = 512, evaluationBatch = 8, seed, minChars, maxChars;
     private long maxRows;
@@ -235,12 +239,13 @@ internal sealed class TuneTool(ToolConsole console)
                 case "--int8": int8 = true; break;
                 case "--bf16": bf16 = true; break;
                 case "--int4": int4 = true; break;
+                case "--weights": weightType = Next(); break;
                 case "--kv8": kv8 = true; break;
                 case "--kv16": kv16 = true; break;
                 case "--kv":
                     string kvName = Next();
-                    kvLayout = KeyValueLayouts.Names.Contains(kvName, StringComparer.OrdinalIgnoreCase) ? KeyValueLayouts.Get(kvName)
-                        : throw new ArgumentException($"--kv {kvName}: unknown format ({string.Join(", ", KeyValueLayouts.Names)}).");
+                    kvLayout = KeyValueLayouts.Find(kvName)
+                        ?? throw new ArgumentException($"--kv {kvName}: unknown format ({string.Join(", ", KeyValueLayouts.Names)}, or any registered element type that can be read and written).");
                     break;
                 case "--no-think": noThink = true; break;
                 case "--context": context = NextInt(); break;
@@ -262,6 +267,7 @@ internal sealed class TuneTool(ToolConsole console)
                 case "--checkpointing": tuning = tuning with { Checkpointing = true }; break;
                 case "--recompute": tuning = tuning with { RecomputeFeedForward = true }; break;
                 case "--bf16-activations": tuning = tuning with { BFloat16Activations = true }; break;
+                case "--activation-type": tuning = tuning with { ActivationType = ActivationMemory.Choose(Next(), compress: true)?.Name ?? "float32" }; break;
                 case "--no-activation-estimate": tuning = tuning with { EstimateActivations = false }; break;
                 case "--no-packing": tuning = tuning with { Packing = false }; break;
                 case "--no-graphs": tuning = tuning with { CudaGraphs = false }; break;
@@ -502,9 +508,9 @@ internal sealed class TuneTool(ToolConsole console)
                     return Chat();
                 case "export":
                 {
-                    if (int8 || int4 || bf16)
+                    if (int8 || int4 || bf16 || weightType is not null)
                     {
-                        _error.WriteLine("export merges into float weights: leave out --int8, --int4 and --bf16.");
+                        _error.WriteLine("export merges into float weights: leave out --int8, --int4, --bf16 and --weights.");
                         return 1;
                     }
 
@@ -1483,8 +1489,8 @@ internal sealed class TuneTool(ToolConsole console)
             ExpertPlacement = training ? Idrak.Models.Abstractions.ExpertPlacements.Resident : moeExperts,
             ElementType = dtype,
             ElementTypeSource = "--dtype",
-        });
-        _out.WriteLine($"loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}{(int8 ? ", int8 weights" : int4 ? ", int4 weights" : bf16 ? ", bf16 weights" : "")}");
+        }.WithWeights(weightType, "--weights"));
+        _out.WriteLine($"loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}{(int8 ? ", int8 weights" : int4 ? ", int4 weights" : bf16 ? ", bf16 weights" : weightType is not null ? $", {weightType} weights" : "")}");
         _out.WriteLine($"  {model.Spec.ParameterCount / 1e6:F0}M parameters, {model.Spec.Layers} layers, dim {model.Spec.Dim}, heads {model.Spec.Heads}/{model.Spec.KvHeads}, "
                        + $"vocabulary {model.Spec.Vocabulary}, context {model.MaxPositions}");
         foreach (var type in model.DeviceElementTypes)

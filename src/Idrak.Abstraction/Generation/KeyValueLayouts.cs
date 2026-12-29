@@ -24,6 +24,12 @@ public interface IKeyValueLayout : IKind
     int RowWidth(int headDim);
 
     /// <summary>
+    /// <see cref="RowWidth(int)"/> of a row of <paramref name="keys"/> or of values, for a format that stores the two
+    /// differently; the same for both by default.
+    /// </summary>
+    int RowWidth(int headDim, bool keys) => RowWidth(headDim);
+
+    /// <summary>
     /// Writes keys and values [rows, steps, headDim] (float32) into <paramref name="cache"/> at the position held in the
     /// one-element device tensor <paramref name="position"/> (the positions already decoded).
     /// </summary>
@@ -63,6 +69,15 @@ public interface IKeyValueLayout : IKind
     /// kernels; false from the multi-head attention layer. A format of one's own may ignore it.
     /// </param>
     Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels);
+
+    /// <summary>
+    /// Refuses a <paramref name="device"/> the format cannot store or attend on, naming what is missing: called once when a
+    /// context or a cache is made there, before any memory is taken. The default accepts every device.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The format cannot be used on the device.</exception>
+    void EnsureSupported(Device device)
+    {
+    }
 }
 
 /// <summary>
@@ -77,7 +92,14 @@ public interface IScaledLayout : IKeyValueLayout;
 /// work on the device (no reads back to the host, no uploads), so a decoding step can be recorded once as a CUDA graph
 /// and replayed. A format that is not runs every step as it is. The built-in formats are recordable.
 /// </summary>
-public interface IRecordableLayout : IKeyValueLayout, IRecordable;
+public interface IRecordableLayout : IKeyValueLayout, IRecordable
+{
+    /// <summary>
+    /// Whether that holds on <paramref name="device"/>: false where the device runs one of the format's operations on the
+    /// host, so steps there are run as they are. The default is true.
+    /// </summary>
+    bool RecordsOn(Device device) => true;
+}
 
 /// <summary>
 /// A key/value cache format for decoder layers with a sliding window or soft-capped scores: a sliding window's cache may
@@ -110,7 +132,7 @@ public interface IFusedWriteLayout : IKeyValueLayout
 
 /// <summary>
 /// A base for a key/value cache format of one's own (<see cref="IKeyValueLayout"/>): it implements
-/// <see cref="RowWidth"/>, <see cref="Write"/> and <see cref="Expand"/>, and attends through the default
+/// <see cref="RowWidth(int)"/>, <see cref="Write"/> and <see cref="Expand"/>, and attends through the default
 /// <see cref="Attend"/> (keys and values expanded to float32, then masked products), which runs on every backend. The
 /// built-in formats (<see cref="KeyValueFormat"/>) use their own kernels. Register a format by its name with
 /// <see cref="KeyValueLayouts.Register"/>; what it can do beyond the base is the interface of that capability
@@ -232,6 +254,17 @@ public interface IRowStartsLayout : IKeyValueLayout
     /// <param name="headsPerRow">Cache rows per sequence (the key/value heads).</param>
     /// <param name="variant">A sliding window or soft-capped scores.</param>
     Tensor? AttendRows(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, Tensor starts, int headsPerRow, AttentionVariant variant);
+
+    /// <summary>
+    /// The same attention, given the decoding <paramref name="context"/> rather than its position: what the attention
+    /// layers call. A format that reads only the filled positions finds their number here
+    /// (<see cref="DecodingContext.LengthOf"/>); the default passes the cache's position on.
+    /// </summary>
+    Tensor? AttendRows(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, Tensor starts, int headsPerRow, AttentionVariant variant)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return AttendRows(q, cache, context.PositionOf(cache), steps, scale, starts, headsPerRow, variant);
+    }
 }
 
 /// <summary>Which key/value cache format a run uses and how it was chosen (<see cref="KeyValueLayouts.Choose"/>).</summary>
@@ -247,8 +280,11 @@ public sealed record KeyValueLayoutChoice(IKeyValueLayout Layout, bool Picked, s
 
 /// <summary>
 /// The key/value cache formats by name: "float32", "int8" and "bfloat16" (the built-in <see cref="KeyValueFormat"/>s) are
-/// registered; add formats of one's own with <see cref="Register"/>, so options and tools can choose them by name. A run's
-/// format is chosen by <see cref="Choose"/>: the user's (<c>--kv</c>, IDRAK_KV_CACHE_TYPE), else the run's compute type.
+/// registered; add formats of one's own with <see cref="Register"/>, so options and tools can choose them by name. Every
+/// other registered element type (<see cref="ElementTypes"/>) that can be read and written is a format too, by its own
+/// name, with nothing to register here (<see cref="For(ElementType)"/>): float16, fp8, int4 with a scale per block, or a type
+/// an app defines. A run's format is chosen by <see cref="Choose"/>: the user's (<c>--kv</c>, IDRAK_KV_CACHE_TYPE), else the
+/// run's compute type.
 /// </summary>
 public static class KeyValueLayouts
 {
@@ -274,6 +310,74 @@ public static class KeyValueLayouts
         format is >= KeyValueFormat.Float32 and <= KeyValueFormat.BFloat16 ? BuiltIn[(int)format]
             : throw new ArgumentException($"{format} is not a built-in format; pass the layout itself (or its name to KeyValueLayouts.Get).", nameof(format));
 
+    // One layout a type (and a pair), so formats compare by reference; by type, not name, since an app may register another over a name.
+    private static readonly ConditionalWeakTable<ElementType, ElementLayout> ByType = [];
+    private static readonly ConditionalWeakTable<ElementType, ConditionalWeakTable<ElementType, ElementLayout>> ByPair = [];
+
+    /// <summary>
+    /// The bytes of float32 scratch an attention step may widen cached rows to at once, where a stored format has no pass of
+    /// its own for them (rows of different lengths, keys and values of two types): it goes a few sequences at a time, never
+    /// less than one. Null (the default, unless IDRAK_KV_SCRATCH_MB says) takes a sixteenth of the memory the device reports
+    /// free at the step (<see cref="Devices.Backend.AvailableMemory"/>), or every row at once where it reports none.
+    /// </summary>
+    public static long? ScratchBytes { get; set; } =
+        long.TryParse(Environment.GetEnvironmentVariable("IDRAK_KV_SCRATCH_MB"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long megabytes)
+            && megabytes > 0 ? megabytes << 20 : null;
+
+    internal static long ScratchFor(Device device) => ScratchBytes ?? (device.Backend.AvailableMemory() is { } free ? free / 16 : long.MaxValue);
+
+    /// <summary>
+    /// The format storing keys as <paramref name="keys"/> and values as <paramref name="values"/> ("fp8/int4_x32" by name),
+    /// each as <see cref="For(ElementType)"/> takes it: attention is more sensitive to the keys' rounding than the values', or
+    /// the other way round for some models. One type for both is that type's own format.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A type cannot be read or written: the message names it and the missing part.</exception>
+    public static IKeyValueLayout For(ElementType keys, ElementType values)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        ArgumentNullException.ThrowIfNull(values);
+        return ReferenceEquals(keys, values) ? For(keys)
+            : ByPair.GetValue(keys, static _ => []).GetValue(values, v => ElementLayout.Of(keys, v));
+    }
+
+    /// <summary>
+    /// The format storing keys and values as <paramref name="type"/>, any registered element type or one an app holds: the
+    /// format registered under its name where there is one (the built-in float32, int8 and bfloat16), else one made from
+    /// the type's own encoder and decoder (a plain integer type with a scale per block: <see cref="ScaledTypes"/>).
+    /// </summary>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public static IKeyValueLayout For(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return Registered(type) ?? ByType.GetValue(type, static t => ElementLayout.Of(t));
+    }
+
+    // The format registered for `type`: the library's formats store the library's types, so a type an app registered under
+    // one of their names takes the app's own format of that name, or one made from the type.
+    private static IKeyValueLayout? Registered(ElementType type) =>
+        Registry.Find(type.Name) is { } layout
+        && (Registry.Origin(type.Name) != Overrides.Library || ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type)) ? layout : null;
+
+    /// <summary>
+    /// The format <paramref name="name"/> (any case) names: a registered format, else an element type's
+    /// (<see cref="For(ElementType)"/>; short names too: bf16, f16, fp8), or two element types' "keys/values"
+    /// (<see cref="For(ElementType, ElementType)"/>). Null when it names none.
+    /// </summary>
+    /// <exception cref="NotSupportedException">It names a type that cannot be read or written (the message says what it lacks).</exception>
+    public static IKeyValueLayout? Find(ReadOnlySpan<char> name)
+    {
+        name = name.Trim();
+        var named = Registry.Find(name);
+        return named is not null && Registry.Origin(name.ToString()) != Overrides.Library ? named     // an app's own of that very name
+            : ElementTypes.Find(name) is { } type ? For(type)
+            : named is null && name.IndexOf('/') is > 0 and var slash && ElementTypes.Find(name[..slash]) is { } keys && ElementTypes.Find(name[(slash + 1)..]) is { } values
+                ? For(keys, values)
+            : named;
+    }
+
+    /// <summary>What a name that is no format is told: the registered formats, and that any element type's name is one.</summary>
+    internal static string Accepted => $"{string.Join(", ", Registry.Names)}, any registered element type that can be read and written ({nameof(ElementTypes)}: float16, fp8, int4, an app's own), or keys and values of two (fp8/int4)";
+
     /// <summary>The built-in format <paramref name="layout"/> stores, or <see cref="KeyValueFormat.Custom"/> for a format of one's own.</summary>
     public static KeyValueFormat FormatOf(IKeyValueLayout layout)
     {
@@ -298,10 +402,12 @@ public static class KeyValueLayouts
     /// <summary>The registered format names.</summary>
     public static IReadOnlyCollection<string> Names => Registry.Names;
 
-    /// <summary>The layout registered as <paramref name="name"/> (any case).</summary>
-    public static IKeyValueLayout Get(ReadOnlySpan<char> name) => Registry.Find(name)
+    /// <summary>The format <paramref name="name"/> (any case) names: a registered one, or an element type's (<see cref="Find"/>).</summary>
+    /// <exception cref="NotRegisteredException">Neither a format nor an element type of the name is registered.</exception>
+    /// <exception cref="NotSupportedException">It names a type that cannot be read or written (the message says what it lacks).</exception>
+    public static IKeyValueLayout Get(ReadOnlySpan<char> name) => Find(name)
         ?? throw new NotRegisteredException(nameof(KeyValueLayouts), name.ToString(), Registry.Names,
-            $"No key/value cache format '{name}' is registered ({string.Join(", ", Registry.Names)}); add it with KeyValueLayouts.Register.");
+            $"No key/value cache format '{name}' is registered ({Accepted}); add it with KeyValueLayouts.Register.");
 
     /// <summary>The library's layout <paramref name="name"/>, whatever an app registered over it; null when the library has none.</summary>
     public static IKeyValueLayout? Default(string name) => Registry.Default(name);
@@ -320,9 +426,10 @@ public static class KeyValueLayouts
     /// <paramref name="asked"/> (a run's option, named <paramref name="source"/>) when given, else
     /// <see cref="EnvironmentVariable"/>, else <see cref="Auto"/>, which keeps the compute type (the format registered under
     /// its name: bfloat16 for a bfloat16 run, float32 for a float32 one; float32 where none is). A name is a registered
-    /// format's or an element type's (short names too: bf16, f32).
+    /// format's or any element type's (<see cref="Find"/>; short names too: bf16, f32).
     /// </summary>
-    /// <exception cref="NotRegisteredException">No format of the name is registered (the message names the source and the registered ones).</exception>
+    /// <exception cref="NotRegisteredException">No format or type of the name is registered (the message names the source and the registered ones).</exception>
+    /// <exception cref="NotSupportedException">It names a type that cannot be read or written (the message says what it lacks).</exception>
     public static KeyValueLayoutChoice Choose(string? asked, ElementType computeType, string source = "--kv")
     {
         ArgumentNullException.ThrowIfNull(computeType);
@@ -342,9 +449,22 @@ public static class KeyValueLayouts
         }
 
         var name = value.AsSpan().Trim();
-        var layout = Registry.Find(name) ?? (ElementTypes.Find(name) is { } type ? Registry.Find(type.Name) : null)
-            ?? throw new NotRegisteredException(nameof(KeyValueLayouts), name.ToString(), Registry.Names,
-                $"{from} '{value}': no key/value cache format of that name is registered ({Auto}, {string.Join(", ", Registry.Names)}); add it with KeyValueLayouts.Register.");
+        IKeyValueLayout? layout;
+        try
+        {
+            layout = Find(name);
+        }
+        catch (NotSupportedException e)
+        {
+            throw new NotSupportedException($"{from} '{value}': {e.Message}", e);
+        }
+
+        if (layout is null)
+        {
+            throw new NotRegisteredException(nameof(KeyValueLayouts), name.ToString(), Registry.Names,
+                $"{from} '{value}': no key/value cache format of that name is registered ({Auto}, {Accepted}); add it with KeyValueLayouts.Register.");
+        }
+
         return new KeyValueLayoutChoice(layout, Picked: false, Source: from, $"selected by the user ({from})");
     }
 

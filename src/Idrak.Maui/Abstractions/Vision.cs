@@ -14,8 +14,14 @@ namespace Idrak.Maui.Abstractions;
 /// <param name="Context">The longest prompt and answer in tokens, the page's image tokens included (capped by the model's own).</param>
 public sealed record VisionLoadRequest(string Model, string Path, string Device, string? Weights, KeyValueFormat CacheFormat, int Context)
 {
+    /// <summary>The attention cache's format by name, over <see cref="CacheFormat"/>: a registered format or any element type (<see cref="KeyValueLayouts.Get"/>); null: <see cref="CacheFormat"/>.</summary>
+    public string? CacheName { get; init; }
+
+    /// <summary>How the attention cache is stored: <see cref="CacheName"/>'s layout, else <see cref="CacheFormat"/>'s.</summary>
+    public IKeyValueLayout CacheLayout => CacheName is { } name ? KeyValueLayouts.Get(name) : KeyValueLayouts.For(CacheFormat);
+
     /// <summary>The key the model is loaded under in the model service's vision host: one loaded model a key.</summary>
-    public string Key => string.Join('\n', System.IO.Path.GetFullPath(Path), Device.ToLowerInvariant(), Weights ?? "", CacheFormat.ToString(),
+    public string Key => string.Join('\n', System.IO.Path.GetFullPath(Path), Device.ToLowerInvariant(), Weights ?? "", CacheName ?? CacheFormat.ToString(),
         Context.ToString(System.Globalization.CultureInfo.InvariantCulture));
 }
 

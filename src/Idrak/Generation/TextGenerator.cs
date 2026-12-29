@@ -82,8 +82,9 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     public KeyValueFormat CacheFormat { get; init; } = KeyValueFormat.Float32;
 
     /// <summary>
-    /// The KV cache's layout when set (a format of one's own, or a built-in one by name with <see cref="KeyValueLayouts.Get"/>);
-    /// it takes precedence over <see cref="CacheFormat"/>. Default null: the layout of <see cref="CacheFormat"/>.
+    /// The KV cache's layout when set (a format of one's own, a built-in one or any element type's by name with
+    /// <see cref="KeyValueLayouts.Get"/>, or <see cref="KeyValueLayouts.For(ElementType)"/>); it takes precedence over
+    /// <see cref="CacheFormat"/>. Default null: the layout of <see cref="CacheFormat"/>.
     /// </summary>
     public IKeyValueLayout? CacheLayout { get; init; }
 
@@ -226,7 +227,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         int capacity = Math.Max(decoding.CacheSlots, decoding.SlotsFor(decoding.Length + length));
 
         var layout = decoding.Layout;
-        long Bytes(long rows, int headDim) => rows * (2L * layout.RowWidth(headDim) + (layout is IScaledLayout ? 2 : 0)) * sizeof(float);
+        long Bytes(long rows, int headDim) => rows * ((long)layout.RowWidth(headDim, keys: true) + layout.RowWidth(headDim, keys: false) + (layout is IScaledLayout ? 2 : 0)) * sizeof(float);
         long bytes = 0;
         foreach (var attention in Attention.Layers)
         {
@@ -720,8 +721,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                 .Select(i => i with { Position = i.Position + starts[r] }))]
             : [];
         using var sampler = CreateSampler(new SamplerRequest(Device, rows, SampledVocabulary(), limit + 1, 1, options) { Tokenizer = Tokenizer });   // no penalties here
-        // Rows of different lengths need a cache whose format attends from per-row starts (IRowStartsLayout: float32,
-        // bfloat16); another format decodes them in float32.
+        // Rows of different lengths need a cache whose format attends from per-row starts (IRowStartsLayout: every built-in
+        // but int8, and every element type's); another format decodes them in float32.
         var batchLayout = !padded || Layout is IRowStartsLayout ? Layout : KeyValueLayouts.For(KeyValueFormat.Float32);
         using var decoding = new DecodingContext(Device, rows, promptLength + limit, batchLayout)
         {

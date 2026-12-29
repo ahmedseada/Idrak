@@ -215,6 +215,7 @@ internal static class SpeechPretraining
             MaxGradientNorm = Real(context, "--clip", options.MaxGradientNorm),
             HostOptimizer = context.Flag("--host-optimizer") || options.HostOptimizer,
             BFloat16Activations = context.Flag("--bf16-activations") ? true : options.BFloat16Activations,
+            ActivationType = ModelChoices.ActivationType(context) ?? options.ActivationType,
             Checkpointing = Switch("--checkpointing", "--no-checkpointing") ?? options.Checkpointing,
             SaveEvery = context.IntOption("--save-every", options.SaveEvery),
             KeepCheckpoints = context.IntOption("--keep", options.KeepCheckpoints),

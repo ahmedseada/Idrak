@@ -155,8 +155,24 @@ public sealed record SpeechModelOptions
     /// <summary>How the projection weights are held (as stored, float32, bfloat16).</summary>
     public EncoderWeights Weights { get; init; } = EncoderWeights.AsStored;
 
+    /// <summary>
+    /// The registered packed format or element type (<see cref="PackedWeightFormats.Get"/>: int8, fp8, an app's own) the
+    /// projection weights are stored in once read, over <see cref="Weights"/>; null keeps <see cref="Weights"/>. They are
+    /// fixed then: leave it out to train the model.
+    /// </summary>
+    public string? WeightType { get; init; }
+
     /// <summary>The decoder's key/value cache format.</summary>
     public KeyValueFormat Cache { get; init; } = KeyValueFormat.Float32;
+
+    /// <summary>
+    /// The decoder's key/value cache stored by a layout, over <see cref="Cache"/>: any registered format or element type
+    /// (<see cref="KeyValueLayouts.Get"/>, <see cref="KeyValueLayouts.For(ElementType)"/>), or one of your own. Null takes <see cref="Cache"/>.
+    /// </summary>
+    public IKeyValueLayout? CacheLayout { get; init; }
+
+    /// <summary>The layout the cache is stored by: <see cref="CacheLayout"/>, else <see cref="Cache"/>'s.</summary>
+    public IKeyValueLayout Layout => CacheLayout ?? KeyValueLayouts.For(Cache);
 
     /// <summary>The architecture to read the checkpoint as, when config.json names none or another.</summary>
     public string? Architecture { get; init; }

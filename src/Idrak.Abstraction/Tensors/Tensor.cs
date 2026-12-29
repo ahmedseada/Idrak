@@ -124,7 +124,7 @@ public sealed partial class Tensor : IDisposable
     // Whether views are made on this tensor's device: on (TensorViews.Enabled) where its kernels read strides, except while
     // recorded activations are kept as bfloat16 (ActivationMemory.CompressToBFloat16): there a copy is packed to half its
     // size, where a view would keep its source's float values for as long as it lives.
-    internal bool MakesViews => TensorViews.Enabled && !(ActivationMemory.BFloat16 && Autograd.IsEnabled) && IsFloat32
+    internal bool MakesViews => TensorViews.Enabled && !(ActivationMemory.StoredType is not null && Autograd.IsEnabled) && IsFloat32
         && Backend.Capabilities.StridedInputs.Contains(Operations.Ops.StridedCopy);
 
     // A view of this tensor's elements through `layout` (over the storage this tensor's elements sit in); not tracked for
@@ -463,9 +463,9 @@ public sealed partial class Tensor : IDisposable
 
     // A tensor no scope captures whose memory is given back at once, its values made by `recompute` on its first restore
     // (Backend.Restore): a deferred tensor moved inside DeferredTensors.StayDeferred.
-    internal static Tensor Evicted(ReadOnlySpan<int> shape, Device device, bool requiresGrad, Action<Storage> recompute)
+    internal static Tensor Evicted(ReadOnlySpan<int> shape, Device device, ElementType type, bool requiresGrad, Action<Storage> recompute)
     {
-        var t = Empty(shape, device, track: false);
+        var t = Empty(shape, device, type, track: false);
         device.Backend.Evict(t.Storage, recompute);
         t.RequiresGrad = requiresGrad;
         return t;
@@ -873,6 +873,41 @@ public sealed partial class Tensor : IDisposable
         var packed = Backend.Allocate((Size + 1) / 2, zeroed: false);
         Backend.PackBFloat16(Storage, packed, Size);
         EvictToPacked(packed);
+    }
+
+    /// <summary>
+    /// <see cref="CompressToBFloat16"/> in any element type that can be read and written: rows of the last dimension, each
+    /// whole blocks of <paramref name="type"/>, widened when a backward step needs them. A tensor whose rows would take no
+    /// less so (short rows of a long block) keeps its values.
+    /// </summary>
+    internal void CompressTo(ElementType type)
+    {
+        if (ReferenceEquals(type, ElementType.BFloat16))
+        {
+            CompressToBFloat16();
+            return;
+        }
+
+        if (_disposed != 0 || Storage.Evicted || Storage.Packed is not null || Size < 2)
+        {
+            return;
+        }
+
+        int dim = _shape.Length == 0 ? Size : _shape[^1], rows = Size / dim, words = type.RowWords(dim);
+        if (words >= dim)
+        {
+            return;
+        }
+
+        TypeUses.Check(type, Device, "activations", written: true, Operations.Ops.KeyValueWriteStored, Operations.Ops.KeyValueExpandStored);
+        var stored = Backend.Allocate(checked(rows * words), zeroed: false);
+        using (var position = Zeros([1], Device))
+        {
+            Backend.KeyValueWriteStored(Storage, stored, position.Storage, 1, rows, rows, dim, type);
+        }
+
+        Backend.Evict(Storage, s => s.Backend.KeyValueExpandStored(stored, s, rows, dim, type));
+        Storage.Released = stored.Release;
     }
 
     /// <summary>

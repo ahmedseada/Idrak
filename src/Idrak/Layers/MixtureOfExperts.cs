@@ -19,7 +19,9 @@ namespace Idrak.Layers;
 /// the CPU and Vulkan), with float32 gated experts and no forward hooks, the routing stays where it is:
 /// <see cref="Backend.RouteTopK"/> writes each token's weights and the rows grouped by expert, and
 /// <see cref="Backend.ExpertGatedPair"/> and <see cref="Backend.ExpertMatMul"/> run every expert over its rows as their
-/// offsets say (nothing is read back to the host, so a decoding step through it is recorded and replayed). With
+/// offsets say (nothing is read back to the host, so a decoding step through it is recorded and replayed). Experts whose
+/// weights are stored in an element type (<see cref="StoredWeight"/>: a checkpoint's own format, or any type they were
+/// encoded in) run the same way through <see cref="Backend.ExpertStoredMatMul"/>, their weights read as stored. With
 /// <see cref="RoutesOnDevice"/> off on such a device, the routing is read back and computed on the host, then uploaded and
 /// run through the same expert operations, so both give the same values bit for bit. Otherwise (training, packed or
 /// adapted experts, or a device without those kernels) the routing is read back to the host on every call (a few values
@@ -376,6 +378,8 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         var cache = Cache;
         int hidden = Experts[0].Up.OutFeatures;
         var activation = Experts[0].Activation;
+        bool floats = false;
+        (StoredWeight Gate, StoredWeight Up, StoredWeight Down)? stored = null;
         for (int e = 0; e < _experts.Length; e++)
         {
             var expert = _experts[e];
@@ -384,13 +388,33 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
                 continue;
             }
 
-            if (expert.Gate is not { } gate || expert.Activation != activation || !Linear.PlainFloat(gate) || !Linear.PlainFloat(expert.Up) || !Linear.PlainFloat(expert.Down)
-                || gate.OutFeatures != hidden || expert.Up.OutFeatures != hidden || expert.Down.InFeatures != hidden)
+            if (expert.Gate is not { } gate || expert.Activation != activation || gate.OutFeatures != hidden || expert.Up.OutFeatures != hidden || expert.Down.InFeatures != hidden)
             {
                 return false;
             }
 
-            if (cache is null && (gate.Weight.Device != input.Device || expert.Up.Weight.Device != input.Device || expert.Down.Weight.Device != input.Device
+            // Every expert in float32, or each projection of every expert stored as the first one's is.
+            if (Linear.PlainFloat(gate) && Linear.PlainFloat(expert.Up) && Linear.PlainFloat(expert.Down))
+            {
+                if (stored is not null)
+                {
+                    return false;
+                }
+
+                floats = true;
+            }
+            else if (!floats && Linear.PlainStored(gate) is { } g && Linear.PlainStored(expert.Up) is { } u && Linear.PlainStored(expert.Down) is { } d
+                && (stored is null ? StoresExperts(input.Backend, g) && StoresExperts(input.Backend, u) && StoresExperts(input.Backend, d)
+                    : SameFormat(g, stored.Value.Gate) && SameFormat(u, stored.Value.Up) && SameFormat(d, stored.Value.Down)))
+            {
+                stored ??= (g, u, d);
+            }
+            else
+            {
+                return false;
+            }
+
+            if (cache is null && (gate.Device != input.Device || expert.Up.Device != input.Device || expert.Down.Device != input.Device
                 || gate.Bias is { } gb && gb.Device != input.Device || expert.Up.Bias is { } ub && ub.Device != input.Device
                 || expert.Down.Bias is { } db && db.Device != input.Device))
             {
@@ -400,6 +424,12 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
 
         return true;
     }
+
+    // Whether the device runs the experts' stored product on this weight itself; where it does not, each expert's own layers
+    // run on its rows (a call through the host for all of them would copy every expert's weights every time).
+    private static bool StoresExperts(Backend backend, StoredWeight weight) => TypeUses.Runs(weight.Type, backend, written: false, Ops.ExpertStoredMatMul);
+
+    private static bool SameFormat(StoredWeight a, StoredWeight b) => ReferenceEquals(a.Type, b.Type) && a.Layout.Equals(b.Layout) && a.RowLength == b.RowLength;
 
     // The experts through the device's operations (inference): the routing where the tensors are (RouteTopK writes the
     // weights and the rows grouped by expert), or the host's (`routed`: its weights and the rows grouped as RouteTopK groups
@@ -484,6 +514,12 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     private void ExpertOperations(Backend backend, Tensor rows, Tensor offsets, Tensor gated, Tensor outputs, int[] weightsOf)
     {
         int dim = Router.InFeatures, slots = rows.Shape[0], hidden = Experts[0].Up.OutFeatures;
+        if (_experts[weightsOf[0]].Up.PackedWeight is StoredWeight)
+        {
+            StoredExpertOperations(backend, rows, offsets, gated, outputs, weightsOf);
+            return;
+        }
+
         var pairs = new (Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)[weightsOf.Length];
         var downs = new (Storage Weight, Storage? Bias)[weightsOf.Length];
         for (int e = 0; e < weightsOf.Length; e++)
@@ -500,6 +536,38 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         start = Telemetry.Start(TelemetryLevel.Operations);
         backend.ExpertMatMul(gated.Storage, offsets.Storage, downs, outputs.Storage, slots, hidden, dim);
         Tensor.Traced("expert_matmul", outputs, start);
+    }
+
+    // ExpertOperations for experts whose weights are stored in an element type: the gate and up projections and their gated
+    // activation, then the down projections, each reading the weights as stored.
+    private void StoredExpertOperations(Backend backend, Tensor rows, Tensor offsets, Tensor gated, Tensor outputs, int[] weightsOf)
+    {
+        int hidden = Experts[0].Up.OutFeatures;
+        using var gate = Tensor.Empty(gated.Shape, rows.Device, track: false);
+        using var up = Tensor.Empty(gated.Shape, rows.Device, track: false);
+        StoredProduct(rows, gate, static expert => expert.Gate!);
+        StoredProduct(rows, up, static expert => expert.Up);
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        backend.GatedActivation(gate.Storage, up.Storage, gated.Storage, gated.Size, (int)Experts[0].Activation);
+        Tensor.Traced("gated_activation", gated, start);
+        StoredProduct(gated, outputs, static expert => expert.Down);
+
+        void StoredProduct(Tensor x, Tensor y, Func<FeedForward, Linear> projection)
+        {
+            var experts = new (Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)[weightsOf.Length];
+            var first = (StoredWeight)projection(_experts[weightsOf[0]]).PackedWeight!;
+            for (int e = 0; e < weightsOf.Length; e++)
+            {
+                var layer = projection(_experts[weightsOf[e]]);
+                var weight = (StoredWeight)layer.PackedWeight!;
+                experts[e] = (weight.StoredValues.Storage, weight.Scales?.Storage, weight.Zeros?.Storage, layer.Bias?.Storage);
+            }
+
+            long begun = Telemetry.Start(TelemetryLevel.Operations);
+            using var filled = first.Filled(x);
+            backend.ExpertStoredMatMul((filled ?? x).Storage, offsets.Storage, experts, y.Storage, x.Shape[0], first.RowLength, first.Columns, first.Layout);
+            Tensor.Traced("expert_matmul_stored", y, begun);
+        }
     }
 
     // The experts of a host-routed step through a cache. The picked experts go in expert order, in waves of at most the

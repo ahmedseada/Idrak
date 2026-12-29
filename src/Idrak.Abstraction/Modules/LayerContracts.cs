@@ -41,6 +41,14 @@ public interface IPackableLinear : ILinearLayer
     /// <summary>Holds the weight in <paramref name="format"/>, converted from what the layer holds now; nothing when it holds that format already.</summary>
     void Pack(PackedFormat format);
 
+    /// <summary>
+    /// Holds the weight in <paramref name="format"/>, a registered one or an element type's
+    /// (<see cref="PackedWeightFormats.Get"/>, <see cref="PackedWeightFormats.For(ElementType)"/>), converted from what the
+    /// layer holds now; nothing when it holds weights of that name already. The default refuses: a layer of one's own that
+    /// takes the built-in formats only.
+    /// </summary>
+    void Pack(IPackedFormat format) => throw new NotSupportedException($"{GetType().Name} takes the built-in packed formats only, not {format?.Name}.");
+
     /// <summary>Holds float32 weights again (the rounding stays), trainable or not; nothing when the weights are float already.</summary>
     void Unpack(bool trainable);
 

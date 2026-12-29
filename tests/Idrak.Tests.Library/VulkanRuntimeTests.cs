@@ -314,7 +314,7 @@ internal abstract partial class Tests
                                               && storageTimings[VulkanBackend.ChooseStorage(storageTimings)].Kind == storage)),
                     $"vulkan:{i}: storage memory {first.DescribeStorage()}");
                 Check(first.UnifiedMemory == (storage != StorageMemory.Staging) && (candidates == 1 || (first.Allocations == 0 && first.PageCount == 0)),
-                    $"vulkan:{i}: nothing left behind by the measurement");
+                    $"vulkan:{i}: nothing left behind by the measurement ({candidates} candidates, storages in {storage}, unified {first.UnifiedMemory}, {first.Allocations} allocations, {first.PageCount} pages)");
                 first.Shutdown();
                 Check(first.PushDescriptorsChoice == "measured" && measured.Sets > 0 && measured.Record > 0 && batch >= 1 && inFlight >= 2,
                     $"vulkan:{i}: measured ({measured}; batches of {batch}, {inFlight} in flight)");

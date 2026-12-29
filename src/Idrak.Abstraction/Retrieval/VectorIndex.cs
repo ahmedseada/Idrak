@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -20,20 +21,35 @@ public enum VectorMetric
 
 /// <summary>
 /// Exact nearest-neighbour search over stored vectors (every vector is compared, with SIMD). Fast enough for tens of
-/// thousands of chunks on one thread and millions in batches; ids are the order of addition.
+/// thousands of chunks on one thread and millions in batches; ids are the order of addition. The vectors are held as
+/// float32, or in any element type that can be read and written, which takes less memory and rounds the scores.
 /// </summary>
 public sealed class VectorIndex
 {
     private const uint Magic = 0x3156_4B49; // "IKV1"
-    private readonly List<float> _data = [];
+    private const uint TypedMagic = 0x3256_4B49; // "IKV2": the vectors in an element type, named in the header
+    private readonly List<float> _data = [];                                // float32 vectors
+    private readonly StoredVectors? _format;
+    private readonly List<byte> _stored = [];                               // or vectors in _format's type
 
     /// <summary>Creates an empty index for vectors of <paramref name="dimensions"/> values compared with <paramref name="metric"/>.</summary>
-    public VectorIndex(int dimensions, VectorMetric metric)
+    /// <param name="dimensions">The length of every vector.</param>
+    /// <param name="metric">How vectors are compared.</param>
+    /// <param name="type">What the vectors are held in (<see cref="TypeUses.For"/>); null: float32.</param>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public VectorIndex(int dimensions, VectorMetric metric, ElementType? type = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dimensions);
         Dimensions = dimensions;
         Metric = metric;
+        _format = StoredVectors.For(type, dimensions);
     }
+
+    /// <summary>What the vectors are held in (a plain integer type in its scaled form).</summary>
+    public ElementType Type => _format?.Type ?? ElementType.Float32;
+
+    /// <summary>The bytes the vectors take.</summary>
+    public long VectorBytes => _format is null ? 4L * _data.Count : _stored.Count;
 
     /// <summary>Values per vector.</summary>
     public int Dimensions { get; }
@@ -42,7 +58,7 @@ public sealed class VectorIndex
     public VectorMetric Metric { get; }
 
     /// <summary>Number of vectors.</summary>
-    public int Count => _data.Count / Dimensions;
+    public int Count => _format is { } format ? _stored.Count / format.Bytes : _data.Count / Dimensions;
 
     /// <summary>Adds a vector and returns its id.</summary>
     public int Add(ReadOnlySpan<float> vector)
@@ -59,7 +75,17 @@ public sealed class VectorIndex
             Normalize(copy);
         }
 
-        _data.AddRange(copy);
+        if (_format is { } format)
+        {
+            int at = _stored.Count;
+            CollectionsMarshal.SetCount(_stored, checked(at + format.Bytes));
+            format.Encode(copy, CollectionsMarshal.AsSpan(_stored).Slice(at, format.Bytes));
+        }
+        else
+        {
+            _data.AddRange(copy);
+        }
+
         return id;
     }
 
@@ -92,8 +118,14 @@ public sealed class VectorIndex
             return [];
         }
 
-        var data = CollectionsMarshal.AsSpan(_data);
         var best = new TopHits(keep);
+        if (_format is { } format)
+        {
+            SearchStored(q, format, best);
+            return best.ToArray();
+        }
+
+        var data = CollectionsMarshal.AsSpan(_data);
         for (int i = 0; i < Count; i++)
         {
             best.Offer(i, Dot(q, data.Slice(i * Dimensions, Dimensions)));
@@ -102,13 +134,50 @@ public sealed class VectorIndex
         return best.ToArray();
     }
 
-    /// <summary>The stored vector with id <paramref name="id"/>.</summary>
-    public float[] this[int id] => CollectionsMarshal.AsSpan(_data).Slice(id * Dimensions, Dimensions).ToArray();
+    // A few stored vectors widened at a time into one buffer.
+    private void SearchStored(float[] query, StoredVectors format, TopHits best)
+    {
+        var stored = CollectionsMarshal.AsSpan(_stored);
+        int count = Count;
+        var rented = ArrayPool<float>.Shared.Rent(checked(Math.Min(format.Rows, count) * format.Values));
+        try
+        {
+            for (int start = 0; start < count; start += format.Rows)
+            {
+                int rows = Math.Min(format.Rows, count - start);
+                format.Type.Decode(stored.Slice(start * format.Bytes, rows * format.Bytes), rented.AsSpan(0, rows * format.Values));
+                for (int r = 0; r < rows; r++)
+                {
+                    best.Offer(start + r, Dot(query, rented.AsSpan(r * format.Values, Dimensions)));
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
+    }
+
+    /// <summary>The stored vector with id <paramref name="id"/>, widened to float32.</summary>
+    public float[] this[int id] => _format is { } format ? format.Decode(CollectionsMarshal.AsSpan(_stored).Slice(id * format.Bytes, format.Bytes))
+        : CollectionsMarshal.AsSpan(_data).Slice(id * Dimensions, Dimensions).ToArray();
 
     /// <summary>Writes the index (dimensions, metric and vectors) to <paramref name="stream"/>; the stream stays open.</summary>
     public void Save(Stream stream)
     {
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        if (_format is { } format)
+        {
+            writer.Write(TypedMagic);
+            writer.Write(Dimensions);
+            writer.Write((int)Metric);
+            writer.Write(Count);
+            writer.Write(format.Type.Name);
+            writer.Write(format.Bytes);                                     // what a type of that name must take when read
+            writer.Write(CollectionsMarshal.AsSpan(_stored));
+            return;
+        }
+
         writer.Write(Magic);
         writer.Write(Dimensions);
         writer.Write((int)Metric);
@@ -125,11 +194,30 @@ public sealed class VectorIndex
         writer.Write(MemoryMarshal.AsBytes(data.AsSpan()));
     }
 
-    /// <summary>Reads an index written by <see cref="Save"/>.</summary>
+    /// <summary>Reads an index written by <see cref="Save"/> (its vectors in the type it was saved with, which must be registered).</summary>
     public static VectorIndex Load(Stream stream)
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-        if (reader.ReadUInt32() != Magic)
+        uint magic = reader.ReadUInt32();
+        if (magic == TypedMagic)
+        {
+            int dimensions = reader.ReadInt32();
+            var metric = (VectorMetric)reader.ReadInt32();
+            int count = reader.ReadInt32();
+            string type = reader.ReadString();
+            int bytes = reader.ReadInt32();
+            var typed = new VectorIndex(dimensions, metric, ElementTypes.Get(type));
+            if (typed._format is not { } format || format.Bytes != bytes || count < 0)
+            {
+                throw new InvalidDataException($"The vector index holds {count} vectors of {bytes} bytes each in the element type {type}; the type registered as {type} takes {typed._format?.Bytes ?? dimensions * 4}.");
+            }
+
+            CollectionsMarshal.SetCount(typed._stored, checked(count * bytes));
+            reader.BaseStream.ReadExactly(CollectionsMarshal.AsSpan(typed._stored));
+            return typed;
+        }
+
+        if (magic != Magic)
         {
             throw new InvalidDataException("Not a Idrak vector index.");
         }

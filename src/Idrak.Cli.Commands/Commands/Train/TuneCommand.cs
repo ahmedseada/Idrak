@@ -120,13 +120,7 @@ internal sealed class TuneCommand : Command
         string? weights = context.Option("--weights") ?? choice.Weights ?? Text(settings, "weights");
         if (weights is not null)
         {
-            args.Add(weights.ToLowerInvariant() switch
-            {
-                "int8" => "--int8",
-                "int4" => "--int4",
-                "bf16" or "bfloat16" => "--bf16",
-                _ => throw new UsageException($"--weights {weights}: tune loads the base weights as int8, int4 or bf16 (leave it out for float32)."),
-            });
+            args.AddRange(TuneArguments.Weights(weights));
         }
 
         if ((context.Option("--device") ?? context.Config.Get("device")) is { } device)
@@ -328,11 +322,7 @@ internal sealed class TuneInitCommand : Command
             throw new UsageException($"--loss {loss}: use sft, dpo, orpo or simpo.");
         }
 
-        string? weights = context.Option("--weights")?.ToLowerInvariant();
-        if (weights is not (null or "int8" or "int4" or "bf16"))
-        {
-            throw new UsageException($"--weights {weights}: use int8, int4 or bf16.");
-        }
+        string? weights = ModelChoices.CheckWeights(context.Option("--weights"), "--weights");
 
         string model = context.Option("--base") ?? "owner/model";
 
@@ -444,6 +434,18 @@ internal sealed class TuneInitCommand : Command
 /// </summary>
 internal static class TuneArguments
 {
+    /// <summary>
+    /// The tool's arguments for the base weights <paramref name="weights"/> names: a packed format, any element type or
+    /// rules by role (<see cref="ModelChoices.CheckWeights"/>), kept frozen under the adapters; none for float32.
+    /// </summary>
+    public static IEnumerable<string> Weights(string weights, string who = "") => weights.ToLowerInvariant() switch
+    {
+        "int8" => ["--int8"],
+        "int4" => ["--int4"],
+        "bf16" or "bfloat16" => ["--bf16"],
+        _ => ["--weights", ModelChoices.CheckWeights(weights, "--weights" + who)!],
+    };
+
     /// <summary>"train", the model, the data and --out, then the base weights (-w, or the alias's), the device and the seed when given.</summary>
     /// <param name="context">The command's options.</param>
     /// <param name="choice">The model as chosen (an alias's weights apply unless -w is given).</param>
@@ -455,13 +457,7 @@ internal static class TuneArguments
         List<string> args = ["train", choice.Model, .. data, "--out", output];
         if ((context.Option("--weights") ?? choice.Weights) is { } weights)
         {
-            args.Add(weights.ToLowerInvariant() switch
-            {
-                "int8" => "--int8",
-                "int4" => "--int4",
-                "bf16" or "bfloat16" => "--bf16",
-                _ => throw new UsageException($"--weights {weights}: {who} loads as int8, int4 or bf16 (leave it out for float32)."),
-            });
+            args.AddRange(Weights(weights, $" ({who})"));
         }
 
         if ((context.Option("--device") ?? context.Config.Get("device")) is { } device)
