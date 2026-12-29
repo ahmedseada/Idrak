@@ -77,9 +77,10 @@ internal sealed class ConvertCommand : Command
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        IReadOnlyList<string> widened;
         using (var model = ModelWork.LoadToSave(context, local.Folder, null, out _))
         {
-            ModelWork.SaveHuggingFace(model, output, type);
+            widened = ModelWork.SaveHuggingFace(context, model, output, type);
         }
 
         long bytes = ModelCache.FolderBytes(output);
@@ -91,6 +92,7 @@ internal sealed class ConvertCommand : Command
             ["out"] = output,
             ["type"] = ModelWork.NameOf(type),
             ["bytes"] = bytes,
+            ["notes"] = new JsonArray([.. widened.Select(n => (JsonNode?)JsonValue.Create(n))]),
             ["files"] = new JsonArray([.. Directory.GetFiles(output).Select(Path.GetFileName).Order(StringComparer.Ordinal).Select(f => (JsonNode?)JsonValue.Create(f))]),
         });
         return ExitCodes.Ok;

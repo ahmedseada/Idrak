@@ -379,6 +379,30 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
     /// <inheritdoc cref="ILinearLayer.WeightValues"/>
     float[] ILinearLayer.WeightValues() => WeightValues();
 
+    /// <inheritdoc cref="ILinearLayer.ReadOutputs"/>
+    /// <remarks>Of every weight the layer holds, but for a packed format of one's own that expands whole only (<see cref="IPackedWeight.ReadColumns"/>).</remarks>
+    bool ILinearLayer.ReadOutputs(int first, int count, Span<float> destination)
+    {
+        if (_tiedTo is { } table)
+        {
+            table.ReadRows(first, count, destination);                      // an output's weights are its row of the table
+            return true;
+        }
+
+        if (_packed is { } packed)
+        {
+            return packed.ReadColumns(first, count, destination);
+        }
+
+        if (!ReferenceEquals(Weight.ElementType, ElementType.Float32))
+        {
+            return false;
+        }
+
+        MatrixPieces.ReadColumns(Weight, first, count, destination);
+        return true;
+    }
+
     /// <inheritdoc />
     Device IAdaptableLinear.Device => Device;
 
@@ -500,7 +524,11 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
             return input.MatMul(table, transposeB: true);
         }
 
-        _tiedTransposed ??= BFloat16Weight.FromValues(HostParallel.Transpose(table.ToArray(), OutFeatures, InFeatures), InFeatures, OutFeatures, table.Device);
+        _tiedTransposed ??= BFloat16Weight.FromRows(OutFeatures, InFeatures, table.Device, (first, _, rows) =>
+        {
+            table.CopyTo(rows, checked(first * InFeatures));                // a block of the table's rows at a time, never the whole on the host
+            return true;
+        }, transposed: true)!;
         return Tensor.MatMulFrozenTransposed(input, table, _tiedTransposed);
     }
 
@@ -526,8 +554,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
             return false;
         }
 
-        using var dense = _weight is null ? _packed!.Dequantize() : null;
-        Float8 = Float8Weight.Create(dense ?? _weight!);
+        Float8 = _weight is { } weight ? Float8Weight.Create(weight) : Float8Weight.Create(_packed!);
         return Float8 is not null;
     }
 
@@ -587,12 +614,32 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
     // The tied table transposed to [in, out] on the host.
     private float[] TiedValues() => HostParallel.Transpose(_tiedTo!.WeightValues(), OutFeatures, InFeatures);
 
-    // A tied layer gets its own float copy of the (transposed) table before it is converted or merged.
+    // A tied layer gets its own float copy of the (transposed) table before it is converted or merged: turned on the device a
+    // piece of the table's rows at a time.
     private void Untie()
     {
         if (_tiedTo is { } e)
         {
-            _weight = Tensor.Persistent(TiedValues(), [InFeatures, OutFeatures], e.Device, requiresGrad: false);
+            var own = Tensor.Empty([InFeatures, OutFeatures], e.Device, track: false);
+            try
+            {
+                MatrixPieces.Fill(own, InFeatures, (outputs, first, count, rows) =>
+                {
+                    if (outputs)
+                    {
+                        e.ReadRows(first, count, rows);
+                    }
+
+                    return outputs;
+                });
+            }
+            catch
+            {
+                own.Dispose();
+                throw;
+            }
+
+            _weight = own;
             _tiedTo = null;
             _tiedTransposed?.Dispose();
             _tiedTransposed = null;
@@ -755,10 +802,8 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
 
         Untie();
         using (Autograd.NoGrad())
-        using (var scope = new TensorScope())
         {
-            var merged = a.Merge(this, Weight);
-            Weight.Load(merged.ToArray());
+            Fold(a);
         }
 
         Adapter = null;
@@ -768,6 +813,36 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
         }
 
         (a as IDisposable)?.Dispose();
+    }
+
+    // The float weight with the adapter folded in, in place on its device: a piece of outputs at a time where the adapter is
+    // cut by them (ILinearAdapter.ForOutputs), so merging holds a piece beside the weight and not two more of it. A piece is
+    // never one output of several: a lone column's sum (DoRA's norm) is added in another order than one among others.
+    private void Fold(ILinearAdapter adapter)
+    {
+        var weight = Weight;
+        int inputs = InFeatures, outputs = OutFeatures, piece = Math.Max(2, ComputeResources.WeightPieceRows((long)inputs * sizeof(float), outputs));
+        for (int first = 0, count; first < outputs; first += count)
+        {
+            using var scope = new TensorScope();
+            count = Math.Min(piece, outputs - first);
+            count += outputs - first - count == 1 ? 1 : 0;
+            var part = count == outputs ? null : adapter.ForOutputs(first, count);
+            if (part is null)
+            {
+                if (first > 0)
+                {
+                    throw new InvalidOperationException($"{adapter.GetType().Name} gives its outputs before {first} apart and not those from there: {this} is merged in part.");
+                }
+
+                MatrixPieces.WriteColumns(weight, 0, adapter.Merge(this, weight));
+                break;
+            }
+
+            var values = Tensor.Empty([inputs, count], weight.Device);
+            weight.Backend.Copy2D(weight.Storage, first, outputs, values.Storage, 0, count, inputs, count, accumulate: false);
+            MatrixPieces.WriteColumns(weight, first, part.Merge(this, values));
+        }
     }
 
     /// <inheritdoc />

@@ -173,7 +173,7 @@ public sealed class VisionTransformerEncoder : Module
                     throw new InvalidDataException($"{full}: shape {Tensor.FormatShape(stored)}, expected {Tensor.FormatShape(expected)} from vision_config.");
                 }
 
-                var tensor = Tensor.Persistent(transposed ? tensors.ReadTransposed(full) : tensors.Read(full), shape, device, requiresGrad: true);
+                var tensor = StoredWeights.Load(tensors, full, device, shape, transposed, requiresGrad: true);
                 built.Add(tensor);
                 return tensor;
             }
@@ -192,7 +192,7 @@ public sealed class VisionTransformerEncoder : Module
                     throw new InvalidDataException($"{full}: shape {Tensor.FormatShape(stored)}, expected {Tensor.FormatShape([outputs, inputs])} from vision_config.");
                 }
 
-                var layer = StoredWeights.Linear(tensors.ReadTransposed(full), inputs, outputs, Read($"{name}.bias", [outputs]), bfloat16: true, device);
+                var layer = StoredWeights.Joined(tensors, [full], inputs, Read($"{name}.bias", [outputs]), WeightFormat.BFloat16, device);
                 built.Add(layer);
                 return layer;
             }
@@ -209,7 +209,6 @@ public sealed class VisionTransformerEncoder : Module
                 string l = $"encoder.layers.{i}";
 
                 // q, k and v side by side in one [dim, 3·dim] projection (and one bias), as MultiHeadAttention reads them.
-                var qkvWeight = new float[dim * 3 * dim];
                 var qkvBias = new float[3 * dim];
                 string[] parts = ["q_proj", "k_proj", "v_proj"];
                 for (int part = 0; part < 3; part++)
@@ -221,19 +220,13 @@ public sealed class VisionTransformerEncoder : Module
                             + $"{Tensor.FormatShape(tensors.ShapeOf($"{name}.bias"))}, expected [{dim}, {dim}] and [{dim}] from vision_config.");
                     }
 
-                    var weight = tensors.ReadTransposed($"{name}.weight");                 // [in, out]
-                    for (int row = 0; row < dim; row++)
-                    {
-                        Array.Copy(weight, row * dim, qkvWeight, row * 3 * dim + part * dim, dim);
-                    }
-
                     tensors.Read($"{name}.bias").CopyTo(qkvBias, part * dim);
                 }
 
                 var qkvB = Tensor.Persistent(qkvBias, [3 * dim], device, requiresGrad: true);
                 built.Add(qkvB);
-                var qkv = StoredWeights.Linear(qkvWeight, dim, 3 * dim, qkvB,
-                    StoredWeights.KeepsBFloat16(tensors, weights, parts.Select(part => $"{prefix}{l}.self_attn.{part}.weight")), device);
+                string[] names = [.. parts.Select(part => $"{prefix}{l}.self_attn.{part}.weight")];
+                var qkv = StoredWeights.Joined(tensors, names, dim, qkvB, StoredWeights.KeepsBFloat16(tensors, weights, names) ? WeightFormat.BFloat16 : WeightFormat.Float32, device);
                 built.Add(qkv);
                 var output = Dense($"{l}.self_attn.out_proj", dim, dim);
                 var attention = MultiHeadAttention.FromWeights(qkv, output, config.Heads);

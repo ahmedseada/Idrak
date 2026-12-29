@@ -70,6 +70,9 @@ public abstract class SavedTensor
     public virtual void ReadStoredRows(int first, int count, Span<byte> destination) =>
         throw new NotSupportedException($"'{Name}' has no stored bytes to copy ({nameof(StoredType)} is null).");
 
+    // Whether an adapter is folded into the values, so the stored bytes of the weight no longer hold it.
+    internal virtual bool Changed => false;
+
     /// <summary>Called when the tensor has been written: lets go of what it read whole. Does nothing by default.</summary>
     public virtual void Release()
     {
@@ -179,75 +182,14 @@ public abstract class SavedTensor
         }
     }
 
-    // A matrix [inputs, outputs] read by its columns.
+    // A matrix [inputs, outputs] read by its columns: gathered on the device, so only they come to the host.
     private sealed class Transposed(string name, Tensor tensor) : SavedTensor(name, [tensor.Shape[1], tensor.Shape[0]])
     {
-        public override unsafe void ReadRows(int first, int count, Span<float> destination)
+        public override void ReadRows(int first, int count, Span<float> destination)
         {
             Check(first, count, destination.Length, (long)count * Columns);
-            if (destination.IsEmpty)
-            {
-                return;
-            }
-
-            var storage = tensor.Storage;
-            if (storage is IHostStorage host && !storage.Evicted)
-            {
-                fixed (float* source = host.HostMemory)
-                fixed (float* target = destination)
-                {
-                    Gather(source + first, Rows, target, Columns, count);
-                }
-
-                return;
-            }
-
-            // The columns gathered on the device, so only they come to the host.
-            var backend = tensor.Backend;
-            var part = backend.Allocate(destination.Length, zeroed: false);
-            float[] gathered = ArrayPool<float>.Shared.Rent(destination.Length);
-            try
-            {
-                backend.Copy2D(storage, first, Rows, part, 0, count, Columns, count, accumulate: false);
-                backend.DownloadRange(part, 0, gathered.AsSpan(0, destination.Length));
-                fixed (float* source = gathered)
-                fixed (float* target = destination)
-                {
-                    Gather(source, count, target, Columns, count);
-                }
-            }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(gathered);
-                part.Release();
-            }
+            MatrixPieces.ReadColumns(tensor, first, count, destination);
         }
-    }
-
-    // target [columns, rows] = the first `columns` columns of source [rows, stride], in tiles that stay in cache.
-    internal static unsafe void Gather(float* source, int stride, float* target, int rows, int columns)
-    {
-        nint from = (nint)source, to = (nint)target;
-        HostParallel.For(rows, Math.Max(1, (1 << 16) / Math.Max(1, columns)), (r0, r1) =>
-        {
-            const int Tile = 64;
-            for (int t0 = r0; t0 < r1; t0 += Tile)
-            {
-                int t1 = Math.Min(r1, t0 + Tile);
-                for (int c0 = 0; c0 < columns; c0 += Tile)
-                {
-                    int c1 = Math.Min(columns, c0 + Tile);
-                    for (int r = t0; r < t1; r++)
-                    {
-                        float* row = (float*)from + (long)r * stride, column = (float*)to + r;
-                        for (int c = c0; c < c1; c++)
-                        {
-                            column[(long)c * rows] = row[c];
-                        }
-                    }
-                }
-            }
-        });
     }
 
     private sealed class Kept(string name, StoredWeight weight) : SavedTensor(name, [weight.Columns, weight.Rows])
@@ -263,7 +205,7 @@ public abstract class SavedTensor
         public override void ReadRows(int first, int count, Span<float> destination)
         {
             Check(first, count, destination.Length, (long)count * Columns);
-            WeightEncoding.DecodeRows(this, weight.Type, ReadScaling(), first, count, destination);
+            weight.ReadColumns(first, count, destination);
         }
     }
 
@@ -318,6 +260,8 @@ public abstract class SavedTensor
         private ILinearAdapter? _here;                                       // the adapter's tensors in host memory
         private float[]? _merged;                                            // the whole weight, for an adapter that has no part
 
+        internal override bool Changed => true;
+
         public override ReadOnlySpan<float> RowsInPlace(int first, int count) => _merged is { } whole ? whole.AsSpan(checked(first * Columns), checked(count * Columns)) : default;
 
         public override void ReadRows(int first, int count, Span<float> destination)
@@ -331,7 +275,15 @@ public abstract class SavedTensor
                 {
                     if (_here.ForOutputs(first, count) is { } part)
                     {
-                        Merge(part, first, count, destination);
+                        if (count == 1 && Rows > 1)
+                        {
+                            MergeOne(first, destination);
+                        }
+                        else
+                        {
+                            Merge(part, first, count, destination);
+                        }
+
                         return;
                     }
 
@@ -344,24 +296,31 @@ public abstract class SavedTensor
             RowsInPlace(first, count).CopyTo(destination);
         }
 
+        // One output of several, merged with a neighbour: a lone column's sum (DoRA's norm) is added in another order than one
+        // among others, so what is written would depend on the pieces it is written in.
+        private void MergeOne(int row, Span<float> destination)
+        {
+            int first = Math.Max(0, row - 1);
+            float[] pair = ArrayPool<float>.Shared.Rent(checked(2 * Columns));
+            try
+            {
+                Merge(_here!.ForOutputs(first, 2)!, first, 2, pair.AsSpan(0, 2 * Columns));
+                pair.AsSpan((row - first) * Columns, Columns).CopyTo(destination);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(pair);
+            }
+        }
+
         // Outputs first.. merged as the layer merges them, [inputs, count] on the CPU, and turned back into the file's rows.
-        private unsafe void Merge(ILinearAdapter part, int first, int count, Span<float> destination)
+        private void Merge(ILinearAdapter part, int first, int count, Span<float> destination)
         {
             weight.ReadRows(first, count, destination);
             using var values = Tensor.Empty([Columns, count], Device.Cpu);
-            fixed (float* rows = destination)
-            {
-                fixed (float* target = ((IHostStorage)values.Storage).HostMemory)
-                {
-                    Gather(rows, Columns, target, count, Columns);
-                }
-
-                using var merged = part.Merge(layer, values);
-                fixed (float* source = ((IHostStorage)merged.Storage).HostMemory)
-                {
-                    Gather(source, count, rows, Columns, count);
-                }
-            }
+            MatrixPieces.Transpose(destination, Columns, ((IHostStorage)values.Storage).HostMemory, count, count, Columns);
+            using var merged = part.Merge(layer, values);
+            MatrixPieces.Transpose(((IHostStorage)merged.Storage).HostMemory, count, destination, Columns, Columns, count);
         }
 
         public override void Release()

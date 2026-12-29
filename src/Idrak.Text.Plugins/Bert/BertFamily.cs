@@ -158,34 +158,28 @@ internal sealed class BertFamily(string architecture) : IPretrainedEncoderFamily
     private static Linear Attention(ITensorStore store, string layer, Sizes sizes, Device device)
     {
         int w = sizes.Width;
-        var weight = new float[w * 3 * w];
         var bias = new float[3 * w];
         string[] parts = ["query", "key", "value"];
         for (int part = 0; part < 3; part++)
         {
             string name = $"{layer}attention.self.{parts[part]}";
-            var values = Checked(store, $"{name}.weight", [w, w], transposed: true);            // [in, out]
-            for (int row = 0; row < w; row++)
-            {
-                values.AsSpan(row * w, w).CopyTo(weight.AsSpan(row * 3 * w + part * w, w));
-            }
-
+            Check(store, $"{name}.weight", [w, w], transposed: true);
             (store.Contains($"{name}.bias") ? Checked(store, $"{name}.bias", [w], transposed: false) : new float[w]).CopyTo(bias.AsSpan(part * w, w));
         }
 
-        return Linear.FromWeights(Tensor.Persistent(weight, [w, 3 * w], device, requiresGrad: true), Tensor.Persistent(bias, [3 * w], device, requiresGrad: true));
+        return StoredWeights.Joined(store, [.. parts.Select(part => $"{layer}attention.self.{part}.weight")], w,
+            Tensor.Persistent(bias, [3 * w], device, requiresGrad: true), WeightFormat.Float32, device);
     }
 
     // A dense layer [inputs, outputs] from Hugging Face's [outputs, inputs] weight and its bias.
     private static Linear Dense(ITensorStore store, string name, int inputs, int outputs, Device device) =>
-        Linear.FromWeights(Tensor.Persistent(Checked(store, $"{name}.weight", [inputs, outputs], transposed: true), [inputs, outputs], device, requiresGrad: true),
-            store.Contains($"{name}.bias") ? Tensor.Persistent(Checked(store, $"{name}.bias", [outputs], transposed: false), [outputs], device, requiresGrad: true) : null);
+        Linear.FromWeights(Loaded(store, $"{name}.weight", [inputs, outputs], transposed: true, device),
+            store.Contains($"{name}.bias") ? Parameter(store, $"{name}.bias", [outputs], device) : null);
 
     private static LayerNorm Norm(ITensorStore store, string name, Sizes sizes, Device device)
     {
         string gain = NormPart(store, name, "weight", "gamma"), shift = NormPart(store, name, "bias", "beta");
-        return LayerNorm.FromWeights(Tensor.Persistent(Checked(store, gain, [sizes.Width], transposed: false), [sizes.Width], device, requiresGrad: true),
-            Tensor.Persistent(Checked(store, shift, [sizes.Width], transposed: false), [sizes.Width], device, requiresGrad: true), (float)sizes.Epsilon);
+        return LayerNorm.FromWeights(Parameter(store, gain, [sizes.Width], device), Parameter(store, shift, [sizes.Width], device), (float)sizes.Epsilon);
     }
 
     // A LayerNorm's tensor under its name now ("weight", "bias") or in older checkpoints ("gamma", "beta").
@@ -193,10 +187,23 @@ internal sealed class BertFamily(string architecture) : IPretrainedEncoderFamily
         store.Contains($"{name}.{older}") && !store.Contains($"{name}.{current}") ? $"{name}.{older}" : $"{name}.{current}";
 
     private static Tensor Parameter(ITensorStore store, string name, int[] shape, Device device) =>
-        Tensor.Persistent(Checked(store, name, shape, transposed: false), shape, device, requiresGrad: true);
+        Loaded(store, name, shape, transposed: false, device);
 
-    // The tensor's values in `shape` (Idrak's layout): read as stored, or transposed from [shape[1], shape[0]].
+    // The tensor in `shape` (Idrak's layout) as a parameter on the device: as stored, or transposed from [shape[1], shape[0]].
+    private static Tensor Loaded(ITensorStore store, string name, int[] shape, bool transposed, Device device)
+    {
+        Check(store, name, shape, transposed);
+        return StoredWeights.Load(store, name, device, shape, transposed, requiresGrad: true);
+    }
+
+    // Its values.
     private static float[] Checked(ITensorStore store, string name, int[] shape, bool transposed)
+    {
+        Check(store, name, shape, transposed);
+        return transposed ? store.ReadTransposed(name) : store.Read(name);
+    }
+
+    private static void Check(ITensorStore store, string name, int[] shape, bool transposed)
     {
         if (!store.Contains(name))
         {
@@ -209,8 +216,6 @@ internal sealed class BertFamily(string architecture) : IPretrainedEncoderFamily
         {
             throw new InvalidDataException($"The BERT tensor {name} is [{string.Join(", ", stored)}]; the configuration makes it [{string.Join(", ", expected)}].");
         }
-
-        return transposed ? store.ReadTransposed(name) : store.Read(name);
     }
 
     private static int[] Shape(ITensorStore store, string name, int rank)

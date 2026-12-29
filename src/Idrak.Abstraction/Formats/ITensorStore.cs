@@ -84,6 +84,20 @@ public interface ITensorStore : IDisposable
     bool ReadRows(string name, int first, int count, Span<float> destination) => false;
 
     /// <summary>
+    /// <see cref="ReadRows(string, int, int, Span{float})"/> of the tensor as <see cref="ReadInto"/> gives it: rows of a matrix's
+    /// transpose when <paramref name="transposed"/> (its columns, each one's values after another). A store answers for the
+    /// order it reads in one pass (a matrix kept by rows gives its rows, a view kept by columns its columns) and false,
+    /// having written nothing, for the other: the caller then takes the columns of what it wants instead of its rows, or the
+    /// whole. The default gives rows as stored only.
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="transposed">Whether the rows are those of the matrix transposed.</param>
+    /// <param name="first">The first row.</param>
+    /// <param name="count">The rows.</param>
+    /// <param name="destination">At least <paramref name="count"/> rows of values.</param>
+    bool ReadRows(string name, bool transposed, int first, int count, Span<float> destination) => !transposed && ReadRows(name, first, count, destination);
+
+    /// <summary>
     /// A text that changes whenever the stored values of the tensor <paramref name="name"/> may change (the file holding it,
     /// its size and time of change, the tensor's place and type in it), for caches of what is made from it (packed weights);
     /// null when the store cannot say (the default), and nothing made from the tensor is cached.
@@ -122,4 +136,16 @@ public interface IBFloat16TensorStore : ITensorStore
     /// <param name="destination">At least (result rows - 1) · stride + result columns values.</param>
     /// <param name="stride">The distance between the starts of the result's rows, at least its columns.</param>
     bool ReadBFloat16(string name, bool transposed, Span<ushort> destination, int stride);
+
+    /// <summary>
+    /// Copies rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the 2-D tensor
+    /// <paramref name="name"/>, stored as bfloat16, one after another as <see cref="ReadBFloat16"/> copies their values, so a
+    /// device with memory of its own is given them a piece at a time. False, having written nothing, when the store does not
+    /// hold these bits or cannot read part of a tensor (the default).
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="first">The first row.</param>
+    /// <param name="count">The rows.</param>
+    /// <param name="destination">Exactly the rows' values.</param>
+    bool ReadBFloat16Rows(string name, int first, int count, Span<ushort> destination) => false;
 }

@@ -2161,6 +2161,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual bool NormRopeHeadsKernel(Idrak.Abstraction.Devices.Storage q, Idrak.Abstraction.Devices.Storage k, Idrak.Abstraction.Devices.Storage v, int batch, int steps, int heads, int kvHeads, int cols, Idrak.Abstraction.Devices.Storage? gainQ, float epsQ, float offsetQ, Idrak.Abstraction.Devices.Storage? gainK, float epsK, float offsetK, Idrak.Abstraction.Devices.Storage? cos, Idrak.Abstraction.Devices.Storage? sin, Idrak.Abstraction.Devices.Storage? positions, int half, bool interleaved, Idrak.Abstraction.Devices.Storage yq, Idrak.Abstraction.Devices.Storage yk, Idrak.Abstraction.Devices.Storage yv, Idrak.Abstraction.Devices.Storage? position, int capacity, int stride, bool bfloat16)
   public virtual bool PackedMatMulNormAddRmsNormKernel(Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.Devices.Storage yGain, float yEps, float yOffset, Idrak.Abstraction.Devices.Storage residual, Idrak.Abstraction.Devices.Storage sum, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage normalized, float eps, float offset)
   public virtual bool PrefersComposedAttention(Idrak.Abstraction.Devices.Storage q, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage starts, Idrak.Abstraction.Devices.Storage ends, Idrak.Abstraction.Devices.Storage? mask, int heads, int rows, int keyRows, int dim, float scale, bool training = false)
+  public virtual long? QueuedUploadBytes { get; }
   public virtual string? TensorCoresUnavailable()
   public virtual void AdamStep8BitKernel(Idrak.Abstraction.Devices.Storage p, Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage m, Idrak.Abstraction.Devices.Storage v, Idrak.Abstraction.Devices.Storage absMax, Idrak.Abstraction.Devices.Storage map, int n, float lr, float beta1, float beta2, float eps, float gradientScale, float decay)
   public virtual void AdamStepKernel(Idrak.Abstraction.Devices.Storage p, Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage m, Idrak.Abstraction.Devices.Storage v, int n, float lr, float beta1, float beta2, float eps)
@@ -2530,6 +2531,7 @@ public static class Idrak.Abstraction.Devices.DeferredTensors
   public static float[] Placeholder(int length)
   public static string? SourceOf(Idrak.Abstraction.Tensor tensor)
   public static void SetSource(Idrak.Abstraction.Tensor tensor, string name, System.Action<System.Span<float>> read)
+  public static void SetSource(Idrak.Abstraction.Tensor tensor, string name, System.Action<System.Span<float>> read, Idrak.Abstraction.Devices.MatrixPieceReader? pieces)
 
 public class Idrak.Abstraction.Devices.DeviceException : System.Exception
   public DeviceException(string device, string message, System.Exception? inner = null)
@@ -2762,6 +2764,15 @@ public static class Idrak.Abstraction.Devices.MappedWeights
   public static void CountCopied(long bytes, string reason)
   public static void CountMapped(long bytes)
   public static void CountReleased(long bytes)
+
+public delegate bool Idrak.Abstraction.Devices.MatrixPieceReader(bool columns, int first, int count, System.Span<float> destination)
+
+public static class Idrak.Abstraction.Devices.MatrixPieces
+  public static bool Fill(Idrak.Abstraction.Tensor tensor, int rows, Idrak.Abstraction.Devices.MatrixPieceReader read)
+  public static bool Fill(System.Span<float> destination, int rows, Idrak.Abstraction.Devices.MatrixPieceReader read)
+  public static void ReadColumns(Idrak.Abstraction.Tensor matrix, int first, int count, System.Span<float> destination)
+  public static void Transpose(System.ReadOnlySpan<float> source, int sourceStride, System.Span<float> destination, int destinationStride, int rows, int columns)
+  public static void WriteColumns(Idrak.Abstraction.Tensor matrix, int first, Idrak.Abstraction.Tensor columns)
 
 public static class Idrak.Abstraction.Devices.MeasuredChoiceProviders
   public static Idrak.Abstraction.Devices.IMeasuredChoicesProvider? Default(string name)
@@ -3907,6 +3918,7 @@ public static class Idrak.Abstraction.Formats.HalfFloats
   public static void WidenFloat16(System.ReadOnlySpan<ushort> halves, System.Span<float> values)
 
 public interface Idrak.Abstraction.Formats.IBFloat16TensorStore : Idrak.Abstraction.Formats.ITensorStore, System.IDisposable
+  public (default) bool ReadBFloat16Rows(string name, int first, int count, System.Span<ushort> destination)
   public bool ReadBFloat16(string name, bool transposed, System.Span<ushort> destination, int stride)
 
 public interface Idrak.Abstraction.Formats.ICheckpointFormat
@@ -3934,6 +3946,7 @@ public interface Idrak.Abstraction.Formats.IOnnxRuntimeLoader : Idrak.Abstractio
 public interface Idrak.Abstraction.Formats.ITensorStore : System.IDisposable
   public (default) Idrak.Abstraction.Formats.WeightFormat? FormatOf(string name)
   public (default) System.TimeSpan? ReadTime { get; }
+  public (default) bool ReadRows(string name, bool transposed, int first, int count, System.Span<float> destination)
   public (default) bool ReadRows(string name, int first, int count, System.Span<float> destination)
   public (default) bool SameValues(string first, string second)
   public (default) float[] ReadTransposed(string name)
@@ -4055,6 +4068,7 @@ public sealed class Idrak.Abstraction.Generation.BFloat16Weight : Idrak.Abstract
   public override Idrak.Abstraction.Tensor Dequantize()
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
+  public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -4068,6 +4082,7 @@ public sealed class Idrak.Abstraction.Generation.BFloat16Weight : Idrak.Abstract
   public static Idrak.Abstraction.Generation.BFloat16Weight FromValues(System.ReadOnlySpan<float> values, int rows, int columns, Idrak.Abstraction.Device device)
   public static Idrak.Abstraction.Generation.BFloat16Weight? FromBits(int rows, int columns, Idrak.Abstraction.Device device, System.Func<System.Span<ushort>, int, bool> write)
   public static Idrak.Abstraction.Generation.BFloat16Weight? FromRows(int rows, int columns, Idrak.Abstraction.Device device, System.Func<int, int, System.Span<float>, bool> read, bool transposed = false)
+  public static Idrak.Abstraction.Generation.BFloat16Weight? FromStoredRows(int rows, int columns, Idrak.Abstraction.Device device, System.Func<int, int, System.Span<ushort>, bool> read, bool transposed = false)
   public static void CopyStoredBits(System.ReadOnlySpan<ushort> stored, System.Span<ushort> destination)
 
 public sealed record Idrak.Abstraction.Generation.BinaryPartRecordKeys : System.IEquatable<Idrak.Abstraction.Generation.BinaryPartRecordKeys>
@@ -4546,6 +4561,7 @@ public sealed class Idrak.Abstraction.Generation.Float16Weight : Idrak.Abstracti
   public override Idrak.Abstraction.Tensor Dequantize()
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
+  public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -4739,6 +4755,8 @@ public interface Idrak.Abstraction.Generation.IOwnedPositionBias : Idrak.Abstrac
 public interface Idrak.Abstraction.Generation.IPackedFormat : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind, Idrak.Abstraction.IKind<Idrak.Abstraction.Generation.PackRequest, Idrak.Abstraction.Generation.IPackedWeight>
 
 public interface Idrak.Abstraction.Generation.IPackedWeight : System.IDisposable
+  public (default) bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public (default) bool ReadColumns(int first, int count, System.Span<float> destination)
   public Idrak.Abstraction.Device Device { get; }
   public Idrak.Abstraction.Tensor Dequantize()
   public Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
@@ -4994,6 +5012,7 @@ public sealed class Idrak.Abstraction.Generation.Int4Weight : Idrak.Abstraction.
   public override Idrak.Abstraction.Tensor Dequantize()
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
+  public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -5025,6 +5044,7 @@ public sealed class Idrak.Abstraction.Generation.Int8Weight : Idrak.Abstraction.
   public override Idrak.Abstraction.Tensor Dequantize()
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
+  public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -5194,6 +5214,8 @@ public abstract class Idrak.Abstraction.Generation.PackedWeight : Idrak.Abstract
   public abstract void Dispose()
   public virtual Idrak.Abstraction.Device Device { get; }
   public virtual Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
+  public virtual bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public virtual bool ReadColumns(int first, int count, System.Span<float> destination)
   public virtual string Description { get; }
   public virtual string FloatMethod { get; }
   public virtual string ShortName { get; }
@@ -5378,6 +5400,7 @@ public sealed class Idrak.Abstraction.Generation.StoredWeight : Idrak.Abstractio
   public override Idrak.Abstraction.Tensor Dequantize()
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
+  public override bool ReadColumns(int first, int count, System.Span<float> destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -5885,6 +5908,7 @@ public interface Idrak.Abstraction.Modules.ILinearAdapter
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor> Parameters { get; }
 
 public interface Idrak.Abstraction.Modules.ILinearLayer
+  public (default) bool ReadOutputs(int first, int count, System.Span<float> destination)
   public Idrak.Abstraction.Tensor BaseProduct(Idrak.Abstraction.Tensor input)
   public float[] WeightValues()
   public int InFeatures { get; }
@@ -7384,6 +7408,8 @@ public readonly record struct Idrak.Abstraction.StoredScales : System.IEquatable
   public int BlockRows { get; init; }
   public int IndexOf(int row, int column)
   public int ScaleColumns { get; init; }
+  public static void Scale(System.Span<float> values, float scale, float? zero = null)
+  public void Apply(System.Span<float> values, int columns, int firstRow, System.ReadOnlySpan<float> scales, System.ReadOnlySpan<float> zeros = default, int firstScale = 0)
 
 public sealed record Idrak.Abstraction.SumTypeMeasurement : System.IEquatable<Idrak.Abstraction.SumTypeMeasurement>
   public Idrak.Abstraction.ElementType Type { get; init; }

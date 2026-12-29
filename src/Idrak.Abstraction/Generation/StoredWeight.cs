@@ -317,6 +317,68 @@ public sealed class StoredWeight : PackedWeight, IRecordable
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The outputs' stored rows widened on the host, each value as the products read it: from the memory they lie in where the
+    /// host reaches it (its own, a file's mapping), else through one buffer of their stored bytes.
+    /// </remarks>
+    public override unsafe bool ReadColumns(int first, int count, Span<float> destination)
+    {
+        Devices.MatrixPieces.CheckColumns(Rows, Columns, first, count, destination.Length);
+        if (destination.IsEmpty)
+        {
+            return true;
+        }
+
+        var storage = _values.Storage;
+        long rowBytes = Type.ByteCount(Rows), start = first * rowBytes;
+        int length = checked((int)(count * rowBytes));
+        if (Mapping is { } mapping)
+        {
+            HostParallel.Decode(Type, mapping.Bytes(start, length), destination);
+        }
+        else if (storage is IHostStorage host && !storage.Evicted)
+        {
+            fixed (float* words = host.HostMemory)                          // a large weight's bytes are more than a span counts
+            {
+                HostParallel.Decode(Type, new ReadOnlySpan<byte>((byte*)words + start, length), destination);
+            }
+        }
+        else
+        {
+            byte[] bytes = ArrayPool<byte>.Shared.Rent(length);
+            try
+            {
+                ReadStoredRows(first, count, bytes.AsSpan(0, length));
+                HostParallel.Decode(Type, bytes.AsSpan(0, length), destination);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(bytes);
+            }
+        }
+
+        if (_scales is not null)
+        {
+            // Only the scales of these rows leave the device.
+            int from = Layout.IndexOf(first, 0), scales = Layout.IndexOf(first + count - 1, Rows - 1) + 1 - from;
+            float[] values = ArrayPool<float>.Shared.Rent(2 * scales);
+            try
+            {
+                Span<float> by = values.AsSpan(0, scales), zeros = _zeros is null ? default : values.AsSpan(scales, scales);
+                _scales.CopyTo(by, from);
+                _zeros?.CopyTo(zeros, from);
+                Layout.Apply(destination, Rows, first, by, zeros, from);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(values);
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>The scales, zero points and their layout on the host, or null for a weight stored without any.</summary>
     public StoredScaling? ReadScaling() => _scales is null ? null : new StoredScaling(_scales.ToArray(), _zeros?.ToArray(), Layout);
 

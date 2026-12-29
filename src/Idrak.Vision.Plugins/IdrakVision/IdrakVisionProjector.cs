@@ -3,6 +3,7 @@
 
 using Idrak.Abstraction.Devices;
 using Idrak.Layers;
+using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Vision;
 
@@ -59,7 +60,7 @@ public sealed class IdrakVisionProjector : Module
                 throw new InvalidDataException($"{name}.weight: shape {Tensor.FormatShape(tensors.ShapeOf($"{name}.weight"))}, expected [{width}, {inputs}].");
             }
 
-            var weight = Tensor.Persistent(tensors.ReadTransposed($"{name}.weight"), [inputs, width], device, requiresGrad: true);
+            var weight = StoredWeights.Load(tensors, $"{name}.weight", device, [inputs, width], transposed: true, requiresGrad: true);
             var bias = config.ProjectorBias ? Tensor.Persistent(tensors.Read($"{name}.bias"), [width], device, requiresGrad: true) : null;
             layers[k] = Linear.FromWeights(weight, bias);
         }

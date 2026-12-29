@@ -9,7 +9,7 @@ namespace Idrak.Abstraction.Devices;
 
 /// <summary>
 /// Tensors whose values are not read yet: a model built on the <see cref="Device"/> "deferred" holds no
-/// memory for its weights; each tensor knows where its values come from (<see cref="SetSource"/>: a checkpoint's bytes)
+/// memory for its weights; each tensor knows where its values come from (<see cref="SetSource(Tensor, string, Action{Span{float}})"/>: a checkpoint's bytes)
 /// and reads them when it moves to a real device (<see cref="Module.To(Device)"/>), one tensor at a time. So a pipeline stage or a
 /// parameter shard reads only its own tensors from a checkpoint and the whole model is never built or held anywhere; any
 /// family's builder works unchanged (the build runs on this device and every weight it reads is a placeholder,
@@ -48,7 +48,7 @@ public static class DeferredTensors
         return tensor.Storage is DeferredStorage { Source: not null, Kept: null };
     }
 
-    /// <summary>The name its source was given (<see cref="SetSource"/>), or null.</summary>
+    /// <summary>The name its source was given (<see cref="SetSource(Tensor, string, Action{Span{float}})"/>), or null.</summary>
     public static string? SourceOf(Tensor tensor)
     {
         ArgumentNullException.ThrowIfNull(tensor);
@@ -59,7 +59,14 @@ public static class DeferredTensors
     /// Where <paramref name="tensor"/>'s values come from (it must be deferred): <paramref name="read"/> fills a span of
     /// its size, once each time the tensor leaves the deferred device; <paramref name="name"/> names it in messages.
     /// </summary>
-    public static void SetSource(Tensor tensor, string name, Action<Span<float>> read)
+    public static void SetSource(Tensor tensor, string name, Action<Span<float>> read) => SetSource(tensor, name, read, null);
+
+    /// <summary>
+    /// <see cref="SetSource(Tensor, string, Action{Span{float}})"/> with <paramref name="pieces"/>, which reads the tensor as a
+    /// matrix of its first dimension's rows (<see cref="MatrixPieces.Fill(Tensor, int, MatrixPieceReader)"/>): one that moves to
+    /// another device's memory is read a piece at a time and never held whole on the host.
+    /// </summary>
+    public static void SetSource(Tensor tensor, string name, Action<Span<float>> read, MatrixPieceReader? pieces)
     {
         ArgumentNullException.ThrowIfNull(tensor);
         ArgumentNullException.ThrowIfNull(read);
@@ -69,6 +76,7 @@ public static class DeferredTensors
         }
 
         d.SetSource(name, read);
+        d.Pieces = pieces;
     }
 
     /// <summary>
@@ -117,13 +125,24 @@ public static class DeferredTensors
     // values are read now).
     internal static Tensor? TryMove(Tensor tensor, Device device)
     {
-        if (_staying == 0 || tensor.Storage is not DeferredStorage { Source: not null } deferred)
+        if (tensor.Storage is not DeferredStorage { Source: not null } deferred)
         {
             return null;
         }
 
+        int size = tensor.Size, rows = tensor.Rank == 0 ? 1 : tensor.Shape[0];
+        if (_staying == 0)
+        {
+            return deferred.Kept is null && deferred.Pieces is { } source ? ReadNow(tensor, device, deferred, rows, source) : null;
+        }
+
         return Tensor.Evicted(tensor.Shape, device, tensor.RequiresGrad, storage =>
         {
+            if (deferred.Kept is null && deferred.Pieces is { } pieces && MatrixPieces.Fill(storage, size, rows, pieces))
+            {
+                return;
+            }
+
             var values = ArrayPool<float>.Shared.Rent(Math.Max(1, deferred.Length));
             try
             {
@@ -135,6 +154,33 @@ public static class DeferredTensors
                 ArrayPool<float>.Shared.Return(values);
             }
         });
+    }
+
+    // The tensor on `device`, its values read there: into place in host memory, else a piece at a time; null when the source
+    // gives no pieces, which moves as any tensor does.
+    private static Tensor? ReadNow(Tensor tensor, Device device, DeferredStorage deferred, int rows, MatrixPieceReader pieces)
+    {
+        var moved = Tensor.Empty(tensor.Shape, device, track: false);
+        try
+        {
+            if (moved.Storage is IHostStorage host && !moved.Storage.Evicted)
+            {
+                deferred.Read(host.HostMemory[..tensor.Size]);
+            }
+            else if (!MatrixPieces.Fill(moved, rows, pieces))
+            {
+                moved.Dispose();
+                return null;
+            }
+
+            moved.RequiresGrad = tensor.RequiresGrad;
+            return moved;
+        }
+        catch
+        {
+            moved.Dispose();
+            throw;
+        }
     }
 
     private sealed class Restorer(Action restore) : IDisposable
@@ -153,6 +199,9 @@ internal sealed class DeferredStorage(DeferredBackend backend, int length) : Sto
     public Action<Span<float>>? Source => _source;
 
     public string? SourceName { get; private set; }
+
+    // The source by rows or columns of the tensor's matrix, or null when it gives the whole alone.
+    public MatrixPieceReader? Pieces;
 
     // Values the build computed (a rotary table) or an operation wrote: kept, since no source has them.
     public float[]? Kept;

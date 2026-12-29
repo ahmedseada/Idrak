@@ -29,7 +29,8 @@ internal sealed class MergeCommand : Command
               --type T   the element type of the written weights (default bf16): any registered type with an
                          encoder (float8_e4m3, int8, a plug-in's), or the one MODEL stores its matrices in (q8_0):
                          those the adapter does not change are copied unchanged, the others need the encoder or
-                         become float32; norms, biases and matrices of another width stay float32
+                         become float32 (the output names them); norms, biases and matrices of another width
+                         stay float32
           -f, --force    write into a folder that is not empty
               --dry-run  check the adapter and say what would be written
 
@@ -70,7 +71,7 @@ internal sealed class MergeCommand : Command
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
         using var model = ModelWork.LoadToSave(context, local.Folder, adapter, out string? merged);
-        ModelWork.SaveHuggingFace(model, output, type);
+        var widened = ModelWork.SaveHuggingFace(context, model, output, type);
         long bytes = ModelCache.FolderBytes(output);
         context.Write($"Merged the {kind} adapter into {name}: {merged ?? "done"}");
         context.Write(string.Create(CultureInfo.InvariantCulture, $"Wrote {output} ({Units.Bytes(bytes)}, {ModelWork.NameOf(type)}) in {clock.Elapsed.TotalSeconds:F1} s. Try it: idrak run {output} \"Hello\""));
@@ -82,7 +83,7 @@ internal sealed class MergeCommand : Command
             ["out"] = output,
             ["type"] = ModelWork.NameOf(type),
             ["bytes"] = bytes,
-            ["notes"] = new JsonArray([.. model.Notes.Concat(merged is null || model.Notes.Contains(merged) ? [] : [merged]).Select(n => (JsonNode?)JsonValue.Create(n))]),
+            ["notes"] = new JsonArray([.. model.Notes.Concat(merged is null || model.Notes.Contains(merged) ? [] : [merged]).Concat(widened).Select(n => (JsonNode?)JsonValue.Create(n))]),
         });
         return ExitCodes.Ok;
     }

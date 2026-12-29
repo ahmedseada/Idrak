@@ -566,7 +566,7 @@ public static class ModuleFiles
                     WeightEncoding.Decode(type, stored, part);
                     for (int r = 0; rowScales is not null && r < n; r++)
                     {
-                        WeightEncoding.Scale(part.Slice(r * columns, columns), rowScales[first + r]);
+                        StoredScales.Scale(part.Slice(r * columns, columns), rowScales[first + r]);
                     }
                 }
 

@@ -131,17 +131,36 @@ internal static class ModelWork
         return model;
     }
 
+    private const int NamedWeights = 8;
+
     /// <summary>
     /// Writes a model as a Hugging Face folder; a model read from GGUF loses the marker of its prepared folder, so
-    /// the copy reads as an ordinary safetensors model.
+    /// the copy reads as an ordinary safetensors model. Weights written in a wider type than asked for
+    /// (<see cref="PretrainedModel.Widened"/>) are said in the output, by layer and type: the first few, and with -v all.
+    /// Returns a note for each, for the JSON.
     /// </summary>
-    public static void SaveHuggingFace(PretrainedModel model, string folder, ElementType type)
+    public static IReadOnlyList<string> SaveHuggingFace(CommandContext context, PretrainedModel model, string folder, ElementType type)
     {
         model.SaveHuggingFace(folder, type);
+        foreach (var alike in model.Widened.GroupBy(w => (w.Type, w.Written, w.Merged)))
+        {
+            string[] names = [.. alike.Select(w => w.Name)];
+            string more = names.Length > NamedWeights ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" and {names.Length - NamedWeights:N0} more (-v names them)") : "";
+            context.Write(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Note: {names.Length:N0} {(names.Length == 1 ? "weight is" : "weights are")} written as {alike.Key.Written}, not {alike.Key.Type}, ")
+                + $"which has no encoder ({(alike.Key.Merged ? "the adapter was merged in" : "not stored in it before")}): {string.Join(", ", names.Take(NamedWeights))}{more}.");
+        }
+
+        foreach (var widened in model.Widened)
+        {
+            context.Detail(widened.ToString());
+        }
+
         string marker = Path.Combine(folder, "gguf.json");
         if (File.Exists(marker))
         {
             File.Delete(marker);
         }
+
+        return [.. model.Widened.Select(w => w.ToString())];
     }
 }

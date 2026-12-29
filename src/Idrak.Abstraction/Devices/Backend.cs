@@ -1019,6 +1019,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public abstract void DownloadRange(Storage source, int offset, Span<float> destination);
 
     /// <summary>
+    /// The largest upload (in bytes) the device takes without its caller waiting for the transfer: the values are copied aside
+    /// and the copy to the device is queued. Null (the default) when every upload is waited for. A tensor read onto the device
+    /// goes up in pieces of at most this (<see cref="MatrixPieces"/>), each read while the one before is on its way.
+    /// </summary>
+    public virtual long? QueuedUploadBytes => null;
+
+    /// <summary>
     /// Copies <paramref name="source"/> into floats [<paramref name="offset"/>, offset + source.Length) of
     /// <paramref name="destination"/>. Devices override it with a copy straight to the offset; the default goes through a
     /// block of the source's size taken from the pool and given back at once (nothing kept), then a copy into place.

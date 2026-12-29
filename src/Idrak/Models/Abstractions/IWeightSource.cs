@@ -39,6 +39,21 @@ public interface IWeightSource
     bool ReadRows(string name, IReadOnlyList<int> shape, int first, int count, Span<float> destination) => false;
 
     /// <summary>
+    /// Reads columns [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the matrix
+    /// <paramref name="name"/> [rows, columns] (<paramref name="shape"/>) into <paramref name="destination"/>, each column's
+    /// values after another ([<paramref name="count"/>, rows]): the values <see cref="Read"/> gives in those columns. What
+    /// <see cref="ReadRows"/> is for a matrix a source keeps the other way round (a projection [inputs, outputs] a checkpoint
+    /// stores by its outputs): either way a large one is read, changed and put on a device a piece at a time. False, having
+    /// written nothing, when the source cannot (the default): the caller asks for rows, or reads it whole.
+    /// </summary>
+    /// <param name="name">The tensor's name.</param>
+    /// <param name="shape">Its shape, [rows, columns].</param>
+    /// <param name="first">The first column.</param>
+    /// <param name="count">The columns.</param>
+    /// <param name="destination">At least <paramref name="count"/> columns of values.</param>
+    bool ReadColumns(string name, IReadOnlyList<int> shape, int first, int count, Span<float> destination) => false;
+
+    /// <summary>
     /// A text that changes whenever the values <see cref="Read"/> gives for <paramref name="name"/> [<paramref name="shape"/>]
     /// may change (where the stored tensor is, its file's size and time of change), for a cache of what is made from them
     /// (packed weights): the tensor counts as used, as a read would make it. Null when the source cannot say (the default,

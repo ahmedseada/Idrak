@@ -320,7 +320,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         }
     }
 
-    /// <inheritdoc cref="ITensorStore.ReadRows"/>
+    /// <inheritdoc cref="ITensorStore.ReadRows(string, int, int, Span{float})"/>
     /// <remarks>The rows' byte range alone is read (positional reads, chunks of 8 MB widened in place for 16-bit types).</remarks>
     public bool ReadRows(string name, int first, int count, Span<float> destination)
     {
@@ -648,6 +648,44 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         return true;
     }
 
+    /// <inheritdoc cref="IBFloat16TensorStore.ReadBFloat16Rows"/>
+    /// <exception cref="ArgumentException">The tensor is not a matrix, the rows are not its own, or the destination does not hold just them.</exception>
+    public unsafe bool ReadBFloat16Rows(string name, int first, int count, Span<ushort> destination)
+    {
+        var info = _tensors.TryGetValue(name, out var t) ? t : throw new KeyNotFoundException($"No tensor named '{name}'.");
+        if (info.Type != SafeTensorType.BF16 || !BitConverter.IsLittleEndian)
+        {
+            return false;
+        }
+
+        if (info.Shape.Length != 2)
+        {
+            throw new ArgumentException($"'{name}' is [{string.Join(", ", info.Shape)}], not a matrix.", nameof(name));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(first, info.Shape[0] - count);
+        int columns = info.Shape[1];
+        if (destination.Length != (long)count * columns)
+        {
+            throw new ArgumentException($"{destination.Length} values are not {count} rows of {columns}.", nameof(destination));
+        }
+
+        ReadTimed(_files[info.File].SafeFileHandle, MemoryMarshal.AsBytes(destination), info.Offset + (long)first * columns * sizeof(ushort));
+        fixed (ushort* read = destination)
+        {
+            nint values = (nint)read;
+            Idrak.Abstraction.Devices.HostParallel.For(destination.Length, 1 << 16, (i0, i1) =>
+            {
+                var bits = new Span<ushort>((ushort*)values + i0, i1 - i0);
+                BFloat16Weight.CopyStoredBits(bits, bits);
+            });
+        }
+
+        return true;
+    }
+
     /// <summary>The time spent reading tensor bytes from the files so far (all threads together).</summary>
     public TimeSpan ReadTime => Stopwatch.GetElapsedTime(0, Interlocked.Read(ref _readTicks));
 
@@ -841,7 +879,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
                 int c = (int)(v % columns), r = (int)(row % rows), block = c / blockColumns;
                 long i = row / rows * layout.ScalesPerMatrix + (long)(r / blockRows) * scaleColumns + block;
                 int end = (int)Math.Min(columns, (block + 1L) * blockColumns), n = Math.Min(end - c, values.Length - k);
-                WeightEncoding.Scale(values.Slice(k, n), s[i], z?[i]);
+                StoredScales.Scale(values.Slice(k, n), s[i], z?[i]);
                 k += n;
             }
         }
@@ -1271,14 +1309,15 @@ public static class SafeTensorsWriter
         Write(path, tensors, type, metadata, rest, scales, SafeTensorsReader.WeightBlockSize(Path.GetDirectoryName(Path.GetFullPath(path))!));
 
     // blockSize: the weight_block_size of the config.json the file is read beside, which decides how a grid of scales is read.
+    // widened: takes the matrices the type would hold that are written in `rest`, for want of an encoder.
     internal static void Write(string path, IReadOnlyList<SavedTensor> tensors, ElementType type, IReadOnlyDictionary<string, string>? metadata, SafeTensorType rest, string? scales,
-        int[]? blockSize)
+        int[]? blockSize, ICollection<SavedTensor>? widened = null)
     {
         ArgumentNullException.ThrowIfNull(tensors);
         var dtype = DTypeOf(type, tensors);
         var others = Plain(rest) ?? throw new ArgumentException($"The tensors not stored in {type} are written as F32, F16 or BF16, not {rest}.", nameof(rest));
         Write(path, tensors, dtype, WeightEncoding.PlainFormat(type) is null ? new SafeTensorDType(rest.ToString(), others, SafeTensorUse.Weight) : dtype,
-            SafeTensorScales.Get(scales ?? SafeTensorScales.Written), blockSize, metadata);
+            SafeTensorScales.Get(scales ?? SafeTensorScales.Written), blockSize, metadata, widened);
     }
 
     /// <summary>
@@ -1368,7 +1407,7 @@ public static class SafeTensorsWriter
     }
 
     private static void Write(string path, IReadOnlyList<SavedTensor> tensors, SafeTensorDType type, SafeTensorDType rest, SafeTensorScaleConvention? convention, int[]? blockSize,
-        IReadOnlyDictionary<string, string>? metadata)
+        IReadOnlyDictionary<string, string>? metadata, ICollection<SavedTensor>? widened = null)
     {
         var plans = new Plan[tensors.Count];
         var all = new List<Part>(tensors.Count);
@@ -1377,6 +1416,11 @@ public static class SafeTensorsWriter
         {
             var plan = plans[t] = PlanOf(tensors[t], type, rest, convention, blockSize);
             all.Add(plan.Values);
+            if (widened is not null && type.Type.FromFloat32 is null && !ReferenceEquals(plan.Values.Type, type.Type) && WeightEncoding.Stores(type.Type, [.. plan.Tensor.Shape]))
+            {
+                widened.Add(plan.Tensor);
+            }
+
             foreach (var beside in new[] { plan.ScalePart, plan.ZeroPart })
             {
                 if (beside is not null)

@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+using Idrak.Abstraction.Devices;
+
 namespace Idrak.Abstraction.Modules;
 
 /// <summary>
@@ -17,6 +20,17 @@ public interface ILinearLayer
 
     /// <summary>The weight's values as floats, [in, out] row-major, on the host (packed weights expanded).</summary>
     float[] WeightValues();
+
+    /// <summary>
+    /// Writes the weights of outputs [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) alone to
+    /// the host, each output's inputs after another ([<paramref name="count"/>, in]): the values <see cref="WeightValues"/>
+    /// has in those columns, so what needs every weight once (an adapter's norms) never holds a large layer's as floats.
+    /// False, having written nothing, when the layer gives them whole only (the default).
+    /// </summary>
+    /// <param name="first">The first output.</param>
+    /// <param name="count">The outputs.</param>
+    /// <param name="destination">Exactly their values.</param>
+    bool ReadOutputs(int first, int count, Span<float> destination) => false;
 
     /// <summary><paramref name="input"/> [..., in] times the layer's own weight, without bias or adapter: [..., out].</summary>
     Tensor BaseProduct(Tensor input);
@@ -131,7 +145,8 @@ public interface ILinearAdapter
 /// <c>(x·W + s·x·A·B) ⊙ m / ‖W + s·A·B‖ + b</c>. As in the paper (section 4.3) and peft, the norm is treated as a constant
 /// in the backward pass (no gradient through it), which saves memory and changes the gradients only slightly. The norm
 /// is computed each forward pass without forming W + s·A·B: ‖W‖² (once, the base is frozen) + 2s·Σ_r B ⊙ (Aᵀ·W) +
-/// s²·Σ_r B ⊙ (AᵀA·B), so a packed base (a frozen int4 or int8 one, QLoRA-style) is read through its own product, never expanded. The magnitude starts as
+/// s²·Σ_r B ⊙ (AᵀA·B), so a packed base (a frozen int4 or int8 one, QLoRA-style, or a weight kept as stored) is read through its
+/// own product, and ‖W‖² a piece of outputs at a time (<see cref="SquaredNorms"/>): never expanded. The magnitude starts as
 /// ‖W‖ and B at zero, so adding the adapter does not change the outputs.
 /// </summary>
 public sealed class DoraAdapter : IPeftAdapter, IDisposable
@@ -219,22 +234,93 @@ public sealed class DoraAdapter : IPeftAdapter, IDisposable
         return new DoraAdapter(move(A), move(B), move(Magnitude), Rank, Scale);
     }
 
-    /// <summary>The squared norm of each output column of the layer's frozen weight W (computed on the host).</summary>
+    /// <summary>
+    /// The squared norm of each output column of the layer's frozen weight W (computed on the host): the weights are read a
+    /// piece of outputs at a time (<see cref="ILinearLayer.ReadOutputs"/>, <see cref="ComputeResources.WeightPieceBytes"/>),
+    /// so a layer kept as stored or packed is never expanded. Each output's squares are added in the order of its inputs, in
+    /// double precision, whatever the piece.
+    /// </summary>
     public static float[] SquaredNorms(ILinearLayer layer)
     {
-        var w = layer.WeightValues();
+        ArgumentNullException.ThrowIfNull(layer);
         int inputs = layer.InFeatures, outputs = layer.OutFeatures;
-        var sums = new double[outputs];
-        for (int i = 0; i < inputs; i++)
+        var squared = new float[outputs];
+        if (inputs == 0 || outputs == 0)
         {
-            for (int o = 0; o < outputs; o++)
-            {
-                double v = w[i * outputs + o];
-                sums[o] += v * v;
-            }
+            return squared;
         }
 
-        return [.. sums.Select(v => (float)v)];
+        int piece = Math.Min(outputs, ComputeResources.WeightPieceRows((long)inputs * sizeof(float), outputs));
+        float[] weights = ArrayPool<float>.Shared.Rent(checked(piece * inputs));
+        try
+        {
+            for (int first = 0; first < outputs; first += piece)
+            {
+                int count = Math.Min(piece, outputs - first);
+                var rows = weights.AsSpan(0, count * inputs);
+                if (!layer.ReadOutputs(first, count, rows))
+                {
+                    if (first > 0)
+                    {
+                        throw new InvalidOperationException($"{layer}: the weights of outputs [{first}, {first + count}) could not be read after those before them.");
+                    }
+
+                    AddSquares(HostParallel.Transpose(layer.WeightValues(), inputs, outputs), inputs, squared);   // a layer that gives them whole only
+                    break;
+                }
+
+                AddSquares(rows, inputs, squared.AsSpan(first, count));
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(weights);
+        }
+
+        return squared;
+    }
+
+    // The sum of squares of each row, in double precision in the row's order: four rows at once, which the processor adds side
+    // by side, and the rows shared among the threads.
+    private static unsafe void AddSquares(ReadOnlySpan<float> rows, int columns, Span<float> squared)
+    {
+        fixed (float* values = rows, results = squared)
+        {
+            nint from = (nint)values, to = (nint)results;
+            HostParallel.For(squared.Length, Math.Max(1, Devices.Cpu.CpuTuning.ParallelElements / columns), (first, last) =>
+            {
+                int r = first;
+                for (; r <= last - 4; r += 4)
+                {
+                    float* a = (float*)from + (long)r * columns, b = a + columns, c = b + columns, d = c + columns;
+                    double sa = 0, sb = 0, sc = 0, sd = 0;
+                    for (int i = 0; i < columns; i++)
+                    {
+                        double x = a[i], y = b[i], z = c[i], w = d[i];
+                        sa += x * x;
+                        sb += y * y;
+                        sc += z * z;
+                        sd += w * w;
+                    }
+
+                    var at = (float*)to + r;
+                    (at[0], at[1], at[2], at[3]) = ((float)sa, (float)sb, (float)sc, (float)sd);
+                }
+
+                for (; r < last; r++)
+                {
+                    float* row = (float*)from + (long)r * columns;
+                    double sum = 0;
+                    for (int i = 0; i < columns; i++)
+                    {
+                        double x = row[i];
+                        sum += x * x;
+                    }
+
+                    ((float*)to)[r] = (float)sum;
+                }
+            });
+        }
     }
 
     // 1 / ‖W + s·A·B‖ per output column, from ‖W‖², Aᵀ·W (the layer's own product of Aᵀ) and AᵀA·B.

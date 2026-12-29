@@ -125,13 +125,15 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{name}' is {Abstraction.Tensor.FormatShape(shape)}, the configuration says {Abstraction.Tensor.FormatShape(expected)}.");
         }
 
-        return Parameter(name, Read(name), shape, shape);
+        return Loaded(name, shape, shape);
     }
 
-    /// <summary>A tensor of <paramref name="shape"/> holding the values stored as <paramref name="name"/> (of <paramref name="stored"/> shape), a parameter when trainable.</summary>
-    public Tensor Parameter(string name, float[] values, int[] shape, int[] stored, bool transposed = false)
+    // The stored tensor `name` as one of `shape` on the device, read a piece at a time (StoredWeights.Load).
+    private Tensor Loaded(string name, int[] shape, int[] stored, bool transposed = false) =>
+        Kept(name, StoredWeights.Load(store, name, Device, shape, transposed, Trainable), stored, transposed);
+
+    private Tensor Kept(string name, Tensor tensor, int[] stored, bool transposed)
     {
-        var tensor = Abstraction.Tensor.Persistent(values, shape, Device, requiresGrad: Trainable);
         if (Trainable)
         {
             _trained.Add(new StoredParameter(name, tensor, stored, transposed));
@@ -139,6 +141,16 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
 
         return tensor;
     }
+
+    /// <summary>
+    /// The weight of a weight norm's <paramref name="names"/> (<see cref="WeightNormNames"/>) folded as it is read, on the
+    /// device, as <paramref name="shape"/> (null: the directions'); not a parameter.
+    /// </summary>
+    public Tensor Folded((string Gains, string Directions) names, IReadOnlyList<int>? shape = null) => StoredWeights.LoadFolded(store, names.Gains, names.Directions, Device, shape);
+
+    /// <summary>A tensor of <paramref name="shape"/> holding the values stored as <paramref name="name"/> (of <paramref name="stored"/> shape), a parameter when trainable.</summary>
+    public Tensor Parameter(string name, float[] values, int[] shape, int[] stored, bool transposed = false) =>
+        Kept(name, Abstraction.Tensor.Persistent(values, shape, Device, requiresGrad: Trainable), stored, transposed);
 
     /// <summary>A linear layer from <c>{prefix}.weight</c> [out, in] and <c>{prefix}.bias</c> when present.</summary>
     public Linear Linear(string prefix, int inFeatures, int outFeatures)
@@ -149,12 +161,7 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{prefix}.weight' is {Abstraction.Tensor.FormatShape(shape)}, the configuration says [{outFeatures}, {inFeatures}].");
         }
 
-        var weight = StoredWeights.Transposed(store, prefix + ".weight", [inFeatures, outFeatures], Device, Trainable);
-        if (Trainable)
-        {
-            _trained.Add(new StoredParameter(prefix + ".weight", weight, shape, true));
-        }
-
+        var weight = Loaded(prefix + ".weight", [inFeatures, outFeatures], shape, transposed: true);
         return Layers.Linear.FromWeights(weight, store.Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null);
     }
 
@@ -167,7 +174,11 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{prefix}.weight' is {Abstraction.Tensor.FormatShape(shape)}, the configuration says [{outFeatures}, {inFeatures}, 1].");
         }
 
-        var weight = Parameter(prefix + ".weight", HostParallel.Transpose(Read(prefix + ".weight"), outFeatures, inFeatures), [inFeatures, outFeatures], shape, transposed: true);
+        // Its rows are the outputs, as a linear layer's stored weight has them.
+        string name = prefix + ".weight";
+        var weight = Kept(name, StoredWeights.Filled([inFeatures, outFeatures], Device, Trainable, inFeatures, null,
+            (outputs, first, count, values) => outputs && store.ReadRows(name, first, count, values),
+            () => HostParallel.Transpose(Read(name), outFeatures, inFeatures)), shape, transposed: true);
         return Layers.Linear.FromWeights(weight, Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null);
     }
 
@@ -230,12 +241,12 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
 
         if (names is not { } norm)
         {
-            return (Parameter(name, Read(name), [rows, columns], shape), null);
+            return (Loaded(name, [rows, columns], shape), null);
         }
 
         if (!Trainable)
         {
-            return (Abstraction.Tensor.Persistent(StoredWeights.FoldWeightNorm(Read(norm.Gains), Read(norm.Directions), shape), [rows, columns], Device), null);
+            return (Folded(norm, [rows, columns]), null);
         }
 
         var gains = Read(norm.Gains);
@@ -244,7 +255,7 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{norm.Gains}' holds {gains.Length} gains for {rows} filters.");
         }
 
-        var direction = Parameter(norm.Directions, Read(norm.Directions), [rows, columns], shape);
+        var direction = Loaded(norm.Directions, [rows, columns], shape);
         return (direction, Parameter(norm.Gains, gains, [rows, 1], Shape(norm.Gains)));
     }
 }

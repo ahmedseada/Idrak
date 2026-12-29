@@ -164,38 +164,6 @@ internal static class WeightEncoding
         return most;
     }
 
-    // values = values · scale, or (values − zero) · scale.
-    public static void Scale(Span<float> values, float scale, float? zero = null)
-    {
-        int i = 0;
-        var by = new Vector<float>(scale);
-        if (zero is { } z)
-        {
-            var from = new Vector<float>(z);
-            for (; i <= values.Length - Vector<float>.Count; i += Vector<float>.Count)
-            {
-                ((new Vector<float>(values[i..]) - from) * by).CopyTo(values[i..]);
-            }
-
-            for (; i < values.Length; i++)
-            {
-                values[i] = (values[i] - z) * scale;
-            }
-
-            return;
-        }
-
-        for (; i <= values.Length - Vector<float>.Count; i += Vector<float>.Count)
-        {
-            (new Vector<float>(values[i..]) * by).CopyTo(values[i..]);
-        }
-
-        for (; i < values.Length; i++)
-        {
-            values[i] *= scale;
-        }
-    }
-
     // A tensor's values as `type` to the file, a piece of rows at a time. rowScales: a scale per row the values are divided by,
     // or null; with `fill` they are computed here, as each piece is read, and are complete when this returns.
     public static void Write(PieceWriter file, SavedTensor tensor, ElementType type, float[]? rowScales = null, bool fill = false)
@@ -315,62 +283,6 @@ internal static class WeightEncoding
         finally
         {
             ArrayPool<float>.Shared.Return(scaled);
-        }
-    }
-
-    // Rows first.. of a tensor's stored bytes as float32, scaled as `scaling` lays them out.
-    public static void DecodeRows(SavedTensor tensor, ElementType type, StoredScaling? scaling, int first, int count, Span<float> destination)
-    {
-        if (destination.IsEmpty)
-        {
-            return;
-        }
-
-        if (ReferenceEquals(type, ElementType.Float32) && BitConverter.IsLittleEndian)
-        {
-            tensor.ReadStoredRows(first, count, MemoryMarshal.AsBytes(destination));
-        }
-        else
-        {
-            int length = checked((int)(count * type.ByteCount(tensor.Columns)));
-            byte[] bytes = ArrayPool<byte>.Shared.Rent(length);
-            try
-            {
-                tensor.ReadStoredRows(first, count, bytes.AsSpan(0, length));
-                Decode(type, bytes.AsSpan(0, length), destination);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(bytes);
-            }
-        }
-
-        if (scaling is not null)
-        {
-            ScaleRows(destination, tensor.Columns, first, scaling);
-        }
-    }
-
-    // values (rows first.. of `columns`) = (value − zero) · scale, each run of values with one scale at a time.
-    private static unsafe void ScaleRows(Span<float> values, int columns, int first, StoredScaling scaling)
-    {
-        var (scales, zeros, layout) = scaling;
-        fixed (float* pinned = values)
-        {
-            nint at = (nint)pinned;
-            HostParallel.For(values.Length / columns, Math.Max(1, Grain / columns), (r0, r1) =>
-            {
-                for (int r = r0; r < r1; r++)
-                {
-                    var row = new Span<float>((float*)at + (long)r * columns, columns);
-                    for (int c = 0, n; c < columns; c += n)
-                    {
-                        int i = layout.IndexOf(first + r, c);
-                        n = Math.Min(layout.BlockColumns, columns - c);
-                        Scale(row.Slice(c, n), scales[i], zeros?[i]);
-                    }
-                }
-            });
         }
     }
 

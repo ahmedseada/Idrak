@@ -8,7 +8,7 @@ namespace Idrak.Models;
 /// checkpoint's prefix, one model's layer names read from another's checkpoint), and, when asked to, a weight stored
 /// weight-normed read folded: a <c>….weight</c> the store lacks, held as gains and directions (PyTorch's
 /// <c>weight_g</c> and <c>weight_v</c>, or <c>parametrizations.weight.original0</c> and <c>original1</c>), reads as
-/// <see cref="StoredWeights.FoldWeightNorm"/> folds them. A tensor read under its stored name keeps everything the store
+/// <see cref="StoredWeights.FoldWeightNorm(ReadOnlySpan{float}, Span{float})"/> folds them. A tensor read under its stored name keeps everything the store
 /// gives (its format, bfloat16 copies, transposed reads, read time and bytes); nothing is read until asked for.
 /// </summary>
 /// <example>
@@ -83,11 +83,26 @@ public sealed class RenamedTensorStore : IBFloat16TensorStore
     };
 
     /// <inheritdoc />
-    public float[] Read(string name) => Resolve(name) switch
+    public float[] Read(string name)
     {
-        (_, { } norm) => StoredWeights.FoldWeightNorm(_inner.Read(norm.Gains), _inner.Read(norm.Directions), _inner.ShapeOf(norm.Directions)),
-        var (stored, _) => _inner.Read(stored),
-    };
+        var (stored, norm) = Resolve(name);
+        if (norm is not { } folded)
+        {
+            return _inner.Read(stored);
+        }
+
+        var values = new float[_inner.ShapeOf(folded.Directions).Aggregate(1, (n, d) => checked(n * d))];
+        ReadInto(name, transposed: false, values);                         // an array of our own: the store may give the one it keeps
+        return values;
+    }
+
+    // A folded weight's gains, one per row of its directions.
+    private float[] Gains(string gains, string directions)
+    {
+        var values = _inner.Read(gains);
+        int rows = _inner.ShapeOf(directions) is [var first, ..] ? first : 1;
+        return values.Length == rows ? values : throw new InvalidDataException($"The weight norm '{gains}' holds {values.Length} values for the {rows} filters of '{directions}'.");
+    }
 
     /// <inheritdoc />
     /// <remarks>Two stored tensors are compared by the inner store (piece by piece where it can); a folded weight is computed first.</remarks>
@@ -104,8 +119,9 @@ public sealed class RenamedTensorStore : IBFloat16TensorStore
             return _inner.ReadTransposed(stored);
         }
 
-        var shape = _inner.ShapeOf(norm.Value.Directions);
-        return HostParallel.Transpose(Read(name), shape[0], shape.Length > 1 ? shape[1] : 1);
+        var values = new float[ShapeOf(name).Aggregate(1, (n, d) => checked(n * d))];
+        ReadInto(name, transposed: true, values);
+        return values;
     }
 
     /// <inheritdoc />
@@ -117,13 +133,28 @@ public sealed class RenamedTensorStore : IBFloat16TensorStore
             return;
         }
 
-        var values = transposed ? ReadTransposed(name) : Read(name);        // a folded weight is computed whole
-        if (values.Length != destination.Length)
+        // A folded weight: its directions read into place, then folded there; transposed, a piece of rows at a time (a row's
+        // norm takes the whole row, which the transpose has in a column).
+        var (_, norm) = Resolve(name);
+        var shape = ShapeOf(name);
+        long count = shape.Aggregate(1L, (n, d) => n * d);
+        if (count != destination.Length)
         {
-            throw new ArgumentException($"'{name}' has {values.Length} values, the destination {destination.Length}.", nameof(destination));
+            throw new ArgumentException($"'{name}' has {count} values, the destination {destination.Length}.", nameof(destination));
         }
 
-        values.CopyTo(destination);
+        if (!transposed)
+        {
+            _inner.ReadInto(norm!.Value.Directions, transposed: false, destination);
+            StoredWeights.FoldWeightNorm(Gains(norm.Value.Gains, norm.Value.Directions), destination);
+            return;
+        }
+
+        int rows = shape[0], columns = rows == 0 ? 0 : destination.Length / rows;
+        if (count > 0 && !MatrixPieces.Fill(destination, columns, (outputs, first, n, piece) => outputs && ReadRows(name, first, n, piece)))
+        {
+            HostParallel.Transpose(Read(name), rows, columns).CopyTo(destination);   // a store that reads a tensor whole only
+        }
     }
 
     /// <inheritdoc />
@@ -134,8 +165,33 @@ public sealed class RenamedTensorStore : IBFloat16TensorStore
         _inner is IBFloat16TensorStore inner && Resolve(name) is (var stored, null) && inner.ReadBFloat16(stored, transposed, destination, stride);
 
     /// <inheritdoc />
-    public bool ReadRows(string name, int first, int count, Span<float> destination) =>
-        Resolve(name) is (var stored, null) && _inner.ReadRows(stored, first, count, destination);   // a folded weight is computed whole
+    public bool ReadBFloat16Rows(string name, int first, int count, Span<ushort> destination) =>
+        _inner is IBFloat16TensorStore inner && Resolve(name) is (var stored, null) && inner.ReadBFloat16Rows(stored, first, count, destination);
+
+    /// <inheritdoc />
+    /// <remarks>A folded weight's too: a row's norm takes that row alone.</remarks>
+    public bool ReadRows(string name, int first, int count, Span<float> destination)
+    {
+        var (stored, norm) = Resolve(name);
+        if (norm is not { } folded)
+        {
+            return _inner.ReadRows(stored, first, count, destination);
+        }
+
+        var shape = _inner.ShapeOf(folded.Directions);
+        if (shape.Length == 0 || !_inner.ReadRows(folded.Directions, first, count, destination))
+        {
+            return false;
+        }
+
+        int columns = shape.Skip(1).Aggregate(1, (n, d) => checked(n * d));
+        StoredWeights.FoldWeightNorm(Gains(folded.Gains, folded.Directions).AsSpan(first, count), destination[..checked(count * columns)]);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public bool ReadRows(string name, bool transposed, int first, int count, Span<float> destination) =>
+        !transposed ? ReadRows(name, first, count, destination) : Resolve(name) is (var stored, null) && _inner.ReadRows(stored, transposed, first, count, destination);
 
     /// <inheritdoc />
     public string? IdentityOf(string name) => Resolve(name) is (var stored, null) ? _inner.IdentityOf(stored) : null;

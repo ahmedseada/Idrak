@@ -448,6 +448,14 @@ public sealed class PretrainedModel : IDisposable
     public IReadOnlyList<string> Notes { get; }
 
     /// <summary>
+    /// The weights the last save (<see cref="SaveHuggingFace(string, ElementType, SafeTensorType, IReadOnlyDictionary{string, Tensor}, Func{StoredTensor, float[]})"/>)
+    /// wrote in another type than the one asked for, because that type has no encoder: those an adapter was merged into, whose
+    /// stored bytes hold the weight before it, and those stored in another type. Empty when every weight the type holds was
+    /// written in it.
+    /// </summary>
+    public IReadOnlyList<WidenedWeight> Widened { get; private set; } = [];
+
+    /// <summary>
     /// What the packed-weight cache did for this load (<see cref="PretrainedOptions.PackedCache"/>): the int8 or int4 weights
     /// read back from it (a warm load) and those packed and kept (a cold one); null when the load kept none (the cache off,
     /// a deferred load, or no format that is kept).
@@ -1326,7 +1334,8 @@ public sealed class PretrainedModel : IDisposable
                 throw new InvalidDataException($"A deferred load reads '{name}' for a tensor of {count} values, which the checkpoint does not hold as such; load the model whole.");
             }
 
-            DeferredTensors.SetSource(stored.Tensor, name, values => (transposed ? store.ReadTransposed(name) : store.Read(name)).AsSpan(0, values.Length).CopyTo(values));
+            DeferredTensors.SetSource(stored.Tensor, name, values => store.ReadInto(name, transposed, values),
+                (columns, first, rows, values) => store.ReadRows(name, transposed != columns, first, rows, values));
         }
 
         if (Network.Parameters().FirstOrDefault(p => DeferredTensors.IsDeferred(p) && DeferredTensors.SourceOf(p) is null) is { } unread)
@@ -1621,6 +1630,8 @@ public sealed class PretrainedModel : IDisposable
         Directory.CreateDirectory(folder);
         // The header is written from the shapes; each tensor comes to the host a piece at a time as it is written.
         List<SavedTensor> tensors = [.. StoredTensors().Select(t => Saved(t, values)), .. extra ?? []];
+        var widened = new List<SavedTensor>();
+        Widened = [];
         string path2 = Path.Combine(folder, "model.safetensors");
         string temporary = path2 + ".writing";
         var metadata = new Dictionary<string, string> { ["format"] = "pt" };
@@ -1630,10 +1641,11 @@ public sealed class PretrainedModel : IDisposable
         }
         else
         {
-            SafeTensorsWriter.Write(temporary, tensors, matrices, metadata, type, null, SafeTensorsReader.WeightBlockSize(Config));
+            SafeTensorsWriter.Write(temporary, tensors, matrices, metadata, type, null, SafeTensorsReader.WeightBlockSize(Config), widened);
         }
 
         File.Move(temporary, path2, overwrite: true);                 // a model saved over its own file reads it to the end first
+        Widened = [.. widened.Select(t => new WidenedWeight(t.Name, matrices!.Name, type.ToString(), t.Changed))];
     }
 
     // The checkpoint's name of a tensor a deferred model has not read (nor written over since), when its store is open.

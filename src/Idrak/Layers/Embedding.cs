@@ -135,6 +135,40 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
         return w.ToArray();
     }
 
+    // Rows [first, first + count) of the table alone on the host.
+    internal void ReadRows(int first, int count, Span<float> destination)
+    {
+        if (_head is { } head)
+        {
+            head.BFloat16!.ReadColumns(first, count, destination);                   // the head's outputs are the table's rows
+            return;
+        }
+
+        if (_weight is not null)
+        {
+            _weight.CopyTo(destination, checked(first * Dim));
+            return;
+        }
+
+        // Its rows' words gathered and widened on the device, as the whole table would be.
+        var backend = BFloat16!.Packed.Backend;
+        int stride = (Dim + 1) / 2;
+        Storage? packed = null, rows = null;
+        try
+        {
+            packed = backend.Allocate(checked(count * stride), zeroed: false);
+            rows = backend.Allocate(checked(count * Dim), zeroed: false);
+            backend.Copy2D(BFloat16.Packed.Storage, checked(first * stride), stride, packed, 0, stride, count, stride, accumulate: false);
+            backend.BFloat16Dequantize(packed, rows, count, Dim);
+            backend.DownloadRange(rows, 0, destination);
+        }
+        finally
+        {
+            packed?.Release();
+            rows?.Release();
+        }
+    }
+
     internal void ToBFloat16()
     {
         if (_weight is null)
@@ -169,7 +203,11 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
             return;
         }
 
-        BFloat16 = BFloat16Weight.FromValues(WeightValues(), Vocabulary, Dim, head.Device);
+        BFloat16 = BFloat16Weight.FromRows(Vocabulary, Dim, head.Device, (first, count, rows) =>
+        {
+            ReadRows(first, count, rows);
+            return true;
+        });
         head.SharedTable = null;
         _head = null;
     }
@@ -182,11 +220,19 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
             return;
         }
 
-        using (var w = h.Dequantize())
+        var weight = Tensor.Empty([Vocabulary, Dim], h.Device, track: false);
+        try
         {
-            _weight = Tensor.Persistent(w.ToArray(), [Vocabulary, Dim], w.Device, trainable);
+            h.DequantizeInto(weight.Storage);
+        }
+        catch
+        {
+            weight.Dispose();
+            throw;
         }
 
+        weight.RequiresGrad = trainable;
+        _weight = weight;
         h.Dispose();
         BFloat16 = null;
     }
