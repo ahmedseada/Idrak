@@ -40,4 +40,35 @@ public interface IStoredWeightStore : Abstraction.Formats.ITensorStore
 
     /// <summary>The scales the tensor <paramref name="name"/> is stored with, or null when it has none (the default).</summary>
     Abstraction.Formats.StoredScaling? ScalingOf(string name) => null;
+
+    /// <summary>
+    /// What <see cref="StoredTypeOf"/> says of a matrix, for rows taken out of a tensor of any number of dimensions (the rows of its
+    /// last one): the type whose whole rows <see cref="ReadStoredValues"/> copies and <see cref="SliceScalingOf"/> scales. Null for
+    /// what the store reads as float32 values only; the default answers for a matrix with no scales.
+    /// </summary>
+    ElementType? SlicedTypeOf(string name) => ShapeOf(name).Length == 2 && StoredTypeOf(name) is { } type && ScalingOf(name) is null ? type : null;
+
+    /// <summary>
+    /// The type the tensor <paramref name="name"/>'s values are stored in block after block in row-major order, wherever its rows
+    /// end, with no scales: what <see cref="ReadStoredValues"/> copies of a table whose blocks hold values of several rows. Null
+    /// for one read as float32 values only; the default knows whole rows (<see cref="SlicedTypeOf"/>).
+    /// </summary>
+    ElementType? BlockTypeOf(string name) => ScalingOf(name) is null ? SlicedTypeOf(name) : null;
+
+    /// <summary>
+    /// Copies the stored bytes of the tensor <paramref name="name"/>'s values from index <paramref name="first"/> (counted
+    /// row-major) into <paramref name="destination"/>: whole rows of its last dimension in the type <see cref="SlicedTypeOf"/>
+    /// gives, or whole blocks in the type <see cref="BlockTypeOf"/> gives. False, having written nothing, when the store cannot; the default reads a matrix's rows
+    /// (<see cref="ReadStoredRows"/>).
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="first">The index of the first value.</param>
+    /// <param name="destination">Exactly the rows' bytes.</param>
+    bool ReadStoredValues(string name, long first, Span<byte> destination) =>
+        SlicedTypeOf(name) is { } type && ShapeOf(name) is [_, > 0 and var columns] && first % columns == 0
+        && type.ByteCount(columns) is var rowBytes && destination.Length % rowBytes == 0
+        && ReadStoredRows(name, checked((int)(first / columns)), (int)(destination.Length / rowBytes), destination);
+
+    /// <summary>The scales of the rows <paramref name="slice"/> takes from its stored tensor, laid out for them as a matrix; null when the tensor has none (the default).</summary>
+    Abstraction.Formats.StoredScaling? SliceScalingOf(TensorSlice slice) => null;
 }

@@ -353,8 +353,8 @@ public sealed record PretrainedOptions
     /// <summary>
     /// Where the tables a decoder's parts read by rows are held (<see cref="Abstractions.RowTables"/>): "file" (the rows a pass needs are
     /// read from the checkpoint, which stays open), "memory" (held in host memory, in the type <see cref="WeightTypes"/> names for
-    /// the role "memory", else the file's own), "auto" (in memory when such a type is named, else the file), or one of one's
-    /// own. Null takes <see cref="Abstractions.RowTables.DefaultName"/> (IDRAK_ROW_TABLES; auto).
+    /// the role "memory", else the file's own), "auto" (in memory when such a type is named and the file stores another, else the
+    /// file), or one of one's own. Null takes <see cref="Abstractions.RowTables.DefaultName"/> (IDRAK_ROW_TABLES; auto).
     /// </summary>
     public string? RowTables { get; init; }
 
@@ -443,9 +443,26 @@ public sealed record StoredTensor(string Name, int[] Shape, Tensor Tensor, bool 
     /// </summary>
     public StoredWeight? Kept { get; init; }
 
+    /// <summary>
+    /// Where the weight lies when the checkpoint keeps it inside a larger tensor (<see cref="ISlicedArchitecture"/>: an expert of a
+    /// stack): <see cref="TensorSlice.Stored"/> is the tensor the checkpoint has, and <see cref="Name"/> and <see cref="Shape"/> are
+    /// the slice's own. Null for a weight the checkpoint stores on its own.
+    /// </summary>
+    public TensorSlice? Slice { get; init; }
+
     // The layer it belongs to, whose adapter is folded in when the model is saved.
     internal Module? Owner { get; init; }
 }
+
+/// <summary>
+/// A stored part of a table a model reads by rows (<see cref="PretrainedModel.StoredTables"/>): its rows are those of
+/// <paramref name="Table"/> from <paramref name="First"/> on.
+/// </summary>
+/// <param name="Name">Its name in the checkpoint.</param>
+/// <param name="Shape">Its shape in the checkpoint, [rows, width].</param>
+/// <param name="Table">The table.</param>
+/// <param name="First">Its first row in the table.</param>
+public sealed record StoredTable(string Name, int[] Shape, IRowTable Table, long First);
 
 /// <summary>
 /// Where the time of <see cref="PretrainedModel.Load"/> went, by stage: wall time on the loading thread (work spread over
@@ -593,14 +610,19 @@ public sealed class PretrainedModel : IDisposable
         // (families are applications of the contracts, registered by whoever brings them; nothing falls back to another).
         var visionFamily = VisionFamilies.For(name, config);
 
-        using var reader = format.Open(folder);
+        using var opened = format.Open(folder);
         if (architecture is ICheckpointFittedArchitecture fitted)
         {
-            architecture = fitted.ForCheckpoint(reader.Names.ToHashSet(StringComparer.Ordinal));     // the naming this checkpoint uses
+            architecture = fitted.ForCheckpoint(opened.Names.ToHashSet(StringComparer.Ordinal));     // the naming this checkpoint uses
         }
 
         var notes = new List<string>();
         var spec = architecture.Spec(config, notes);
+
+        // The weights the checkpoint keeps inside larger tensors, each shown as a tensor of its own wherever the load reads it.
+        var slices = SlicesOf(architecture, spec, opened);
+        var reader = Shown(opened, slices);
+        ITensorStore Reopened() => Shown(format.Open(folder), slices);
         int maxPositions = Math.Min(options.MaxPositions ?? spec.MaxPositions, spec.MaxPositions);
         WeightsChoice? weightsChoice = null;
 
@@ -696,7 +718,7 @@ public sealed class PretrainedModel : IDisposable
 
         using var adapter = options.MergeAdapter is { } adapterFolder ? new AdapterMerge(adapterFolder) : null;
         var later = options.Deferred ? new LaterStore() : null;
-        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Later = later, Progress = LoadProgress.Of(reader, options.Progress), Reopen = () => format.Open(folder) };
+        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Later = later, Progress = LoadProgress.Of(reader, options.Progress), Reopen = Reopened };
         weights.Progress?.Begin();
         var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         var packedCache = PackedWeightCache.For(options, folder);
@@ -710,7 +732,7 @@ public sealed class PretrainedModel : IDisposable
 
         bool follow = placement is not null && placedRequest is not null && plan is { Stream: false } && mayLeaveDevice && !buildsOwnNetwork
             && placedRequest.DeviceLayers is null && (options.FollowMemory ?? WeightPlacements.DefaultGrow);
-        var lazyReader = lazy ? format.Open(folder) : null;
+        var lazyReader = lazy ? Reopened() : null;
         var buildWeights = lazyReader is not null ? new CheckpointWeights(lazyReader, architecture) : weights;
         var buildOptions = new DecoderBuildOptions { Device = buildDevice, DeviceLayers = plan is { Split: true } ? plan.DeviceLayers : null,
             LazyLayers = lazy, Experts = expertPlan, LazyExperts = lazy, FollowMemory = follow ? (placement!, placedRequest!) : null, Int8 = options.Int8, BFloat16 = options.BFloat16, Int4 = options.Int4, PackedFormatName = options.PackedFormatName, HeadFormatName = options.HeadFormatName, Types = types, LookupTables = options.LookupTables, MaxPositions = maxPositions, PackedCache = packedCache, KeepPacked = options.KeepPacked ?? WeightStorage.DefaultKeep,
@@ -764,6 +786,17 @@ public sealed class PretrainedModel : IDisposable
             weights.Used.UnionWith(owned);
         }
 
+        // The parts the family says it leaves unread, each said once with its number of tensors.
+        foreach (var part in (architecture as IPartlyReadArchitecture)?.Unread ?? [])
+        {
+            var left = reader.Names.Where(n => n.StartsWith(part.Prefix, StringComparison.Ordinal) && !weights.Used.Contains(n)).ToList();
+            if (left.Count > 0)
+            {
+                notes.Add($"{part.Summary} is left unread ({left.Count} tensors, {part.Prefix}*).");
+                weights.Used.UnionWith(left);
+            }
+        }
+
         var unused = lazy ? new List<string>() : reader.Names.Where(k => !weights.Used.Contains(k) && !k.EndsWith("rotary_emb.inv_freq", StringComparison.Ordinal)).ToList();
         if (unused.Count > 0)
         {
@@ -795,7 +828,7 @@ public sealed class PretrainedModel : IDisposable
         var template = ChatTemplates.Load(folder, tokenizer);
         long tokenized = Stopwatch.GetTimestamp();
         var model = new PretrainedModel(folder, config, spec, network, tokenizer, template, notes, maxPositions, architecture,
-            options.Device ?? Idrak.Abstraction.Device.Default, vision) { PackedCache = cacheUse };
+            options.Device ?? Idrak.Abstraction.Device.Default, vision) { PackedCache = cacheUse, _slices = slices.ToDictionary(s => s.Name, StringComparer.Ordinal) };
         foreach (var (stored, value) in visionTensors ?? [])
         {
             model._vision[stored] = value;
@@ -849,7 +882,7 @@ public sealed class PretrainedModel : IDisposable
         {
             try
             {
-                model.BindDeferred(format.Open(folder), later!);    // a store of its own, kept while the model lives
+                model.BindDeferred(Reopened(), later!);             // a store of its own, kept while the model lives
             }
             catch
             {
@@ -991,7 +1024,7 @@ public sealed class PretrainedModel : IDisposable
 
             using var reader = format.Open(decoderFolder);
             var fitted = decoderFamily is ICheckpointFittedArchitecture fit ? fit.ForCheckpoint(reader.Names.ToHashSet(StringComparer.Ordinal)) : decoderFamily;
-            network = spec.Build(new CheckpointWeights(reader, fitted), new DecoderBuildOptions { Device = cpu });
+            network = spec.Build(new CheckpointWeights(Shown(reader, SlicesOf(fitted, spec, reader)), fitted), new DecoderBuildOptions { Device = cpu });
         }
         else
         {
@@ -1386,7 +1419,30 @@ public sealed class PretrainedModel : IDisposable
     /// stored shape and the model's tensor (a tied head's table once, under the embedding's name). The names are the
     /// architecture's (<see cref="IPretrainedArchitecture.TensorName"/>), so this holds for any registered family.
     /// </summary>
+    /// <remarks>
+    /// One entry for each weight of the model: a weight the checkpoint keeps inside a larger tensor says where
+    /// (<see cref="StoredTensor.Slice"/>). The tables read by rows are not tensors of the network: <see cref="StoredTables"/>.
+    /// </remarks>
     public IReadOnlyList<StoredTensor> StoredTensors() => StoredTensorsOf(packed: true);
+
+    /// <summary>
+    /// The tables the model reads by rows (<see cref="IRowTable"/>), as its checkpoint stores them: each part's checkpoint name, its
+    /// shape, and the table with the part's first row in it. None for a model without one.
+    /// </summary>
+    public IReadOnlyList<StoredTable> StoredTables() =>
+        [.. from item in NamedModules()
+            where item.Module is INamedTables
+            from part in ((INamedTables)item.Module).NamedTables()
+            select new StoredTable(CheckpointName($"{item.Path}.{part.Name}"), [part.Rows, part.Table.Width], part.Table, part.First)];
+
+    // The weights inside larger tensors, by the names they are read under.
+    private IReadOnlyDictionary<string, TensorSlice> _slices = new Dictionary<string, TensorSlice>();
+
+    private static TensorSlice[] SlicesOf(IPretrainedArchitecture architecture, DecoderSpec spec, ITensorStore checkpoint) =>
+        architecture is ISlicedArchitecture sliced ? [.. sliced.Slices(spec, checkpoint)] : [];
+
+    // The checkpoint with each slice shown as a tensor of its own.
+    private static ITensorStore Shown(ITensorStore checkpoint, IReadOnlyCollection<TensorSlice> slices) => slices.Count == 0 ? checkpoint : new SlicedTensorStore(checkpoint, slices);
 
     // `packed` off leaves out the matrices of layers holding them in another format than float32 (a save refuses those,
     // naming the layer and its format).
@@ -1398,7 +1454,7 @@ public sealed class PretrainedModel : IDisposable
             string stored = CheckpointName(name);
             // A weight kept as stored has the checkpoint's rows already, but for a projection in a checkpoint that stores it [in, out].
             bool transposed = tensor.Rank == 2 && (kept is null ? Architecture.Transposed(name) : owner is ILinearLayer && !Architecture.Transposed(name));
-            tensors.Add(new StoredTensor(stored, transposed ? [tensor.Shape[1], tensor.Shape[0]] : [.. tensor.Shape], tensor, transposed) { Kept = kept, Owner = owner });
+            tensors.Add(new StoredTensor(stored, transposed ? [tensor.Shape[1], tensor.Shape[0]] : [.. tensor.Shape], tensor, transposed) { Kept = kept, Owner = owner, Slice = _slices.GetValueOrDefault(stored) });
         }
 
         foreach (var (path, module) in NamedModules())

@@ -137,7 +137,10 @@ public static class Idrak.Text.Plugins.Qwen.QwenArchitectures
   public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen2()
   public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen2Moe()
   public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen3()
+  public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen35()
+  public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen35Moe()
   public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen3Moe()
+  public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen4Moe()
   public static System.Collections.Generic.IReadOnlyList<(string, Idrak.Models.Abstractions.IGgufArchitecture)> Gguf()
   public static string? MoeTensorName(string name)
 
@@ -145,8 +148,14 @@ public static class Idrak.Text.Plugins.Qwen.QwenPlugin
   public const string FillInMiddleFormat = "qwen"
   public const string Qwen2ForCausalLM = "Qwen2ForCausalLM"
   public const string Qwen2MoeForCausalLM = "Qwen2MoeForCausalLM"
+  public const string Qwen35ForCausalLM = "Qwen3_5ForCausalLM"
+  public const string Qwen35ForConditionalGeneration = "Qwen3_5ForConditionalGeneration"
+  public const string Qwen35MoeForCausalLM = "Qwen3_5MoeForCausalLM"
+  public const string Qwen35MoeForConditionalGeneration = "Qwen3_5MoeForConditionalGeneration"
   public const string Qwen3ForCausalLM = "Qwen3ForCausalLM"
   public const string Qwen3MoeForCausalLM = "Qwen3MoeForCausalLM"
+  public const string Qwen4MoeForCausalLM = "Qwen4MoeForCausalLM"
+  public const string Qwen4MoeForConditionalGeneration = "Qwen4MoeForConditionalGeneration"
   public const string ToolCallFormat = "qwen3-coder"
   public static Idrak.Abstraction.Generation.FillInMiddleLayout FillInMiddle { get; }
   public static Idrak.Abstraction.Plugins.IIdrakPlugin Plugin { get; }

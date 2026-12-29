@@ -605,6 +605,9 @@ public interface Idrak.Layers.Abstractions.ILayerType<T> : Idrak.Abstraction.IKi
 public interface Idrak.Layers.Abstractions.INamedLambda
   public string Name { get; }
 
+public interface Idrak.Layers.Abstractions.INamedTables
+  public System.Collections.Generic.IEnumerable<Idrak.Layers.Abstractions.NamedTablePart> NamedTables()
+
 public interface Idrak.Layers.Abstractions.INamedWeights
   public (default) Idrak.Abstraction.Generation.StoredWeight? StoredWeightOf(string name)
   public System.Collections.Generic.IEnumerable<(string, Idrak.Abstraction.Tensor)> NamedWeights()
@@ -661,6 +664,13 @@ public static class Idrak.Layers.Abstractions.LayerTypes
   public static void Register(Idrak.Layers.Abstractions.ILayerType type)
   public static void Register<T>(string type, System.Func<T, System.Text.Json.Nodes.JsonObject> describe, System.Func<System.Text.Json.Nodes.JsonObject, Idrak.Abstraction.Device, T> create) where T : Idrak.Abstraction.Module
   public static void SetPolicy(string type, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
+
+public sealed record Idrak.Layers.Abstractions.NamedTablePart : System.IEquatable<Idrak.Layers.Abstractions.NamedTablePart>
+  public Idrak.Abstraction.Generation.IRowTable Table { get; init; }
+  public NamedTablePart(string Name, Idrak.Abstraction.Generation.IRowTable Table, long First, int Rows)
+  public int Rows { get; init; }
+  public long First { get; init; }
+  public string Name { get; init; }
 
 public delegate Idrak.Layers.Abstractions.INetworkBuilder Idrak.Layers.Abstractions.NetworkOp(Idrak.Layers.Abstractions.INetworkBuilder builder, Idrak.Layers.Abstractions.NetworkOpArguments arguments)
 
@@ -1204,10 +1214,11 @@ public sealed class Idrak.Layers.GroupNorm : Idrak.Abstraction.Module
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Parameters()
   public override string ToString()
 
-public sealed class Idrak.Layers.HashedNgramMemory : Idrak.Abstraction.Generation.TokenMemory, Idrak.Layers.Abstractions.IHostRoundTrip, Idrak.Layers.Abstractions.INamedWeights
+public sealed class Idrak.Layers.HashedNgramMemory : Idrak.Abstraction.Generation.TokenMemory, Idrak.Layers.Abstractions.IHostRoundTrip, Idrak.Layers.Abstractions.INamedTables, Idrak.Layers.Abstractions.INamedWeights
   public HashedNgramMemory(Idrak.Layers.HashedNgrams ngrams, Idrak.Abstraction.Generation.IRowTable table, Idrak.Abstraction.Module key, Idrak.Abstraction.Module value, Idrak.Abstraction.Tensor keyGain, Idrak.Abstraction.Tensor flowGain, Idrak.Abstraction.Tensor inputGain, Idrak.Abstraction.Tensor taps, int streams, float epsilon, float offset)
   public Idrak.Abstraction.Generation.IRowTable Table { get; }
   public Idrak.Layers.HashedNgrams Ngrams { get; }
+  public System.Collections.Generic.IReadOnlyList<int> TableParts { get; init; }
   public int Kernel { get; }
   public override Idrak.Abstraction.Tensor Recall(Idrak.Abstraction.Tensor flow, System.ReadOnlySpan<int> tokens, Idrak.Abstraction.Generation.DecodingContext? context)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
@@ -1915,6 +1926,9 @@ public interface Idrak.Models.Abstractions.IMappedTensorStore : Idrak.Abstractio
 public interface Idrak.Models.Abstractions.INetworkBuildingArchitecture : Idrak.Models.Abstractions.IPretrainedArchitecture
   public System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Build(Idrak.Models.Abstractions.PretrainedBuildContext context)
 
+public interface Idrak.Models.Abstractions.IPartlyReadArchitecture : Idrak.Models.Abstractions.IPretrainedArchitecture
+  public System.Collections.Generic.IReadOnlyList<Idrak.Models.Abstractions.UnreadPart> Unread { get; }
+
 public interface Idrak.Models.Abstractions.IPreTokenizer
   public (default) void PreTokenize(Idrak.Models.Abstractions.PreTokenizedText text, bool atStart)
   public System.Collections.Generic.IReadOnlyList<string> PreTokenize(System.Collections.Generic.IReadOnlyList<string> pieces, bool atStart)
@@ -1938,9 +1952,16 @@ public interface Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily
 public interface Idrak.Models.Abstractions.IRowTableKind : Idrak.Abstraction.IKind
   public Idrak.Abstraction.Generation.IRowTable Open(Idrak.Models.Abstractions.RowTableRequest request)
 
+public interface Idrak.Models.Abstractions.ISlicedArchitecture : Idrak.Models.Abstractions.IPretrainedArchitecture
+  public System.Collections.Generic.IEnumerable<Idrak.Models.Abstractions.TensorSlice> Slices(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Formats.ITensorStore checkpoint)
+
 public interface Idrak.Models.Abstractions.IStoredWeightStore : Idrak.Abstraction.Formats.ITensorStore, System.IDisposable
+  public (default) Idrak.Abstraction.ElementType? BlockTypeOf(string name)
+  public (default) Idrak.Abstraction.ElementType? SlicedTypeOf(string name)
   public (default) Idrak.Abstraction.Formats.StoredScaling? ScalingOf(string name)
+  public (default) Idrak.Abstraction.Formats.StoredScaling? SliceScalingOf(Idrak.Models.Abstractions.TensorSlice slice)
   public (default) bool ReadStoredRows(string name, int first, int count, System.Span<byte> destination)
+  public (default) bool ReadStoredValues(string name, long first, System.Span<byte> destination)
   public Idrak.Abstraction.ElementType? StoredTypeOf(string name)
   public bool ReadStored(string name, System.Span<byte> destination)
 
@@ -1987,10 +2008,12 @@ public interface Idrak.Models.Abstractions.IWeightPlacement : Idrak.Abstraction.
   public Idrak.Models.Abstractions.WeightPlan Place(Idrak.Models.Abstractions.WeightPlacementRequest request)
 
 public interface Idrak.Models.Abstractions.IWeightSource
+  public (default) Idrak.Abstraction.ElementType? TableTypeOf(string name, System.Collections.Generic.IReadOnlyList<int> shape)
   public (default) Idrak.Abstraction.Generation.BFloat16Weight? ReadBFloat16(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool transposed = false)
   public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadEncoded(Idrak.Abstraction.Generation.IStreamedFormat format, string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool transposed = false)
   public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadMapped(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
   public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadStored(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
+  public (default) Idrak.Abstraction.Generation.StoredWeight? ReadStoredBlocks(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, out int together)
   public (default) Idrak.Abstraction.Generation.StoredWeight? ReadStoredTable(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
   public (default) System.Func<int, int, System.Span<float>, bool>? RowReader(string name, System.Collections.Generic.IReadOnlyList<int> shape)
   public (default) bool ReadColumns(string name, System.Collections.Generic.IReadOnlyList<int> shape, int first, int count, System.Span<float> destination)
@@ -2044,6 +2067,7 @@ public abstract class Idrak.Models.Abstractions.PretrainedArchitecture : Idrak.M
 public static class Idrak.Models.Abstractions.PretrainedArchitectures
   public static Idrak.Models.Abstractions.IPretrainedArchitecture Get(System.ReadOnlySpan<char> name)
   public static Idrak.Models.Abstractions.IPretrainedArchitecture? Default(string name)
+  public static Idrak.Models.Abstractions.IPretrainedArchitecture? Find(string name)
   public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
   public static bool Unregister(string name)
   public static string? Origin(string name)
@@ -2194,6 +2218,23 @@ public sealed record Idrak.Models.Abstractions.StoredLocation : System.IEquatabl
   public long Length { get; init; }
   public long Offset { get; init; }
   public string File { get; init; }
+
+public sealed record Idrak.Models.Abstractions.TensorSlice : System.IEquatable<Idrak.Models.Abstractions.TensorSlice>
+  public TensorSlice(string Name, int[] Shape, string Stored, int[] StoredShape, long First, int Run, long Step)
+  public bool Equals(Idrak.Models.Abstractions.TensorSlice? other)
+  public bool OneRun { get; }
+  public int Run { get; init; }
+  public int[] Shape { get; init; }
+  public int[] StoredShape { get; init; }
+  public long First { get; init; }
+  public long RowOf(int row)
+  public long Step { get; init; }
+  public override int GetHashCode()
+  public static Idrak.Models.Abstractions.TensorSlice Rows(string name, string stored, int[] storedShape, long first, int count)
+  public static Idrak.Models.Abstractions.TensorSlice Turns(string name, string stored, int[] storedShape, int run, int part, int parts)
+  public string Describe()
+  public string Name { get; init; }
+  public string Stored { get; init; }
 
 public static class Idrak.Models.Abstractions.TokenizerComponents
   public static Idrak.Models.Abstractions.ITokenizerComponentKind<Idrak.Models.Abstractions.IPreTokenizer>? DefaultPreTokenizer(string type)
@@ -2361,6 +2402,12 @@ public readonly record struct Idrak.Models.Abstractions.TokenizerTrainingProgres
   public long Done { get; init; }
   public long Total { get; init; }
   public string Stage { get; init; }
+
+public sealed record Idrak.Models.Abstractions.UnreadPart : System.IEquatable<Idrak.Models.Abstractions.UnreadPart>
+  public UnreadPart(string Summary, string Prefix, bool Vision = false)
+  public bool Vision { get; init; }
+  public string Prefix { get; init; }
+  public string Summary { get; init; }
 
 public sealed record Idrak.Models.Abstractions.VisionCheckpoint : System.IEquatable<Idrak.Models.Abstractions.VisionCheckpoint>
   public Idrak.Abstraction.Formats.ITensorStore Tensors { get; init; }
@@ -2677,6 +2724,7 @@ public sealed class Idrak.Models.PretrainedModel : System.IDisposable
   public System.Collections.Generic.IReadOnlyCollection<string> TrainedPartTensors { get; }
   public System.Collections.Generic.IReadOnlyCollection<string> TrainedVisionTensors { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.ElementTypeChoice> DeviceElementTypes { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Models.StoredTable> StoredTables()
   public System.Collections.Generic.IReadOnlyList<Idrak.Models.StoredTensor> StoredTensors()
   public System.Collections.Generic.IReadOnlyList<Idrak.Models.WidenedWeight> Widened { get; }
   public System.Collections.Generic.IReadOnlyList<string> Notes { get; }
@@ -2833,7 +2881,9 @@ public sealed class Idrak.Models.SafeTensorsReader : Idrak.Abstraction.Formats.I
   public bool Contains(string name)
   public bool ReadBFloat16(string name, bool transposed, System.Span<ushort> destination, int stride)
   public bool ReadBFloat16Rows(string name, int first, int count, System.Span<ushort> destination)
+  public bool ReadBFloat16Values(string name, long first, System.Span<ushort> destination)
   public bool ReadRows(string name, int first, int count, System.Span<float> destination)
+  public bool ReadValues(string name, long first, System.Span<float> destination)
   public bool SameValues(string first, string second)
   public float[] Read(string name)
   public float[] ReadTransposed(string name)
@@ -2869,6 +2919,39 @@ public sealed class Idrak.Models.Seq2SeqNetwork : Idrak.Abstraction.Generation.I
   public void Dispose()
   public void SetMemory(Idrak.Abstraction.Tensor memory, Idrak.Abstraction.Generation.DecodingContext context, System.Collections.Generic.IReadOnlyList<int>? memoryLengths = null)
 
+public sealed class Idrak.Models.SlicedTensorStore : Idrak.Abstraction.Formats.IBFloat16TensorStore, Idrak.Abstraction.Formats.ITensorStore, Idrak.Models.Abstractions.IMappedTensorStore, Idrak.Models.Abstractions.IStoredWeightStore, System.IDisposable
+  public Idrak.Abstraction.ElementType? BlockTypeOf(string name)
+  public Idrak.Abstraction.ElementType? SlicedTypeOf(string name)
+  public Idrak.Abstraction.ElementType? StoredTypeOf(string name)
+  public Idrak.Abstraction.Formats.ITensorStore Inner { get; }
+  public Idrak.Abstraction.Formats.StoredScaling? ScalingOf(string name)
+  public Idrak.Abstraction.Formats.StoredScaling? SliceScalingOf(Idrak.Models.Abstractions.TensorSlice slice)
+  public Idrak.Abstraction.Formats.WeightFormat? FormatOf(string name)
+  public Idrak.Models.Abstractions.StoredLocation? Locate(string name, out string? why)
+  public Idrak.Models.Abstractions.TensorSlice? SliceOf(string name)
+  public SlicedTensorStore(Idrak.Abstraction.Formats.ITensorStore inner, System.Collections.Generic.IEnumerable<Idrak.Models.Abstractions.TensorSlice> slices, bool ownsInner = true)
+  public System.Collections.Generic.IEnumerable<string> Names { get; }
+  public System.TimeSpan? ReadTime { get; }
+  public bool Contains(string name)
+  public bool ReadBFloat16(string name, bool transposed, System.Span<ushort> destination, int stride)
+  public bool ReadBFloat16Rows(string name, int first, int count, System.Span<ushort> destination)
+  public bool ReadBFloat16Values(string name, long first, System.Span<ushort> destination)
+  public bool ReadPart(string name, int axis, int first, int count, System.Span<float> destination)
+  public bool ReadRows(string name, bool transposed, int first, int count, System.Span<float> destination)
+  public bool ReadRows(string name, int first, int count, System.Span<float> destination)
+  public bool ReadStored(string name, System.Span<byte> destination)
+  public bool ReadStoredRows(string name, int first, int count, System.Span<byte> destination)
+  public bool ReadStoredValues(string name, long first, System.Span<byte> destination)
+  public bool ReadValues(string name, long first, System.Span<float> destination)
+  public bool SameValues(string first, string second)
+  public float[] Read(string name)
+  public float[] ReadTransposed(string name)
+  public int[] ShapeOf(string name)
+  public long? BytesRead { get; }
+  public string? IdentityOf(string name)
+  public void Dispose()
+  public void ReadInto(string name, bool transposed, System.Span<float> destination)
+
 public sealed class Idrak.Models.StoredLayers
   public (string, string)? WeightNormNames(string prefix)
   public Idrak.Abstraction.Device Device { get; }
@@ -2898,9 +2981,17 @@ public sealed record Idrak.Models.StoredParameter : System.IEquatable<Idrak.Mode
   public int[] Stored { get; init; }
   public string Name { get; init; }
 
+public sealed record Idrak.Models.StoredTable : System.IEquatable<Idrak.Models.StoredTable>
+  public Idrak.Abstraction.Generation.IRowTable Table { get; init; }
+  public StoredTable(string Name, int[] Shape, Idrak.Abstraction.Generation.IRowTable Table, long First)
+  public int[] Shape { get; init; }
+  public long First { get; init; }
+  public string Name { get; init; }
+
 public sealed record Idrak.Models.StoredTensor : System.IEquatable<Idrak.Models.StoredTensor>
   public Idrak.Abstraction.Generation.StoredWeight? Kept { get; init; }
   public Idrak.Abstraction.Tensor Tensor { get; init; }
+  public Idrak.Models.Abstractions.TensorSlice? Slice { get; init; }
   public StoredTensor(string Name, int[] Shape, Idrak.Abstraction.Tensor Tensor, bool Transposed)
   public bool Transposed { get; init; }
   public int[] Shape { get; init; }

@@ -165,10 +165,11 @@ internal static class DecoderPartKinds
                 throw new InvalidDataException($"The decoder part '{part.Type}' stores {ngrams.Rows} rows in {parts} parts, which are not equal ones.");
             }
 
-            var table = build.Table("table", Enumerable.Repeat((int)(ngrams.Rows / parts), parts).ToArray(), RowWidth(part));
+            int[] stored = [.. Enumerable.Repeat((int)(ngrams.Rows / parts), parts)];
+            var table = build.Table("table", stored, RowWidth(part));
             return new HashedNgramMemory(ngrams, table, build.Projection("key", width, flow), build.Projection("value", width, spec.Dim),
                 Gain(build, "key_norm", flow), Gain(build, "flow_norm", flow), Gain(build, "taps_norm", flow),
-                build.Parameter("taps", [kernel, flow], () => new float[kernel * flow]), flow / spec.Dim, spec.NormEpsilon, spec.NormOffset);
+                build.Parameter("taps", [kernel, flow], () => new float[kernel * flow]), flow / spec.Dim, spec.NormEpsilon, spec.NormOffset) { TableParts = stored };
         }
     }
 

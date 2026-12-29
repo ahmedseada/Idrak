@@ -4007,6 +4007,7 @@ public static class Idrak.Abstraction.Formats.HalfFloats
 
 public interface Idrak.Abstraction.Formats.IBFloat16TensorStore : Idrak.Abstraction.Formats.ITensorStore, System.IDisposable
   public (default) bool ReadBFloat16Rows(string name, int first, int count, System.Span<ushort> destination)
+  public (default) bool ReadBFloat16Values(string name, long first, System.Span<ushort> destination)
   public bool ReadBFloat16(string name, bool transposed, System.Span<ushort> destination, int stride)
 
 public interface Idrak.Abstraction.Formats.ICheckpointFormat
@@ -4037,6 +4038,7 @@ public interface Idrak.Abstraction.Formats.ITensorStore : System.IDisposable
   public (default) bool ReadPart(string name, int axis, int first, int count, System.Span<float> destination)
   public (default) bool ReadRows(string name, bool transposed, int first, int count, System.Span<float> destination)
   public (default) bool ReadRows(string name, int first, int count, System.Span<float> destination)
+  public (default) bool ReadValues(string name, long first, System.Span<float> destination)
   public (default) bool SameValues(string first, string second)
   public (default) float[] ReadTransposed(string name)
   public (default) long? BytesRead { get; }

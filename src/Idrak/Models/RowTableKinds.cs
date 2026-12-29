@@ -20,16 +20,26 @@ internal static class RowTableKinds
         RowTables.Register(new InMemory());
     }
 
+    // The type a policy names for the table, as a table is held in it; null when none is named.
+    private static ElementType? Named(RowTableRequest request) => request.Type is not { } named ? null
+        : TypeUses.For(ElementTypes.Find(named) ?? throw new NotSupportedException(
+            $"The table '{request.Name}' cannot be stored as '{named}': name an element type ({string.Join(", ", ElementTypes.Names)})."), Embedding.Use);
+
+    // Whether a part's file holds it in that type already.
+    private static bool IsStoredIn(RowTableRequest request, int part, ElementType type) =>
+        request.Weights.TableTypeOf(request.PartName(part), [request.PartRows[part], request.Width]) is { } stored && WeightEncoding.Same(stored, type);
+
     private sealed class Auto : IRowTableKind
     {
         public string Name => RowTables.Auto;
 
-        public string Summary => "in host memory when a type is named for the table (WeightTypes, role memory), else read from its file";
+        public string Summary => "in host memory when a type its file does not store it in is named for the table (WeightTypes, role memory), else read from its file";
 
         public IRowTable Open(RowTableRequest request)
         {
             ArgumentNullException.ThrowIfNull(request);
-            return RowTables.Get(request.Type is null ? RowTables.File : RowTables.Memory).Open(request);
+            bool stored = Named(request) is not { } type || Enumerable.Range(0, request.PartRows.Count).All(i => IsStoredIn(request, i, type));
+            return stored ? RowTables.Get(RowTables.File).Open(request with { Type = null }) : RowTables.Get(RowTables.Memory).Open(request);
         }
     }
 
@@ -68,9 +78,7 @@ internal static class RowTableKinds
         public IRowTable Open(RowTableRequest request)
         {
             ArgumentNullException.ThrowIfNull(request);
-            var type = request.Type is not { } named ? null
-                : TypeUses.For(ElementTypes.Find(named) ?? throw new NotSupportedException(
-                    $"The table '{request.Name}' cannot be stored as '{named}': name an element type ({string.Join(", ", ElementTypes.Names)})."), Embedding.Use);
+            var type = Named(request);
             var parts = new List<(StoredWeight Rows, int Together)>();
             try
             {
@@ -78,10 +86,16 @@ internal static class RowTableKinds
                 {
                     int rows = request.PartRows[i];
                     string name = request.PartName(i);
-                    if (type is null && request.Weights.ReadStoredTable(name, [rows, request.Width], Device.Cpu, keep: true) is { } kept)
+                    if (type is null || IsStoredIn(request, i, type))
                     {
-                        parts.Add((kept, 1));                              // the file's own type, its bytes as they are
-                        continue;
+                        // The file's own type, its bytes as they are.
+                        int together = 1;
+                        if ((request.Weights.ReadStoredTable(name, [rows, request.Width], Device.Cpu, keep: true)
+                            ?? request.Weights.ReadStoredBlocks(name, [rows, request.Width], Device.Cpu, out together)) is { } kept)
+                        {
+                            parts.Add((kept, together));
+                            continue;
+                        }
                     }
 
                     parts.Add(Encoded(request.Weights, name, rows, request.Width, type ?? ElementType.BFloat16));

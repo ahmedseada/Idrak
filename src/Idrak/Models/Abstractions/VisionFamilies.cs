@@ -109,14 +109,16 @@ public static class VisionFamilies
 
     /// <summary>
     /// The family that reads the vision part of a checkpoint of architecture <paramref name="architecture"/> with this
-    /// config.json: the one registered under that exact name, or null for a checkpoint with no vision part.
+    /// config.json: the one registered under that exact name, or null for a checkpoint with no vision part, and for one whose text
+    /// family says it leaves the vision part unread (<see cref="IPartlyReadArchitecture"/>; the loaded model's notes say so).
     /// </summary>
     /// <exception cref="NotSupportedException">The checkpoint has a vision part and no family is registered under its name; the message names this registry.</exception>
     public static IVisionFamily? For(string architecture, JsonObject config)
     {
         ArgumentException.ThrowIfNullOrEmpty(architecture);
         ArgumentNullException.ThrowIfNull(config);
-        return Registry.Find(architecture) ?? (HasVision(config) ? throw NotRegistered(architecture) : null);
+        return Registry.Find(architecture)
+            ?? (HasVision(config) && !(PretrainedArchitectures.Find(architecture) is IPartlyReadArchitecture partly && partly.Unread.Any(p => p.Vision)) ? throw NotRegistered(architecture) : null);
     }
 
     internal static NotRegisteredException NotRegistered(string name) =>

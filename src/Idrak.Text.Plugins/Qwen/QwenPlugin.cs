@@ -8,7 +8,9 @@ namespace Idrak.Text.Plugins.Qwen;
 
 /// <summary>
 /// The Qwen family: Hugging Face's <c>Qwen2ForCausalLM</c>, <c>Qwen3ForCausalLM</c> and their mixtures of experts
-/// <c>Qwen2MoeForCausalLM</c> and <c>Qwen3MoeForCausalLM</c> (config.json's "architectures") in
+/// <c>Qwen2MoeForCausalLM</c> and <c>Qwen3MoeForCausalLM</c>, the text models of Qwen3.5 (<c>Qwen3_5ForConditionalGeneration</c>,
+/// <c>Qwen3_5MoeForConditionalGeneration</c>) and Qwen4 (<c>Qwen4MoeForConditionalGeneration</c>) with their <c>ForCausalLM</c>
+/// names (config.json's "architectures") in
 /// <see cref="PretrainedArchitectures"/> (<see cref="QwenArchitectures"/>), llama.cpp's "qwen2", "qwen3", "qwen2moe" and
 /// "qwen3moe" in <see cref="GgufArchitectures"/>, its GGUF pre-tokenizer names in <see cref="GgufPreTokenizers"/>
 /// (<see cref="PreTokenizers"/>), the XML tool-call format "qwen3-coder" in <see cref="ToolCallFormats"/>, and Qwen's
@@ -28,6 +30,24 @@ public static class QwenPlugin
 
     /// <summary>Qwen3's mixture of experts: "Qwen3MoeForCausalLM".</summary>
     public const string Qwen3MoeForCausalLM = "Qwen3MoeForCausalLM";
+
+    /// <summary>Qwen3.5 as its checkpoints name it (its text model is read): "Qwen3_5ForConditionalGeneration".</summary>
+    public const string Qwen35ForConditionalGeneration = "Qwen3_5ForConditionalGeneration";
+
+    /// <summary>Qwen3.5's text model alone: "Qwen3_5ForCausalLM".</summary>
+    public const string Qwen35ForCausalLM = "Qwen3_5ForCausalLM";
+
+    /// <summary>Qwen3.5's mixture of experts (its text model is read): "Qwen3_5MoeForConditionalGeneration".</summary>
+    public const string Qwen35MoeForConditionalGeneration = "Qwen3_5MoeForConditionalGeneration";
+
+    /// <summary>The text model of Qwen3.5's mixture of experts alone: "Qwen3_5MoeForCausalLM".</summary>
+    public const string Qwen35MoeForCausalLM = "Qwen3_5MoeForCausalLM";
+
+    /// <summary>Qwen4's mixture of experts (its text model is read): "Qwen4MoeForConditionalGeneration".</summary>
+    public const string Qwen4MoeForConditionalGeneration = "Qwen4MoeForConditionalGeneration";
+
+    /// <summary>The text model of Qwen4's mixture of experts alone: "Qwen4MoeForCausalLM".</summary>
+    public const string Qwen4MoeForCausalLM = "Qwen4MoeForCausalLM";
 
     /// <summary>The XML tool-call format with one element per parameter in <see cref="ToolCallFormats"/>: "qwen3-coder".</summary>
     public const string ToolCallFormat = "qwen3-coder";
@@ -53,7 +73,11 @@ public static class QwenPlugin
         });
 
     /// <summary>The architecture names the plug-in registers in <see cref="PretrainedArchitectures"/>, in order.</summary>
-    public static IReadOnlyList<string> Architectures { get; } = [Qwen2ForCausalLM, Qwen3ForCausalLM, Qwen2MoeForCausalLM, Qwen3MoeForCausalLM];
+    public static IReadOnlyList<string> Architectures { get; } = 
+    [
+        Qwen2ForCausalLM, Qwen3ForCausalLM, Qwen2MoeForCausalLM, Qwen3MoeForCausalLM, Qwen35ForConditionalGeneration, Qwen35ForCausalLM,
+        Qwen35MoeForConditionalGeneration, Qwen35MoeForCausalLM, Qwen4MoeForConditionalGeneration, Qwen4MoeForCausalLM,
+    ];
 
     /// <summary>llama.cpp's pre-tokenizer names that split as Qwen2 does (<see cref="QwenArchitectures.SplitPattern"/>): "qwen2", "qwen35", "megrez", "hunyuan".</summary>
     public static IReadOnlyList<string> PreTokenizers { get; } = ["qwen2", "qwen35", "megrez", "hunyuan"];
@@ -70,7 +94,7 @@ public static class QwenPlugin
     /// <summary>Unregisters the family, leaving the registries as <see cref="Register"/> found them.</summary>
     public static void Unregister() => IdrakPlugins.Unregister(Plugin);
 
-    // The four architectures, the GGUF mappings, each pre-tokenizer name, the tool-call format and the fill-in-the-middle format.
+    // The architectures, the GGUF mappings, each pre-tokenizer name, the tool-call format and the fill-in-the-middle format.
     private sealed class QwenRegistration() : IdrakPlugin("qwen")
     {
         protected override void RegisterParts()
@@ -79,6 +103,14 @@ public static class QwenPlugin
             Part(() => PretrainedArchitectures.Register(Qwen3ForCausalLM, QwenArchitectures.Qwen3()), () => PretrainedArchitectures.Unregister(Qwen3ForCausalLM));
             Part(() => PretrainedArchitectures.Register(Qwen2MoeForCausalLM, QwenArchitectures.Qwen2Moe()), () => PretrainedArchitectures.Unregister(Qwen2MoeForCausalLM));
             Part(() => PretrainedArchitectures.Register(Qwen3MoeForCausalLM, QwenArchitectures.Qwen3Moe()), () => PretrainedArchitectures.Unregister(Qwen3MoeForCausalLM));
+            foreach (var (name, architecture) in ((string, Func<IPretrainedArchitecture>)[])[
+                (Qwen35ForConditionalGeneration, QwenArchitectures.Qwen35), (Qwen35ForCausalLM, QwenArchitectures.Qwen35),
+                (Qwen35MoeForConditionalGeneration, QwenArchitectures.Qwen35Moe), (Qwen35MoeForCausalLM, QwenArchitectures.Qwen35Moe),
+                (Qwen4MoeForConditionalGeneration, QwenArchitectures.Qwen4Moe), (Qwen4MoeForCausalLM, QwenArchitectures.Qwen4Moe)])
+            {
+                Part(() => PretrainedArchitectures.Register(name, architecture()), () => PretrainedArchitectures.Unregister(name));
+            }
+
             foreach (var (name, architecture) in QwenArchitectures.Gguf())
             {
                 Part(() => GgufArchitectures.Register(name, architecture), () => GgufArchitectures.Unregister(name));

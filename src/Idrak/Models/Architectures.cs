@@ -571,6 +571,50 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 
     public Abstraction.Generation.StoredWeight? ReadStoredTable(string name, IReadOnlyList<int> shape, Device device, bool keep) => Kept(name, shape, device, keep, table: true);
 
+    public ElementType? TableTypeOf(string name, IReadOnlyList<int> shape) => StoredBlocks(name, shape)?.Type
+        ?? (architecture.Transposed(name) || architecture.TensorName(name) is not { } stored || !reader.Contains(stored) ? null : reader.FormatOf(stored) switch
+        {
+            WeightFormat.Float32 => ElementType.Float32,
+            WeightFormat.Float16 => ElementType.Float16,
+            WeightFormat.BFloat16 => ElementType.BFloat16,
+            _ => null,
+        });
+
+    public Abstraction.Generation.StoredWeight? ReadStoredBlocks(string name, IReadOnlyList<int> shape, Device device, out int together)
+    {
+        together = 1;
+        if (StoredBlocks(name, shape) is not var (store, stored, type) || !Abstraction.Generation.WeightStorage.Gathers(device.Backend, type))
+        {
+            return null;
+        }
+
+        int rows = shape[0], width = shape[1], unit = WeightEncoding.Unit(type);
+        together = unit / (int)System.Numerics.BigInteger.GreatestCommonDivisor(unit, width);
+        if (rows % together != 0 || Stored(name, shape) is null)
+        {
+            together = 1;
+            return null;
+        }
+
+        long line = (long)width * together, begun = Stopwatch.GetTimestamp();
+        var weight = Abstraction.Generation.StoredWeight.FromRows(type, checked((int)line), rows / together, null, device,
+            (first, count, destination) => store.ReadStoredValues(stored, first * line, destination));
+        _readTicks += Stopwatch.GetTimestamp() - begun;
+        if (weight is not null)
+        {
+            _storedFormats.Add(type.Name);
+            _kept++;
+            _keptBytes += weight.Bytes;
+        }
+
+        return weight;
+    }
+
+    // A table's tensor in a type of its own, whose bytes alone say its values.
+    private (IStoredWeightStore Store, string Name, ElementType Type)? StoredBlocks(string name, IReadOnlyList<int> shape) =>
+        !Deferred && shape.Count == 2 && reader is IStoredWeightStore store && !architecture.Transposed(name) && architecture.TensorName(name) is { } stored
+        && reader.Contains(stored) && store.BlockTypeOf(stored) is { } type ? (store, stored, type) : null;
+
     // A weight [inputs, outputs], or a table [ids, width], in the file's own format: the file's rows are the outputs', or the ids'.
     private Abstraction.Generation.StoredWeight? Kept(string name, IReadOnlyList<int> shape, Device device, bool keep, bool table)
     {

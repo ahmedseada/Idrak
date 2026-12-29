@@ -14,8 +14,9 @@ namespace Idrak.Models.Abstractions;
 /// checkpoint. Registered by architecture name in <see cref="PretrainedArchitectures"/>. What a family can do beyond that
 /// is an interface of its own, tested once when a model is loaded or made: <see cref="INetworkBuildingArchitecture"/> (it
 /// builds its own network instead of the spec's), <see cref="IConfigWritingArchitecture"/> (it writes a spec as
-/// config.json, so models of the family can be made from a spec) and <see cref="ICheckpointFittedArchitecture"/> (its
-/// checkpoints come in several namings). <see cref="PretrainedArchitecture"/> is a base with the default layout rule.
+/// config.json, so models of the family can be made from a spec), <see cref="ICheckpointFittedArchitecture"/> (its
+/// checkpoints come in several namings), <see cref="ISlicedArchitecture"/> (its checkpoints keep several weights in one tensor)
+/// and <see cref="IPartlyReadArchitecture"/> (its checkpoints hold parts it does not read). <see cref="PretrainedArchitecture"/> is a base with the default layout rule.
 /// </summary>
 public interface IPretrainedArchitecture
 {
@@ -72,6 +73,41 @@ public interface ICheckpointFittedArchitecture : IPretrainedArchitecture
     /// <summary>The architecture fitted to a checkpoint holding the tensors <paramref name="names"/>.</summary>
     IPretrainedArchitecture ForCheckpoint(IReadOnlySet<string> names);
 }
+
+/// <summary>
+/// A family whose checkpoints keep several of the model's weights in one tensor (a layer's experts stacked, two projections stored
+/// as one): it says which rows of which tensor each weight is, and <see cref="IPretrainedArchitecture.TensorName"/> names the
+/// weights by the names the slices give them. The library reads each from its rows alone, in whatever type the file stores the
+/// tensor in (<see cref="SlicedTensorStore"/>).
+/// </summary>
+public interface ISlicedArchitecture : IPretrainedArchitecture
+{
+    /// <summary>
+    /// The weights of <paramref name="spec"/> that <paramref name="checkpoint"/> (its tensors by their stored names) keeps inside
+    /// larger tensors; none for a checkpoint that stores each on its own.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A tensor's shape disagrees with the spec.</exception>
+    IEnumerable<TensorSlice> Slices(DecoderSpec spec, ITensorStore checkpoint);
+}
+
+/// <summary>
+/// A family that reads its checkpoints' decoder and leaves other parts of them unread: a load says so in the model's notes, with
+/// the number of tensors, instead of refusing the checkpoint or listing them as unknown.
+/// </summary>
+public interface IPartlyReadArchitecture : IPretrainedArchitecture
+{
+    /// <summary>The parts left unread.</summary>
+    IReadOnlyList<UnreadPart> Unread { get; }
+}
+
+/// <summary>A part of a family's checkpoints that a load leaves unread (<see cref="IPartlyReadArchitecture"/>).</summary>
+/// <param name="Summary">What it is, for the model's notes ("the vision tower").</param>
+/// <param name="Prefix">What the names of its tensors start with.</param>
+/// <param name="Vision">
+/// Whether it is the checkpoint's vision part: a checkpoint with one then loads as its text model when no vision family is
+/// registered under its name (<see cref="VisionFamilies"/>); one that is registered reads it.
+/// </param>
+public sealed record UnreadPart(string Summary, string Prefix, bool Vision = false);
 
 /// <summary>
 /// A base for a family (<see cref="IPretrainedArchitecture"/>): it reads its spec and names its tensors; every projection
@@ -141,6 +177,9 @@ public static class PretrainedArchitectures
 
     /// <summary>The registered architecture names.</summary>
     public static IReadOnlyCollection<string> Names => Registry.Keys;
+
+    /// <summary>The architecture registered as <paramref name="name"/>, or null.</summary>
+    public static IPretrainedArchitecture? Find(string name) => Registry.Find(name);
 
     /// <summary>The architecture registered as <paramref name="name"/>.</summary>
     public static IPretrainedArchitecture Get(ReadOnlySpan<char> name) => Registry.Find(name) ?? throw NotRegistered(name.ToString());
@@ -222,7 +261,7 @@ public sealed record DecoderBuildOptions
     /// <summary>
     /// Where the tables a decoder's parts read by rows are held (<see cref="Abstractions.RowTables"/>): read from the checkpoint as they are
     /// asked for, or in host memory. Null (the default) takes <see cref="Abstractions.RowTables.DefaultName"/> (IDRAK_ROW_TABLES; auto: in
-    /// memory when <see cref="Types"/> names a type for the table, else from its file).
+    /// memory when <see cref="Types"/> names a type for the table that its file does not store it in, else from the file).
     /// </summary>
     public IRowTableKind? RowTables { get; init; }
 

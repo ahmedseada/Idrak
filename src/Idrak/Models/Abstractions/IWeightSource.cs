@@ -100,6 +100,23 @@ public interface IWeightSource
     Abstraction.Generation.StoredWeight? ReadStoredTable(string name, IReadOnlyList<int> shape, Device device, bool keep) => null;
 
     /// <summary>
+    /// The element type the table <paramref name="name"/> [ids, width] is stored in, block after block over its values wherever its
+    /// rows end; null (the default) for one stored with scales, or not known.
+    /// </summary>
+    ElementType? TableTypeOf(string name, IReadOnlyList<int> shape) => null;
+
+    /// <summary>
+    /// The table <paramref name="name"/> [ids, width] kept as stored where a block holds values of several rows
+    /// (<see cref="TableTypeOf"/>, not a plain float type): <paramref name="together"/> of its rows, one after another, make one row of the weight. Null
+    /// (the default) when its blocks do not come out whole so, or the source cannot.
+    /// </summary>
+    Abstraction.Generation.StoredWeight? ReadStoredBlocks(string name, IReadOnlyList<int> shape, Device device, out int together)
+    {
+        together = 1;
+        return null;
+    }
+
+    /// <summary>
     /// The matrix <paramref name="name"/> [rows, columns] (<paramref name="shape"/>, as <see cref="Read"/> takes it), or its
     /// transpose [columns, rows] when <paramref name="transposed"/>, stored as <paramref name="format"/> on
     /// <paramref name="device"/>, encoded a block of rows at a time (<see cref="ReadRows"/>) so the float32 matrix is never
