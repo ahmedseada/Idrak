@@ -521,11 +521,11 @@ public static class DecoderBuilder
                     var mixture = new MixtureOfExperts(router, experts, spec.ExpertsPerToken, spec.NormalizeTopK, shared, sharedGate);
                     if (lazyExperts)
                     {
-                        mixture.LazyExperts(layerDevice, host, apart ? options.Experts!.DeviceExperts : spec.Experts, apart && options.Experts!.ColdOnCpu, Expert);
+                        mixture.LazyExperts(layerDevice, host, apart ? options.Experts!.DeviceExperts : spec.Experts, apart && options.Experts!.ColdOnCpu, Expert, options.Experts?.HostCopies);
                     }
                     else if (apart)
                     {
-                        mixture.OffloadExperts(layerDevice, options.Experts!.DeviceExperts, options.Experts.ColdOnCpu, host);
+                        mixture.OffloadExperts(layerDevice, options.Experts!.DeviceExperts, options.Experts.ColdOnCpu, host, options.Experts.HostCopies);
                     }
 
                     return mixture;

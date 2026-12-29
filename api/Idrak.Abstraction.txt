@@ -6115,6 +6115,12 @@ public interface Idrak.Abstraction.ITiedWeights
 public interface Idrak.Abstraction.ITypePromotion : Idrak.Abstraction.IKind
   public Idrak.Abstraction.ElementType? Promote(Idrak.Abstraction.Operations.Operation? operation, Idrak.Abstraction.ElementType left, Idrak.Abstraction.ElementType right)
 
+public sealed class Idrak.Abstraction.KeptTensors : System.IDisposable
+  public KeptTensors()
+  public long Bytes { get; }
+  public long Move(Idrak.Abstraction.Module module, Idrak.Abstraction.Device device, bool keep)
+  public void Dispose()
+
 public sealed class Idrak.Abstraction.KeySpans
   public (Idrak.Abstraction.Tensor, Idrak.Abstraction.Tensor) ToTensors(Idrak.Abstraction.Device? device = null)
   public KeySpans(System.Collections.Generic.IReadOnlyList<int> starts, System.Collections.Generic.IReadOnlyList<int> ends)

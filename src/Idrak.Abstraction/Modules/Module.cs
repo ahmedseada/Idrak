@@ -153,7 +153,10 @@ public abstract class Module : ITensorOwner
     protected static Tensor CreateBuffer(float[] values, int[] shape, Device device) =>
         Tensor.Persistent(values, shape, device, requiresGrad: false);
 
-    /// <summary>Returns <paramref name="tensor"/> on <paramref name="device"/>, disposing the original when it had to be copied.</summary>
+    /// <summary>
+    /// Returns <paramref name="tensor"/> on <paramref name="device"/>, disposing the original when it had to be copied (inside
+    /// <see cref="KeptTensors.Move"/>, one kept there is taken again and the original may be kept).
+    /// </summary>
     protected static Tensor MoveTensor(Tensor tensor, Device device)
     {
         if (tensor.Device == device)
@@ -161,11 +164,22 @@ public abstract class Module : ITensorOwner
             return tensor;
         }
 
+        var kept = KeptTensors.Moving;
+        if (kept?.TakeBack(tensor, device) is { } before)
+        {
+            tensor.Dispose();
+            return before;
+        }
+
         // A deferred tensor is read from its source here, or stays unread on the device inside
         // DeferredTensors.StayDeferred.
         var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device)
             ?? (tensor.IsFloat32 ? Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad) : MovedWords(tensor, device));
-        tensor.Dispose();
+        if (kept is null || !kept.Keep(tensor, moved))
+        {
+            tensor.Dispose();
+        }
+
         return moved;
     }
 

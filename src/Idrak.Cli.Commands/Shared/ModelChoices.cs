@@ -36,7 +36,8 @@ internal static class ModelChoices
               --moe-experts P    where a mixture-of-experts model's experts live: resident (all on the GPU), offload
                                  (the most used on the GPU, the rest in system memory, copied in when picked) or auto
                                  (the default: resident when it fits; IDRAK_MOE_EXPERTS, IDRAK_MOE_DEVICE_EXPERTS_MB,
-                                 IDRAK_MOE_COLD=cpu computes cold experts on the CPU)
+                                 IDRAK_MOE_COLD=cpu computes cold experts on the CPU, IDRAK_MOE_HOST_COPIES=drop
+                                 keeps no copy in system memory of those on the GPU)
               --dtype TYPE       the element type the run computes in: auto (the default: what the GPU computes natively,
                                  bfloat16, else float16, else float32), float32 (results as before), bfloat16 (bf16)
                                  or float16 (f16); without -w a 16-bit run's weights are bfloat16 or smaller, as

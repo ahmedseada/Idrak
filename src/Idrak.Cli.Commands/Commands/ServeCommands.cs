@@ -109,7 +109,7 @@ internal sealed class ServeCommand : Command
                                      IDRAK_DEVICE_LAYERS, IDRAK_WEIGHT_PLACEMENT)
               --moe-experts P        where a mixture-of-experts model's experts live: resident, offload (the most used
                                      on the GPU, the rest in system memory) or auto (the default; IDRAK_MOE_EXPERTS,
-                                     IDRAK_MOE_DEVICE_EXPERTS_MB, IDRAK_MOE_COLD)
+                                     IDRAK_MOE_DEVICE_EXPERTS_MB, IDRAK_MOE_COLD, IDRAK_MOE_HOST_COPIES)
               --dtype TYPE           the element type the run computes in: auto (the default, picked per run) or
                                      float32 (IDRAK_DEFAULT_DTYPE)
         """;
