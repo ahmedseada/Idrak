@@ -145,7 +145,32 @@ public sealed class BlockTable
 
     /// <summary>The entries (a float's bits for a table of floats).</summary>
     public ReadOnlySpan<int> Words => _words;
+
+    // The largest entry, read without a sign: what a program knows of a value looked up.
+    internal uint Largest
+    {
+        get
+        {
+            if (_largest is not { } largest)
+            {
+                largest = 0;
+                foreach (int word in _words)
+                {
+                    largest = Math.Max(largest, (uint)word);
+                }
+
+                _largest = largest;
+            }
+
+            return largest;
+        }
+    }
+
+    private uint? _largest;
 }
+
+// A program being made passed the length it may have (BlockBuilder.MostInstructions).
+internal sealed class ProgramTooLongException : Exception;
 
 /// <summary>Writes the value of a stored block at <paramref name="index"/> with <paramref name="block"/>'s operations.</summary>
 /// <param name="block">The block's bytes and the operations.</param>
@@ -339,10 +364,10 @@ public sealed class BlockProgram
         return new BlockProgram(blockValues, blockBytes, lanes, decode, null);
     }
 
-    private BlockProgram(int values, int bytes, BlockEncode encode, int blocks)
+    private BlockProgram(int values, int bytes, BlockEncode encode, int blocks, int most = int.MaxValue)
     {
         (BlockValues, BlockBytes, Lanes, _body, _encode, JoinedBlocks) = (checked(values * blocks), checked(bytes * blocks), (checked(bytes * blocks) + 3) / 4, null!, encode, blocks);
-        var builder = new BlockBuilder(BlockValues, BlockBytes, encoding: true);
+        var builder = new BlockBuilder(BlockValues, BlockBytes, encoding: true) { MostInstructions = most };
         var words = new BlockValue[Lanes];
         for (int b = 0; b < blocks; b++)
         {
@@ -387,6 +412,9 @@ public sealed class BlockProgram
         ArgumentOutOfRangeException.ThrowIfLessThan(blockBytes, 1);
         return new BlockProgram(blockValues, blockBytes, encode, 1);
     }
+
+    // The same, given up (ProgramTooLongException) at `most` instructions.
+    internal static BlockProgram EncoderWithin(int blockValues, int blockBytes, BlockEncode encode, int most) => new(blockValues, blockBytes, encode, 1, most);
 
     /// <summary>Whether it stores values (<see cref="CreateEncoder"/>) rather than decoding them.</summary>
     public bool Encodes => _encode is not null;

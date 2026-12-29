@@ -315,18 +315,27 @@ internal sealed partial class CpuBackend
     {
         int at = (int)D(position)[0], words = type.RowWords(dim), padded = type.RowValues(dim);
         float[] sv = D(source), cv = D(cache);
+
+        // Rows that lie whole one after another are written together: a method takes several blocks at a time.
+        int rowBytes = (int)type.ByteCount(padded), together = padded == dim && rowBytes == 4 * words ? steps : 1;
         Parallel.For(0, heads, ComputeResources.ParallelOptions, h =>
         {
             float[] row = ArrayPool<float>.Shared.Rent(padded);
             try
             {
-                for (int t = 0; t < steps; t++)
+                for (int t = 0; t < steps; t += together)
                 {
-                    sv.AsSpan((h * steps + t) * dim, dim).CopyTo(row);
-                    row.AsSpan(dim, padded - dim).Clear();
-                    var bytes = MemoryMarshal.AsBytes(cv.AsSpan((h * capacity + at + t) * words, words));
-                    bytes[(int)type.ByteCount(padded)..].Clear();
-                    type.Encode(row.AsSpan(0, padded), bytes);
+                    ReadOnlySpan<float> values = sv.AsSpan((h * steps + t) * dim, together * dim);
+                    if (padded != dim)
+                    {
+                        values.CopyTo(row);
+                        row.AsSpan(dim, padded - dim).Clear();
+                        values = row.AsSpan(0, padded);
+                    }
+
+                    var bytes = MemoryMarshal.AsBytes(cv.AsSpan((h * capacity + at + t) * words, together * words));
+                    bytes[(together * rowBytes)..].Clear();
+                    type.Write(values, bytes, default, BlockWriters.StepEffort);
                 }
             }
             finally

@@ -125,7 +125,7 @@ internal sealed class StoredMoments : IDisposable
                             }
 
                             var bytes = MemoryMarshal.AsBytes(codes[k].AsSpan(r * words, some * words));
-                            _type.Encode(moment, bytes);
+                            _type.Write(moment, bytes, default, BlockWriters.StepEffort);   // as the operations write it
                             bytes[(some == 1 ? kept : bytes.Length)..].Clear();
                         }
                     }

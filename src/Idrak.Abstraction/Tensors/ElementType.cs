@@ -43,9 +43,9 @@ public sealed record BlockScales(string Type, int PerBlock, bool ZeroPoints, str
 /// <see cref="Tensor"/>.
 /// <para>
 /// How it is written is its own to say too, and optional: a program every device runs (<see cref="Encoder"/>), or a method on
-/// the CPU (<see cref="Writer"/>). A type that says neither is written by the general method
-/// (<see cref="BlockWriters.Generic"/>), and the one a user chose by name (<see cref="BlockWriters.Choice"/>) comes before
-/// all. To have a library type behave otherwise, register a copy with the part changed; <see cref="ElementTypes.Unregister"/>
+/// the CPU (<see cref="Writer"/>), whole or with one step changed. A type that says neither is written by the general method
+/// (<see cref="BlockWriters.Generic"/>), which works from the decoder, and the one a user chose by name
+/// (<see cref="BlockWriters.Choice"/>) comes before all. To have a library type behave otherwise, register a copy with the part changed; <see cref="ElementTypes.Unregister"/>
 /// gives the library's back.
 /// </para>
 /// </summary>
@@ -79,8 +79,8 @@ public sealed class ElementType : IKind
         (Name, Summary, BlockSize, BlockBits) = (type.Name, type.Summary, type.BlockSize, type.BlockBits);
         (IsFloat, IsSigned, IsInteger, Scales, Codes, Kernels) = (type.IsFloat, type.IsSigned, type.IsInteger, type.Scales, type.Codes, type.Kernels);
         (_decoder, _decode, _laneDecoder, _toFloat32) = (type._decoder, type._decode, type._laneDecoder, type._toFloat32);
-        (_encoder, _fromFloat32, _writer) = (type._encoder, type._fromFloat32, type._writer);
-        _copied = Copied.Reading | Copied.Writing | Copied.Kernels;
+        (_encoder, _fromFloat32, _writer, _quick) = (type._encoder, type._fromFloat32, type._writer, type._quick);
+        _copied = Copied.Reading | Copied.Writing | Copied.Kernels | Copied.Quick;
     }
 
     // What is still the copied type's: a part given anew drops the copied ones that said the same thing.
@@ -91,6 +91,7 @@ public sealed class ElementType : IKind
         Reading = 1,
         Writing = 2,
         Kernels = 4,
+        Quick = 8,
     }
 
     private Copied _copied;
@@ -101,6 +102,11 @@ public sealed class ElementType : IKind
         {
             (_encoder, _fromFloat32, _writer) = (null, null, null);
             _copied &= ~Copied.Writing;
+        }
+
+        if ((_copied & Copied.Quick) != 0)
+        {
+            (_quick, _copied) = (false, _copied & ~Copied.Quick);              // said of the writing just dropped
         }
     }
 
@@ -418,10 +424,12 @@ public sealed class ElementType : IKind
 
     /// <summary>
     /// How a block's values are stored, described once for every device (<see cref="BlockProgram.CreateEncoder"/>): what the CPU
-    /// and each device write the type with, so they write the same bytes. Null when the type is only read, or written on the
-    /// CPU alone: by a method (<see cref="Writer"/>, or one of <see cref="BlockWriters"/>, a chosen one even where the type has a
-    /// program) or a conversion (<see cref="FromFloat32"/>). A device then writes it there, counted and named
-    /// (<see cref="Diagnostics.HostFallback"/>).
+    /// and each device write the type with, so they write the same bytes. Read, it is the program devices write the type with now,
+    /// at every step (<see cref="BlockWriters.StepEffort"/>): this one, or the one made by the method that writes the type
+    /// (<see cref="IBlockWriter.Program"/>), so a type that says nothing of its writing is written on devices too. Null when the
+    /// type is only read, or written on the CPU alone: by a method that makes no program for it (or none within
+    /// <see cref="BlockWriters.ProgramSize"/>) or by a conversion (<see cref="FromFloat32"/>). A device then writes it there,
+    /// counted and named (<see cref="Diagnostics.HostFallback"/>).
     /// </summary>
     /// <remarks>
     /// A NaN or an infinity must not spoil the values that share its block: one may count as zero, as in the library's own programs.
@@ -429,7 +437,7 @@ public sealed class ElementType : IKind
     /// <exception cref="ArgumentException">The program decodes, or the type also has a <see cref="Writer"/>.</exception>
     public BlockProgram? Encoder
     {
-        get => _encoder is { } own && !WritingChosen ? own : null;
+        get => Now.ForDevices();
         init
         {
             NewWriting();
@@ -466,6 +474,20 @@ public sealed class ElementType : IKind
         }
     }
 
+    /// <summary>
+    /// Whether its own way to write (<see cref="Encoder"/>, <see cref="Writer"/> or <see cref="FromFloat32"/>) is its quick form: a
+    /// formula faster than a search and not as near. It then writes what is written at effort 0 (caches, activations:
+    /// <see cref="BlockWriters.StepEffort"/>), and the general method (<see cref="BlockWriters.Generic"/>) searches at effort 1 and
+    /// up (weights stored to stay: <see cref="BlockWriters.Effort"/>), where each value has a weight, and nowhere if it does not
+    /// write the type. False (the default) has its own way write always.
+    /// </summary>
+    public bool QuickWriting
+    {
+        get => _quick;
+        init => (_quick, _copied) = (value, _copied & ~Copied.Quick);
+    }
+
+    private bool _quick;
     private BlockProgram? _decoder, _laneDecoder, _encoder;
     private ElementDecoder? _toFloat32;
     private ElementEncoder? _fromFloat32;
@@ -574,17 +596,21 @@ public sealed class ElementType : IKind
     // The program devices write with against the conversion the CPU does, where a type gives both.
     private void CheckEncoder()
     {
-        if (_encoder is not { } program || _fromFloat32 is not { } convert)
+        if (_encoder is { } program && _fromFloat32 is { } convert)
         {
-            return;
+            CheckProgram(program, $"its {nameof(Encoder)}", convert, nameof(FromFloat32));
+        }
+    }
+
+    // A program against what the CPU writes the type with, on sample blocks: no device writes other bytes.
+    private void CheckProgram(BlockProgram program, string what, ElementEncoder writes, string writer)
+    {
+        if (!program.Encodes || !Describes(program))
+        {
+            throw new InvalidOperationException($"{Name}: {what} is {program}, not the storing of this type's {BlockSize} values in {BlockBits} bits.");
         }
 
         int values = program.BlockValues * Math.Max(4, 1024 / program.BlockValues);
-        if (!Describes(program))
-        {
-            throw new InvalidOperationException($"{Name}: its {nameof(Encoder)}'s blocks are not this type's {BlockSize} values in {BlockBits} bits.");
-        }
-
         var random = new Random(BlockBits);
         float[] sample = new float[values];
         for (int i = 0; i < values; i++)
@@ -593,13 +619,12 @@ public sealed class ElementType : IKind
         }
 
         byte[] expected = new byte[ByteCount(values)], given = new byte[expected.Length];
-        convert(sample, expected);
+        writes(sample, expected);
         program.Encode(sample, given);
         int at = expected.AsSpan().CommonPrefixLength(given);
         if (at < expected.Length)
         {
-            throw new InvalidOperationException($"{Name}: its {nameof(Encoder)} writes {given[at]} where {nameof(FromFloat32)} writes {expected[at]} (byte {at} of a sample): "
-                + "a type's ways to write must give the same bytes.");
+            throw new InvalidOperationException($"{Name}: {what} writes {given[at]} where {writer} writes {expected[at]} (byte {at} of a sample): a type's ways to write must give the same bytes.");
         }
     }
 
@@ -621,7 +646,8 @@ public sealed class ElementType : IKind
     /// Its storing from float32 on the CPU, whatever writes it now: the method chosen for it by name
     /// (<see cref="BlockWriters.Choice"/>), else the conversion the type gives here, its <see cref="Encoder"/> run with vectors or
     /// its <see cref="Writer"/>, else the general method (<see cref="BlockWriters.Generic"/>). Null when nothing writes it: a type
-    /// read only. Given together with an <see cref="Encoder"/> it is the same bytes made faster.
+    /// read only. It stores to stay (<see cref="BlockWriters.Effort"/>); <see cref="Write"/> takes another effort. Given together
+    /// with an <see cref="Encoder"/> it is the same bytes made faster.
     /// </summary>
     /// <exception cref="ArgumentException">The type also has a <see cref="Writer"/>.</exception>
     public ElementEncoder? FromFloat32
@@ -635,8 +661,49 @@ public sealed class ElementType : IKind
         }
     }
 
-    // What writes the type at the moment, kept until a method is registered or chosen.
-    private sealed record Writing(int Version, IBlockWriter? Method, ElementEncoder? Encode, bool Chosen);
+    // What writes the type at the moment, kept until a method is registered or chosen: `method` (null for the type's own program
+    // or conversion, `formula`; for nothing when that is null too), or, where that is the type's quick form, the general method
+    // for what is searched.
+    private sealed class Writing(ElementType type, int version, IBlockWriter? method, ElementEncoder? formula, bool quick, bool chosen)
+    {
+        private readonly Lazy<IBlockWriter?>? _search = quick ? new(() => BlockWriters.Default(type) ?? method) : null;
+        private volatile Program? _program;
+
+        // The program devices write with, for the settings it was made with.
+        private sealed record Program(int Effort, int Most, BlockProgram? Made);
+
+        public int Version => version;
+
+        public bool Chosen => chosen;
+
+        public ElementEncoder? Formula => formula;
+
+        public ElementEncoder? Encode { get; } = method is null && !quick ? formula : (source, destination) => type.Write(source, destination, default);
+
+        public IBlockWriter? At(int effort, bool weighted) => _search is null || effort == 0 && (!weighted || method is not null) ? method : _search.Value;
+
+        public BlockProgram? ForDevices()
+        {
+            int effort = BlockWriters.StepEffort, most = BlockWriters.ProgramSize;
+            if (At(effort, weighted: false) is not { } writer)
+            {
+                return type._encoder;
+            }
+
+            if (_program is not { } program || program.Effort != effort || program.Most != most)
+            {
+                var made = writer.Program(type, effort);
+                if (made is not null)
+                {
+                    type.CheckProgram(made, $"the program '{writer.Name}' makes for devices", (source, destination) => writer.Write(type, source, default, effort, destination), $"'{writer.Name}'");
+                }
+
+                _program = program = new Program(effort, most, made);
+            }
+
+            return program.Made;
+        }
+    }
 
     private volatile Writing? _writing;
 
@@ -651,11 +718,12 @@ public sealed class ElementType : IKind
 
     private Writing Find(int version)
     {
-        bool own = _encoder is not null || _fromFloat32 is not null || _writer is not null;
+        var formula = _fromFloat32 ?? (_encoder is { } program ? program.Encode : null);
+        bool own = formula is not null || _writer is not null;
         bool chosen = BlockWriters.Chosen(this, own, out var method);
         if (method is not null)
         {
-            return new Writing(version, method, By(method), Chosen: true);
+            return new Writing(this, version, method, formula, quick: false, chosen: true);
         }
 
         if (_writer is { } mine && !mine.Writes(this))
@@ -663,14 +731,12 @@ public sealed class ElementType : IKind
             throw new NotSupportedException($"The element type {Name} is given the {nameof(Writer)} '{mine.Name}', which does not write it.");
         }
 
-        method = own ? _writer : chosen ? null : BlockWriters.Default(this);   // chosen without a method: "none"
-        return new Writing(version, method, method is not null ? By(method) : _fromFloat32 ?? (_encoder is { } program ? program.Encode : null), Chosen: false);
-
-        ElementEncoder By(IBlockWriter writer) => (source, destination) => writer.Write(this, source, default, BlockWriters.Effort, destination[..checked((int)ByteCount(source.Length))]);
+        // Chosen without a method ("none"): what the type says itself, or nothing.
+        return new Writing(this, version, own ? _writer : chosen ? null : BlockWriters.Default(this), formula, quick: own && _quick && !chosen, chosen: false);
     }
 
-    // The method that writes it now, or null when its own program or conversion does, or nothing (BlockWriters.For).
-    internal IBlockWriter? WrittenBy => Now.Method;
+    // The method that writes it now at an effort, or null when its own program or conversion does, or nothing (BlockWriters.For).
+    internal IBlockWriter? WrittenBy(int effort) => Now.At(effort, weighted: false);
 
     // Whether a method the user chose by name writes it in place of its own writing: kernels and formats made for the type's
     // own bytes do not write it then.
@@ -762,25 +828,9 @@ public sealed class ElementType : IKind
         }
     }
 
-    /// <summary>Stores <paramref name="source"/> in this type into <paramref name="destination"/>.</summary>
-    /// <exception cref="NotSupportedException">The type has no conversion from float32.</exception>
-    public void Encode(ReadOnlySpan<float> source, Span<byte> destination)
-    {
-        var encode = FromFloat32 ?? throw new NotSupportedException($"The element type {Name} has no conversion from float32.");
-        if (destination.Length < ByteCount(source.Length))
-        {
-            throw new ArgumentException($"{source.Length} {Name} values take {ByteCount(source.Length)} bytes; {destination.Length} given.", nameof(destination));
-        }
-
-        // A method that writes the type (chosen by name, the type's own or the general one) gives bytes of its own: never the encoder's.
-        if (Now.Method is null && Encoder is { } program && !ReferenceEquals(encode.Target, program) && StoresFaster(program, encode, source.Length) && source.Length % program.BlockValues == 0)
-        {
-            program.Encode(source, destination);
-            return;
-        }
-
-        encode(source, destination);
-    }
+    /// <summary>Stores <paramref name="source"/> in this type into <paramref name="destination"/>, to stay (<see cref="BlockWriters.Effort"/>).</summary>
+    /// <exception cref="NotSupportedException">Nothing writes the type.</exception>
+    public void Encode(ReadOnlySpan<float> source, Span<byte> destination) => Write(source, destination, default);
 
     // As UsesProgram, for storing: the type's encoder rather than its own FromFloat32, where it writes the same bytes and is the
     // faster on this machine.
@@ -806,13 +856,16 @@ public sealed class ElementType : IKind
     /// <summary>
     /// <see cref="Encode"/> telling how much each value counts and how hard to search. A method that writes the type
     /// (<see cref="BlockWriters.For"/>) takes both; a type written by its own program or conversion follows its formula, whatever
-    /// they are.
+    /// they are, unless that is its quick form (<see cref="QuickWriting"/>).
     /// </summary>
     /// <param name="source">The values.</param>
     /// <param name="destination">Where the stored bytes go.</param>
     /// <param name="weights">How much each value's error counts (none negative), as many as the values, or empty.</param>
-    /// <param name="effort">0 for the first guess, 1 for the method's own search, more for a finer one; <see cref="BlockWriters.Effort"/> when null.</param>
-    /// <exception cref="NotSupportedException">The type has no conversion from float32.</exception>
+    /// <param name="effort">
+    /// 0 for the first guess, 1 for the method's own search, more for a finer one. <see cref="BlockWriters.Effort"/> when null, for
+    /// what is stored to stay; what is written at every step gives <see cref="BlockWriters.StepEffort"/>, as a device does.
+    /// </param>
+    /// <exception cref="NotSupportedException">Nothing writes the type.</exception>
     /// <exception cref="ArgumentException">Another number of weights than values, or too few bytes.</exception>
     public void Write(ReadOnlySpan<float> source, Span<byte> destination, ReadOnlySpan<float> weights, int? effort = null)
     {
@@ -822,14 +875,34 @@ public sealed class ElementType : IKind
         }
 
         ArgumentOutOfRangeException.ThrowIfNegative(effort ?? 0, nameof(effort));
-        long bytes = ByteCount(source.Length);
-        if (Now.Method is not { } method || destination.Length < bytes)
+        var now = Now;
+        if (now.Encode is null)
         {
-            Encode(source, destination);                                       // its own formula, or the refusal
-            return;
+            throw new NotSupportedException($"Values cannot be stored in the element type {Name}: {BlockWriters.Refusal(this)}");
         }
 
-        method.Write(this, source, weights, effort ?? BlockWriters.Effort, destination[..checked((int)bytes)]);
+        long bytes = ByteCount(source.Length);
+        if (destination.Length < bytes)
+        {
+            throw new ArgumentException($"{source.Length} {Name} values take {bytes} bytes; {destination.Length} given.", nameof(destination));
+        }
+
+        int hard = effort ?? BlockWriters.Effort;
+        if (now.At(hard, !weights.IsEmpty) is { } method)
+        {
+            method.Write(this, source, weights, hard, destination[..checked((int)bytes)]);
+        }
+        else
+        {
+            var formula = now.Formula!;                                        // it follows no weights and searches nothing
+            if (_encoder is { } program && !ReferenceEquals(formula.Target, program) && source.Length % program.BlockValues == 0 && StoresFaster(program, formula, source.Length))
+            {
+                program.Encode(source, destination);
+                return;
+            }
+
+            formula(source, destination);
+        }
     }
 
     /// <summary>"int32 (32 bits a value)", "q4_k (4.5 bits a value, blocks of 256)".</summary>
@@ -1723,7 +1796,7 @@ internal static class ElementConversions
                 int n = Math.Min(chunk, count - at);
                 var part = values.AsSpan(0, n);
                 from.Decode(source[(int)from.ByteCount(at)..], part);
-                to.Encode(part, destination[(int)to.ByteCount(at)..]);
+                to.Write(part, destination[(int)to.ByteCount(at)..], default, BlockWriters.StepEffort);   // as a device's kernels write it
             }
         }
         finally

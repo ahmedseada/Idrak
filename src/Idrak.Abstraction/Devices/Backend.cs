@@ -682,6 +682,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         Volatile.Read(ref _hostCallsByOperation) is { } counts ? new Dictionary<string, long>(counts, StringComparer.Ordinal) : new Dictionary<string, long>(StringComparer.Ordinal);
 
     /// <summary>
+    /// Why the CPU stores values in <paramref name="written"/> for this device now, though the type has a program for devices
+    /// (<see cref="ElementType.Encoder"/>), as the report of a host fallback says it; null when there is nothing to say.
+    /// </summary>
+    /// <param name="written">The type written.</param>
+    protected virtual string? HostReason(ElementType written) => null;
+
+    /// <summary>
     /// Counts one host fallback of the operation named <paramref name="operation"/>, and reports its first to telemetry; the
     /// first of each type too, for one that stores values in <paramref name="written"/> and that only the CPU writes.
     /// </summary>
@@ -692,8 +699,9 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         if (Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
             LazyInitializer.EnsureInitialized(ref _hostCallsByOperation, static () => new(StringComparer.Ordinal)).AddOrUpdate(operation, 1, static (_, n) => n + 1);
-            string? why = written is null || written.Encoder is not null ? null
-                : BlockWriters.For(written) is { } method ? $"{written.Name} is written by '{method.Name}', a method on the CPU" : $"{written.Name} has no {nameof(ElementType.Encoder)}, the program a device writes it with";
+            string? why = written is null ? null : written.Encoder is not null ? HostReason(written)
+                : BlockWriters.For(written, BlockWriters.StepEffort) is { } method ? $"{written.Name} is written by '{method.Name}', which makes no program for devices within {BlockWriters.ProgramSize} instructions"
+                : $"{written.Name} has no {nameof(ElementType.Encoder)}, the program a device writes it with";
             if (LazyInitializer.EnsureInitialized(ref _hostFallbacksReported, static () => new(StringComparer.Ordinal)).TryAdd(why is null ? operation : $"{operation}: {why}", true))
             {
                 // once per operation, while someone listens; with why the kernels are off when they all are

@@ -66,6 +66,24 @@ public sealed class Idrak.Abstraction.BlockBuilder
   public Idrak.Abstraction.BlockValue UInt32(int offset)
   public Idrak.Abstraction.BlockValue Value(int index)
 
+public sealed class Idrak.Abstraction.BlockCodeField
+  public Idrak.Abstraction.BlockCodeKind Kind { get; }
+  public System.Collections.Generic.IReadOnlyList<int> Positions { get; }
+  public System.ReadOnlySpan<float> Levels(int variant = 0)
+  public bool Even { get; }
+  public int Codes { get; }
+  public int Nearest(float value, int variant = 0)
+
+public sealed class Idrak.Abstraction.BlockCodeGroup
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.BlockCodeField> Fields { get; }
+  public int Values { get; }
+  public int Variants { get; }
+
+public enum Idrak.Abstraction.BlockCodeKind : int
+  Levels = 0
+  Signs = 1
+  Variant = 2
+
 public delegate Idrak.Abstraction.BlockValue Idrak.Abstraction.BlockDecode(Idrak.Abstraction.BlockBuilder block, Idrak.Abstraction.BlockValue index)
 
 public delegate Idrak.Abstraction.BlockValue[] Idrak.Abstraction.BlockEncode(Idrak.Abstraction.BlockBuilder block)
@@ -210,14 +228,19 @@ public static class Idrak.Abstraction.BlockWriters
   public const string EnvironmentVariable = "IDRAK_BLOCK_WRITERS"
   public const string Generic = "generic"
   public const string None = "none"
+  public const string ProgramSizeVariable = "IDRAK_BLOCK_PROGRAM_SIZE"
+  public const string StepEffortVariable = "IDRAK_BLOCK_STEP_EFFORT"
   public static Idrak.Abstraction.IBlockWriter Get(string name)
-  public static Idrak.Abstraction.IBlockWriter? For(Idrak.Abstraction.ElementType type)
+  public static Idrak.Abstraction.IBlockWriter? For(Idrak.Abstraction.ElementType type, int? effort = null)
   public static System.Collections.Generic.IReadOnlyList<string> Names { get; }
   public static bool Unregister(string name)
   public static int Effort { get; set; }
+  public static int ProgramSize { get; set; }
+  public static int StepEffort { get; set; }
   public static string Describe()
   public static string? Choice { get; set; }
   public static string? Origin(string name)
+  public static string? Refusal(Idrak.Abstraction.ElementType type)
   public static void Register(Idrak.Abstraction.IBlockWriter writer)
 
 public enum Idrak.Abstraction.BoxOverlap : int
@@ -3870,6 +3893,7 @@ public sealed class Idrak.Abstraction.ElementType : Idrak.Abstraction.IKind
   public bool IsFloat { get; init; }
   public bool IsInteger { get; init; }
   public bool IsSigned { get; init; }
+  public bool QuickWriting { get; init; }
   public double BitsPerValue { get; }
   public int BlockSize { get; init; }
   public int RowValues(int values)
@@ -4094,6 +4118,16 @@ public static class Idrak.Abstraction.ForwardHooks
   public static System.IDisposable OnEnter(System.Func<Idrak.Abstraction.Module, System.IDisposable?> enter)
   public static System.IDisposable? Enter(Idrak.Abstraction.Module module)
   public static bool Listening { get; }
+
+public sealed class Idrak.Abstraction.GeneralBlockWriter : Idrak.Abstraction.IBlockWriter, Idrak.Abstraction.IKind
+  public GeneralBlockWriter(Idrak.Abstraction.IBlockCodes codes, string? name = null, string? summary = null)
+  public GeneralBlockWriter(string name = "generic", string? summary = null)
+  public Idrak.Abstraction.BlockProgram? Program(Idrak.Abstraction.ElementType type, int effort)
+  public bool Writes(Idrak.Abstraction.ElementType type)
+  public string Name { get; }
+  public string Summary { get; }
+  public string? Refusal(Idrak.Abstraction.ElementType type)
+  public void Write(Idrak.Abstraction.ElementType type, System.ReadOnlySpan<float> values, System.ReadOnlySpan<float> weights, int effort, System.Span<byte> destination)
 
 public abstract class Idrak.Abstraction.Generation.AttentionPositionBias : Idrak.Abstraction.Module, Idrak.Abstraction.Generation.IAttentionPositionBias, Idrak.Abstraction.Generation.IOwnedPositionBias
   protected AttentionPositionBias(int heads)
@@ -5854,6 +5888,9 @@ public sealed class Idrak.Abstraction.Generation.WordTokenizer : Idrak.Abstracti
   public bool MoveNext()
   public void Dispose()
 
+public interface Idrak.Abstraction.IBlockCodes
+  public void Choose(Idrak.Abstraction.BlockCodeGroup group, System.ReadOnlySpan<float> values, System.ReadOnlySpan<float> weights, System.Span<int> codes)
+
 public interface Idrak.Abstraction.IBlockEmitter<T>
   public T Binary(Idrak.Abstraction.BlockOp op, T a, T b)
   public T Float(float value)
@@ -5866,6 +5903,8 @@ public interface Idrak.Abstraction.IBlockEmitter<T>
   public T Value(int index)
 
 public interface Idrak.Abstraction.IBlockWriter : Idrak.Abstraction.IKind
+  public (default) Idrak.Abstraction.BlockProgram? Program(Idrak.Abstraction.ElementType type, int effort)
+  public (default) string? Refusal(Idrak.Abstraction.ElementType type)
   public bool Writes(Idrak.Abstraction.ElementType type)
   public void Write(Idrak.Abstraction.ElementType type, System.ReadOnlySpan<float> values, System.ReadOnlySpan<float> weights, int effort, System.Span<byte> destination)
 

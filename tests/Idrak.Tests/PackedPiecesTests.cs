@@ -266,7 +266,8 @@ internal abstract partial class DesktopTests : Tests
             {
                 using var model = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, PackedFormatName = "test-load" });
                 var layers = model.Network.Descendants().OfType<Linear>().Where(l => l.PackedWeight is Float16Weight).ToList();
-                Check(layers.Count > 0 && (byColumns ? counted.Blocks : counted.Wholes) == layers.Count && (byColumns ? counted.Wholes : counted.Blocks) == 0,
+                int probes = device.Type == DeviceType.Cpu ? 0 : 1;            // a load that places its layers packs one small sample first, to know a weight's bytes
+                Check(layers.Count > 0 && counted.Blocks == (byColumns ? layers.Count : 0) && counted.Wholes - (byColumns ? 0 : layers.Count) is int more && more >= 0 && more <= probes,
                     $"{layers.Count} layers, {counted.Blocks} packed by columns and {counted.Wholes} whole");
                 List<float[]> weights = [.. layers.Select(l => ((ILinearLayer)l).WeightValues())];
                 first ??= weights;

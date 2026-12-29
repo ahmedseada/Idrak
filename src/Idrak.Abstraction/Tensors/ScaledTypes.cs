@@ -115,6 +115,8 @@ public static class ScaledTypes
                     : bits == 16 ? b.UInt16(from) : bits == 8 ? b.Byte(from) : b.Byte(from) >> (at & 7);
                 return signed ? code.SignExtend(bits).ToFloat() * b.Single(0) : (code & mask).ToFloat() * b.Single(0) + b.Single(4);
             }),
+            // The scale from the block's largest value: for caches. Weights stored to stay take a searched scale (BlockWriters.Effort).
+            QuickWriting = true,
             Encoder = BlockProgram.CreateEncoder(values, bytes, b =>
             {
                 // A NaN or an infinity takes no part in the scale, and is stored as the code of 0 (the smallest value, where the

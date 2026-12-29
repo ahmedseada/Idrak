@@ -785,6 +785,7 @@ internal abstract partial class DesktopTests : Tests
             // The same type, now only read.
             ElementTypes.Unregister(type.Name);
             ElementTypes.Register(SharedExponent(encodes: false));
+            BlockWriters.Choice = $"{type.Name}=none";                       // and the general method leaves it alone
             string[] names = ["model.layers.0.self_attn.q_proj.weight", "model.layers.1.self_attn.q_proj.weight"];
             var (code, text, error) = ModelsCli("merge", typed, adapter, "-o", Path.Combine(folder, "merged"), "--type", type.Name);
             Check(code == 0, $"idrak merge exited with {code}: {error}{text}");
@@ -814,6 +815,7 @@ internal abstract partial class DesktopTests : Tests
         }
         finally
         {
+            BlockWriters.Choice = null;
             ElementTypes.Unregister(type.Name);
             Directory.Delete(folder, recursive: true);
         }

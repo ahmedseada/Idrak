@@ -594,7 +594,8 @@ internal abstract partial class DesktopTests : Tests
         bool vectors = CompiledBlocks.Width > 0, code = System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled;
         foreach (var (name, program) in encoders)
         {
-            var own = ElementTypes.Find(name) is { Encoder: { } described } type && ReferenceEquals(described, program) ? type.FromFloat32 : null;
+            var own = ElementTypes.Find(name) is { Encoder: { } described } type && ReferenceEquals(described, program)
+                ? (ElementEncoder)((source, stored) => type.Write(source, stored, default, BlockWriters.StepEffort)) : null;   // as hard as a device's program searches
             foreach (int width in vectors ? CompiledBlocks.Width == 8 ? new[] { 8, 4 } : [4] : [])
             {
                 var made = BlockRunner.TryCreate(program, width, shipped: false, generated: true);

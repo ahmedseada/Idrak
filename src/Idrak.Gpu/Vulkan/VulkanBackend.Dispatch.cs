@@ -738,6 +738,24 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
 
         ThrowIfRefused(kernel);                                                // asked once per process (VulkanBackend.Refusals.cs)
+        var (module, layout) = ModuleOf(kernel);
+        try
+        {
+            ulong handle = BuildPipeline(kernel, module, layout, _pipelineCache);   // the ladder: VulkanBackend.Refusals.cs
+            pipeline = new Pipeline(handle, layout, this);
+            _pipelines[kernel] = pipeline;
+            kernel.LastPipeline = pipeline;
+            return pipeline;
+        }
+        finally
+        {
+            vkDestroyShaderModule(_device, module, null);
+        }
+    }
+
+    // The kernel's shader module, the caller's to destroy, and its pipeline layout; the caller holds the queue (_gate).
+    private (ulong Module, ulong Layout) ModuleOf(VulkanKernel kernel)
+    {
         ref readonly var p = ref _physical.Properties;
         if (kernel.Bindings > p.MaxPerStageDescriptorStorageBuffers)
         {
@@ -778,17 +796,6 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             }
         }
 
-        try
-        {
-            ulong handle = BuildPipeline(kernel, module, layout);                // the ladder: VulkanBackend.Refusals.cs
-            pipeline = new Pipeline(handle, layout, this);
-            _pipelines[kernel] = pipeline;
-            kernel.LastPipeline = pipeline;
-            return pipeline;
-        }
-        finally
-        {
-            vkDestroyShaderModule(_device, module, null);
-        }
+        return (module, layout);
     }
 }

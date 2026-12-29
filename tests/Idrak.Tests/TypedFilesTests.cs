@@ -45,6 +45,21 @@ internal abstract partial class DesktopTests : Tests
         }),
     };
 
+    // While the type of that name is one Idrak only reads: no method writes it, the general one neither.
+    private static void OnlyRead(string name, Action run)
+    {
+        string? before = BlockWriters.Choice;
+        BlockWriters.Choice = $"{name}=none";
+        try
+        {
+            run();
+        }
+        finally
+        {
+            BlockWriters.Choice = before;
+        }
+    }
+
     private static float[] Rounded(ElementType type, float[] values)
     {
         var bytes = new byte[type.ByteCount(values.Length)];
@@ -111,7 +126,16 @@ internal abstract partial class DesktopTests : Tests
                 {
                     foreach (var target in new[] { type, SharedExponent(encodes: false) })
                     {
-                        WithPieces(piece, () => SafeTensorsWriter.Write(copy, tensors.Select(t => SavedTensor.From(t.Item1, reader, t.Item1)).ToList(), target));
+                        void Copy() => WithPieces(piece, () => SafeTensorsWriter.Write(copy, tensors.Select(t => SavedTensor.From(t.Item1, reader, t.Item1)).ToList(), target));
+                        if (target.Encoder is null)
+                        {
+                            OnlyRead(target.Name, Copy);
+                        }
+                        else
+                        {
+                            Copy();
+                        }
+
                         Check(File.ReadAllBytes(copy).AsSpan().SequenceEqual(File.ReadAllBytes(path)), $"a copy in pieces of {piece} bytes{(target.Encoder is null ? ", without an encoder" : "")}");
                     }
 
@@ -119,7 +143,8 @@ internal abstract partial class DesktopTests : Tests
                     Check(File.ReadAllBytes(copy).AsSpan().SequenceEqual(File.ReadAllBytes(path)), $"encoded in pieces of {piece} bytes");
                 }
 
-                ThrowsNaming<NotSupportedException>(() => SafeTensorsWriter.Write(copy, tensors, SharedExponent(encodes: false)), "float values in a type that is only read", "made_up_shared", "encoder");
+                OnlyRead("made_up_shared", () => ThrowsNaming<NotSupportedException>(() => SafeTensorsWriter.Write(copy, tensors, SharedExponent(encodes: false)),
+                    "float values in a type that is only read", "made_up_shared", nameof(ElementType.Encoder)));
             }
 
             // The name with another block, and nobody's name.
@@ -658,7 +683,8 @@ internal abstract partial class DesktopTests : Tests
             ElementTypes.Register(readOnly);
             try
             {
-                ThrowsNaming<NotSupportedException>(() => floats.SaveHuggingFace(Path.Combine(root, "none"), readOnly), "float weights in a type without an encoder", readOnly.Name, "encoder");
+                OnlyRead(readOnly.Name, () => ThrowsNaming<NotSupportedException>(() => floats.SaveHuggingFace(Path.Combine(root, "none"), readOnly), "float weights in a type nothing writes", readOnly.Name,
+                    nameof(ElementType.Encoder)));
             }
             finally
             {
@@ -706,7 +732,7 @@ internal abstract partial class DesktopTests : Tests
 
             var (code, _, error) = ModelsCli("run", typed, "read the page", "--max-tokens", "2", "--temperature", "0", "-d", "cpu");
             Check(code == 0, $"the created model runs: {error}");
-            (code, _, error) = ModelsCli("create", spec, "-o", refused, "--dtype", unwritable.Name);
+            OnlyRead(unwritable.Name, () => (code, _, error) = ModelsCli("create", spec, "-o", refused, "--dtype", unwritable.Name));
             Check(code != 0 && error.Contains(unwritable.Name, StringComparison.Ordinal) && !Directory.Exists(refused), $"a type that is only read: {code} {error}");
         }
         finally
