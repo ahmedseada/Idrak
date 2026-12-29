@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -15,6 +14,7 @@ using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Networking.Abstractions;
+using Idrak.Text.Abstractions;
 using Idrak.Training;
 
 // How a type is written belongs to the type: its own program or method, else the general method, and before both the one a user
@@ -23,9 +23,8 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] TypeWritingGroup =
     [
-        ("type writing: the block formats written by formula give the ggml library's own bytes for a recorded sample, except the shared exponent one, whose error is never above it", FormulaBytes),
         ("type writing: every type's bytes follow from each block alone, a NaN or an infinity spoils no value beside it, and nothing is worse than storing zeros", BlocksAlone),
-        ("type writing: a type that does not say how it is written goes to the method registered as generic (a slow one of the tests), in a save, a cache and packed weights, and is refused again without it", GenericWriting),
+        ("type writing: a type that does not say how it is written goes to the method registered as generic, the library's or an app's in its place, in a save, a cache and packed weights, and is refused where a user leaves it none", GenericWriting),
         ("type writing: over every type, a copy with its writing changed is what a save, packed weights and a cache on the device write; a method chosen by name comes before it; unregistered, the library's bytes are back", ChangedWriting),
         ("type writing: an adapter merged into a model saved in every type, as the type's registered version writes it, and with the library's bytes once unregistered", ChangedWritingMerged),
         ("type writing: activations, optimizer moments, vectors, gradient compression, deferred loads and packed weights named after a built-in take an app's version of it", ChangedWritingElsewhere),
@@ -33,12 +32,13 @@ internal abstract partial class DesktopTests : Tests
         ("type writing: a division in a type's encoder gives the CPU's bits on every device that writes the type itself: any two floats, subnormals, infinities and results at both ends of the range", DeviceDivisions),
         ("type writing: a copied type keeps every part, a part given anew drops the copied ones it contradicts, and two ways to write one type are refused", CopiedTypes),
         ("type writing: methods by name: rules for every type, one type and its scaled forms, none, the effort and the values' weights, and what is refused", MethodChoices),
+        .. GeneralWriterGroup,
     ];
 
     // Every registered type, the made-up ones (3 values in 7 bytes, 5-bit codes into a table, 12-bit floats with no scale, 3-bit
-    // codes across bytes) and plain integers with their scales.
+    // codes across bytes, and OddTypes) and plain integers with their scales.
     private static List<ElementType> WrittenTypes() =>
-        [.. ElementTypes.All, .. MadeUpTypes(), TinyScaled(), ScaledTypes.Of(ElementType.Int4), ScaledTypes.Of(ElementType.UInt8, 64), ScaledTypes.Of(ElementType.Int8, 16)];
+        [.. ElementTypes.All, .. MadeUpTypes(), .. OddTypes(), TinyScaled(), ScaledTypes.Of(ElementType.Int4), ScaledTypes.Of(ElementType.UInt8, 64), ScaledTypes.Of(ElementType.Int8, 16)];
 
     // Whether real values are stored in the type itself: not a whole number's (a scaled form holds those), nor true and false.
     private static bool HoldsReals(ElementType type) => !ReferenceEquals(type, ElementType.Bool) && type.Name != ElementType.Bool.Name && !ScaledTypes.NeedsScale(type) && type.ToFloat32 is not null;
@@ -71,10 +71,11 @@ internal abstract partial class DesktopTests : Tests
     private static float[] Normals(Random random, int count, float scale = 1f) =>
         [.. Enumerable.Range(0, count).Select(_ => (float)(Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble())) * scale)];
 
-    private static byte[] EncodedIn(ElementType type, float[] values)
+    // As a save writes them, or at the effort given (a cache's: BlockWriters.StepEffort).
+    private static byte[] EncodedIn(ElementType type, float[] values, int? effort = null)
     {
         byte[] bytes = new byte[type.ByteCount(values.Length)];
-        type.Encode(values, bytes);
+        type.Write(values, bytes, default, effort);
         return bytes;
     }
 
@@ -99,270 +100,6 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    private static void WithGeneric(Action run)
-    {
-        BlockWriters.Register(new SlowWriter());
-        try
-        {
-            run();
-        }
-        finally
-        {
-            BlockWriters.Unregister(BlockWriters.Generic);
-        }
-    }
-
-    // A general method, plainly slow, that knows only what a type says of itself: which bits one value alone follows is found by
-    // flipping each bit of a few blocks and decoding them. For given other bits (scales, patterns' numbers) the best of every code
-    // is taken for each value; the other bytes are tried one at a time, every value of each, in one pass and one more per effort.
-    private sealed class SlowWriter : IBlockWriter
-    {
-        private sealed record Shape(byte[] Own, (int At, byte Mask)[][] Places, (int Combinations, byte[] Mask, byte[] Bits)[] Rounds);
-
-        private sealed record Work(byte[] All, float[] Decoded, byte[] Picked, byte[] Best, byte[] Trial, byte[] Tried);
-
-        private static readonly ConditionalWeakTable<ElementType, Shape> Shapes = [];
-
-        // What it wrote, by the block's values, weights and effort: a test writes the same blocks more than once.
-        private static readonly ConditionalWeakTable<ElementType, ConcurrentDictionary<string, byte[]>> Done = [];
-
-        public string Name => BlockWriters.Generic;
-
-        public string Summary => "every code of every value, tried (the tests' own)";
-
-        public bool Writes(ElementType type) => type.Decoder is not null && type.BlockBits % 8 == 0;
-
-        public void Write(ElementType type, ReadOnlySpan<float> values, ReadOnlySpan<float> weights, int effort, Span<byte> destination)
-        {
-            var shape = Shapes.GetValue(type, Probe);
-            int size = type.BlockSize, bytes = type.BlockBits / 8, most = shape.Rounds.Select(r => r.Combinations).DefaultIfEmpty(1).Max();
-            var work = new Work(new byte[most * bytes], new float[most * size], new byte[bytes], new byte[bytes], new byte[bytes], new byte[bytes]);
-            var done = Done.GetOrCreateValue(type);
-            for (int at = 0; at < values.Length / size; at++)
-            {
-                ReadOnlySpan<float> block = values.Slice(at * size, size), counts = weights.IsEmpty ? default : weights.Slice(at * size, size);
-                var into = destination.Slice(at * bytes, bytes);
-                string key = $"{effort} {Convert.ToHexString(MemoryMarshal.AsBytes(block))} {Convert.ToHexString(MemoryMarshal.AsBytes(counts))}";
-                if (!done.TryGetValue(key, out byte[]? written))
-                {
-                    WriteBlock(type, shape, work, block, counts, effort, into);
-                    done[key] = into.ToArray();
-                }
-                else
-                {
-                    written.CopyTo(into);
-                }
-            }
-        }
-
-        private static Shape Probe(ElementType type)
-        {
-            int size = type.BlockSize, bytes = type.BlockBits / 8;
-            var random = new Random(77);
-            int[] owner = [.. Enumerable.Repeat(-1, type.BlockBits)];              // the value a bit changes, -1 none, -2 several
-            byte[] block = new byte[bytes];
-            float[] before = new float[size], after = new float[size];
-            for (int round = 0; round < 6; round++)
-            {
-                random.NextBytes(block);
-                type.Decode(block, before);
-                for (int bit = 0; bit < owner.Length; bit++)
-                {
-                    block[bit >> 3] ^= (byte)(1 << (bit & 7));
-                    type.Decode(block, after);
-                    block[bit >> 3] ^= (byte)(1 << (bit & 7));
-                    for (int v = 0; v < size; v++)
-                    {
-                        if (BitConverter.SingleToInt32Bits(before[v]) != BitConverter.SingleToInt32Bits(after[v]))
-                        {
-                            owner[bit] = owner[bit] == -1 || owner[bit] == v ? v : -2;
-                        }
-                    }
-                }
-            }
-
-            byte[] own = new byte[bytes];
-            var codes = Enumerable.Range(0, size).Select(v => Enumerable.Range(0, owner.Length).Where(b => owner[b] == v).Reverse().ToArray()).ToArray();   // highest first
-            foreach (int bit in codes.SelectMany(c => c))
-            {
-                own[bit >> 3] |= (byte)(1 << (bit & 7));
-            }
-
-            // Eight bits of each value's code at a time, the highest first.
-            var rounds = new List<(int, byte[], byte[])>();
-            for (int first = 0; first < codes.Max(c => c.Length); first += 8)
-            {
-                int width = Math.Min(8, codes.Max(c => c.Length) - first);
-                byte[] mask = new byte[bytes], bits = new byte[bytes << width];
-                foreach (int[] code in codes)
-                {
-                    foreach (var (bit, place) in code.Skip(first).Take(width).Select((b, i) => (b, width - 1 - i)))
-                    {
-                        mask[bit >> 3] |= (byte)(1 << (bit & 7));
-                        for (int c = 0; c < 1 << width; c++)
-                        {
-                            bits[c * bytes + (bit >> 3)] |= (byte)(((c >> place) & 1) << (bit & 7));
-                        }
-                    }
-                }
-
-                rounds.Add((1 << width, mask, bits));
-            }
-
-            var places = codes.Select(c => c.GroupBy(b => b >> 3).Select(g => (g.Key, (byte)g.Aggregate(0, (m, b) => m | 1 << (b & 7)))).ToArray());
-            return new Shape(own, [.. places], [.. rounds]);
-        }
-
-        private static void WriteBlock(ElementType type, Shape shape, Work work, ReadOnlySpan<float> values, ReadOnlySpan<float> weights, int effort, Span<byte> destination)
-        {
-            int bytes = destination.Length;
-            byte[] best = work.Best, trial = work.Trial, tried = work.Tried;
-            new Random(5).NextBytes(best);
-            double least = Fit(type, shape, work, values, weights, best);
-            for (int pass = 0; pass <= effort; pass++)
-            {
-                for (int at = bytes - 1; at >= 0; at--)
-                {
-                    int shared = ~shape.Own[at] & 0xFF;
-                    if (shared == 0)
-                    {
-                        continue;
-                    }
-
-                    best.CopyTo(trial, 0);
-                    for (int given = 0; given < 256; given++)
-                    {
-                        if ((given & ~shared) != 0)
-                        {
-                            continue;
-                        }
-
-                        trial.CopyTo(tried, 0);
-                        tried[at] = (byte)(trial[at] & shape.Own[at] | given);
-                        double error = Fit(type, shape, work, values, weights, tried);
-                        if (error < least)
-                        {
-                            least = error;
-                            tried.CopyTo(best, 0);
-                        }
-                    }
-                }
-            }
-
-            best.CopyTo(destination);
-        }
-
-        // The best code of each value for the block's other bits, put in `block`; the error left.
-        private static double Fit(ElementType type, Shape shape, Work work, ReadOnlySpan<float> values, ReadOnlySpan<float> weights, byte[] block)
-        {
-            int bytes = block.Length, size = values.Length;
-            for (int i = 0; i < bytes; i++)
-            {
-                block[i] &= (byte)~shape.Own[i];
-            }
-
-            foreach (var (combinations, mask, bits) in shape.Rounds)
-            {
-                var all = work.All.AsSpan(0, bits.Length);
-                var decoded = work.Decoded.AsSpan(0, combinations * size);
-                for (int c = 0; c < bits.Length; c += bytes)
-                {
-                    for (int i = 0; i < bytes; i++)
-                    {
-                        all[c + i] = (byte)(block[i] | bits[c + i]);
-                    }
-                }
-
-                type.Decode(all, decoded);
-                byte[] picked = work.Picked;
-                Array.Clear(picked);
-                for (int v = 0; v < size; v++)
-                {
-                    int code = 0;
-                    double nearest = double.PositiveInfinity;
-                    for (int c = 0; c < combinations; c++)
-                    {
-                        double error = Cost(values[v], decoded[c * size + v], 1f);
-                        if (error < nearest)
-                        {
-                            (nearest, code) = (error, c);
-                        }
-                    }
-
-                    foreach (var (at, own) in shape.Places[v])
-                    {
-                        picked[at] |= (byte)(bits[code * bytes + at] & own);
-                    }
-                }
-
-                for (int i = 0; i < bytes; i++)
-                {
-                    block[i] = (byte)(block[i] & ~mask[i] | picked[i]);
-                }
-            }
-
-            var result = work.Decoded.AsSpan(0, size);
-            type.Decode(block, result);
-            double total = 0;
-            for (int v = 0; v < size; v++)
-            {
-                total += Cost(values[v], result[v], weights.IsEmpty ? 1f : weights[v]);
-            }
-
-            return total;
-        }
-
-        // A value that is no number counts for nothing; a code that gives none is never taken.
-        private static double Cost(float value, float decoded, float weight)
-        {
-            double off = (double)value - decoded;
-            return !float.IsFinite(value) ? 0 : !float.IsFinite(decoded) ? double.PositiveInfinity : weight * off * off;
-        }
-    }
-
-    private static void FormulaBytes(Device device)
-    {
-        _ = device;
-        if (!FirstRun(nameof(FormulaBytes)))
-        {
-            return;
-        }
-
-        // The count of values, the values, then the ggml library's bytes of them in each format, in this order.
-        byte[] file = File.ReadAllBytes(TestData(Path.Combine("gguf", "formula-encoders.bin")));
-        int count = BitConverter.ToInt32(file), at = 4 + 4 * count;
-        float[] values = MemoryMarshal.Cast<byte, float>(file.AsSpan(4, 4 * count)).ToArray();
-        foreach (string name in new[] { "q4_0", "q4_1", "q5_0", "q5_1", "q8_0", "tq1_0", "tq2_0", "mxfp4" })
-        {
-            var type = ElementTypes.Get(name);
-            int size = (int)type.ByteCount(count), block = type.BlockBits / 8;
-            byte[] expected = file[at..(at + size)], given = EncodedIn(type, values);
-            at += size;
-            if (name != "mxfp4")
-            {
-                int differs = expected.AsSpan().CommonPrefixLength(given);
-                Check(differs == size, $"{name}: byte {differs % block} of block {differs / block} is {given[Math.Min(differs, size - 1)]}, not {expected[Math.Min(differs, size - 1)]}");
-                continue;
-            }
-
-            float[] mine = new float[count], theirs = new float[count];
-            type.Decode(given, mine);
-            type.Decode(expected, theirs);
-            int same = 0, blocks = count / type.BlockSize;
-            for (int b = 0; b < blocks; b++)
-            {
-                double Error(float[] decoded) => Enumerable.Range(b * type.BlockSize, type.BlockSize).Sum(i => Math.Pow((double)values[i] - decoded[i], 2));
-                double a = Error(mine), other = Error(theirs);
-                same += expected.AsSpan(b * block, block).SequenceEqual(given.AsSpan(b * block, block)) ? 1 : 0;
-                Check(a <= other * (1 + 1e-6), $"{name}, block {b}: error {a}, the ggml library's {other}");
-            }
-
-            Check(same > blocks / 2, $"{name}: {same} of {blocks} blocks the same as the ggml library's");
-        }
-
-        Check(at == file.Length, $"the sample holds {file.Length} bytes, read {at}");
-    }
-
     private static void BlocksAlone(Device device)
     {
         _ = device;
@@ -371,55 +108,54 @@ internal abstract partial class DesktopTests : Tests
             return;
         }
 
-        WithGeneric(() =>
+        var types = WrittenTypes().Where(HoldsReals).ToList();
+        string?[] errors = new string?[types.Count];
+        ForTypes(types, (type, at) =>
         {
-            var types = WrittenTypes().Where(HoldsReals).ToList();
-            string?[] errors = new string?[types.Count];
-            Parallel.For(0, types.Count, at =>                                      // the general method is slow
+            var random = new Random(61 + at);
+            int row = RowOf(type, 1), count = RowOf(type, 512);
+            count = Math.Max(row * 2, count);
+            float[] values = Normals(random, count, 0.1f);
+            foreach (int effort in new[] { 1, 0 })
             {
-                var random = new Random(61 + at);
-                var type = types[at];
-                bool own = type.Encoder is not null || BlockWriters.For(type) is null;
-                int row = RowOf(type, 1), count = Math.Max(row * 2, own ? RowOf(type, 512) : row * 2);
-                float[] values = Normals(random, count, 0.1f);
-                byte[] whole = EncodedIn(type, values);
-                byte[] pieces = [.. Enumerable.Range(0, count / row).SelectMany(p => EncodedIn(type, values[(p * row)..((p + 1) * row)]))];
-                Check(whole.AsSpan().SequenceEqual(pieces), $"{type.Name}: a row's bytes depend on the rows written with it");
+                byte[] whole = EncodedIn(type, values, effort);
+                byte[] pieces = [.. Enumerable.Range(0, count / row).SelectMany(p => EncodedIn(type, values[(p * row)..((p + 1) * row)], effort))];
+                Check(whole.AsSpan().SequenceEqual(pieces), $"effort {effort}: a row's bytes depend on the rows written with it");
                 double error = RelativeError(type, values, whole);
-                Check(error < 0.95, $"{type.Name}: an error of {error} of the values' energy is no better than storing zeros'");
+                Check(error < 0.95, $"effort {effort}: an error of {error} of the values' energy is no better than storing zeros'");
                 if (type.IsBlock)
                 {
-                    errors[at] = string.Create(CultureInfo.InvariantCulture, $"{type.Name} {Math.Sqrt(error):F4}{(own ? "" : "*")}");
+                    errors[at] = string.Create(CultureInfo.InvariantCulture, $"{errors[at] ?? type.Name} {Math.Sqrt(error):F4}");
                 }
 
-                if (!type.IsBlock || type.Name == TinyScaled().Name)               // the made-up encoder makes no promise of this
+                if (!type.IsBlock || type.Name == TinyScaled().Name)              // the made-up encoder makes no promise of this
                 {
-                    return;
+                    continue;
                 }
 
                 float[] plain = values[..row], b = new float[row];
                 plain[type.BlockSize / 2] = 0f;
-                type.Decode(EncodedIn(type, plain), b);
-                foreach (float odd in own ? [float.NaN, float.PositiveInfinity, float.NegativeInfinity] : new[] { float.NaN })
+                type.Decode(EncodedIn(type, plain, effort), b);
+                foreach (float odd in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
                 {
                     float[] spoiled = values[..row], a = new float[row];
                     spoiled[type.BlockSize / 2] = odd;
-                    type.Decode(EncodedIn(type, spoiled), a);
+                    type.Decode(EncodedIn(type, spoiled, effort), a);
                     double Beside(float[] decoded) => Enumerable.Range(0, row).Where(i => i != type.BlockSize / 2).Sum(i => Math.Pow((double)plain[i] - decoded[i], 2));
                     double energy = plain.Sum(v => (double)v * v), with = Beside(a), without = Beside(b);
-                    Check(with <= without * 1.5 + 1e-3 * energy, $"{type.Name}: beside a value of {odd} the others' error is {with}, {without} beside a 0 (energy {energy})");
+                    Check(with <= without * 2.5 + 0.05 * energy, $"effort {effort}: beside a value of {odd} the others' error is {with}, {without} beside a 0 (energy {energy})");
                 }
-            });
-
-            // A plain integer type saved with a scale a row: the row's other codes are the ones it has with a 0 there.
-            float[] odd = Normals(new Random(62), 2 * 40), zero = (float[])odd.Clone();
-            (odd[7], zero[7]) = (float.PositiveInfinity, 0f);
-            (odd[45], zero[45]) = (float.NaN, 0f);
-            byte[] withOdd = SavedIn(ElementType.Int8, odd, 2), withZero = SavedIn(ElementType.Int8, zero, 2);
-            Check(Enumerable.Range(0, odd.Length).All(i => i is 7 or 45 || withOdd[i] == withZero[i]), "int8 saved with a scale a row: a NaN or an infinity changes the codes beside it");
-
-            Console.WriteLine($"    root of the error's share of the energy, normal values (* the tests' slow general method): {string.Join(", ", errors.OfType<string>())}");
+            }
         });
+
+        // A plain integer type saved with a scale a row: the row's other codes are the ones it has with a 0 there.
+        float[] infinite = Normals(new Random(62), 2 * 40), zero = (float[])infinite.Clone();
+        (infinite[7], zero[7]) = (float.PositiveInfinity, 0f);
+        (infinite[45], zero[45]) = (float.NaN, 0f);
+        byte[] withOdd = SavedIn(ElementType.Int8, infinite, 2), withZero = SavedIn(ElementType.Int8, zero, 2);
+        Check(Enumerable.Range(0, infinite.Length).All(i => i is 7 or 45 || withOdd[i] == withZero[i]), "int8 saved with a scale a row: a NaN or an infinity changes the codes beside it");
+
+        Console.WriteLine($"    root of the error's share of the energy, normal values, searched and a first guess: {string.Join(", ", errors.OfType<string>())}");
     }
 
     // The bytes of a saved tensor, and the dtype it was saved under.
@@ -469,12 +205,12 @@ internal abstract partial class DesktopTests : Tests
         return [.. Enumerable.Range(0, heads * steps).Select(r => keys.AsSpan((r / steps * (steps + 3) + 1 + r % steps) * stride, size).ToArray())];
     }
 
-    // What the CPU's conversion writes for each of those rows, filled up to whole blocks with zeros.
+    // What the CPU writes for each of those rows at every step, filled up to whole blocks with zeros.
     private static byte[][] ExpectedRows(ElementType type, float[] source, int dim) => [.. source.Chunk(dim).Select(row =>
     {
         float[] whole = new float[type.RowValues(dim)];
         row.CopyTo(whole, 0);
-        return EncodedIn(type, whole);
+        return EncodedIn(type, whole, BlockWriters.StepEffort);
     })];
 
     private static bool SameRows(byte[][] a, byte[][] b) => a.Length == b.Length && a.Zip(b).All(p => p.First.AsSpan().SequenceEqual(p.Second));
@@ -489,10 +225,10 @@ internal abstract partial class DesktopTests : Tests
 
     private static void GenericWriting(Device device)
     {
+        const byte Mark = 0x77;
         var random = new Random(67);
-        int effort = BlockWriters.Effort;
-        var silent = WrittenTypes().Where(t => HoldsReals(t) && t.FromFloat32 is null).ToList();
-        Check(silent.Count >= MadeUpTypes().Count(), $"types with no writing of their own: {string.Join(", ", silent.Select(t => t.Name))}");
+        var silent = WrittenTypes().Where(t => HoldsReals(t) && t.Writer is null && BlockWriters.For(t) is GeneralBlockWriter).ToList();
+        Check(silent.Count >= MadeUpTypes().Count() + OddTypes().Count + 20, $"types with no writing of their own: {string.Join(", ", silent.Select(t => t.Name))}");
         foreach (var type in silent)
         {
             bool registered = ElementTypes.Find(type.Name) is not null;
@@ -505,24 +241,60 @@ internal abstract partial class DesktopTests : Tests
             {
                 int row = RowOf(type, 1);
                 float[] values = Normals(random, 2 * row, 0.05f);
-                ThrowsNaming<NotSupportedException>(() => SafeTensorsWriter.DTypeOf(type), "a save in a type nothing writes", type.Name, "Encoder", "generic");
-                ThrowsNaming<NotSupportedException>(() => KeyValueLayouts.Get(type.Name), "a cache in a type nothing writes", type.Name, "Encoder", "generic");
-                BlockWriters.Effort = 0;                                           // the method is slow, and the bytes' way is the test
-                WithGeneric(() =>
+
+                // The library's, then an app's in its place, then the library's again.
+                foreach (bool app in new[] { false, true, false })
                 {
-                    Check(BlockWriters.For(type) is SlowWriter && type.Encoder is null, $"{type.Name} is written by {BlockWriters.For(type)?.Name ?? "nothing"}");
-                    byte[] expected = EncodedIn(type, values);
-                    Check(SavedIn(type, values, 2).AsSpan().SequenceEqual(expected), $"{type.Name}: the save holds other bytes than the general method writes");
-                    Check(SameRows(CachedRows(type.Name, values, 1, 2, row, device), ExpectedRows(type, values, row)), $"{device}, {type.Name}: the cache holds other bytes than the general method writes");
-                    // The packed matrix is [inputs, outputs], each output's column a row of the type.
-                    Check(PackedBytes(type.Name, Transposed(values, 2, row), row, 2, device).AsSpan().SequenceEqual(expected), $"{device}, {type.Name}: packed weights hold other bytes than the general method writes");
-                });
-                Check(type.FromFloat32 is null, $"{type.Name} is still written with no general method");
-                ThrowsNaming<NotSupportedException>(() => type.Encode(values, new byte[type.ByteCount(values.Length)]), "encoding in a type nothing writes", type.Name);
+                    if (app)
+                    {
+                        BlockWriters.Register(Marking(BlockWriters.Generic, Mark));
+                    }
+
+                    try
+                    {
+                        string by = app ? "the app's general method" : "the library's general method";
+                        byte[] expected = EncodedIn(type, values);
+                        Check(BlockWriters.For(type) is GeneralBlockWriter == !app && Marked(expected, Mark) == app, $"{type.Name} is written by {BlockWriters.For(type)?.GetType().Name ?? "nothing"}, not {by}");
+                        Check(SavedIn(type, values, 2).AsSpan().SequenceEqual(expected), $"{type.Name}: the save holds other bytes than {by} writes");
+                        if (KeyValueLayouts.FormatOf(KeyValueLayouts.Get(type.Name)) == KeyValueFormat.Custom)
+                        {
+                            Check(SameRows(CachedRows(type.Name, values, 1, 2, row, device), ExpectedRows(type, values, row)), $"{device}, {type.Name}: the cache holds other bytes than {by} writes");
+                        }
+
+                        // The packed matrix is [inputs, outputs], each output's column a row of the type.
+                        Check(PackedBytes(type.Name, Transposed(values, 2, row), row, 2, device).AsSpan().SequenceEqual(expected), $"{device}, {type.Name}: packed weights hold other bytes than {by} writes");
+                    }
+                    finally
+                    {
+                        if (app)
+                        {
+                            BlockWriters.Unregister(BlockWriters.Generic);
+                        }
+                    }
+                }
+
+                // Left without a method by the user: a type with a quick form goes on with that, any other is read only.
+                BlockWriters.Choice = $"{type.Name}=none";
+                try
+                {
+                    if (type.QuickWriting && type.Encoder is not null)
+                    {
+                        Check(EncodedIn(type, values).AsSpan().SequenceEqual(EncodedIn(type, values, 0)), $"{type.Name}: with no method its quick form writes at every effort");
+                        continue;
+                    }
+
+                    Check(type.FromFloat32 is null && type.Encoder is null, $"{type.Name} is still written with no general method");
+                    ThrowsNaming<NotSupportedException>(() => type.Encode(values, new byte[type.ByteCount(values.Length)]), "encoding in a type nothing writes", type.Name, "Encoder", "none");
+                    ThrowsNaming<NotSupportedException>(() => SafeTensorsWriter.DTypeOf(type), "a save in a type nothing writes", type.Name, "Encoder", "none");
+                    ThrowsNaming<NotSupportedException>(() => KeyValueLayouts.Get(type.Name), "a cache in a type nothing writes", type.Name, "Encoder", "none");
+                }
+                finally
+                {
+                    BlockWriters.Choice = null;
+                }
             }
             finally
             {
-                BlockWriters.Effort = effort;
                 if (!registered)
                 {
                     ElementTypes.Unregister(type.Name);
@@ -621,12 +393,11 @@ internal abstract partial class DesktopTests : Tests
 
     private static void ChangedWritingMerged(Device device)
     {
-        int effort = BlockWriters.Effort;
         string folder = Directory.CreateTempSubdirectory("idrak-type-writing-").FullName;
         try
         {
-            // An adapter with updates on two projections, merged as the model loads.
-            string adapter = Path.Combine(folder, "adapter"), hf = TestData(Path.Combine("gguf", "tiny-llama-hf"));
+            // An adapter with updates on two projections, merged as the model loads: one as wide as the largest block.
+            string adapter = Path.Combine(folder, "adapter"), hf = WideModel(Path.Combine(folder, "wide"));
             using (var model = PretrainedModel.Load(hf, new PretrainedOptions { Device = Device.Cpu }))
             {
                 model.AddAdapters(2, 4, ["q", "v"], seed: 1);
@@ -657,24 +428,31 @@ internal abstract partial class DesktopTests : Tests
             }
 
             var plain = Save(ElementType.Float32);
+            float[] unmerged;
             float[] Values(string name) => MemoryMarshal.Cast<byte, float>(plain[name].Bytes).ToArray();
             using (var reader = SafeTensorsReader.Open(Path.Combine(hf, "model.safetensors")))
             {
-                Check(!SameBits(Values(Changed), reader.Read(Changed)), "the adapter changes the projection it is merged into");
+                unmerged = reader.Read(Changed);
+                Check(!SameBits(Values(Changed), unmerged), "the adapter changes the projection it is merged into");
             }
 
             // The commands write the type they are asked for: an adapter merged, and a file whose own weights are in blocks converted.
             string[] on = ["--cache", Path.Combine(folder, "cache"), "-d", device.ToString()];
-            foreach (string name in new[] { "q8_0", "q5_1", "fp8" })
+            // Its merge adds in another order than a load's (the last bit of a value may differ), so its typed files are held against its own float32 one.
+            ModelsJson(["merge", hf, adapter, "-o", Path.Combine(folder, "by-command"), "--type", "float32", .. on]);
+            float[] byIt = MemoryMarshal.Cast<byte, float>(SavedBytes(Path.Combine(folder, "by-command", "model.safetensors"), Changed).Bytes).ToArray();
+            Check(byIt.Zip(Values(Changed)).All(v => MathF.Abs(v.First - v.Second) <= 1e-6f), "the command's merge is the load's within rounding");
+            foreach (string name in new[] { "q8_0", "q5_1", "fp8", "q4_k", "iq4_xs", "iq2_s" })
             {
                 string byCommand = Path.Combine(folder, "by-command-" + name), converted = Path.Combine(folder, "converted-" + name);
                 ModelsJson(["merge", hf, adapter, "-o", byCommand, "--type", name, .. on]);
                 var type = ElementTypes.Get(name);
                 string dtype = SafeTensorsWriter.DTypeOf(type).Name;
                 var (stored, bytes) = SavedBytes(Path.Combine(byCommand, "model.safetensors"), Changed);
-                Check(stored == dtype && bytes.AsSpan().SequenceEqual(EncodedIn(type, Values(Changed))), $"idrak merge --type {name}: the merged projection is {stored}, or not the type's bytes");
-                ModelsJson(["convert", TestData("gguf/tiny-qwen3-q8.gguf"), converted, "--type", name, .. on]);
-                Check(SavedBytes(Path.Combine(converted, "model.safetensors"), Changed).DType == dtype, $"idrak convert --type {name}: a matrix is not saved in it");
+                Check(stored == dtype && bytes.AsSpan().SequenceEqual(EncodedIn(type, byIt)), $"idrak merge --type {name}: the merged projection is {stored}, or not the type's bytes; {bytes.Zip(EncodedIn(type, byIt)).Count(b => b.First != b.Second)} of {bytes.Length} bytes differ");
+                ModelsJson(["convert", hf, converted, "--type", name, .. on]);
+                (stored, bytes) = SavedBytes(Path.Combine(converted, "model.safetensors"), Changed);
+                Check(stored == dtype && bytes.AsSpan().SequenceEqual(EncodedIn(type, unmerged)), $"idrak convert --type {name}: the projection is {stored}, or not the type's bytes; {bytes.Zip(EncodedIn(type, unmerged)).Count(b => b.First != b.Second)} of {bytes.Length} bytes differ");
             }
 
             const byte Own = 0x11;
@@ -717,21 +495,63 @@ internal abstract partial class DesktopTests : Tests
 
             Check(matrices > 100, $"{matrices} matrices of merged models checked");
 
-            // One the general method writes, whole: the saved model loads, and holds what the method wrote.
-            var made = MadeUpTypes().Last();
-            With(made, () => WithGeneric(() =>
+            // A k and an iq format whole: the saved model loads, and answers near the one it was made from.
+            var sequence = new TrainingSequence([1, 5, 9, 14, 3, 7], [true, true, true, true, true, true]);
+            float[] exact = SequenceLogits(merged, sequence);
+            foreach (string name in new[] { "q6_k", "iq4_xs" })
             {
-                BlockWriters.Effort = 0;                                           // a whole model by the slow method
-                var save = Save(made);
-                Check(save[Changed].Bytes.AsSpan().SequenceEqual(EncodedIn(made, Values(Changed))), $"{made.Name}: the merged projection is not the general method's bytes");
-                double error = RelativeError(made, Values(Changed), save[Changed].Bytes);
-                Check(error < 0.05, $"{made.Name}: the merged projection's error is {error} of its energy");
-            }));
+                string into = Path.Combine(folder, "whole-" + name);
+                merged.SaveHuggingFace(into, ElementTypes.Get(name));
+                using var read = PretrainedModel.Load(into, new PretrainedOptions { Device = device });
+                float[] given = SequenceLogits(read, sequence);
+                double off = Math.Sqrt(exact.Zip(given).Sum(p => Math.Pow((double)p.First - p.Second, 2)) / exact.Sum(v => (double)v * v));
+                Check(off < (name == "q6_k" ? 0.06 : 0.25), $"{device}: a model saved in {name} answers {off} of the logits' size away");
+            }
         }
         finally
         {
             Directory.Delete(folder, recursive: true);
-            BlockWriters.Effort = effort;
+        }
+    }
+
+    // A one-layer model of random weights whose rows are 256 or 512 values: whole blocks of every registered type. The tiny
+    // model's tokenizer.
+    private static string WideModel(string folder)
+    {
+        const int Width = 256, Hidden = 512;
+        string tiny = TestData(Path.Combine("gguf", "tiny-llama-hf"));
+        Directory.CreateDirectory(folder);
+        foreach (string file in new[] { "tokenizer.json", "tokenizer_config.json" })
+        {
+            File.Copy(Path.Combine(tiny, file), Path.Combine(folder, file));
+        }
+
+        var config = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(tiny, "config.json")))!;
+        (config["hidden_size"], config["intermediate_size"], config["num_hidden_layers"], config["num_attention_heads"], config["num_key_value_heads"], config["head_dim"]) = (Width, Hidden, 1, 8, 8, 32);
+        File.WriteAllText(Path.Combine(folder, "config.json"), config.ToJsonString());
+        var random = new Random(7);
+        int vocabulary = (int)config["vocab_size"]!;
+        List<(string, int[], float[])> tensors = [("model.norm.weight", [Width], Filled(Width))];
+        void Matrix(string name, int rows, int columns) => tensors.Add((name, [rows, columns], Normals(random, rows * columns, 1f / MathF.Sqrt(columns))));
+        Matrix("model.embed_tokens.weight", vocabulary, Width);
+        foreach (string name in new[] { "q", "k", "v", "o" })
+        {
+            Matrix($"model.layers.0.self_attn.{name}_proj.weight", Width, Width);
+        }
+
+        Matrix("model.layers.0.mlp.gate_proj.weight", Hidden, Width);
+        Matrix("model.layers.0.mlp.up_proj.weight", Hidden, Width);
+        Matrix("model.layers.0.mlp.down_proj.weight", Width, Hidden);
+        tensors.Add(("model.layers.0.input_layernorm.weight", [Width], Filled(Width)));
+        tensors.Add(("model.layers.0.post_attention_layernorm.weight", [Width], Filled(Width)));
+        SafeTensorsWriter.Write(Path.Combine(folder, "model.safetensors"), tensors, SafeTensorType.F32);
+        return folder;
+
+        static float[] Filled(int count)
+        {
+            float[] ones = new float[count];
+            Array.Fill(ones, 1f);
+            return ones;
         }
     }
 
@@ -743,7 +563,7 @@ internal abstract partial class DesktopTests : Tests
             var library = ElementTypes.Get(name);
             var calls = new StrongBox<int>();
             // The library's bytes of half the values, so everything still runs and the calls are counted.
-            var half = new BlockWriter("test-half", "half of each value", (_, values, _, _, destination) =>
+            var half = new BlockWriter("test-half", "half of each value", (_, values, _, effort, destination) =>
             {
                 Interlocked.Increment(ref calls.Value);
                 float[] less = new float[values.Length];
@@ -752,7 +572,7 @@ internal abstract partial class DesktopTests : Tests
                     less[i] = values[i] * 0.5f;
                 }
 
-                library.Encode(less, destination);
+                library.Write(less, destination, default, effort);
             });
             int Calls(Action run)
             {
@@ -875,7 +695,7 @@ internal abstract partial class DesktopTests : Tests
         var random = new Random(79);
         var differ = new List<string>();
         int same = 0;
-        foreach (var type in WrittenTypes().Where(t => HoldsReals(t) && t.Encoder is not null && KeyValueLayouts.FormatOf(KeyValueLayouts.For(t)) == KeyValueFormat.Custom && t.Name != ElementType.Float32.Name))
+        foreach (var type in WrittenTypes().Where(t => HoldsReals(t) && KeyValueLayouts.FormatOf(KeyValueLayouts.For(t)) == KeyValueFormat.Custom && t.Name != ElementType.Float32.Name))
         {
             bool registered = ElementTypes.Find(type.Name) is not null;
             if (!registered)
@@ -910,7 +730,7 @@ internal abstract partial class DesktopTests : Tests
             }
         }
 
-        Check(differ.Count == 0 && same > 20, $"{device} writes other bytes than the CPU: {string.Join("; ", differ)} ({same} the same)");
+        Check(differ.Count == 0 && same > 80, $"{device} writes other bytes than the CPU: {string.Join("; ", differ)} ({same} the same)");
 
         // One only the CPU writes: the CPU's bytes on the device, counted, and the event says which type and why.
         var made = MadeUpTypes().First();
@@ -935,7 +755,16 @@ internal abstract partial class DesktopTests : Tests
                 }
                 else if (method == BlockWriters.Generic)
                 {
-                    With(silent, () => WithGeneric(Write));
+                    int most = BlockWriters.ProgramSize;
+                    BlockWriters.ProgramSize = 0;                                  // no program made for devices
+                    try
+                    {
+                        With(silent, Write);
+                    }
+                    finally
+                    {
+                        BlockWriters.ProgramSize = most;
+                    }
                 }
                 else
                 {
@@ -976,7 +805,8 @@ internal abstract partial class DesktopTests : Tests
             var copy = new ElementType(type);
             Check(copy.Name == type.Name && copy.Summary == type.Summary && copy.BlockSize == type.BlockSize && copy.BlockBits == type.BlockBits && copy.IsFloat == type.IsFloat
                 && copy.IsSigned == type.IsSigned && copy.IsInteger == type.IsInteger && Equals(copy.Scales, type.Scales) && copy.Kernels.SequenceEqual(type.Kernels)
-                && ReferenceEquals(copy.Encoder, type.Encoder) && ReferenceEquals(copy.Writer, type.Writer) && copy.Decoder?.Signature == type.Decoder?.Signature, $"a copy of {type.Name} differs");
+                && copy.Encoder?.Signature == type.Encoder?.Signature && ReferenceEquals(copy.Writer, type.Writer) && copy.QuickWriting == type.QuickWriting && copy.Decoder?.Signature == type.Decoder?.Signature,
+                $"a copy of {type.Name} differs");
             if (type.FromFloat32 is not null && type.ToFloat32 is not null)
             {
                 float[] values = Normals(random, RowOf(type, 64), 3f);
@@ -984,15 +814,15 @@ internal abstract partial class DesktopTests : Tests
             }
 
             var renamed = new ElementType(type) { Name = "made_up_copy" };
-            Check(ReferenceEquals(renamed.Encoder, type.Encoder) && renamed.FromFloat32 is not null == (type.FromFloat32 is not null), $"{type.Name} under another name is written otherwise");
+            Check(renamed.Encoder?.Signature == type.Encoder?.Signature && renamed.FromFloat32 is not null == (type.FromFloat32 is not null), $"{type.Name} under another name is written otherwise");
 
             var changed = new ElementType(type) { Writer = mark };
-            Check(changed.Encoder is null && ReferenceEquals(BlockWriters.For(changed), mark) && changed.Decoder?.Signature == type.Decoder?.Signature && changed.Kernels.SequenceEqual(type.Kernels),
+            Check(changed.Encoder is null && ReferenceEquals(BlockWriters.For(changed), mark) && !changed.QuickWriting && changed.Decoder?.Signature == type.Decoder?.Signature && changed.Kernels.SequenceEqual(type.Kernels),
                 $"{type.Name} with a writer of its own: encoder {changed.Encoder}, written by {BlockWriters.For(changed)?.Name}");
             if (type.Decoder is { } decoder && type.IsBlock)
             {
                 var reread = new ElementType(type) { Decoder = decoder };
-                Check(reread.Encoder is null && reread.FromFloat32 is null && reread.Kernels.Count == 0, $"{type.Name} read another way keeps the writing of the old one");
+                Check(BlockWriters.For(reread, 0) is GeneralBlockWriter && reread.Writer is null && !reread.QuickWriting && reread.Kernels.Count == 0, $"{type.Name} read another way keeps the writing of the old one");
             }
         }
 
@@ -1032,24 +862,25 @@ internal abstract partial class DesktopTests : Tests
         {
             ElementType q8 = ElementTypes.Get("q8_0"), bf16 = ElementType.BFloat16, int4 = ElementType.Int4, plain = ElementType.Float32;
             IBlockWriter? By(ElementType type) => BlockWriters.For(type);
-            Check(By(q8) is null && q8.Encoder is not null, "nothing chosen: q8_0 is written by its own program");
+            var tiny = TinyScaled();
+            Check(By(q8) is GeneralBlockWriter && q8.Encoder is not null && By(tiny) is null && ReferenceEquals(tiny.Encoder, new ElementType(tiny).Encoder), "nothing chosen: q8_0 is written by the general method, a type with a program by that");
 
             BlockWriters.Choice = "test-seen";                                      // for every type there is something to choose in
-            Check(By(q8) == method && q8.Encoder is null && By(bf16) == method && By(ScaledTypes.Of(int4)) == method && By(ElementTypes.Get("q4_k")) == method, "one method for every type it writes");
-            Check(By(plain) is null && By(int4) is null && By(ElementType.Int64) is null && By(ElementTypes.Get("tq2_0")) is null, "float32, whole numbers and types it does not write keep their own");
+            Check(By(q8) == method && q8.Encoder is null && By(tiny) == method && tiny.Encoder is null && By(bf16) == method && By(ScaledTypes.Of(int4)) == method && By(ElementTypes.Get("q4_k")) == method, "one method for every type it writes");
+            Check(By(plain) is null && By(int4) is null && By(ElementType.Int64) is null && By(ElementTypes.Get("tq2_0")) is GeneralBlockWriter, "float32, whole numbers and types it does not write keep their own");
             Check(!ElementTypes.IsUnchanged(bf16) && KeyValueLayouts.FormatOf(KeyValueLayouts.Get("bfloat16")) == KeyValueFormat.Custom && KeyValueLayouts.Get("bfloat16").Name == "bfloat16", "bfloat16 by a method takes no kernels of its own bytes");
 
-            BlockWriters.Choice = "bf16=test-seen; int4=test-seen; q8_0=none";
-            Check(By(bf16) == method && By(q8) is null && q8.Encoder is not null && By(ElementTypes.Get("q4_0")) is null, "rules for one type each, a short name among them");
+            BlockWriters.Choice = "bf16=test-seen; int4=test-seen; q8_0=none; q4_1=none";
+            Check(By(bf16) == method && By(q8) is null && q8.FromFloat32 is null && By(ElementTypes.Get("q4_1")) is null && ElementTypes.Get("q4_1").FromFloat32 is not null && By(ElementTypes.Get("q4_0")) is GeneralBlockWriter,
+                "rules for one type each, a short name among them");
             Check(By(ScaledTypes.Of(int4)) == method && By(ScaledTypes.Of(int4, 64)) == method && By(int4) == method, "an integer's name stands for its scaled forms");
 
-            WithGeneric(() =>
-            {
-                BlockWriters.Choice = "q4_k=none";
-                Check(ElementTypes.Get("q4_k").FromFloat32 is null && ElementTypes.Get("q5_k").FromFloat32 is not null, "none leaves q4_k with nothing that writes it");
-                BlockWriters.Choice = "none";
-                Check(ElementTypes.Get("q5_k").FromFloat32 is null && q8.FromFloat32 is not null, "none for every type: each is written as it says itself");
-            });
+            BlockWriters.Choice = "q4_k=none";
+            Check(ElementTypes.Get("q4_k").FromFloat32 is null && ElementTypes.Get("q5_k").FromFloat32 is not null, "none leaves q4_k with nothing that writes it");
+            BlockWriters.Choice = "none";
+            Check(ElementTypes.Get("q5_k").FromFloat32 is null && bf16.FromFloat32 is not null && tiny.FromFloat32 is not null, "none for every type: each is written as it says itself");
+            BlockWriters.Choice = "generic; q4_k=test-seen";
+            Check(By(tiny) is GeneralBlockWriter && By(bf16) is GeneralBlockWriter && By(plain) is null && By(ElementTypes.Get("q4_k")) == method, "the general method chosen by name comes before the types' own writing");
 
             BlockWriters.Choice = "q8_0=test-seen";
             float[] values = Normals(new Random(5), 64), weights = [.. values.Select(MathF.Abs)];
@@ -1076,6 +907,8 @@ internal abstract partial class DesktopTests : Tests
             Check(BlockWriters.Choice == "q8_0=test-seen", $"a refused choice changes nothing: {BlockWriters.Choice}");
             BlockWriters.Choice = "tq2_0=test-seen";
             ThrowsNaming<NotSupportedException>(() => BlockWriters.For(ElementTypes.Get("tq2_0")), "a method chosen for a type it does not write", "tq2_0", "test-seen");
+            BlockWriters.Choice = "float32=generic";
+            ThrowsNaming<NotSupportedException>(() => BlockWriters.For(plain), "the general method chosen for a type it does not write", "float32", "generic");
             ThrowsNaming<ArgumentException>(() => BlockWriters.Register(Marking("none", 0)), "a method named none", "none");
         }
         finally

@@ -1070,8 +1070,9 @@ public static class OperationKernels
     /// A kernel for <see cref="Ops.Float16MatMul"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
     /// y[m, n] = x[m, k] · w[k, n] with w stored as IEEE half-precision pairs packed into 32-bit words along each row (as
     /// <see cref="Backend.BFloat16MatMul"/> packs bfloat16: word c of row r holds columns 2c in its low half and 2c + 1 in its high
-    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Backend.Float16Dequantize"/>)
-    /// and the float32 product runs on them: the values and the sums of a float32 layer holding the same weights.
+    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Backend.Float16Dequantize"/>),
+    /// a piece of outputs at a time (<see cref="ComputeResources.WeightPieceBytes"/>), and the float32 product runs on them: the
+    /// values and the sums of a float32 layer holding the same weights.
     /// </summary>
     public delegate void Float16MatMul(Backend backend, Storage x, Storage packed, Storage y, int m, int n, int k);
 
@@ -2333,8 +2334,9 @@ public static partial class Ops
     /// <summary>
     /// y[m, n] = x[m, k] · w[k, n] with w stored as IEEE half-precision pairs packed into 32-bit words along each row (as
     /// <see cref="Backend.BFloat16MatMul"/> packs bfloat16: word c of row r holds columns 2c in its low half and 2c + 1 in its high
-    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Backend.Float16Dequantize"/>)
-    /// and the float32 product runs on them: the values and the sums of a float32 layer holding the same weights.
+    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Backend.Float16Dequantize"/>),
+    /// a piece of outputs at a time (<see cref="ComputeResources.WeightPieceBytes"/>), and the float32 product runs on them: the
+    /// values and the sums of a float32 layer holding the same weights.
     /// </summary>
     public static readonly Operation<OperationKernels.Float16MatMul> Float16MatMul = new("Float16MatMul", OperationIndex.Float16MatMul, KernelSource.Composed);
 

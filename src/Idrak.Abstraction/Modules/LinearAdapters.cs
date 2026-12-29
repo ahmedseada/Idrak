@@ -103,6 +103,9 @@ public sealed record LoraAdapter(Tensor A, Tensor B, int Rank, float Scale) : IP
 
     /// <inheritdoc />
     public ILinearAdapter ForOutputs(int first, int count) => this with { B = B.Narrow(1, first, count) };
+
+    /// <inheritdoc />
+    public ILinearAdapter ForInputs(int first, int count) => this with { A = A.Narrow(0, first, count) };
 }
 
 /// <summary>
@@ -135,6 +138,14 @@ public interface ILinearAdapter
     /// weight is then merged whole.
     /// </summary>
     ILinearAdapter? ForOutputs(int first, int count) => null;
+
+    /// <summary>
+    /// The same of inputs [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>): its
+    /// <see cref="Merge"/> takes those rows of the weight ([count, out]) and gives those of the merged one, so a file that
+    /// stores the inputs outermost (ONNX) is written in order. Null (the default) when an input's merge needs the others, as an
+    /// output's norm does (DoRA): such a file is then written by <see cref="ForOutputs"/>.
+    /// </summary>
+    ILinearAdapter? ForInputs(int first, int count) => null;
 }
 
 /// <summary>
@@ -265,7 +276,7 @@ public sealed class DoraAdapter : IPeftAdapter, IDisposable
                         throw new InvalidOperationException($"{layer}: the weights of outputs [{first}, {first + count}) could not be read after those before them.");
                     }
 
-                    AddSquares(HostParallel.Transpose(layer.WeightValues(), inputs, outputs), inputs, squared);   // a layer that gives them whole only
+                    AddSquaresAcross(layer.WeightValues(), inputs, squared);   // a layer that gives them whole only (it has no ReadOutputs)
                     break;
                 }
 
@@ -318,6 +329,58 @@ public sealed class DoraAdapter : IPeftAdapter, IDisposable
                     }
 
                     ((float*)to)[r] = (float)sum;
+                }
+            });
+        }
+    }
+
+    // The same sums over a matrix [inputs, outputs] as it lies, so that it is not transposed into a second one: each output's
+    // squares are added in the order of its inputs here too. The outputs are shared among the threads.
+    private static unsafe void AddSquaresAcross(ReadOnlySpan<float> weights, int inputs, Span<float> squared)
+    {
+        int outputs = squared.Length;
+        if (weights.Length != (long)inputs * outputs)
+        {
+            throw new InvalidOperationException($"The layer gave {weights.Length} weights for its [{inputs}, {outputs}].");
+        }
+
+        fixed (float* values = weights, results = squared)
+        {
+            nint from = (nint)values, to = (nint)results;
+            HostParallel.For(outputs, Math.Max(1, Devices.Cpu.CpuTuning.ParallelElements / inputs), (first, last) =>
+            {
+                double[] sums = ArrayPool<double>.Shared.Rent(last - first);
+                try
+                {
+                    var sum = sums.AsSpan(0, last - first);
+                    sum.Clear();
+                    for (int i = 0; i < inputs; i++)
+                    {
+                        var row = new ReadOnlySpan<float>((float*)from + (long)i * outputs + first, sum.Length);
+                        int c = 0;
+                        for (; c <= sum.Length - System.Numerics.Vector<float>.Count; c += System.Numerics.Vector<float>.Count)
+                        {
+                            System.Numerics.Vector.Widen(new System.Numerics.Vector<float>(row[c..]), out var low, out var high);
+                            var upper = sum[(c + System.Numerics.Vector<double>.Count)..];
+                            (new System.Numerics.Vector<double>(sum[c..]) + low * low).CopyTo(sum[c..]);
+                            (new System.Numerics.Vector<double>(upper) + high * high).CopyTo(upper);
+                        }
+
+                        for (; c < sum.Length; c++)
+                        {
+                            double x = row[c];
+                            sum[c] += x * x;
+                        }
+                    }
+
+                    for (int c = 0; c < sum.Length; c++)
+                    {
+                        ((float*)to)[first + c] = (float)sum[c];
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(sums);
                 }
             });
         }

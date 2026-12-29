@@ -1036,6 +1036,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
     /// </summary>
     protected override void Dispose(bool disposing)
     {
+        EndBuilding();
         lock (_gate)
         {
             SubmitAndWait();

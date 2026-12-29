@@ -194,6 +194,10 @@ public sealed class RenamedTensorStore : IBFloat16TensorStore
         !transposed ? ReadRows(name, first, count, destination) : Resolve(name) is (var stored, null) && _inner.ReadRows(stored, transposed, first, count, destination);
 
     /// <inheritdoc />
+    public bool ReadPart(string name, int axis, int first, int count, Span<float> destination) =>
+        axis == 0 ? ReadRows(name, first, count, destination) : Resolve(name) is (var stored, null) && _inner.ReadPart(stored, axis, first, count, destination);
+
+    /// <inheritdoc />
     public string? IdentityOf(string name) => Resolve(name) is (var stored, null) ? _inner.IdentityOf(stored) : null;
 
     /// <inheritdoc />

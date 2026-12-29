@@ -421,6 +421,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     private readonly IMaskedCacheAttentionBackend? _maskedCache;
     private readonly ISegmentedAttentionBackend? _segmented;
     private readonly IFusedPackedKernels? _fused;
+    private readonly IPackedProducts? _packedProducts;
     private readonly IMatrixUnitBackend? _matrixUnits;
     private readonly IRecurrentKernels? _recurrent;
     private readonly IOffloadingBackend? _offloading;
@@ -445,6 +446,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         _maskedCache = this as IMaskedCacheAttentionBackend;
         _segmented = this as ISegmentedAttentionBackend;
         _fused = this as IFusedPackedKernels;
+        _packedProducts = this as IPackedProducts;
         _matrixUnits = this as IMatrixUnitBackend;
         _recurrent = this as IRecurrentKernels;
         _offloading = this as IOffloadingBackend;
@@ -680,6 +682,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         Volatile.Read(ref _hostCallsByOperation) is { } counts ? new Dictionary<string, long>(counts, StringComparer.Ordinal) : new Dictionary<string, long>(StringComparer.Ordinal);
 
     /// <summary>
+    /// Why the CPU stores values in <paramref name="written"/> for this device now, though the type has a program for devices
+    /// (<see cref="ElementType.Encoder"/>), as the report of a host fallback says it; null when there is nothing to say.
+    /// </summary>
+    /// <param name="written">The type written.</param>
+    protected virtual string? HostReason(ElementType written) => null;
+
+    /// <summary>
     /// Counts one host fallback of the operation named <paramref name="operation"/>, and reports its first to telemetry; the
     /// first of each type too, for one that stores values in <paramref name="written"/> and that only the CPU writes.
     /// </summary>
@@ -690,8 +699,9 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         if (Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
             LazyInitializer.EnsureInitialized(ref _hostCallsByOperation, static () => new(StringComparer.Ordinal)).AddOrUpdate(operation, 1, static (_, n) => n + 1);
-            string? why = written is null || written.Encoder is not null ? null
-                : BlockWriters.For(written) is { } method ? $"{written.Name} is written by '{method.Name}', a method on the CPU" : $"{written.Name} has no {nameof(ElementType.Encoder)}, the program a device writes it with";
+            string? why = written is null ? null : written.Encoder is not null ? HostReason(written)
+                : BlockWriters.For(written, BlockWriters.StepEffort) is { } method ? $"{written.Name} is written by '{method.Name}', which makes no program for devices within {BlockWriters.ProgramSize} instructions"
+                : $"{written.Name} has no {nameof(ElementType.Encoder)}, the program a device writes it with";
             if (LazyInitializer.EnsureInitialized(ref _hostFallbacksReported, static () => new(StringComparer.Ordinal)).TryAdd(why is null ? operation : $"{operation}: {why}", true))
             {
                 // once per operation, while someone listens; with why the kernels are off when they all are
@@ -1246,6 +1256,51 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool PackedMatMulLargeKernel(PackedFormat format, Storage x, Storage packed, Storage? scales, Storage y, int m, int n, int k) =>
         _fused is { } own && own.PackedMatMulLarge(format, x, packed, scales, y, m, n, k);
+
+    /// <summary>
+    /// y [m, columns] = x [m, rows] · W for any number of rows, W read as <paramref name="weight"/> holds it: the product of
+    /// its float32 values, none of which are kept. False, with nothing written, when this device has no such product
+    /// (<see cref="IPackedProducts"/>) or the format is not one it reads: <see cref="Generation.PackedProducts.MatMul"/> then
+    /// expands the weight a piece at a time.
+    /// </summary>
+    /// <param name="weight">W [rows, columns] on this device.</param>
+    /// <param name="x">The input.</param>
+    /// <param name="y">The product.</param>
+    /// <param name="m">Rows of the input.</param>
+    public bool PackedMatMul(Generation.IPackedWeight weight, Storage x, Storage y, int m)
+    {
+        if (_packedProducts is not { } own)
+        {
+            return false;
+        }
+
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        return own.PackedMatMul(weight, x, y, m);
+    }
+
+    /// <summary>
+    /// dx [m, rows] = beta · dx + g [m, columns] · Wᵀ, W read as <paramref name="weight"/> holds it: the input's gradient of
+    /// <see cref="PackedMatMul"/>. False, with nothing written, as it is. With <paramref name="dt"/>, + dt · Aᵀ in the same
+    /// pass, a LoRA adapter's part; false where the device has no such pass (it may still run the product without).
+    /// </summary>
+    /// <param name="weight">W [rows, columns] on this device.</param>
+    /// <param name="g">The output's gradient.</param>
+    /// <param name="dx">The input's gradient.</param>
+    /// <param name="m">Their rows.</param>
+    /// <param name="beta">0 to overwrite <paramref name="dx"/>, 1 to add to it.</param>
+    /// <param name="dt">The adapter's gradient [m, rank], or null.</param>
+    /// <param name="a">Its down projection [rows, rank], with <paramref name="dt"/>.</param>
+    /// <param name="rank">Its rank.</param>
+    public bool PackedMatMulTransposed(Generation.IPackedWeight weight, Storage g, Storage dx, int m, float beta, Storage? dt = null, Storage? a = null, int rank = 0)
+    {
+        if (_packedProducts is not { } own)
+        {
+            return false;
+        }
+
+        using var operation = EnterOperation();
+        return own.PackedMatMulTransposed(weight, g, dx, m, beta, dt, a, rank);
+    }
 
     /// <summary>
     /// y [m, n] = x [m, k] · w (packed in <paramref name="format"/>, with <paramref name="scales"/> for int8 and 4-bit) +
@@ -2252,21 +2307,27 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>
     /// y[m, n] = x[m, k] · w[k, n] with w stored as IEEE half-precision pairs packed into 32-bit words along each row (as
     /// <see cref="BFloat16MatMul"/> packs bfloat16: word c of row r holds columns 2c in its low half and 2c + 1 in its high
-    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Float16Dequantize"/>)
-    /// and the float32 product runs on them: the values and the sums of a float32 layer holding the same weights.
+    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Float16Dequantize"/>),
+    /// a piece of outputs at a time (<see cref="ComputeResources.WeightPieceBytes"/>), and the float32 product runs on them: the
+    /// values and the sums of a float32 layer holding the same weights.
     /// </summary>
     public virtual void Float16MatMulKernel(Storage x, Storage packed, Storage y, int m, int n, int k)
     {
-        var w = Allocate(k * n, zeroed: false);
-        try
+        Generation.PackedProducts.ByOutputWords(this, 2, 1, n, packed, null, y, m, n, k, (part, _, output, columns) =>
         {
-            Float16Dequantize(packed, w, k, n);
-            MatMul(x, w, y, m, n, k, false, false, 0f);
-        }
-        finally
-        {
-            w.Release();
-        }
+            var w = Allocate(checked(k * columns), zeroed: false);
+            try
+            {
+                Float16Dequantize(part, w, k, columns);
+                MatMul(x, w, output, m, columns, k, false, false, 0f);
+            }
+            finally
+            {
+                w.Release();
+            }
+
+            return true;
+        });
     }
 
     /// <summary>

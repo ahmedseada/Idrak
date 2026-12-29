@@ -159,10 +159,14 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
     /// The text needs more registers than the device has, for a caller that writes a smaller one then
     /// (<paramref name="mayExceedRegisters"/>); an <see cref="HipException"/> otherwise.
     /// </exception>
-    internal GcnFunction LoadPlugin(GcnKernel kernel, HipKernelCache cache, bool mayExceedRegisters = false)
+    internal GcnFunction LoadPlugin(GcnKernel kernel, HipKernelCache cache, bool mayExceedRegisters = false) => LoadPlugin(kernel, cache, mayExceedRegisters, out _);
+
+    /// <summary>The same; <paramref name="kept"/>: what <see cref="LoadKeptPlugin"/> finds its code object by (null: the cache keeps none).</summary>
+    internal GcnFunction LoadPlugin(GcnKernel kernel, HipKernelCache cache, bool mayExceedRegisters, out string? kept)
     {
         ArgumentNullException.ThrowIfNull(kernel);
         ArgumentNullException.ThrowIfNull(cache);
+        kept = null;
         long start = Stopwatch.GetTimestamp();
         string reported = DeviceLimits.Architecture;
         if (TargetUnavailable(Name, reported, out var isa, out var target) is { } unavailable)
@@ -181,15 +185,13 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
         }
 
         GcnKernelSource[] sources = [new(kernel.Entry, kernel.Text)];
-        string device = $"{DeviceLimits.Name} {DeviceLimits.Uuid}";
-        string versions = $"runtime {RuntimeVersion}, driver {DriverVersion}";
         GcnKernelCode? code = null;
         var assembly = TimeSpan.Zero;
         var refused = new StringBuilder();
         MakeCurrent();
         foreach (int format in formats)
         {
-            string key = HipKernelCache.KeyOf(sources, [$"format={format}", "plug-in"], isa.ToString(), device, versions);
+            string key = HipKernelCache.KeyOf(sources, [$"format={format}", "plug-in"], isa.ToString(), CachedDevice, CachedVersions);
             byte[]? image = cache.Load(key, reported);
             if (cache.LastRefusal is { } stale)
             {
@@ -218,16 +220,17 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
                 string? problem = PluginLayout(image, kernel, out var layout);
                 string? error = null;
                 if (problem is null && TryLoadSet(image, new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal) { [layout!.Name] = layout }, isa, format,
-                        out var module, out var pinned, out var functions, out error))
+                        out var module, out var pinned, out var functions, out error, out var runtime))
                 {
                     if (!cached)
                     {
                         cache.Store(key, reported, image);
                     }
 
-                    var set = new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), refused.ToString());
+                    var set = new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), runtime, refused.ToString());
                     _pluginModules.Add(set);
-                    ReportPluginLoaded(kernel, set);
+                    ReportPluginLoaded(kernel.Name, set);
+                    kept = cache.Folder is null ? null : string.Create(CultureInfo.InvariantCulture, $"{format} {key} {kernel.Entry}");
                     return functions[kernel.Entry];
                 }
 
@@ -251,6 +254,75 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
         throw new HipException($"The HIP runtime refused the code object of GCN kernel '{kernel.Name}' for {isa} in every format tried: {refused}. "
                                + $"HIP runtime {FormatVersion(RuntimeVersion)} (driver {DriverVersion}) from {(LoadedFrom.Length > 0 ? LoadedFrom : "the system's search")}; "
                                + "IDRAK_HIP_CODE_OBJECT chooses the formats tried (5, 4 or auto).");
+    }
+
+    // The device and the versions a kernel's code object is kept for.
+    private string CachedDevice => $"{DeviceLimits.Name} {DeviceLimits.Uuid}";
+
+    private string CachedVersions => $"runtime {RuntimeVersion}, driver {DriverVersion}";
+
+    /// <summary>
+    /// The function of a code object an earlier start loaded and kept, by its format, its key in the cache and its kernel's
+    /// name: its text is neither written nor read. Null when the format is no longer asked for, the object is gone or it does
+    /// not load, which the text's way then sees to and reports (<see cref="LoadPlugin(GcnKernel, HipKernelCache, bool)"/>).
+    /// </summary>
+    internal GcnFunction? LoadKeptPlugin(string kept, HipKernelCache cache)
+    {
+        long start = Stopwatch.GetTimestamp();
+        string reported = DeviceLimits.Architecture;
+        string[] parts = kept.Split(' ');
+        if (parts.Length != 3 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int format) || !parts[1].All(char.IsAsciiHexDigitLower)
+            || TargetUnavailable(Name, reported, out var isa, out _) is not null)
+        {
+            return null;
+        }
+
+        GcnKernelLayout layout;
+        byte[]? image;
+        try
+        {
+            image = GcnCodeObject.FormatsFromEnvironment().Contains(format) ? cache.Load(parts[1], reported) : null;
+            if (image is null || GcnCodeObject.ReadKernels(image) is not [var only] || only.Name != parts[2])
+            {
+                return null;
+            }
+
+            layout = only;
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or InvalidDataException or OverflowException)
+        {
+            return null;
+        }
+
+        MakeCurrent();
+        if (!TryLoadSet(image, new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal) { [layout.Name] = layout }, isa, format, out var module, out var pinned, out var functions, out _,
+                out var runtime))
+        {
+            return null;
+        }
+
+        var set = new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, fromCache: true, TimeSpan.Zero, Stopwatch.GetElapsedTime(start), runtime, "");
+        _pluginModules.Add(set);
+        ReportPluginLoaded(layout.Name, set);
+        return functions[layout.Name];
+    }
+
+    /// <summary>The kernels loaded one by one so far (plug-ins' and stored types'): how many, the time that took, and the HIP runtime's part of it.</summary>
+    internal (int Count, TimeSpan Time, TimeSpan Runtime) SingleLoads
+    {
+        get
+        {
+            lock (_pluginLock)
+            {
+                var (time, runtime) = (TimeSpan.Zero, TimeSpan.Zero);
+                foreach (var set in _pluginModules)
+                {
+                    (time, runtime) = (time + set.Duration, runtime + set.Runtime);
+                }
+
+                return (_pluginModules.Count, time, runtime);
+            }
+        }
     }
 
     /// <summary>
@@ -296,12 +368,13 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
 
     // Reports a plug-in kernel's load (once a text and device), while someone listens: from the cache or assembled, its
     // time and size (rules 76, 78).
-    private void ReportPluginLoaded(GcnKernel kernel, GcnKernelSet set)
+    private void ReportPluginLoaded(string kernel, GcnKernelSet set)
     {
         if (Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
             string assembled = set.FromCache ? "" : string.Create(CultureInfo.InvariantCulture, $", assembled in {set.Assembly.TotalMilliseconds:F1} ms");
-            string detail = $"plug-in GCN kernel '{kernel.Name}', {set.Target}, code object format {set.Format}{assembled}{(set.Refused.Length > 0 ? $"; refused first: {set.Refused}" : "")}";
+            string runtime = set.Runtime.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture);
+            string detail = $"plug-in GCN kernel '{kernel}', {set.Target}, code object format {set.Format}{assembled}, the runtime's part {runtime} ms{(set.Refused.Length > 0 ? $"; refused first: {set.Refused}" : "")}";
             Telemetry.KernelsLoaded(new KernelsLoaded($"hip:{Ordinal}", Kind, 1, set.FromCache, set.Duration, set.Bytes, detail));
         }
     }

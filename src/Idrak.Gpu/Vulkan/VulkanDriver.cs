@@ -304,6 +304,9 @@ internal static unsafe partial class VulkanDriver
     public static partial int vkCreatePipelineCache(IntPtr device, VkPipelineCacheCreateInfo* info, void* allocator, out ulong cache);
 
     [LibraryImport(Library)]
+    public static partial int vkGetPipelineCacheData(IntPtr device, ulong cache, nuint* size, void* data);
+
+    [LibraryImport(Library)]
     public static partial void vkDestroyPipelineCache(IntPtr device, ulong cache, void* allocator);
 
     [LibraryImport(Library)]

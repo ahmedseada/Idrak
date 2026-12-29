@@ -118,7 +118,12 @@ internal static partial class PtxKernels
             // LoRA: the adapter's low-rank term as one more k step of the product (…_lr_f32).
             TensorCoreGemm(sb, false, false, 0, lowRank: true);
             TensorCoreGemm(sb, false, true, 0, lowRank: true);
-            TensorCoreGemm(sb, false, true, 0, lowRank: true, bf16B: true);     // dx = g · Wᵀ (+ dt · Aᵀ) over bfloat16 weights
+            foreach (int stored in new[] { 1, 2, 3, 4 })
+            {
+                TensorCoreGemm(sb, false, true, 0, lowRank: true, storedB: stored);     // dx = g · Wᵀ (+ dt · Aᵀ) over packed weights
+            }
+
+            TensorCoreGemm(sb, false, false, 0, packed: 4);
             foreach (int packed in new[] { 2, 3 })
             {
                 TensorCoreGemm(sb, false, false, 0, packed: packed, lowRank: true);
@@ -202,7 +207,8 @@ internal static partial class PtxKernels
     // mode (compile time): 0 plain, 1 GELU (aux = pre-activations when given), 2 GELU gradient (· gelu'(aux)).
     // packed (nn, mode 0 only): 1 = int8 weights (4 per word, per-column scales in p_aux, applied in the epilogue),
     // 2 = 4-bit weights (8 per word, scales per 32 rows and column in p_aux, applied as the tile is unpacked), 3 = bfloat16
-    // weights (2 per word); ldb is then the row length in words. The weights are unpacked into the bfloat16 tile.
+    // weights (2 per word), 4 = IEEE half weights (2 per word); ldb is then the row length in words. The weights are unpacked
+    // into the bfloat16 tile.
     //
     // multi (packed, …_multi_f32): up to three products of the same input (queries/keys/values, gate/up), each with its
     // own weights, scales and output: p_b/p_c/p_aux/p_n for the first, then p_b1… and p_b2… (p_n2 = 0 for two). Column
@@ -222,22 +228,24 @@ internal static partial class PtxKernels
     // Split k (mode 0; see EmitTensorEpilogue): p_ws, a workspace of one partial tile per block (gridDim.z × the grid's
     // tiles × tileM × 128 floats), and p_cnt, one zeroed counter per output tile (left zero again); both 0 without a split.
     //
-    // bf16B (B transposed, …_nt_bf16w_lr_f32): B is a bfloat16 weight W [n][k] stored as BFloat16Weight packs it (two
-    // values per 32-bit word along k; ldb = words per row): dx = g · Wᵀ reads the weight as stored, with no float copy. Each
-    // thread's pair of k is one word, copied to shared memory as it is (the tile holds bfloat16 pairs anyway).
+    // storedB (B transposed, …_nt_bf16w_lr_f32 and the like; numbered as `packed`): B is a packed weight W [n][k] as its format
+    // stores it (its values along k; ldb = words per row): dx = g · Wᵀ reads the weight as stored, with no float copy. A
+    // bfloat16 weight's word is a thread's pair of k, copied to shared memory as it is (the tile holds bfloat16 pairs
+    // anyway); the others' values are widened to float32, times their scale (p_aux: int8 one per value of k, int4 per 32
+    // rows and value of k), and rounded as a float operand's are.
     //
     // stored (PtxKernels.Stored.cs, StoredTensor; mode 0, A as stored, B's layout either way): B is a matrix kept as an
     // element type's stored rows W [n][k], decoded in the thread that rounds it into the bfloat16 tile. y = x · W reads it as
     // B transposed (each thread 16 values along k of one stored row), dx = g · Wᵀ as B stored (16 columns of one).
     private static void TensorCoreGemm(StringBuilder sb, bool ta, bool tb, int mode, int packed = 0, bool multi = false, int tileM = TensorTile,
-        bool lowRank = false, bool bf16B = false, bool residual = false, bool half = false, PtxBlockCode? code = null, StoredSource stored = default)
+        bool lowRank = false, int storedB = 0, bool residual = false, bool half = false, PtxBlockCode? code = null, StoredSource stored = default)
     {
-        if (code is not null && (ta || mode != 0 || packed != 0 || multi || lowRank || bf16B || residual))
+        if (code is not null && (ta || mode != 0 || packed != 0 || multi || lowRank || storedB != 0 || residual))
         {
             throw new ArgumentException("The products over stored rows take A as stored, no epilogue, no other packing and no low-rank stage.");
         }
 
-        if (half && (mode != 0 || packed != 0 || multi || tileM != TensorTile || lowRank || bf16B || residual))
+        if (half && (mode != 0 || packed != 0 || multi || tileM != TensorTile || lowRank || storedB != 0 || residual))
         {
             throw new ArgumentException("The float16 products take float operands as stored or transposed, with no epilogue, packing or low-rank stage.");
         }
@@ -252,13 +260,13 @@ internal static partial class PtxKernels
             throw new ArgumentException("The low-rank stage needs A as stored, no epilogue, no int8 column scales and 128-row tiles.");
         }
 
-        if (bf16B && (!tb || ta || mode != 0 || packed != 0 || multi))
+        if (storedB != 0 && (!tb || ta || mode != 0 || packed != 0 || multi))
         {
-            throw new ArgumentException("bfloat16 B words need B transposed, A as stored, no epilogue and no other packing.");
+            throw new ArgumentException("A packed B as stored needs B transposed, A as stored, no epilogue and no other packing.");
         }
 
         string name = code is not null ? StoredEntry : $"gemm_tc_{(ta ? 't' : 'n')}{(tb ? 't' : 'n')}{mode switch { 1 => "_gelu", 2 => "_gelugrad", _ => "" }}"
-                      + $"{packed switch { 1 => "_int8w", 2 => "_int4w", 3 => "_bf16w", _ => "" }}{(bf16B ? "_bf16w" : "")}{(multi ? "_multi" : "")}{(tileM == 64 ? "_m64" : "")}{(residual ? "_res" : "")}{(lowRank ? "_lr" : "")}{(half ? "_f16" : "")}_f32";
+                      + $"{(packed | storedB) switch { 1 => "_int8w", 2 => "_int4w", 3 => "_bf16w", 4 => "_f16w", _ => "" }}{(multi ? "_multi" : "")}{(tileM == 64 ? "_m64" : "")}{(residual ? "_res" : "")}{(lowRank ? "_lr" : "")}{(half ? "_f16" : "")}_f32";
         int mts = tileM / 32, warpRowShift = (int)Math.Log2(tileM / 2);          // m16 slices per warp; the warp's first row
         int cpw = packed switch { 1 => 4, 2 => 8, _ => 2 }, tileWords = TensorTile / cpw, wordRows = TensorThreads / tileWords;
         int wordsPerThread = TensorK * tileWords / TensorThreads;
@@ -305,6 +313,7 @@ internal static partial class PtxKernels
                 .reg .f32 %bias<8>;
                 .reg .pred %pbias, %paux, %psplit, %pz0;
                 .reg .b32 %gw<8>;
+                .reg .b16 %gh<2>;
                 .reg .f32 %gs<16>;
                 .reg .f32 %gx<8>;
                 .reg .f32 %c<64>;
@@ -510,6 +519,13 @@ internal static partial class PtxKernels
         else if (packed == 0)
         {
             Coordinates(b, "%r16", "%r17", "%r18", "%r12", "%rd10", "%r59");
+            if (storedB is 1 or 2)
+            {
+                s.AppendLine("""
+                        ld.param.u64 %rd26, [p_aux];
+                        cvta.to.global.u64 %rd26, %rd26;
+                    """);
+            }
         }
         else
         {
@@ -670,7 +686,13 @@ internal static partial class PtxKernels
         // Global → registers for the k tile starting at %r30: 8 pairs of adjacent floats per operand, zero outside the matrix.
         void Load(TileLoad t, string baseAddress, string leading, string row, string column, string staging)
         {
-            bool words = bf16B && t.Name == "b";                              // one bfloat16 pair per 32-bit word
+            if (storedB is 1 or 2 or 4 && t.Name == "b")
+            {
+                LoadPackedB(t, baseAddress, leading, row, column, staging);
+                return;
+            }
+
+            bool words = storedB == 3 && t.Name == "b";                       // one bfloat16 pair per 32-bit word
             // outer / inner index of the thread's first pair.
             string outerBase = t.KIsOuter ? "%r30" : t.Tile, innerBase = t.KIsOuter ? t.Tile : "%r30";
             s.AppendLine(CultureInfo.InvariantCulture, $"""
@@ -716,13 +738,117 @@ internal static partial class PtxKernels
             }
         }
 
+        // The same pairs of a packed B as stored: two neighbouring values of a word, widened (times their scales).
+        void LoadPackedB(TileLoad t, string baseAddress, string leading, string row, string column, string staging)
+        {
+            int values = storedB switch { 1 => 4, 2 => 8, _ => 2 }, bits = 32 / values;
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                    add.u32 %r31, {t.Tile}, {row};
+                    add.u32 %r32, %r30, {column};
+                    setp.lt.u32 %p1, %r32, {t.InnerLimit};
+                    add.u32 %r33, %r32, 1;
+                    setp.lt.u32 %p2, %r33, {t.InnerLimit};
+                    cvt.u64.u32 %rd11, %r31;
+                    mul.lo.u64 %rd11, %rd11, {leading};
+                    shr.u32 %r33, %r32, {(int)Math.Log2(values)};
+                    mul.wide.u32 %rd12, %r33, 4;
+                    add.u64 %rd11, %rd11, %rd12;
+                    add.u64 %rd11, %rd11, {baseAddress};
+                    mul.lo.u64 %rd13, {leading}, {t.RowStep};
+                    and.b32 %r36, %r32, {values - 1};
+                    mul.lo.u32 %r36, %r36, {bits};
+                    add.u32 %r37, %r36, {bits};
+                """);
+            if (storedB == 1)
+            {
+                s.AppendLine("""
+                        mul.wide.u32 %rd12, %r32, 4;
+                        add.u64 %rd12, %rd12, %rd26;
+                        mov.f32 %gs0, 0f00000000;
+                        mov.f32 %gs1, 0f00000000;
+                        @%p1 ld.global.f32 %gs0, [%rd12];
+                        @%p2 ld.global.f32 %gs1, [%rd12+4];
+                    """);
+            }
+
+            // Rows of W that share a scale group: the tile starts at a multiple of it, so do a thread's rows.
+            const int Group = 32;
+            int perGroup = Math.Max(1, Group / t.RowStep);
+            if (storedB == 2)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        shr.u32 %r33, %r31, {(int)Math.Log2(Group)};
+                        shl.b32 %r38, %r59, 3;
+                        mul.lo.u32 %r33, %r33, %r38;
+                        add.u32 %r33, %r33, %r32;
+                        mul.wide.u32 %rd12, %r33, 4;
+                        add.u64 %rd12, %rd12, %rd26;
+                        mul.wide.u32 %rd25, %r38, {4 * Math.Max(1, t.RowStep / Group)};
+                    """);
+            }
+
+            for (int r = 0; r < t.Pairs; r++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        setp.lt.u32 %p3, %r31, {t.OuterLimit};
+                        and.pred %p4, %p3, %p1;
+                        and.pred %p5, %p3, %p2;
+                        mov.b32 %gw{r}, 0;
+                        @%p4 ld.global.b32 %gw{r}, [%rd11];
+                    """);
+                if (storedB == 2 && r % perGroup == 0)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"""
+                            mov.f32 %gs{r / perGroup * 2}, 0f00000000;
+                            mov.f32 %gs{r / perGroup * 2 + 1}, 0f00000000;
+                            @%p4 ld.global.f32 %gs{r / perGroup * 2}, [%rd12];
+                            @%p5 ld.global.f32 %gs{r / perGroup * 2 + 1}, [%rd12+4];
+                            add.u64 %rd12, %rd12, %rd25;
+                        """);
+                }
+
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        add.u32 %r31, %r31, {t.RowStep};
+                        add.u64 %rd11, %rd11, %rd13;
+                    """);
+            }
+
+            for (int r = 0; r < t.Pairs; r++)
+            {
+                if (storedB == 4)
+                {
+                    WidenHalves($"%gw{r}", $"{staging}{2 * r}", $"{staging}{2 * r + 1}");
+                    continue;
+                }
+
+                int scale = storedB == 1 ? 0 : r / perGroup * 2;
+                for (int j = 0; j < 2; j++)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"""
+                            bfe.s32 %r38, %gw{r}, {(j == 0 ? "%r36" : "%r37")}, {bits};
+                            cvt.rn.f32.s32 {staging}{2 * r + j}, %r38;
+                            mul.f32 {staging}{2 * r + j}, {staging}{2 * r + j}, %gs{scale + j};
+                        """);
+                }
+            }
+        }
+
+        // The two IEEE halves of a word as float32, the low one first.
+        void WidenHalves(string word, string low, string high) => s.AppendLine(CultureInfo.InvariantCulture, $"""
+                shr.u32 %r38, {word}, 16;
+                cvt.u16.u32 %gh0, {word};
+                cvt.u16.u32 %gh1, %r38;
+                cvt.f32.f16 {low}, %gh0;
+                cvt.f32.f16 {high}, %gh1;
+            """);
+
         // Registers → shared memory stage %r34 (byte offset 0 or StageBytes), rounded to bfloat16 pairs.
         void Store(TileLoad t, string store, string staging)
         {
             s.AppendLine($"    add.u32 %r35, {store}, %r34;");
             for (int r = 0; r < t.Pairs; r++)
             {
-                if (bf16B && t.Name == "b")
+                if (storedB == 3 && t.Name == "b")
                 {
                     s.AppendLine(CultureInfo.InvariantCulture, $"    st.shared.b32 [%r35+{r * t.RowStep * t.Stride}], %gw{r};");
                     continue;
@@ -813,6 +939,16 @@ internal static partial class PtxKernels
                 if (packed == 3)
                 {
                     s.AppendLine(CultureInfo.InvariantCulture, $"    st.shared.b32 [%r35+{offset}], %gw{i};");
+                    continue;
+                }
+
+                if (packed == 4)
+                {
+                    WidenHalves($"%gw{i}", "%gx0", "%gx1");
+                    s.AppendLine(CultureInfo.InvariantCulture, $"""
+                            cvt.rn.bf16x2.f32 %r36, %gx1, %gx0;
+                            st.shared.b32 [%r35+{offset}], %r36;
+                        """);
                     continue;
                 }
 

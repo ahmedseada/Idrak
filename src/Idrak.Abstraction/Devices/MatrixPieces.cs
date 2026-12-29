@@ -19,6 +19,15 @@ namespace Idrak.Abstraction.Devices;
 public delegate bool MatrixPieceReader(bool columns, int first, int count, Span<float> destination);
 
 /// <summary>
+/// Reads the part [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of one dimension of a tensor
+/// into <paramref name="destination"/> (<see cref="MatrixPieces.FillAlong"/>); false, having written nothing, when it cannot.
+/// </summary>
+/// <param name="first">Where the part begins.</param>
+/// <param name="count">Its length.</param>
+/// <param name="destination">Exactly its values.</param>
+public delegate bool PartReader(int first, int count, Span<float> destination);
+
+/// <summary>
 /// Moves a matrix between a source and a device a piece at a time (<see cref="ComputeResources.WeightPieceBytes"/>), so a
 /// large one is never held a second time in host memory: a tensor filled from a file, a layer's outputs read from its
 /// weight. Every device runs the same steps, with its own copy into part of a storage (<see cref="Backend.UploadRange"/>)
@@ -65,6 +74,74 @@ public static class MatrixPieces
         }
 
         return filled;
+    }
+
+    /// <summary>
+    /// Fills <paramref name="tensor"/>, taken as [<paramref name="before"/>, <paramref name="along"/>, the rest], with what
+    /// <paramref name="read"/> gives a piece of its middle dimension at a time ([before, count, the rest]), each copied between
+    /// the others on the device: a tensor whose file keeps that dimension outermost, read forwards once. The source is asked
+    /// for a part of no length first, so one that cannot give this dimension costs no memory. False, with nothing written,
+    /// when it or the first piece could not be read.
+    /// </summary>
+    /// <param name="tensor">The tensor, of float32 values.</param>
+    /// <param name="before">The product of the dimensions before the one it is read along.</param>
+    /// <param name="along">That dimension.</param>
+    /// <param name="read">Reads the part from its first argument on, of its second's length.</param>
+    /// <exception cref="InvalidDataException">A piece after the first could not be read.</exception>
+    public static bool FillAlong(Tensor tensor, int before, int along, PartReader read)
+    {
+        ArgumentNullException.ThrowIfNull(tensor);
+        ArgumentNullException.ThrowIfNull(read);
+        if (tensor.Size == 0)
+        {
+            return true;
+        }
+
+        if (before <= 0 || along <= 0 || tensor.Size % ((long)before * along) != 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(along), along, $"A tensor of {tensor.Size} values is not [{before}, {along}, …].");
+        }
+
+        if (!read(0, 0, default))
+        {
+            return false;                                                       // refused before a buffer of a slice is made for it
+        }
+
+        var backend = tensor.Backend;
+        int after = tensor.Size / before / along, slice = checked(before * after);
+        int piece = Math.Min(along, UploadRows(backend, (long)slice * sizeof(float), along));
+        float[] buffer = ArrayPool<float>.Shared.Rent(checked(piece * slice));
+        Storage? part = null;
+        try
+        {
+            for (int first = 0; first < along; first += piece)
+            {
+                int count = Math.Min(piece, along - first);
+                var values = buffer.AsSpan(0, count * slice);
+                if (!read(first, count, values))
+                {
+                    return first == 0 ? false : throw new InvalidDataException($"The part [{first}, {first + count}) of {along} could not be read after those before it.");
+                }
+
+                if (before == 1)
+                {
+                    backend.UploadRange(values, tensor.Storage, checked(first * after));
+                    continue;
+                }
+
+                part ??= backend.Allocate(checked(piece * slice), zeroed: false);
+                backend.UploadRange(values, part, 0);
+                backend.Copy2D(part, 0, count * after, tensor.Storage, checked(first * after), checked(along * after), before, count * after, accumulate: false);
+            }
+        }
+        finally
+        {
+            part?.Release();
+            ArrayPool<float>.Shared.Return(buffer);
+        }
+
+        tensor.Storage.Written();
+        return true;
     }
 
     /// <summary><see cref="Fill(Tensor, int, MatrixPieceReader)"/> of host memory: rows straight into place, columns through one buffer of a piece.</summary>
@@ -135,6 +212,18 @@ public static class MatrixPieces
             return;
         }
 
+        // A tensor still to be read has no memory to gather from: its written values, or its source by columns.
+        if (storage is DeferredStorage { Kept: { } kept })
+        {
+            Transpose(kept.AsSpan(first, checked((rows - 1) * columns + count)), columns, destination, rows, rows, count);
+            return;
+        }
+
+        if (storage is DeferredStorage { Pieces: { } pieces } && pieces(true, first, count, destination))
+        {
+            return;
+        }
+
         var backend = matrix.Backend;
         var part = backend.Allocate(destination.Length, zeroed: false);
         try
@@ -146,6 +235,36 @@ public static class MatrixPieces
         {
             part.Release();
         }
+    }
+
+    /// <summary>
+    /// Copies columns [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of
+    /// <paramref name="matrix"/> as they lie ([rows, <paramref name="count"/>]) into a storage of the device it is on: what
+    /// <see cref="WriteColumns"/> writes back. False, having written nothing, when it is on another device, no matrix, or still
+    /// to be read.
+    /// </summary>
+    /// <param name="matrix">The matrix, of float32 values.</param>
+    /// <param name="first">The first column.</param>
+    /// <param name="count">The columns.</param>
+    /// <param name="destination">At least rows · <paramref name="count"/> values.</param>
+    public static bool GatherColumns(Tensor matrix, int first, int count, Storage destination)
+    {
+        ArgumentNullException.ThrowIfNull(matrix);
+        ArgumentNullException.ThrowIfNull(destination);
+        if (matrix.Rank != 2 || matrix.Storage is DeferredStorage || !ReferenceEquals(matrix.Backend, destination.Backend))
+        {
+            return false;
+        }
+
+        int rows = matrix.Shape[0], columns = matrix.Shape[1];
+        CheckColumns(rows, columns, first, count, checked(rows * count));
+        if (rows > 0 && count > 0)
+        {
+            matrix.Backend.Copy2D(matrix.Storage, first, columns, destination, 0, count, rows, count, accumulate: false);
+            destination.Written();
+        }
+
+        return true;
     }
 
     /// <summary>

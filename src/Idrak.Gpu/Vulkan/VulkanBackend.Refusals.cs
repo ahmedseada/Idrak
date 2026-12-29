@@ -87,11 +87,11 @@ internal sealed unsafe partial class VulkanBackend
 
     // Builds the pipeline of `kernel` from `module`: as asked (its required subgroup size and whole subgroups where
     // subgroup size control is on), then without that request where the kernel allows it; or throws its refusal.
-    private ulong BuildPipeline(VulkanKernel kernel, ulong module, ulong layout)
+    private ulong BuildPipeline(VulkanKernel kernel, ulong module, ulong layout, ulong cache)
     {
         bool sized = kernel.RequiredSubgroupSize > 0 && _sizeControl.Enabled;       // VulkanBackend.SubgroupSize.cs
         bool full = sized && _sizeControl.FullSubgroups;
-        int result = CreatePipeline(kernel, module, layout, sized, full, out ulong handle);
+        int result = CreatePipeline(kernel, module, layout, cache, sized, full, out ulong handle);
         if (result == Success)
         {
             return handle;
@@ -103,7 +103,7 @@ internal sealed unsafe partial class VulkanBackend
         };
         if (sized && !kernel.SubgroupSizeFixed)
         {
-            result = CreatePipeline(kernel, module, layout, sized: false, full: false, out handle);
+            result = CreatePipeline(kernel, module, layout, cache, sized: false, full: false, out handle);
             if (result == Success)
             {
                 _unsized[kernel] = string.Create(CultureInfo.InvariantCulture,
@@ -121,7 +121,7 @@ internal sealed unsafe partial class VulkanBackend
         throw Refuse(kernel, $"vkCreateComputePipelines {string.Join("; ", tried)}");
     }
 
-    private int CreatePipeline(VulkanKernel kernel, ulong module, ulong layout, bool sized, bool full, out ulong handle)
+    private int CreatePipeline(VulkanKernel kernel, ulong module, ulong layout, ulong cache, bool sized, bool full, out ulong handle)
     {
         Interlocked.Increment(ref _pipelineAttempts);
         handle = 0;
@@ -152,7 +152,7 @@ internal sealed unsafe partial class VulkanBackend
             BasePipelineIndex = -1,
         };
         ulong built;
-        int result = vkCreateComputePipelines(_device, _pipelineCache, 1, &info, null, &built);
+        int result = vkCreateComputePipelines(_device, cache, 1, &info, null, &built);
         handle = result == Success ? built : 0;
         return result;
     }

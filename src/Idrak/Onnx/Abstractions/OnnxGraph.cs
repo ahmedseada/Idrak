@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Models.Abstractions;
+
 namespace Idrak.Onnx.Abstractions;
 
 /// <summary>A value in an ONNX graph: its name and, when known, its shape (-1 for the batch dimension).</summary>
@@ -58,6 +60,21 @@ public abstract class OnnxGraph
 
     /// <summary>A float constant with the given dimensions (an empty <paramref name="dims"/> for a scalar).</summary>
     public abstract OnnxValue Constant(string hint, ReadOnlySpan<float> values, params int[] dims);
+
+    /// <summary>
+    /// A float constant of the shape and values of <paramref name="values"/>, which an exporter reads a piece at a time as it
+    /// writes the file (a large weight is not held in host memory). By default every value is read now and given to
+    /// <see cref="Constant(string, ReadOnlySpan{float}, int[])"/>.
+    /// </summary>
+    /// <param name="hint">The name it gets, or starts with.</param>
+    /// <param name="values">The tensor: <see cref="SavedTensor.From(string, Tensor, bool)"/> of a tensor, or any other source.</param>
+    public virtual OnnxValue Constant(string hint, SavedTensor values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        var read = Constant(hint, values.ToArray(), [.. values.Shape]);
+        values.Release();
+        return read;
+    }
 
     /// <summary>An int64 constant (shapes, axes, indices) with the given dimensions (an empty <paramref name="dims"/> for a scalar).</summary>
     public abstract OnnxValue Constant(string hint, ReadOnlySpan<long> values, params int[] dims);

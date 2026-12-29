@@ -103,6 +103,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         public BlockProgram?[] Programs { get; } = new BlockProgram?[31];
 
+        /// <summary>What names the type's decoding: its programs' signatures and the settings.</summary>
+        public string? Decoding { get; set; }
+
         /// <summary>Whether every operation over the type has a kernel that fits (null: not asked yet).</summary>
         public bool? Supported { get; set; }
 
@@ -326,27 +329,83 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                 return ready;
             }
 
+            // What an earlier start picked: its step and which of the step's forms.
+            string asked = Text($"pick|{Decoding(type, chosen)}|{shape.Use}|{shape.MostLanes}|{shape.A}|{shape.B}|{shape.Scales}|{shape.Zeros}|{shape.ColumnScales}|{shape.Exact?.Choice}|{shape.Whole}");
+            if (host.Recall(asked) is { } answer)
+            {
+                if (answer == NoKernel)
+                {
+                    return chosen.ByShape[shape] = null;
+                }
+
+                if (Numbers(answer) is [var choice, var picked] && FormOf(Step.Of(choice)) is { } again)
+                {
+                    var (key, write) = forms(again, FormKey(again)).ElementAtOrDefault(picked);
+                    if (key is not null && Kernel(key, write, out _) is { } same)
+                    {
+                        return chosen.ByShape[shape] = ReadyOf(same, again);
+                    }
+                }
+            }
+
             foreach (var step in StepsFor(type, chosen, shape.Use, shape.MostLanes, perValue, shape.Whole, shape.Exact))
             {
-                var program = ProgramOf(type, chosen, step.Lanes, shape.Whole)!;
-                var form = new GcnKernels.StoredForm(program, settings.Unaligned, shape.Scales, shape.Zeros, shape.ColumnScales, step.Once);
+                var form = FormOf(step)!;
+                int which = 0;
                 foreach (var (key, write) in forms(form, FormKey(form)))
                 {
                     if (Kernel(key, write, out char exhausted) is { } kernel)
                     {
-                        return chosen.ByShape[shape] = new(kernel, step.Lanes, program.BlockValues, Tables(program.Tables), more is null ? 0 : Tables(more));
+                        host.Remember(asked, Text($"{step.Choice} {which}"));
+                        return chosen.ByShape[shape] = ReadyOf(kernel, form);
                     }
 
                     if (exhausted is 'v' or 'c')
                     {
                         break;                                                  // fewer lanes; the other forms save scalar registers
                     }
+
+                    which++;
                 }
             }
 
+            host.Remember(asked, NoKernel);
             return chosen.ByShape[shape] = null;
+
+            GcnKernels.StoredForm? FormOf(Step step) => Within(step, shape.MostLanes) && ProgramOf(type, chosen, step.Lanes, shape.Whole) is { } program
+                ? new(program, settings.Unaligned, shape.Scales, shape.Zeros, shape.ColumnScales, step.Once) : null;
+
+            Ready ReadyOf(object kernel, GcnKernels.StoredForm form) =>
+                new(kernel, form.Program.Lanes, form.Program.BlockValues, Tables(form.Program.Tables), more is null ? 0 : Tables(more));
         }
     }
+
+    // Whether a kept step is one the shape allows: a program is never widened past it.
+    private static bool Within(Step step, int most) => BitOperations.IsPow2(step.Lanes) && step.Lanes <= most;
+
+    // An answer kept for a shape no kernel of which fits.
+    private const string NoKernel = "none";
+
+    // The numbers of a kept answer; none when it is something else.
+    private static int[] Numbers(string answer)
+    {
+        string[] parts = answer.Split(' ');
+        var numbers = new int[parts.Length];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out numbers[i]))
+            {
+                return [];
+            }
+        }
+
+        return numbers;
+    }
+
+    // What every kept answer about the type's decoding follows from, beside the shape: its programs, never its name, and the
+    // settings and local memory the kernels are chosen by.
+    private string Decoding(ElementType type, Chosen chosen) =>
+        chosen.Decoding ??= Text($"{type.Decoder!.Signature}|{type.LaneDecoder?.Signature}|{settings.Lanes}|{settings.Depth}|{settings.FewRows}|{settings.Unaligned}|{host.LocalMemory}");
 
     // The kernel kept under `key`, written and loaded once; null (and what ran out) when it does not fit.
     private object? Kernel(string key, Func<GcnKernelSource> write, out char exhausted)
@@ -356,18 +415,39 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return null;
         }
 
-        if (!_kernels.TryGetValue(key, out object? kernel))
+        if (_kernels.TryGetValue(key, out object? kernel))
         {
-            kernel = host.Load(write(), out exhausted);
+            return kernel;
+        }
+
+        // An earlier start's: its code object by the key, without the text, or what it ran out of.
+        const string Refused = "refused ";
+        string asked = Text($"kernel|{key}|{settings.Unaligned}|{host.LocalMemory}");
+        string? answer = host.Recall(asked);
+        if (answer is not null && answer.StartsWith(Refused, StringComparison.Ordinal) && answer.Length == Refused.Length + 1)
+        {
+            _refused[key] = exhausted = answer[^1];
+            return null;
+        }
+
+        kernel = answer is null ? null : host.LoadKept(answer);
+        if (kernel is null)
+        {
+            kernel = host.Load(write(), out exhausted, out string? kept);
             if (kernel is null)
             {
                 _refused[key] = exhausted;
+                host.Remember(asked, Refused + exhausted);
                 return null;
             }
 
-            _kernels[key] = kernel;
+            if (kept is not null)
+            {
+                host.Remember(asked, kept);
+            }
         }
 
+        _kernels[key] = kernel;
         return kernel;
     }
 
@@ -416,7 +496,8 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     /// Whether every operation over the type has a kernel that fits the device's registers (and a branch's reach), if need be one
     /// value at a time (and for an encoder, its values read again as they are used): asked before values of the type are kept as
     /// stored. Worked out once a type, by writing the kernels that hold the most (the most rows a block, scales and zero points
-    /// that change along a row) and assembling them, the shortest first and by itself; nothing is loaded.
+    /// that change along a row) and assembling them, the shortest first and by itself; nothing is loaded. The answer is kept
+    /// for later starts.
     /// </summary>
     internal bool Supports(ElementType type)
     {
@@ -428,7 +509,23 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         var chosen = _types.GetOrCreateValue(type);
         lock (chosen)
         {
-            return chosen.Supported ??= Forms(type).First().Any(write => host.Fits(write())) && Forms(type).Skip(1).AsParallel().All(forms => forms.Any(write => host.Fits(write())));
+            if (chosen.Supported is { } known)
+            {
+                return known;
+            }
+
+            _ = type.DecoderFor(1);                                             // a type whose programs do not describe its blocks is refused here
+            string asked = Text($"supports|{Decoding(type, chosen)}|{type.Encoder?.Signature}");
+            if (host.Recall(asked) is { } answer and ("yes" or "no"))
+            {
+                chosen.Supported = answer == "yes";
+                return answer == "yes";
+            }
+
+            bool fits = Forms(type).First().Any(write => host.Fits(write())) && Forms(type).Skip(1).AsParallel().All(forms => forms.Any(write => host.Fits(write())));
+            host.Remember(asked, fits ? "yes" : "no");
+            chosen.Supported = fits;
+            return fits;
         }
     }
 
@@ -491,6 +588,12 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         lock (_gate)
         {
+            string asked = Text($"lanes|{Decoding(w.Type, chosen)}|{rows}|{most}|{whole}");
+            if (host.Recall(asked) is { } answer && Numbers(answer) is { Length: > 1 } kept && kept.All(choice => Within(Step.Of(choice), most)))
+            {
+                return chosen.Lanes[(rows, most, whole)] = (kept[1..], kept[0]);
+            }
+
             var use = few ? Use.Rows : Use.Tiles;
             var usual = StepsFor(w.Type, chosen, use, most, rows, whole)[0];
             var candidates = new List<int>();
@@ -509,7 +612,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                 candidates.Add(new Step(widest.Lanes, true).Choice);
             }
 
-            return chosen.Lanes[(rows, most, whole)] = (candidates.Count == 0 ? [usual.Choice] : [.. candidates], usual.Choice);
+            int[] timed = candidates.Count == 0 ? [usual.Choice] : [.. candidates];
+            host.Remember(asked, Text($"{usual.Choice} {string.Join(' ', timed)}"));
+            return chosen.Lanes[(rows, most, whole)] = (timed, usual.Choice);
         }
     }
 

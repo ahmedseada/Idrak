@@ -421,6 +421,15 @@ internal abstract partial class Tests
                 var fresh = new GcnKernel(GcnExampleScale.Replace("; x, y", "; x, y (a fresh text)", StringComparison.Ordinal), "my_scale");
                 Check(hip.LoadPlugin(fresh, cache) is not null && Directory.GetFiles(folder, "*.co").Length == 1, "assembled and kept in the cache");
                 Check(hip.LoadPlugin(fresh, cache) is not null && Directory.GetFiles(folder, "*.co").Length == 1, "read back from the cache");
+
+                // And by what names its code object, without its text: loaded once more, and no other name's.
+                int loads = hip.SingleLoads.Count;
+                _ = hip.LoadPlugin(fresh, cache, mayExceedRegisters: false, out string? kept);
+                var again = kept is null ? null : hip.LoadKeptPlugin(kept, cache);
+                Check(again is not null && hip.SingleLoads.Count == loads + 2, $"loaded without its text ({kept})");
+                string[] parts = kept!.Split(' ');
+                Check(hip.LoadKeptPlugin($"{parts[0]} {new string('0', parts[1].Length)} {parts[2]}", cache) is null && hip.LoadKeptPlugin($"{parts[0]} {parts[1]} other", cache) is null
+                      && hip.LoadKeptPlugin("5", cache) is null && hip.SingleLoads.Count == loads + 2, "a code object that is not there, another kernel's name or no answer loads nothing");
             }
             finally
             {

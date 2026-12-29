@@ -1027,14 +1027,22 @@ internal sealed partial class VulkanBackend
         {
             var key = TablesKey(format, VulkanKernels.StoredForm.CacheWrite, false, heads * steps, dim);
             inside = TablesInside(key, out bool known);
-            if (!known && CanTune)
+            if (!known && CanTune && ReadyWithin(CacheWriteOf(true, encoder).Kernel, wait: false) & ReadyWithin(CacheWriteOf(false, encoder).Kernel))   // both begun at once
             {
                 inside = MeasureCacheWrite(key, encoder, source, cache, position, heads, steps, capacity, dim, type);
             }
         }
 
+        if (!ReadyWithin(CacheWriteOf(inside, encoder).Kernel))
+        {
+            base.KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);   // the same bytes, by the CPU, until the driver has built it
+            return;
+        }
+
         RunCacheWrite(inside, encoder, source, cache, position, heads, steps, capacity, dim, type);
     }
+
+    private StoredProgram CacheWriteOf(bool inside, BlockProgram encoder) => StoredKernelOf(Spec(VulkanKernels.StoredForm.CacheWrite, Width, inside: inside), encoder);
 
     private bool MeasureCacheWrite(VulkanTuneKey key, BlockProgram encoder, Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type) =>
         MeasureTables(key, inside => RunCacheWrite(inside, encoder, source, cache, position, heads, steps, capacity, dim, type));
@@ -1042,7 +1050,7 @@ internal sealed partial class VulkanBackend
     private void RunCacheWrite(bool inside, BlockProgram encoder, Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
     {
         int group = VulkanKernels.StoredWriteBlocks(encoder.BlockBytes), blocks = type.RowValues(dim) / encoder.BlockValues, groups = blocks / group, rest = blocks % group;
-        var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.CacheWrite, Width, inside: inside), encoder);
+        var kernel = CacheWriteOf(inside, encoder);
         Span<byte> b = stackalloc byte[28];
         var push = new Push(b).I(heads).I(steps).I(capacity).I(dim).I(type.RowWords(dim)).I(groups).I(rest).Bytes;
         uint count = GridGroups((long)heads * steps * (groups + (rest > 0 ? 1 : 0)));

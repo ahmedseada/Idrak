@@ -616,6 +616,7 @@ public sealed record Idrak.Vision.VisionTransformerConfig : System.IEquatable<Id
   public string Activation { get; init; }
 
 public sealed class Idrak.Vision.VisionTransformerEncoder : Idrak.Abstraction.Module
+  public Idrak.Abstraction.Formats.ITensorStore AsStore(string prefix)
   public Idrak.Abstraction.Tensor Embed(Idrak.Abstraction.Tensor pixels)
   public Idrak.Abstraction.Tensor ForwardTraining(Idrak.Abstraction.Tensor pixels, bool checkpointed)
   public Idrak.Abstraction.Tensor PositionEmbedding { get; }

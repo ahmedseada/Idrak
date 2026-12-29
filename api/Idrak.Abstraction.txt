@@ -66,6 +66,24 @@ public sealed class Idrak.Abstraction.BlockBuilder
   public Idrak.Abstraction.BlockValue UInt32(int offset)
   public Idrak.Abstraction.BlockValue Value(int index)
 
+public sealed class Idrak.Abstraction.BlockCodeField
+  public Idrak.Abstraction.BlockCodeKind Kind { get; }
+  public System.Collections.Generic.IReadOnlyList<int> Positions { get; }
+  public System.ReadOnlySpan<float> Levels(int variant = 0)
+  public bool Even { get; }
+  public int Codes { get; }
+  public int Nearest(float value, int variant = 0)
+
+public sealed class Idrak.Abstraction.BlockCodeGroup
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.BlockCodeField> Fields { get; }
+  public int Values { get; }
+  public int Variants { get; }
+
+public enum Idrak.Abstraction.BlockCodeKind : int
+  Levels = 0
+  Signs = 1
+  Variant = 2
+
 public delegate Idrak.Abstraction.BlockValue Idrak.Abstraction.BlockDecode(Idrak.Abstraction.BlockBuilder block, Idrak.Abstraction.BlockValue index)
 
 public delegate Idrak.Abstraction.BlockValue[] Idrak.Abstraction.BlockEncode(Idrak.Abstraction.BlockBuilder block)
@@ -210,14 +228,19 @@ public static class Idrak.Abstraction.BlockWriters
   public const string EnvironmentVariable = "IDRAK_BLOCK_WRITERS"
   public const string Generic = "generic"
   public const string None = "none"
+  public const string ProgramSizeVariable = "IDRAK_BLOCK_PROGRAM_SIZE"
+  public const string StepEffortVariable = "IDRAK_BLOCK_STEP_EFFORT"
   public static Idrak.Abstraction.IBlockWriter Get(string name)
-  public static Idrak.Abstraction.IBlockWriter? For(Idrak.Abstraction.ElementType type)
+  public static Idrak.Abstraction.IBlockWriter? For(Idrak.Abstraction.ElementType type, int? effort = null)
   public static System.Collections.Generic.IReadOnlyList<string> Names { get; }
   public static bool Unregister(string name)
   public static int Effort { get; set; }
+  public static int ProgramSize { get; set; }
+  public static int StepEffort { get; set; }
   public static string Describe()
   public static string? Choice { get; set; }
   public static string? Origin(string name)
+  public static string? Refusal(Idrak.Abstraction.ElementType type)
   public static void Register(Idrak.Abstraction.IBlockWriter writer)
 
 public enum Idrak.Abstraction.BoxOverlap : int
@@ -2172,6 +2195,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public bool MatrixUnitAttention(int dim)
   public bool MatrixUnits { get; }
   public bool NormRopeHeads(Idrak.Abstraction.Devices.Storage q, Idrak.Abstraction.Devices.Storage k, Idrak.Abstraction.Devices.Storage v, int batch, int steps, int heads, int kvHeads, int cols, Idrak.Abstraction.Devices.Storage? gainQ, float epsQ, float offsetQ, Idrak.Abstraction.Devices.Storage? gainK, float epsK, float offsetK, Idrak.Abstraction.Devices.Storage? cos, Idrak.Abstraction.Devices.Storage? sin, Idrak.Abstraction.Devices.Storage? positions, int half, bool interleaved, Idrak.Abstraction.Devices.Storage yq, Idrak.Abstraction.Devices.Storage yk, Idrak.Abstraction.Devices.Storage yv, Idrak.Abstraction.Devices.Storage? position, int capacity, int stride, bool bfloat16)
+  public bool PackedMatMul(Idrak.Abstraction.Generation.IPackedWeight weight, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int m)
   public bool PackedMatMulAddRmsNorm(Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.Devices.Storage residual, Idrak.Abstraction.Devices.Storage sum, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage normalized, float eps, float offset)
   public bool PackedMatMulAddRmsNormKernel(Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.Devices.Storage residual, Idrak.Abstraction.Devices.Storage sum, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage normalized, float eps, float offset)
   public bool PackedMatMulGated(Idrak.Abstraction.PackedFormat format, int activation, Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int m, int n, int k)
@@ -2185,6 +2209,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public bool PackedMatMulMany(Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage x, int m, int k, System.ReadOnlySpan<(Idrak.Abstraction.Devices.Storage, Idrak.Abstraction.Devices.Storage?, Idrak.Abstraction.Devices.Storage?, Idrak.Abstraction.Devices.Storage, int)> products)
   public bool PackedMatMulManyKernel(Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage x, int m, int k, System.ReadOnlySpan<(Idrak.Abstraction.Devices.Storage, Idrak.Abstraction.Devices.Storage?, Idrak.Abstraction.Devices.Storage?, Idrak.Abstraction.Devices.Storage, int)> products)
   public bool PackedMatMulNormAddRmsNorm(Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.Devices.Storage yGain, float yEps, float yOffset, Idrak.Abstraction.Devices.Storage residual, Idrak.Abstraction.Devices.Storage sum, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage normalized, float eps, float offset)
+  public bool PackedMatMulTransposed(Idrak.Abstraction.Generation.IPackedWeight weight, Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage dx, int m, float beta, Idrak.Abstraction.Devices.Storage? dt = null, Idrak.Abstraction.Devices.Storage? a = null, int rank = 0)
   public bool PrefersPackedMatMul(Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int m, int n, int k)
   public bool Restore(Idrak.Abstraction.Devices.Storage storage)
   public bool RetryOnHost { get; set; }
@@ -2730,6 +2755,10 @@ public interface Idrak.Abstraction.Devices.IMemoryReport
 public interface Idrak.Abstraction.Devices.IOffloadingBackend
   public Idrak.Abstraction.Devices.IMemoryOffload Offload { get; }
 
+public interface Idrak.Abstraction.Devices.IPackedProducts
+  public bool PackedMatMul(Idrak.Abstraction.Generation.IPackedWeight weight, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int m)
+  public bool PackedMatMulTransposed(Idrak.Abstraction.Generation.IPackedWeight weight, Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage dx, int m, float beta, Idrak.Abstraction.Devices.Storage? dt, Idrak.Abstraction.Devices.Storage? a, int rank)
+
 public interface Idrak.Abstraction.Devices.IPeerCopyBackend
   public bool CopiesDirectlyTo(Idrak.Abstraction.Devices.Backend destination)
   public void CopyTo(Idrak.Abstraction.Devices.Storage source, Idrak.Abstraction.Devices.Storage destination, int count)
@@ -2813,6 +2842,8 @@ public delegate bool Idrak.Abstraction.Devices.MatrixPieceReader(bool columns, i
 public static class Idrak.Abstraction.Devices.MatrixPieces
   public static bool Fill(Idrak.Abstraction.Tensor tensor, int rows, Idrak.Abstraction.Devices.MatrixPieceReader read)
   public static bool Fill(System.Span<float> destination, int rows, Idrak.Abstraction.Devices.MatrixPieceReader read)
+  public static bool FillAlong(Idrak.Abstraction.Tensor tensor, int before, int along, Idrak.Abstraction.Devices.PartReader read)
+  public static bool GatherColumns(Idrak.Abstraction.Tensor matrix, int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public static void ReadColumns(Idrak.Abstraction.Tensor matrix, int first, int count, System.Span<float> destination)
   public static void Transpose(System.ReadOnlySpan<float> source, int sourceStride, System.Span<float> destination, int destinationStride, int rows, int columns)
   public static void WriteColumns(Idrak.Abstraction.Tensor matrix, int first, Idrak.Abstraction.Tensor columns)
@@ -2891,6 +2922,8 @@ public static class Idrak.Abstraction.Devices.PackedFormats
   public static int SplitAlignment(this Idrak.Abstraction.PackedFormat format)
   public static int ValuesPerWord(this Idrak.Abstraction.PackedFormat format)
   public static string KernelName(this Idrak.Abstraction.PackedFormat format)
+
+public delegate bool Idrak.Abstraction.Devices.PartReader(int first, int count, System.Span<float> destination)
 
 public static class Idrak.Abstraction.Devices.PowerSource
   public static string Current { get; }
@@ -3860,6 +3893,7 @@ public sealed class Idrak.Abstraction.ElementType : Idrak.Abstraction.IKind
   public bool IsFloat { get; init; }
   public bool IsInteger { get; init; }
   public bool IsSigned { get; init; }
+  public bool QuickWriting { get; init; }
   public double BitsPerValue { get; }
   public int BlockSize { get; init; }
   public int RowValues(int values)
@@ -3995,6 +4029,7 @@ public interface Idrak.Abstraction.Formats.IOnnxRuntimeLoader : Idrak.Abstractio
 public interface Idrak.Abstraction.Formats.ITensorStore : System.IDisposable
   public (default) Idrak.Abstraction.Formats.WeightFormat? FormatOf(string name)
   public (default) System.TimeSpan? ReadTime { get; }
+  public (default) bool ReadPart(string name, int axis, int first, int count, System.Span<float> destination)
   public (default) bool ReadRows(string name, bool transposed, int first, int count, System.Span<float> destination)
   public (default) bool ReadRows(string name, int first, int count, System.Span<float> destination)
   public (default) bool SameValues(string first, string second)
@@ -4084,6 +4119,16 @@ public static class Idrak.Abstraction.ForwardHooks
   public static System.IDisposable? Enter(Idrak.Abstraction.Module module)
   public static bool Listening { get; }
 
+public sealed class Idrak.Abstraction.GeneralBlockWriter : Idrak.Abstraction.IBlockWriter, Idrak.Abstraction.IKind
+  public GeneralBlockWriter(Idrak.Abstraction.IBlockCodes codes, string? name = null, string? summary = null)
+  public GeneralBlockWriter(string name = "generic", string? summary = null)
+  public Idrak.Abstraction.BlockProgram? Program(Idrak.Abstraction.ElementType type, int effort)
+  public bool Writes(Idrak.Abstraction.ElementType type)
+  public string Name { get; }
+  public string Summary { get; }
+  public string? Refusal(Idrak.Abstraction.ElementType type)
+  public void Write(Idrak.Abstraction.ElementType type, System.ReadOnlySpan<float> values, System.ReadOnlySpan<float> weights, int effort, System.Span<byte> destination)
+
 public abstract class Idrak.Abstraction.Generation.AttentionPositionBias : Idrak.Abstraction.Module, Idrak.Abstraction.Generation.IAttentionPositionBias, Idrak.Abstraction.Generation.IOwnedPositionBias
   protected AttentionPositionBias(int heads)
   protected abstract Idrak.Abstraction.Tensor Compute(int queries, int keys, int queryStart, Idrak.Abstraction.Device device)
@@ -4118,6 +4163,7 @@ public sealed class Idrak.Abstraction.Generation.BFloat16Weight : Idrak.Abstract
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
   public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public override bool ExpandRows(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -4611,6 +4657,7 @@ public sealed class Idrak.Abstraction.Generation.Float16Weight : Idrak.Abstracti
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
   public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public override bool ExpandRows(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -4620,6 +4667,7 @@ public sealed class Idrak.Abstraction.Generation.Float16Weight : Idrak.Abstracti
   public static Idrak.Abstraction.Generation.Float16Weight Convert(Idrak.Abstraction.Tensor weight)
   public static Idrak.Abstraction.Generation.Float16Weight Empty(int rows, int columns, Idrak.Abstraction.Device device)
   public static Idrak.Abstraction.Generation.Float16Weight FromValues(System.ReadOnlySpan<float> values, int rows, int columns, Idrak.Abstraction.Device device)
+  public static Idrak.Abstraction.Generation.Float16Weight? FromRows(int rows, int columns, Idrak.Abstraction.Device device, System.Func<int, int, System.Span<float>, bool> read, bool transposed = false)
 
 public sealed record Idrak.Abstraction.Generation.GenerationChunk : System.IEquatable<Idrak.Abstraction.Generation.GenerationChunk>
   public GenerationChunk(string Text, bool Done = false, string? DoneReason = null, Idrak.Abstraction.Generation.GenerationStats? Stats = null)
@@ -4804,9 +4852,11 @@ public interface Idrak.Abstraction.Generation.IOwnedPositionBias : Idrak.Abstrac
   public Idrak.Abstraction.Module Module { get; }
 
 public interface Idrak.Abstraction.Generation.IPackedFormat : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind, Idrak.Abstraction.IKind<Idrak.Abstraction.Generation.PackRequest, Idrak.Abstraction.Generation.IPackedWeight>
+  public (default) Idrak.Abstraction.Generation.IPackedWeight? CreateByColumns(int rows, int columns, Idrak.Abstraction.Device device, Idrak.Abstraction.Generation.ColumnBlockReader read)
 
 public interface Idrak.Abstraction.Generation.IPackedWeight : System.IDisposable
   public (default) bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public (default) bool ExpandRows(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public (default) bool ReadColumns(int first, int count, System.Span<float> destination)
   public Idrak.Abstraction.Device Device { get; }
   public Idrak.Abstraction.Tensor Dequantize()
@@ -5073,6 +5123,7 @@ public sealed class Idrak.Abstraction.Generation.Int4Weight : Idrak.Abstraction.
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
   public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public override bool ExpandRows(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -5105,6 +5156,7 @@ public sealed class Idrak.Abstraction.Generation.Int8Weight : Idrak.Abstraction.
   public override Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Buffers()
   public override bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public override bool ExpandRows(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public override int Columns { get; }
   public override int Rows { get; }
   public override long Bytes { get; }
@@ -5266,6 +5318,13 @@ public static class Idrak.Abstraction.Generation.ModelParts
   public int Columns { get; }
   public int Rows { get; }
 
+public delegate bool Idrak.Abstraction.Generation.PackedPieceProduct(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int n)
+
+public static class Idrak.Abstraction.Generation.PackedProducts
+  public static bool ByOutputs(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.PackedFormat format, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.Generation.PackedPieceProduct product)
+  public static void MatMul(Idrak.Abstraction.Generation.IPackedWeight weight, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int m)
+  public static void MatMulTransposed(Idrak.Abstraction.Generation.IPackedWeight weight, Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage dx, int m, float beta = 1f, Idrak.Abstraction.Devices.Storage? dt = null, Idrak.Abstraction.Devices.Storage? a = null, int rank = 0)
+
 public abstract class Idrak.Abstraction.Generation.PackedWeight : Idrak.Abstraction.Generation.IPackedWeight, System.IDisposable
   protected PackedWeight()
   protected abstract void MoveTo(Idrak.Abstraction.Device device, System.Func<Idrak.Abstraction.Tensor, Idrak.Abstraction.Device, Idrak.Abstraction.Tensor> move)
@@ -5279,6 +5338,7 @@ public abstract class Idrak.Abstraction.Generation.PackedWeight : Idrak.Abstract
   public virtual Idrak.Abstraction.Device Device { get; }
   public virtual Idrak.Abstraction.Tensor MatMul(Idrak.Abstraction.Tensor input)
   public virtual bool ExpandColumns(int first, int count, Idrak.Abstraction.Devices.Storage destination)
+  public virtual bool ExpandRows(int first, int count, Idrak.Abstraction.Devices.Storage destination)
   public virtual bool ReadColumns(int first, int count, System.Span<float> destination)
   public virtual string Description { get; }
   public virtual string FloatMethod { get; }
@@ -5293,6 +5353,7 @@ public static class Idrak.Abstraction.Generation.PackedWeightFormats
   public static Idrak.Abstraction.Generation.IPackedFormat? Default(string format)
   public static Idrak.Abstraction.Generation.IPackedFormat? Find(System.ReadOnlySpan<char> format)
   public static Idrak.Abstraction.Generation.IPackedWeight Pack(Idrak.Abstraction.Generation.IPackedFormat format, System.ReadOnlySpan<float> values, int rows, int columns, Idrak.Abstraction.Device device)
+  public static Idrak.Abstraction.Generation.IPackedWeight Pack(Idrak.Abstraction.Generation.IPackedFormat format, int rows, int columns, Idrak.Abstraction.Device device, Idrak.Abstraction.Generation.ColumnBlockReader read, System.Func<float[]>? whole = null)
   public static Idrak.Abstraction.Generation.IPackedWeight Pack(string format, System.ReadOnlySpan<float> values, int rows, int columns, Idrak.Abstraction.Device device)
   public static Idrak.Abstraction.PackedFormat? BuiltInOf(Idrak.Abstraction.Generation.IPackedFormat format)
   public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
@@ -5827,6 +5888,9 @@ public sealed class Idrak.Abstraction.Generation.WordTokenizer : Idrak.Abstracti
   public bool MoveNext()
   public void Dispose()
 
+public interface Idrak.Abstraction.IBlockCodes
+  public void Choose(Idrak.Abstraction.BlockCodeGroup group, System.ReadOnlySpan<float> values, System.ReadOnlySpan<float> weights, System.Span<int> codes)
+
 public interface Idrak.Abstraction.IBlockEmitter<T>
   public T Binary(Idrak.Abstraction.BlockOp op, T a, T b)
   public T Float(float value)
@@ -5839,6 +5903,8 @@ public interface Idrak.Abstraction.IBlockEmitter<T>
   public T Value(int index)
 
 public interface Idrak.Abstraction.IBlockWriter : Idrak.Abstraction.IKind
+  public (default) Idrak.Abstraction.BlockProgram? Program(Idrak.Abstraction.ElementType type, int effort)
+  public (default) string? Refusal(Idrak.Abstraction.ElementType type)
   public bool Writes(Idrak.Abstraction.ElementType type)
   public void Write(Idrak.Abstraction.ElementType type, System.ReadOnlySpan<float> values, System.ReadOnlySpan<float> weights, int effort, System.Span<byte> destination)
 
@@ -6014,6 +6080,7 @@ public interface Idrak.Abstraction.Modules.IAttentionCacheInfo
 public interface Idrak.Abstraction.Modules.ICheckpointable
 
 public interface Idrak.Abstraction.Modules.ILinearAdapter
+  public (default) Idrak.Abstraction.Modules.ILinearAdapter? ForInputs(int first, int count)
   public (default) Idrak.Abstraction.Modules.ILinearAdapter? ForOutputs(int first, int count)
   public Idrak.Abstraction.Modules.ILinearAdapter MoveTo(System.Func<Idrak.Abstraction.Tensor, Idrak.Abstraction.Tensor> move)
   public Idrak.Abstraction.Tensor Forward(Idrak.Abstraction.Modules.ILinearLayer layer, Idrak.Abstraction.Tensor input, Idrak.Abstraction.Tensor product)
@@ -6054,6 +6121,7 @@ public interface Idrak.Abstraction.Modules.ITensorOwner : System.IDisposable
   public void MoveTo(Idrak.Abstraction.Device device)
 
 public sealed record Idrak.Abstraction.Modules.LoraAdapter : Idrak.Abstraction.Modules.ILinearAdapter, Idrak.Abstraction.Modules.IPeftAdapter, System.IEquatable<Idrak.Abstraction.Modules.LoraAdapter>
+  public Idrak.Abstraction.Modules.ILinearAdapter ForInputs(int first, int count)
   public Idrak.Abstraction.Modules.ILinearAdapter ForOutputs(int first, int count)
   public Idrak.Abstraction.Modules.ILinearAdapter MoveTo(System.Func<Idrak.Abstraction.Tensor, Idrak.Abstraction.Tensor> move)
   public Idrak.Abstraction.Tensor A { get; init; }

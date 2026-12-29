@@ -373,13 +373,21 @@ internal abstract partial class DesktopTests
     private static double BenchOperation(HipBench b, string name, long elements, (double Flops, double Bytes) cost, Action run)
     {
         b.Device.Synchronize();
+        var before = b.Hip.SingleLoads;
         long start = Stopwatch.GetTimestamp();
         run();
+        double queued = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
         b.Device.Synchronize();
         double cold = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+        var after = b.Hip.SingleLoads;
+
+        // Where a first call that loads kernels spends its time: until it is queued, loading them, and in the HIP runtime's part of
+        // that; what is left of the first is Idrak's own, and what follows it the device's.
+        string loads = after.Count == before.Count ? "" : string.Create(CultureInfo.InvariantCulture,
+            $" (queued after {queued:F1}; kernels loaded: {after.Count - before.Count} in {(after.Time - before.Time).TotalMicroseconds:F1}, the HIP runtime's part {(after.Runtime - before.Runtime).TotalMicroseconds:F1})");
         double warm = b.Micros(run, b.Repeats);
         b.Row(name, string.Create(CultureInfo.InvariantCulture,
-            $"cold {cold:F1} µs, warm {warm:F1} µs: {cost.Bytes * elements / (warm * 1e3):F1} GB/s, {cost.Flops * elements / (warm * 1e3):F1} GFLOP/s"));
+            $"cold {cold:F1} µs{loads}, warm {warm:F1} µs: {cost.Bytes * elements / (warm * 1e3):F1} GB/s, {cost.Flops * elements / (warm * 1e3):F1} GFLOP/s"));
         return warm;
     }
 

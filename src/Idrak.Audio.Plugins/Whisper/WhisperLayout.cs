@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Layers;
+using Idrak.Models.Abstractions;
 
 namespace Idrak.Audio.Plugins.Whisper;
 
@@ -17,35 +18,35 @@ internal sealed class WhisperLayout
     private readonly List<Entry> _entries = [];
 
     // One stored tensor: its name and shape, and how its values and its gradient are read from the layer now.
-    private sealed record Entry(string Name, int[] Shape, Func<float[]> Values, Func<float[]?> Gradient);
+    private sealed record Entry(string Name, int[] Shape, Func<SavedTensor> Values, Func<float[]?> Gradient);
 
-    /// <summary>The tensors in the order they were read, each read from its layer when asked.</summary>
-    public IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> Tensors => [.. _entries.Select(e => (e.Name, e.Shape, e.Values))];
+    /// <summary>The tensors in the order they were read, each read from its layer a piece at a time when written.</summary>
+    public IReadOnlyList<SavedTensor> Tensors => [.. _entries.Select(e => e.Values())];
 
     /// <summary>Each stored tensor's gradient under its name and layout (null where the layer has none: a fixed table).</summary>
     public IEnumerable<(string Name, int[] Shape, float[]? Gradient)> Gradients() => _entries.Select(e => (e.Name, e.Shape, e.Gradient()));
 
     /// <summary>A tensor kept as stored (a table, a vector, a convolution's kernel as [out, in, k]).</summary>
     public void Add(string name, Func<Tensor> tensor, int[] shape) =>
-        _entries.Add(new Entry(name, shape, () => tensor().ToArray(), () => tensor().Grad?.ToArray()));
+        _entries.Add(new Entry(name, shape, () => SavedTensor.From(name, tensor(), shape), () => tensor().Grad?.ToArray()));
 
     /// <summary>A projection: <c>{name}.weight</c> [out, in] and its bias when it has one.</summary>
     public void Add(string name, Linear layer)
     {
         _entries.Add(new Entry(name + ".weight", [layer.OutFeatures, layer.InFeatures],
-            () => HostParallel.Transpose(((ILinearLayer)layer).WeightValues(), layer.InFeatures, layer.OutFeatures),
+            () => SavedTensor.From(name + ".weight", (ILinearLayer)layer),
             () => layer.PackedWeight is null && layer.TiedTo is null && layer.Weight.Grad is { } g ? HostParallel.Transpose(g.ToArray(), layer.InFeatures, layer.OutFeatures) : null));
         if (layer.Bias is not null)
         {
-            _entries.Add(new Entry(name + ".bias", [layer.OutFeatures], () => layer.Bias!.ToArray(), () => layer.Bias!.Grad?.ToArray()));
+            _entries.Add(new Entry(name + ".bias", [layer.OutFeatures], () => SavedTensor.From(name + ".bias", layer.Bias!), () => layer.Bias!.Grad?.ToArray()));
         }
     }
 
     /// <summary>A layer normalization: <c>{name}.weight</c> and <c>{name}.bias</c>.</summary>
     public void Add(string name, LayerNorm norm)
     {
-        _entries.Add(new Entry(name + ".weight", [norm.Features], () => norm.Gamma.ToArray(), () => norm.Gamma.Grad?.ToArray()));
-        _entries.Add(new Entry(name + ".bias", [norm.Features], () => norm.Beta.ToArray(), () => norm.Beta.Grad?.ToArray()));
+        _entries.Add(new Entry(name + ".weight", [norm.Features], () => SavedTensor.From(name + ".weight", norm.Gamma), () => norm.Gamma.Grad?.ToArray()));
+        _entries.Add(new Entry(name + ".bias", [norm.Features], () => SavedTensor.From(name + ".bias", norm.Beta), () => norm.Beta.Grad?.ToArray()));
     }
 
     /// <summary>
@@ -55,23 +56,14 @@ internal sealed class WhisperLayout
     public void AddPacked(string prefix, Linear packed, int dim, ReadOnlySpan<bool> biases)
     {
         string[] parts = ["q_proj", "k_proj", "v_proj"];
-        float[]? values = null;                                                // read once for the three parts, dropped after the last
         for (int p = 0; p < 3; p++)
         {
             int part = p;
-            _entries.Add(new Entry(prefix + parts[p] + ".weight", [dim, dim], () =>
-            {
-                var weight = Part(values ??= ((ILinearLayer)packed).WeightValues(), dim, part);
-                if (part == 2)
-                {
-                    values = null;
-                }
-
-                return weight;
-            }, () => packed.PackedWeight is null && packed.Weight.Grad is { } g ? Part(g.ToArray(), dim, part) : null));
+            string name = prefix + parts[p];
+            _entries.Add(new Entry(name + ".weight", [dim, dim], () => SavedTensor.From(name + ".weight", (ILinearLayer)packed, part * dim, dim), () => packed.PackedWeight is null && packed.Weight.Grad is { } g ? Part(g.ToArray(), dim, part) : null));
             if (biases[p])
             {
-                _entries.Add(new Entry(prefix + parts[p] + ".bias", [dim], () => packed.Bias!.ToArray().AsSpan(part * dim, dim).ToArray(),
+                _entries.Add(new Entry(name + ".bias", [dim], () => SavedTensor.From(name + ".bias", [dim], () => packed.Bias!.ToArray().AsSpan(part * dim, dim).ToArray()),
                     () => packed.Bias!.Grad?.ToArray().AsSpan(part * dim, dim).ToArray()));
             }
         }

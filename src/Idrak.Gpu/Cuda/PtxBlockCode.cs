@@ -841,7 +841,7 @@ internal sealed class PtxBlockCode(StoredFormat format, StoredScaleShape scales 
         }
 
         string start = Operation('d', "mov.u64", name);
-        return index == "0" ? start : Operation('d', "add.u64", start, Operation('d', "mul.wide.u32", index, "4"));
+        return index == "0" ? start : Operation('d', "add.u64", start, Operation('d', "mul.wide.s32", index, "4"));   // signed: with a constant part taken into the address the rest may be negative
     }
 
     private string New(char kind) => kind switch

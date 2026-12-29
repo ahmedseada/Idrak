@@ -162,6 +162,21 @@ public interface IFusedPackedKernels
 }
 
 /// <summary>
+/// Products of a packed weight by any number of rows, and their transposes for the input's gradient, that read the weight
+/// as it is held (<see cref="Backend.PackedMatMul"/>, <see cref="Backend.PackedMatMulTransposed"/>): the device widens a
+/// tile at a time inside the product. A product returns false, having written nothing, for a format it does not read; the
+/// weight is then expanded a piece at a time (<see cref="Generation.PackedProducts"/>), as on a device without the interface.
+/// </summary>
+public interface IPackedProducts
+{
+    /// <inheritdoc cref="Backend.PackedMatMul"/>
+    bool PackedMatMul(Generation.IPackedWeight weight, Storage x, Storage y, int m);
+
+    /// <inheritdoc cref="Backend.PackedMatMulTransposed"/>
+    bool PackedMatMulTransposed(Generation.IPackedWeight weight, Storage g, Storage dx, int m, float beta, Storage? dt, Storage? a, int rank);
+}
+
+/// <summary>
 /// Matrix units (tensor cores) the <c>MixedPrecision</c> modes run on (<see cref="Backend.MatrixUnits"/>): the fused
 /// training products, the LoRA products, the bfloat16 products of frozen weights and the strided attention for training.
 /// Whether this device's units are usable now is read from the device (<see cref="TensorCoresUnavailable"/>).

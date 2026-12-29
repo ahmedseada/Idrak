@@ -101,6 +101,7 @@ internal static class ModelWork
 
     // Every type weights can be written in: those with a dtype of their own, then any other registered one that has a dtype.
     private static IEnumerable<string> SavedTypes() => SafeTensorTypes.All.Select(d => d.Type).Concat(ElementTypes.All)
+        .AsParallel().AsOrdered()                                              // asking whether a type can be written may take a while (BlockWriters.Generic)
         .Where(t => t.FromFloat32 is not null && SafeTensorTypes.For(t) is { Use: not SafeTensorUse.Buffer }).Select(t => t.Name).Distinct();
 
     /// <summary>

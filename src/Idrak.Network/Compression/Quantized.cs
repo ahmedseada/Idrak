@@ -629,7 +629,7 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
             }
 
             scaled[values.Length..].Clear();
-            type.Encode(scaled, codes);
+            type.Write(scaled, codes, default, BlockWriters.StepEffort);
             type.Decode(codes, decoded);
             for (int i = 0; i < values.Length; i++)
             {

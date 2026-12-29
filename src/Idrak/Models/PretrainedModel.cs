@@ -1676,7 +1676,7 @@ public sealed class PretrainedModel : IDisposable
     /// for those alone the type needs no encoder.
     /// </summary>
     /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>).</exception>
-    /// <exception cref="NotSupportedException">The type has no encoder and the model keeps no weight in it, or it holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes the type and the model keeps no weight in it, or it holds no weights.</exception>
     public void SaveHuggingFace(string folder, ElementType type, SafeTensorType rest = SafeTensorType.F32, IReadOnlyDictionary<string, Tensor>? vision = null,
         Func<StoredTensor, float[]>? values = null)
     {
@@ -1774,45 +1774,25 @@ public sealed class PretrainedModel : IDisposable
         }
 
         var layer = tensor.Rank == 2 ? stored.Owner as IAdaptableLinear : null;
+        var adapter = layer?.Adapter;
         if (stored.Kept is not null ? !stored.Transposed : SourceOf(tensor) is { } name && _source!.ShapeOf(name).AsSpan().SequenceEqual(stored.Shape))
         {
             var saved = stored.Kept is { } kept ? SavedTensor.From(stored.Name, kept) : SavedTensor.From(stored.Name, _source!, SourceOf(tensor)!);
-            if (layer?.Adapter is not { } adapter)
-            {
-                return saved;
-            }
-
-            if (stored.Kept is not null || stored.Transposed)               // the rows are the outputs, which the adapter is cut by
-            {
-                return SavedTensor.Merged(saved, layer, adapter);
-            }
+            return adapter is null ? saved
+                : stored.Kept is not null || stored.Transposed ? SavedTensor.Merged(saved, layer!, adapter)       // the rows are the outputs, which the adapter is cut by
+                : SavedTensor.MergedByInputs(saved, layer!, adapter);             // the rows are the inputs
         }
 
-        return stored.Kept is null && (layer?.Adapter is null || !DeferredTensors.IsDeferred(tensor)) ? SavedTensor.From(stored.Name, tensor, stored.Transposed)
-            : SavedTensor.From(stored.Name, stored.Shape, () => Whole(stored, layer));
-    }
-
-    // A weight kept or not read yet in a layout that is not read by outputs: whole, with its adapter folded in on the CPU.
-    private static float[] Whole(StoredTensor stored, IAdaptableLinear? layer)
-    {
-        float[] values;                                                     // [in, out]
-        using (var expanded = stored.Kept?.Dequantize())
+        if (stored.Kept is null && (adapter is null || !DeferredTensors.IsDeferred(tensor)))
         {
-            values = (expanded ?? stored.Tensor).ToArray();
+            return SavedTensor.From(stored.Name, tensor, stored.Transposed);
         }
 
-        int rows = stored.Kept?.Rows ?? stored.Tensor.Shape[0], columns = stored.Kept?.Columns ?? stored.Tensor.Shape[1];
-        if (layer?.Adapter is { } adapter)
-        {
-            using (Autograd.NoGrad())
-            using (new TensorScope())
-            {
-                var here = adapter.MoveTo(static t => Tensor.From(t.ToArray(), t.Shape, Idrak.Abstraction.Device.Cpu));
-                values = here.Merge(layer, Tensor.From(values, [rows, columns], Idrak.Abstraction.Device.Cpu)).ToArray();
-            }
-        }
-
-        return stored.Shape[0] == rows && stored.Shape[1] == columns && (stored.Kept is not null || !stored.Transposed) ? values : HostParallel.Transpose(values, rows, columns);
+        // A weight kept by its outputs in a checkpoint that stores it by its inputs, or an adapted one written over since the
+        // load: by outputs, turned where the file has the inputs outermost.
+        var outputs = stored.Kept is { } held ? SavedTensor.From(stored.Name, held) : SavedTensor.From(stored.Name, tensor, transposed: true);
+        var merged = adapter is null ? outputs : SavedTensor.Merged(outputs, layer!, adapter);
+        return stored.Kept is null == stored.Transposed ? merged : SavedTensor.Turned(merged);
     }
 
     /// <inheritdoc />

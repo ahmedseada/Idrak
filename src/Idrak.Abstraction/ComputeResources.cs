@@ -279,6 +279,7 @@ public static class ComputeResources
     /// How much of a weight is held besides the weight itself while it is read, converted, uploaded or written: a large
     /// tensor goes through host memory a piece of about this size at a time (whole rows; at least one), never whole.
     /// A device that queues smaller uploads (<see cref="Devices.Backend.QueuedUploadBytes"/>) is given pieces of that size.
+    /// On the device it bounds what training expands of a packed weight at a time, where no kernel reads the packed values.
     /// Default: 16 MiB. IDRAK_WEIGHT_PIECE_MB sets it in MiB.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Not positive.</exception>

@@ -328,7 +328,24 @@ public static class StoredWeights
                 return true;
             },
             (columns, first, count, values) => stored.Length > 0 && store.ReadRows(name, transposed != columns, first, count, values),
-            () => transposed ? store.ReadTransposed(name) : store.Read(name));
+            () => transposed ? store.ReadTransposed(name) : store.Read(name),
+            tensor => !transposed && ByParts(store, name, stored, tensor));
+    }
+
+    // A tensor whose rows are not one stretch of the file each (a permuted view), by the dimension whose parts are.
+    private static bool ByParts(ITensorStore store, string name, int[] stored, Tensor tensor)
+    {
+        int before = 1;
+        for (int d = 0; d < stored.Length; before *= stored[d], d++)
+        {
+            int axis = d;
+            if (d > 0 && stored[d] > 1 && MatrixPieces.FillAlong(tensor, before, stored[d], (first, count, values) => store.ReadPart(name, axis, first, count, values)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -392,7 +409,37 @@ public static class StoredWeights
     /// <param name="kept">The precision the weight is kept in (<see cref="Kept"/>).</param>
     /// <param name="device">Where the layer lives.</param>
     /// <exception cref="InvalidDataException">One is missing, or is no matrix of <paramref name="inputs"/> inputs.</exception>
-    public static Linear Joined(ITensorStore store, IReadOnlyList<string> names, int inputs, Tensor? bias, WeightFormat kept, Device device)
+    public static Linear Joined(ITensorStore store, IReadOnlyList<string> names, int inputs, Tensor? bias, WeightFormat kept, Device device) =>
+        Joined(store, names, inputs, device, (outputs, read, whole) => kept switch
+        {
+            WeightFormat.Float32 => Layers.Linear.FromWeights(Filled([inputs, outputs], device, requiresGrad: true, inputs, null,
+                (columns, first, count, values) => columns && read(first, count, values), whole), bias),
+            WeightFormat.BFloat16 when BFloat16Weight.FromRows(outputs, inputs, device, new(read), transposed: true) is { } bits => Layers.Linear.FromBFloat16(bits, bias),
+            WeightFormat.Float16 when Float16Weight.FromRows(outputs, inputs, device, new(read), transposed: true) is { } halves => Layers.Linear.FromPacked(halves, bias),
+            _ => Linear(whole(), inputs, outputs, bias, kept, device),
+        });
+
+    /// <summary>
+    /// <see cref="Joined(ITensorStore, IReadOnlyList{string}, int, Tensor?, WeightFormat, Device)"/> packed as
+    /// <paramref name="format"/> packs (<c>PackedWeightFormats.Get("int4")</c>, or a format of one's own), from blocks of outputs
+    /// where the format packs those (<see cref="IPackedFormat.CreateByColumns"/>: every built-in one).
+    /// </summary>
+    /// <param name="store">The checkpoint.</param>
+    /// <param name="names">The stored matrices, in the order of the joined outputs.</param>
+    /// <param name="inputs">Input features of each.</param>
+    /// <param name="bias">The bias of all their outputs, or null; the layer takes ownership.</param>
+    /// <param name="format">The packed format.</param>
+    /// <param name="device">Where the layer lives.</param>
+    /// <exception cref="InvalidDataException">One is missing, or is no matrix of <paramref name="inputs"/> inputs.</exception>
+    public static Linear Joined(ITensorStore store, IReadOnlyList<string> names, int inputs, Tensor? bias, IPackedFormat format, Device device)
+    {
+        ArgumentNullException.ThrowIfNull(format);
+        return Joined(store, names, inputs, device, (outputs, read, whole) =>
+            Layers.Linear.FromPacked(PackedWeightFormats.Pack(format, inputs, outputs, device, (first, count, values) => read(first, count, values), whole), bias));
+    }
+
+    // The joined layer `make` makes of its outputs' count, what reads a block of them and what reads them all [inputs, outputs].
+    private static Linear Joined(ITensorStore store, IReadOnlyList<string> names, int inputs, Device device, Func<int, PartReader, Func<float[]>, Linear> make)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(names);
@@ -448,25 +495,21 @@ public static class StoredWeights
             return HostParallel.Transpose(rows, outputs, inputs);
         }
 
-        return kept switch
-        {
-            WeightFormat.Float32 => Layers.Linear.FromWeights(Filled([inputs, outputs], device, requiresGrad: true, inputs, null,
-                (columns, first, count, values) => columns && Outputs(first, count, values), Whole), bias),
-            WeightFormat.BFloat16 when BFloat16Weight.FromRows(outputs, inputs, device, Outputs, transposed: true) is { } bits => Layers.Linear.FromBFloat16(bits, bias),
-            _ => Linear(Whole(), inputs, outputs, bias, kept, device),
-        };
+        return make(outputs, Outputs, Whole);
     }
 
     // A float32 tensor no scope captures, taken as a matrix of `rows` rows: its values read straight into its memory by
     // `readInto` where that is host memory, else (or when `readInto` gives false) a piece at a time by `pieces`, so they are
-    // never held twice; only a source that gives neither goes through the array of `read`.
-    internal static Tensor Filled(int[] shape, Device device, bool requiresGrad, int rows, Func<Span<float>, bool>? readInto, MatrixPieceReader pieces, Func<float[]> read)
+    // never held twice, or by `parts`, which fills the tensor another way; only a source that gives none goes through the array
+    // of `read`.
+    internal static Tensor Filled(int[] shape, Device device, bool requiresGrad, int rows, Func<Span<float>, bool>? readInto, MatrixPieceReader pieces, Func<float[]> read,
+        Func<Tensor, bool>? parts = null)
     {
         var tensor = Tensor.Empty(shape, device, track: false);
         try
         {
             bool placed = readInto is not null && tensor.Storage is IHostStorage host && !tensor.Storage.Evicted && readInto(host.HostMemory[..tensor.Size]);
-            if (!placed && !MatrixPieces.Fill(tensor, rows, pieces))
+            if (!placed && !MatrixPieces.Fill(tensor, rows, pieces) && parts?.Invoke(tensor) != true)
             {
                 var values = read();
                 if (values.Length != tensor.Size)
