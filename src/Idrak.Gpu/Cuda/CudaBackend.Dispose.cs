@@ -118,6 +118,7 @@ internal sealed unsafe partial class CudaBackend
                 }
 
                 _modules.Clear();
+                _storedKernels.Clear();
             }
 
             Note(cuStreamDestroy(_stream), nameof(cuStreamDestroy));

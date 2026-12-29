@@ -48,6 +48,12 @@ internal enum TuneOp : byte
     /// choice (<c>depth &lt;&lt; 8 | splits</c>). Kept in HIP's own cache files (tuning/hip/), which share this format.
     /// </summary>
     HipPackedProduct,
+
+    /// <summary>The slices of k a thread of the few-row stored product sums (CudaBackend.Stored.cs); the variant is the block program.</summary>
+    StoredFewRows,
+
+    /// <summary>The tile of the stored product, rows and columns (CudaBackend.Stored.cs); the variant is the block program.</summary>
+    StoredTile,
 }
 
 /// <summary>

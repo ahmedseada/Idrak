@@ -225,9 +225,18 @@ internal static partial class PtxKernels
     // bf16B (B transposed, …_nt_bf16w_lr_f32): B is a bfloat16 weight W [n][k] stored as BFloat16Weight packs it (two
     // values per 32-bit word along k; ldb = words per row): dx = g · Wᵀ reads the weight as stored, with no float copy. Each
     // thread's pair of k is one word, copied to shared memory as it is (the tile holds bfloat16 pairs anyway).
+    //
+    // stored (PtxKernels.Stored.cs, StoredTensor; mode 0, A as stored, B's layout either way): B is a matrix kept as an
+    // element type's stored rows W [n][k], decoded in the thread that rounds it into the bfloat16 tile. y = x · W reads it as
+    // B transposed (each thread 16 values along k of one stored row), dx = g · Wᵀ as B stored (16 columns of one).
     private static void TensorCoreGemm(StringBuilder sb, bool ta, bool tb, int mode, int packed = 0, bool multi = false, int tileM = TensorTile,
-        bool lowRank = false, bool bf16B = false, bool residual = false, bool half = false)
+        bool lowRank = false, bool bf16B = false, bool residual = false, bool half = false, PtxBlockCode? code = null, StoredSource stored = default)
     {
+        if (code is not null && (ta || mode != 0 || packed != 0 || multi || lowRank || bf16B || residual || half))
+        {
+            throw new ArgumentException("The products over stored rows take A as stored, no epilogue, no other packing and no low-rank stage.");
+        }
+
         if (half && (mode != 0 || packed != 0 || multi || tileM != TensorTile || lowRank || bf16B || residual))
         {
             throw new ArgumentException("The float16 products take float operands as stored or transposed, with no epilogue, packing or low-rank stage.");
@@ -248,7 +257,7 @@ internal static partial class PtxKernels
             throw new ArgumentException("bfloat16 B words need B transposed, A as stored, no epilogue and no other packing.");
         }
 
-        string name = $"gemm_tc_{(ta ? 't' : 'n')}{(tb ? 't' : 'n')}{mode switch { 1 => "_gelu", 2 => "_gelugrad", _ => "" }}"
+        string name = code is not null ? StoredEntry : $"gemm_tc_{(ta ? 't' : 'n')}{(tb ? 't' : 'n')}{mode switch { 1 => "_gelu", 2 => "_gelugrad", _ => "" }}"
                       + $"{packed switch { 1 => "_int8w", 2 => "_int4w", 3 => "_bf16w", _ => "" }}{(bf16B ? "_bf16w" : "")}{(multi ? "_multi" : "")}{(tileM == 64 ? "_m64" : "")}{(residual ? "_res" : "")}{(lowRank ? "_lr" : "")}{(half ? "_f16" : "")}_f32";
         int mts = tileM / 32, warpRowShift = (int)Math.Log2(tileM / 2);          // m16 slices per warp; the warp's first row
         int cpw = packed switch { 1 => 4, 2 => 8, _ => 2 }, tileWords = TensorTile / cpw, wordRows = TensorThreads / tileWords;
@@ -276,6 +285,9 @@ internal static partial class PtxKernels
                 """ : "")}}{{(half ? """
                 ,
                                 .param .u64 p_rowshift, .param .u64 p_colshift
+                """ : "")}}{{(code is not null ? """
+                ,
+                                .param .u64 p_rowbytes, .param .u64 p_scales, .param .u64 p_zeros, .param .u32 p_blockrows, .param .u32 p_scalecolumns
                 """ : "")}}{{(mode == 0 ? """
                 ,
                                 .param .u64 p_ws, .param .u64 p_cnt
@@ -314,6 +326,7 @@ internal static partial class PtxKernels
                                 .reg .b64 %hrd<4>;
                                 .reg .pred %hp;
                 """ : "")}}
+                {{(code is null ? "" : StoredDeclarations)}}
                 .shared .align 16 .b8 {{name}}_as[{{2 * StageBytes}}];
                 .shared .align 16 .b8 {{name}}_bs[{{2 * StageBytes}}];
                 ld.param.u64 %rd1, [p_a];
@@ -451,7 +464,50 @@ internal static partial class PtxKernels
         }
 
         Coordinates(a, "%r13", "%r14", "%r15", "%r11", "%rd9", "%r58");
-        if (packed == 0)
+        string storedRow = "", storedAt = "", storedTo = "", storedLane = "";
+        if (code is not null)
+        {
+            // The thread's 16 decoded values: along k of stored row %r10 + (tid & 127) (its address once, before the loop), or
+            // columns %r10 + 16 · warp of stored row k0 + lane (its address at every step).
+            (storedAt, storedTo, storedLane) = (code.Int32(), code.Int32(), code.Int32());
+            string place = code.Int32();
+            s.AppendLine("""
+                    cvta.to.global.u64 %k_weight, %k_weight;
+                    cvta.to.global.u64 %k_scales, %k_scales;
+                    cvta.to.global.u64 %k_zeros, %k_zeros;
+                """);
+            if (tb)
+            {
+                string last = code.Int32(), row = code.Int32();
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        and.b32 {storedLane}, %r4, {TensorTile - 1};
+                        shr.u32 {place}, %r4, {(int)Math.Log2(TensorTile)};
+                        shl.b32 {place}, {place}, 4;
+                        mul.lo.u32 {storedTo}, {storedLane}, {NarrowStride};
+                        shl.b32 {storedAt}, {place}, 1;
+                        add.u32 {storedTo}, {storedTo}, {storedAt};
+                        add.u32 {storedTo}, {storedTo}, %r12;
+                        sub.u32 {last}, %r2, 1;
+                        add.u32 {row}, %r10, {storedLane};
+                        min.u32 {row}, {row}, {last};
+                    """);
+                storedRow = StoredRow(s, code, stored, row);
+                storedLane = place;
+            }
+            else
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        mov.u32 {storedLane}, %r5;
+                        shl.b32 {place}, %r6, 4;
+                        mul.lo.u32 {storedTo}, {storedLane}, {WideStride};
+                        shl.b32 {storedAt}, {place}, 1;
+                        add.u32 {storedTo}, {storedTo}, {storedAt};
+                        add.u32 {storedTo}, {storedTo}, %r12;
+                        add.u32 {storedAt}, %r10, {place};
+                    """);
+            }
+        }
+        else if (packed == 0)
         {
             Coordinates(b, "%r16", "%r17", "%r18", "%r12", "%rd10", "%r59");
         }
@@ -782,6 +838,48 @@ internal static partial class PtxKernels
             }
         }
 
+        string[] decoded = [];
+
+        // The tile at %r30 of a stored operand, decoded: rows past the matrix give outputs no one stores, or (B as stored) zeros.
+        void LoadStored()
+        {
+            if (tb)
+            {
+                s.AppendLine($"    add.u32 {storedAt}, %r30, {storedLane};");
+                decoded = code!.Unit(s, StoredTensorValues, storedRow, storedAt, "%k_k");
+                return;
+            }
+
+            string row = code!.Int32(), inside = code.Truth(), last = code.Int32();
+            s.AppendLine($"""
+                    add.u32 {row}, %r30, {storedLane};
+                    setp.lt.u32 {inside}, {row}, %r3;
+                    sub.u32 {last}, %r3, 1;
+                    min.u32 {row}, {row}, {last};
+                """);
+            decoded = code.Unit(s, StoredTensorValues, StoredRow(s, code, stored, row), storedAt, "%r2");
+            foreach (string value in decoded)
+            {
+                s.AppendLine($"    selp.f32 {value}, {value}, 0f00000000, {inside};");
+            }
+        }
+
+        void StoreStored()
+        {
+            var pairs = new string[StoredTensorValues / 2];
+            for (int i = 0; i < pairs.Length; i++)
+            {
+                pairs[i] = code!.Int32();
+                s.AppendLine($"    cvt.rn.bf16x2.f32 {pairs[i]}, {decoded[2 * i + 1]}, {decoded[2 * i]};");
+            }
+
+            s.AppendLine($"    add.u32 %r35, {storedTo}, %r34;");
+            for (int i = 0; i < pairs.Length; i += 4)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    st.shared.v4.b32 [%r35+{4 * i}], {{{string.Join(", ", pairs.AsSpan(i, 4).ToArray())}}};");
+            }
+        }
+
         void LoadB()
         {
             if (packed == 0)
@@ -806,31 +904,96 @@ internal static partial class PtxKernels
             }
         }
 
-        s.AppendLine($"""
-                mov.u32 %r30, {(mode == 0 ? "%r62" : "0")};
-                mov.u32 %r34, 0;
-            """);
-        Load(a, "%rd1", "%rd9", "%r13", "%r14", "%ga");
-        LoadB();
-        Store(a, "%r15", "%ga");
-        StoreB();
-        s.AppendLine("""
-                bar.sync 0;
-            KLOOP:
-                setp.ge.u32 %p10, %r30, %r3;
-                @%p10 bra KEND;
-                add.u32 %r37, %r30, 32;
-                setp.lt.u32 %p11, %r37, %r3;
-                mov.u32 %r30, %r37;
-                @!%p11 bra NOLOAD;
-            """);
-        Load(a, "%rd1", "%rd9", "%r13", "%r14", "%ga");
-        LoadB();
-        s.AppendLine("""
-            NOLOAD:
-                add.u32 %r39, %r20, %r34;
-                add.u32 %r41, %r21, %r34;
-            """);
+        if (code is not null)
+        {
+            StoredSteps();
+        }
+        else
+        {
+            Steps();
+        }
+
+        // The k steps over stored rows: as Steps (the next tile is read while this one is multiplied), but with one copy of the
+        // decoding, the longest part of these kernels: the first pass has nothing to multiply yet.
+        void StoredSteps()
+        {
+            string started = code!.Truth();
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                    sub.u32 %r30, %r62, {TensorK};
+                    mov.u32 %r34, {StageBytes};
+                    setp.ne.u32 {started}, %r4, %r4;
+                KLOOP:
+                    add.u32 %r30, %r30, {TensorK};
+                    setp.lt.u32 %p11, %r30, %r3;
+                    @!%p11 bra.uni NOLOAD;
+                """);
+            Load(a, "%rd1", "%rd9", "%r13", "%r14", "%ga");
+            LoadStored();
+            s.AppendLine($"""
+                NOLOAD:
+                    @!{started} bra.uni NOPRODUCT;
+                    add.u32 %r39, %r20, %r34;
+                    add.u32 %r41, %r21, %r34;
+                """);
+            Mma();
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                NOPRODUCT:
+                    @!%p11 bra.uni KEND;
+                    xor.b32 %r34, %r34, {StageBytes};
+                """);
+            Store(a, "%r15", "%ga");
+            StoreStored();
+            s.AppendLine($"""
+                    setp.eq.u32 {started}, %r4, %r4;
+                    bar.sync 0;
+                    bra.uni KLOOP;
+                KEND:
+                """);
+        }
+
+        void Steps()
+        {
+            s.AppendLine($"""
+                    mov.u32 %r30, {(mode == 0 ? "%r62" : "0")};
+                    mov.u32 %r34, 0;
+                """);
+            Load(a, "%rd1", "%rd9", "%r13", "%r14", "%ga");
+            LoadB();
+            Store(a, "%r15", "%ga");
+            StoreB();
+            s.AppendLine("""
+                    bar.sync 0;
+                KLOOP:
+                    setp.ge.u32 %p10, %r30, %r3;
+                    @%p10 bra KEND;
+                    add.u32 %r37, %r30, 32;
+                    setp.lt.u32 %p11, %r37, %r3;
+                    mov.u32 %r30, %r37;
+                    @!%p11 bra NOLOAD;
+                """);
+            Load(a, "%rd1", "%rd9", "%r13", "%r14", "%ga");
+            LoadB();
+            s.AppendLine("""
+                NOLOAD:
+                    add.u32 %r39, %r20, %r34;
+                    add.u32 %r41, %r21, %r34;
+                """);
+
+            Mma();
+
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                    @!%p11 bra NOSTORE;
+                    xor.b32 %r34, %r34, {StageBytes};
+                """);
+            Store(a, "%r15", "%ga");
+            StoreB();
+            s.AppendLine("""
+                NOSTORE:
+                    bar.sync 0;
+                    bra KLOOP;
+                KEND:
+                """);
+        }
 
         // Two k16 steps over the current stage (%r39 / %r41: its A / B lane addresses).
         void Mma()
@@ -862,20 +1025,6 @@ internal static partial class PtxKernels
             }
         }
 
-        Mma();
-
-        s.AppendLine(CultureInfo.InvariantCulture, $"""
-                @!%p11 bra NOSTORE;
-                xor.b32 %r34, %r34, {StageBytes};
-            """);
-        Store(a, "%r15", "%ga");
-        StoreB();
-        s.AppendLine("""
-            NOSTORE:
-                bar.sync 0;
-                bra KLOOP;
-            KEND:
-            """);
         if (lowRank)
         {
             // One more k step: u's tile as A (rows of r), v's as B (r × n as stored, or n × r transposed), zero past r.
@@ -926,9 +1075,29 @@ internal static partial class PtxKernels
             }
         }
 
+        if (code is not null)
+        {
+            s.Replace(StoredDeclarations, code.Declarations + """
+
+                    .reg .u64 %k_weight, %k_rowbytes, %k_scales, %k_zeros;
+                    .reg .u32 %k_blockrows, %k_scalecolumns, %k_k;
+                    ld.param.u64 %k_weight, [p_b];
+                    ld.param.u64 %k_rowbytes, [p_rowbytes];
+                    ld.param.u64 %k_scales, [p_scales];
+                    ld.param.u64 %k_zeros, [p_zeros];
+                    ld.param.u32 %k_blockrows, [p_blockrows];
+                    ld.param.u32 %k_scalecolumns, [p_scalecolumns];
+                    ld.param.u32 %k_k, [p_k];
+                """);
+        }
+
         sb.Append(s);
         sb.AppendLine();
     }
+
+    // Values a thread decodes of a stored operand's tile at a time, and where its registers' declarations go once they are counted.
+    private const int StoredTensorValues = 16;
+    private const string StoredDeclarations = "//stored-declarations";
 
     // The epilogue of the tensor-core products (and of the 8-bit ones): c[row, col] = beta·c + f(acc), rows (lane >> 2)
     // and +8 of each m16 tile, columns 2 (lane & 3) and +1 of each n8 tile. %r42 = first row, %r43 = first column,

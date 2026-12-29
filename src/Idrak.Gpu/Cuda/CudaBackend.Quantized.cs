@@ -1035,10 +1035,11 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     // A decoding attention launch but for its split count, least chunk, partial results, counters and position: the
     // cache format (0 float32, 1 int8, 2 bfloat16) and its operands (DecodeSplit).
     // Format 3: float32 rows of different lengths (attention_rows_f32), each from starts[(head / HeadsPerRow) · steps + step];
-    // format 4: the same rows over a bfloat16 cache (attention_rows_bf16).
+    // format 4: the same rows over a bfloat16 cache (attention_rows_bf16). Kernel: over a cache of an element type's blocks, the
+    // kernel made from its program (CudaBackend.Stored.cs), with the bfloat16 cache's arguments.
     private readonly record struct DecodeAttention(int Format, Storage Q, Storage Keys, Storage Values, Storage? KeyScales, Storage? ValueScales,
         Storage Y, int RowsPerHead, int Steps, int Capacity, int Dim, float Scale, int Words, AttentionVariant Variant, int Rows, Storage? Starts = null,
-        int HeadsPerRow = 1);
+        int HeadsPerRow = 1, IntPtr Kernel = 0);
 
     private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at)
     {
@@ -1084,7 +1085,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
                     U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale), U(a.Words), U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(a.Rows));
                 break;
             default:
-                Launch(K("attention_decode_bf16"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+                Launch(a.Kernel != 0 ? a.Kernel : K("attention_decode_bf16"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
                     P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale), U(a.Words),
                     U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(a.Rows));
                 break;
