@@ -24,8 +24,13 @@ internal static partial class PtxKernels
     // Values a warp decodes at a time in the kernels that write rows out: a unit a thread, eight warps a block.
     private const int StoredRowWarps = 8;
 
-    /// <summary>What a stored kernel is made from: the type's format, its scales' shape, and whether rows start within a word.</summary>
-    internal readonly record struct StoredSource(StoredFormat Format, StoredScaleShape Scales, bool Skewed);
+    /// <summary>
+    /// What a stored kernel is made from: the type's format, its scales' shape, and whether rows start within a word. The
+    /// kernels that read tiles also take <paramref name="Whole"/>, the stretch rows are a whole number of
+    /// (<see cref="StoredFormat.WholeStretchFor"/>; 0: ends are checked value by value), and <paramref name="Width"/>, the
+    /// words a load may take where the rows' addresses are aligned to it.
+    /// </summary>
+    internal readonly record struct StoredSource(StoredFormat Format, StoredScaleShape Scales, bool Skewed, int Whole = 0, int Width = 1);
 
     // The module around a stored kernel: the program's tables, the entry with its parameters each in a register %k_{name}
     // (pointers as global addresses), then `body`. `listed`: 64-bit parameters after those, which the body reads itself.
@@ -554,7 +559,7 @@ internal static partial class PtxKernels
     internal static string StoredTile(in StoredSource source, int rows, int columns, bool transposed)
     {
         const int Step = StoredFormat.Unit, Side = 16;
-        var code = new PtxBlockCode(source.Format, source.Scales);
+        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         int down = rows / Side, across = columns / Side, loads = rows * Step / StoredTileThreads, piece = columns * Step / StoredTileThreads;
         string inner = transposed ? "%k_n" : "%k_k", outer = transposed ? "%k_k" : "%k_n";
         var s = new StringBuilder();
@@ -653,7 +658,7 @@ internal static partial class PtxKernels
                     min.u32 {stored}, {term0}, {last};
                 """);
             row = StoredRow(s, code, source, stored);
-            var values = code.Unit(s, piece, row, at, "%k_k");
+            var values = code.Unit(s, piece, row, at, "%k_k", source.Whole);
             s.AppendLine(CultureInfo.InvariantCulture, $"    mad.lo.u32 {storeAt}, {lane}, {columns}, {place};\n    shl.b32 {storeAt}, {storeAt}, 2;\n    add.u32 {storeAt}, {storeAt}, {codes};");
             for (int i = 0; i < piece; i++)
             {
@@ -664,7 +669,7 @@ internal static partial class PtxKernels
         {
             string column = code.Int32();
             s.AppendLine($"    add.u32 {at}, {term}, {place};");
-            var values = code.Unit(s, piece, row, at, "%k_k");
+            var values = code.Unit(s, piece, row, at, "%k_k", source.Whole);
             s.AppendLine(CultureInfo.InvariantCulture, $"    and.b32 {column}, {tid}, {columns - 1};\n    mad.lo.u32 {storeAt}, {place}, {columns}, {column};\n    shl.b32 {storeAt}, {storeAt}, 2;\n    add.u32 {storeAt}, {storeAt}, {codes};");
             for (int i = 0; i < piece; i++)
             {
@@ -760,7 +765,7 @@ internal static partial class PtxKernels
     /// </summary>
     internal static string StoredTensor(in StoredSource source, bool transposed)
     {
-        var code = new PtxBlockCode(source.Format, source.Scales);
+        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         var body = new StringBuilder();
         TensorCoreGemm(body, ta: false, tb: !transposed, mode: 0, code: code, stored: source);
         return $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n\n{code.Tables}{body}";
@@ -1138,7 +1143,7 @@ internal static partial class PtxKernels
     internal static string StoredExperts(in StoredSource source, int rows, int width)
     {
         const int Unit = StoredFormat.Unit, Warps = StoredExpertThreads / 32;
-        var code = new PtxBlockCode(source.Format, source.Scales);
+        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         var s = new StringBuilder();
         string lane = code.Int32(), turn = code.Int32(), turns = code.Int32(), expert = code.Int32(), other = code.Int32(), first = code.Int32(), count = code.Int32();
         string across = code.Int32(), tasks = code.Int32(), group = code.Int32(), column = code.Int32(), stored = code.Int32(), last = code.Int32(), position = code.Int32();
@@ -1231,7 +1236,7 @@ internal static partial class PtxKernels
             s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {other}, {position}, {g * width};\n    setp.lt.u32 {guards[g]}, {other}, %k_k;");
         }
 
-        var values = code.Unit(s, Unit, row, position, "%k_k");
+        var values = code.Unit(s, Unit, row, position, "%k_k", source.Whole);
         for (int r = 0; r < rows; r++)
         {
             var x = new string[Unit];

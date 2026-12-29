@@ -325,8 +325,7 @@ internal static partial class PtxKernels
                                 .reg .b32 %hr<20>;
                                 .reg .b64 %hrd<4>;
                                 .reg .pred %hp;
-                """ : "")}}
-                {{(code is null ? "" : StoredDeclarations)}}
+                """ : "")}}{{(code is null ? "" : "\n" + StoredDeclarations)}}
                 .shared .align 16 .b8 {{name}}_as[{{2 * StageBytes}}];
                 .shared .align 16 .b8 {{name}}_bs[{{2 * StageBytes}}];
                 ld.param.u64 %rd1, [p_a];
@@ -846,7 +845,7 @@ internal static partial class PtxKernels
             if (tb)
             {
                 s.AppendLine($"    add.u32 {storedAt}, %r30, {storedLane};");
-                decoded = code!.Unit(s, StoredTensorValues, storedRow, storedAt, "%k_k");
+                decoded = code!.Unit(s, StoredTensorValues, storedRow, storedAt, "%k_k", stored.Whole);
                 return;
             }
 
@@ -857,7 +856,7 @@ internal static partial class PtxKernels
                     sub.u32 {last}, %r3, 1;
                     min.u32 {row}, {row}, {last};
                 """);
-            decoded = code.Unit(s, StoredTensorValues, StoredRow(s, code, stored, row), storedAt, "%r2");
+            decoded = code.Unit(s, StoredTensorValues, StoredRow(s, code, stored, row), storedAt, "%r2", stored.Whole);
             foreach (string value in decoded)
             {
                 s.AppendLine($"    selp.f32 {value}, {value}, 0f00000000, {inside};");

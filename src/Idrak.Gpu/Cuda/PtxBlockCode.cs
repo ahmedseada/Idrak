@@ -114,6 +114,30 @@ internal sealed class StoredFormat
 
         return stretch;
     }
+
+    /// <summary>
+    /// The stretch a tile's threads find their values in when rows of <paramref name="k"/> values are whole stretches (0
+    /// otherwise): the shortest, or a longer one where that lets words load two or four at a time. Each place in it is code of
+    /// its own, so it grows only for that.
+    /// </summary>
+    public int WholeStretchFor(int k)
+    {
+        if (Stretch == 0 || k % Stretch != 0)
+        {
+            return 0;
+        }
+
+        int best = Stretch;
+        for (int stretch = 2 * Stretch; Bytes(best) % 16 != 0 && stretch <= WideValues && k % stretch == 0; stretch *= 2)
+        {
+            if (Bytes(stretch) % 8 == 0)
+            {
+                best = stretch;
+            }
+        }
+
+        return best;
+    }
 }
 
 /// <summary>What a stored kernel is compiled for besides the program: the scales and zero points kept apart (<see cref="StoredScales"/>) and the values of a row that share one (0: the whole row).</summary>
@@ -419,9 +443,11 @@ internal sealed class PtxBlockCode(StoredFormat format, StoredScaleShape scales 
     /// The values <paramref name="at"/> to <paramref name="at"/> + <paramref name="count"/> − 1 of the stored row at address
     /// <paramref name="row"/>, in a register each, zeros from <paramref name="length"/> on. <paramref name="at"/> is a
     /// multiple of <paramref name="count"/> (a divisor of <see cref="StoredFormat.Unit"/>) and one for a whole warp: each
-    /// place in the stretch has code of its own, and the warp takes one.
+    /// place in the stretch has code of its own, and the warp takes one. With <paramref name="whole"/>, the stretch
+    /// (<see cref="StoredFormat.WholeStretchFor"/>) every value asked for lies in a whole one of: no value is checked against
+    /// the row's length, and words load up to <see cref="Widest"/> at a time.
     /// </summary>
-    public string[] Unit(StringBuilder to, int count, string row, string at, string length)
+    public string[] Unit(StringBuilder to, int count, string row, string at, string length, int whole = 0)
     {
         var values = new string[count];
         for (int i = 0; i < count; i++)
@@ -435,16 +461,20 @@ internal sealed class PtxBlockCode(StoredFormat format, StoredScaleShape scales 
             return values;
         }
 
-        int stretch = format.Stretch, copies = stretch / count;
-        string number = Int32(), start = Int32(), left = Int32(), address = Int64();
+        int stretch = whole > 0 ? whole : format.Stretch, copies = stretch / count;
+        string number = Int32(), start = Int32(), address = Int64();
+        string? left = whole > 0 ? null : Int32();
         to.AppendLine(CultureInfo.InvariantCulture, $"""
                 div.u32 {number}, {at}, {stretch};
                 mul.lo.u32 {start}, {number}, {stretch};
-                min.u32 {left}, {start}, {length};
-                sub.u32 {left}, {length}, {left};
                 mul.wide.u32 {address}, {number}, {format.Bytes(stretch)};
                 add.u64 {address}, {address}, {row};
             """);
+        if (left is not null)
+        {
+            to.AppendLine($"    min.u32 {left}, {start}, {length};\n    sub.u32 {left}, {length}, {left};");
+        }
+
         string joined = Label();
         var labels = new string[copies];
         if (copies > 1)
@@ -475,7 +505,7 @@ internal sealed class PtxBlockCode(StoredFormat format, StoredScaleShape scales 
             {
                 int position = copy * count + i;
                 string value = Value(position);
-                _code.AppendLine(CultureInfo.InvariantCulture, $"    selp.f32 {values[i]}, {value}, 0f00000000, {Guard(position)};");
+                _code.AppendLine(Guard(position) is { } guard ? $"    selp.f32 {values[i]}, {value}, 0f00000000, {guard};" : $"    mov.f32 {values[i]}, {value};");
             }
 
             Close(to);

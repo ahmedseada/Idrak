@@ -92,9 +92,10 @@ internal abstract partial class DesktopTests : Tests
         foreach (var type in StoredKernelTypes(device).Where(t => WeightStorage.Multiplies(device.Backend, t)))
         {
             int unit = type.BlockSize == 1 && type.BlockBits < 8 ? 8 / type.BlockBits : type.BlockSize;
-            foreach (var (m, n, length) in new[] { (70, 130, 700), (200, 300, 512) })
+            // Rows that end within a stretch, then rows of whole ones (read without a check of their end).
+            foreach (var (m, n, length, odd) in new[] { (70, 130, 700, 1), (200, 300, 512, 1), (100, 90, 1024, 0) })
             {
-                int k = ((length + unit - 1) / unit | 1) * unit;
+                int k = ((length + unit - 1) / unit | odd) * unit;
                 var (bytes, values) = RandomBlocks(type, n * k, random);
                 using var stored = StoredWeight.FromStored(type, bytes, k, n, null, device);
                 using var plain = Tensor.Persistent(Transposed(values, n, k), [k, n], device);
@@ -121,9 +122,9 @@ internal abstract partial class DesktopTests : Tests
         foreach (var type in StoredKernelTypes(device).Where(t => WeightStorage.Multiplies(device.Backend, t)))
         {
             int unit = type.BlockSize == 1 && type.BlockBits < 8 ? 8 / type.BlockBits : type.BlockSize;
-            foreach (var (m, n, length) in new[] { (70, 130, 700), (200, 300, 512), (40, 50, 200) })
+            foreach (var (m, n, length, odd) in new[] { (70, 130, 700, 1), (200, 300, 512, 1), (40, 50, 200, 1), (100, 90, 1024, 0) })
             {
-                int k = ((length + unit - 1) / unit | 1) * unit;
+                int k = ((length + unit - 1) / unit | odd) * unit;
                 var (bytes, values) = RandomBlocks(type, n * k, random);
                 using var stored = StoredWeight.FromStored(type, bytes, k, n, null, device);
                 using var plain = Tensor.Persistent(Transposed(values, n, k), [k, n], device);
@@ -297,10 +298,11 @@ internal abstract partial class DesktopTests : Tests
         var backend = device.Backend;
         foreach (var type in StoredKernelTypes(device).Where(t => WeightStorage.Multiplies(backend, t)))
         {
-            int unit = type.BlockSize == 1 && type.BlockBits < 8 ? 8 / type.BlockBits : type.BlockSize, k = ((90 + unit - 1) / unit | 1) * unit;
-            foreach (var (experts, rows, n) in new[] { (3, 2, 70), (19, 60, 40) })
+            int unit = type.BlockSize == 1 && type.BlockBits < 8 ? 8 / type.BlockBits : type.BlockSize;
+            foreach (var (experts, rows, n, length, odd) in new[] { (3, 2, 70, 90, 1), (19, 60, 40, 128, 0) })
             {
                 using var scope = new TensorScope();
+                int k = ((length + unit - 1) / unit | odd) * unit;
                 int[] cuts = [0, .. Enumerable.Range(0, experts - 1).Select(_ => random.Next(rows + 1)).Order(), rows];
                 bool scaled = type.BlockSize == 1;
                 var layout = scaled ? new StoredScales(2, 32, (k + 31) / 32) : default;
