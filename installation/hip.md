@@ -33,8 +33,10 @@ assembly apart from the warm load.
 Weights and key/value caches kept in a type's own blocks (a GGUF block format, or any element type an app describes with
 a `Decoder`, and an `Encoder` where values are written) are computed on as stored: Idrak writes the kernels for a type at
 run time from its description, once for each program and shape, and keeps them in the kernel cache as a plug-in's.
-Products give the bits the expanded weights would. These kernels are proven by Idrak's GCN interpreter alone so far; the
-test groups `block programs` and `keep packed` run them on a GPU (`IDRAK_DEVICES=hip:0 IDRAK_FILTER="block programs|keep packed"`).
+Products give the bits the expanded weights would. A type whose description takes more registers than the GPU has, even
+one value at a time, is refused before it is kept: a load makes it float32 and its summary says so. These kernels are
+proven by Idrak's GCN interpreter alone so far; the test groups `block programs` and `keep packed` run them on a GPU
+(`IDRAK_DEVICES=hip:0 IDRAK_FILTER="block programs|keep packed"`).
 
 The kernels are unavailable, and every operation takes the host fallback, when `IDRAK_HIP_KERNELS=0` turns them off,
 when the GPU reports a target no registered GCN family handles (the reason names it: "not registered"; gfx9, gfx10 and

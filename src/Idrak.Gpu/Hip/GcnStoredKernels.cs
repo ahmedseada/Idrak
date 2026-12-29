@@ -87,6 +87,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         public BlockProgram?[] Programs { get; } = new BlockProgram?[31];
 
+        /// <summary>Whether every operation over the type has a kernel that fits (null: not asked yet).</summary>
+        public bool? Supported { get; set; }
+
         // The lanes a device times for a product, by the rows a block takes (0: tiles), the most lanes and the whole blocks.
         public ConcurrentDictionary<(int Rows, int Most, int Whole), (int[] Candidates, int Default)> Lanes { get; } = new();
     }
@@ -128,7 +131,8 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     private static bool HasColumnScales(in GcnStoredMatrix w) => w.Scales != 0 && w.Layout.BlockColumns < w.Values;
 
     // The lanes (a bit for each power of two) whose program takes rows of `values` in whole blocks. A widened decoder always
-    // does where the lanes divide the row; a type's own lane decoder may join more of the type's blocks than a row ends on.
+    // does where the lanes divide the row; a type's own lane decoder may join more of the type's blocks than a row ends on
+    // (its plain decoder widened is taken there).
     private int WholeBlocks(ElementType type, int values)
     {
         if (type.LaneDecoder is null)
@@ -146,10 +150,10 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         return whole;
     }
 
-    // The type's program decoding `lanes` values at a time whose blocks a row is whole ones of (`whole`: WholeBlocks), or
-    // null; one value at a time there is always the type's own decoder.
+    // The type's program decoding `lanes` values at a time (a divisor of the row) whose blocks a row is whole ones of
+    // (`whole`: WholeBlocks), or null.
     private BlockProgram? ProgramOf(ElementType type, Chosen chosen, int lanes, int whole) =>
-        (whole & lanes) != 0 ? ProgramOf(type, chosen, lanes) : lanes == 1 ? type.Decoder : null;
+        (whole & lanes) != 0 ? ProgramOf(type, chosen, lanes) : type.Decoder is { } plain && plain.CanWiden(lanes) ? plain.Widen(lanes) : null;
 
     private BlockProgram? ProgramOf(ElementType type, Chosen chosen, int lanes)
     {
@@ -158,8 +162,39 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         return program is { } made && made.Lanes == lanes ? made : null;
     }
 
+    // The times a use's kernel writes the program for one place in the block: 0 where each lane decodes at a place of its own.
+    private int Copies(Use use, int lanes) => use switch
+    {
+        Use.Tiles or Use.ExpertTiles => GcnKernels.TileSteps(TileDepth(), lanes),
+        Use.Transposed => GcnKernels.TransposedSteps(TileDepth(), lanes),
+        Use.Rows or Use.ExpertRows or Use.Expand or Use.Attention => 1,
+        _ => 0,
+    };
+
+    // The instructions of a step: those written for each place in the block, on average; or the program's, and where it finds
+    // the block of each value from the place, one more for each address it reads from (the lane's offset is added to it).
+    private static double StepsOf(BlockProgram program, int copies)
+    {
+        if (GcnKernels.WrittenOut(program, copies) is { } places)
+        {
+            return places.Average(p => p.Instructions.Length);
+        }
+
+        int instructions = program.Instructions.Length;
+        if (program.JoinedBlocks > 1 && program.BlockValues > program.Lanes)
+        {
+            var addresses = new HashSet<int>();
+            foreach (var x in program.Instructions)
+            {
+                instructions += x.Op == BlockOp.Load && program.Instructions[x.A].Op != BlockOp.Constant && addresses.Add(x.A) ? 1 : 0;
+            }
+        }
+
+        return instructions;
+    }
+
     // Lanes to try, the best first: the fewest whose values cost nearly the least, then half as many each time.
-    private List<int> LanesOf(ElementType type, Chosen chosen, int most, double perValue, int whole, bool exact = false)
+    private List<int> LanesOf(ElementType type, Chosen chosen, Use use, int most, double perValue, int whole, bool exact = false)
     {
         most = Math.Min(most, settings.Lanes is { } forced ? 1 << BitOperations.Log2((uint)Math.Max(1, forced)) : int.MaxValue);
         var costs = new List<(int Lanes, double Cost)>();
@@ -167,7 +202,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         {
             if (ProgramOf(type, chosen, lanes, whole) is { } program)
             {
-                costs.Add((lanes, (program.Instructions.Length + StepCost) / (double)lanes + perValue));
+                costs.Add((lanes, (StepsOf(program, Copies(use, lanes)) + StepCost) / lanes + perValue));
             }
         }
 
@@ -197,7 +232,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                 return ready;
             }
 
-            foreach (int lanes in LanesOf(type, chosen, shape.MostLanes, perValue, shape.Whole, shape.Exact))
+            foreach (int lanes in LanesOf(type, chosen, shape.Use, shape.MostLanes, perValue, shape.Whole, shape.Exact))
             {
                 var program = ProgramOf(type, chosen, lanes, shape.Whole)!;
                 foreach (var (key, write) in forms(program, program.Signature))
@@ -207,7 +242,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                         return chosen.ByShape[shape] = new(kernel, lanes, program.BlockValues, Tables(program.Tables), more is null ? 0 : Tables(more));
                     }
 
-                    if (exhausted == 'v')
+                    if (exhausted is 'v' or 'c')
                     {
                         break;                                                  // fewer lanes; the other forms save scalar registers
                     }
@@ -218,7 +253,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         }
     }
 
-    // The kernel kept under `key`, written and loaded once; null (and which registers ran out) when it does not fit.
+    // The kernel kept under `key`, written and loaded once; null (and what ran out) when it does not fit.
     private object? Kernel(string key, Func<GcnKernelSource> write, out char exhausted)
     {
         if (_refused.TryGetValue(key, out exhausted))
@@ -282,6 +317,48 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
     private bool Fits(long blocksX, long blocksY) => blocksX <= host.MostBlocks.X && blocksY <= host.MostBlocks.Y;
 
+    // ---- What a type may ask for -------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether every operation over the type has a kernel that fits the device's registers (and a branch's reach), if need be one
+    /// value at a time (and for an encoder, its values read again as they are used): asked before values of the type are kept as
+    /// stored. Worked out once a type, by writing the kernels that hold the most (the most rows a block, scales and zero points
+    /// that change along a row) and assembling them, the shortest first and by itself; nothing is loaded.
+    /// </summary>
+    internal bool Supports(ElementType type)
+    {
+        if (type.Decoder is null)
+        {
+            return false;
+        }
+
+        var chosen = _types.GetOrCreateValue(type);
+        lock (chosen)
+        {
+            return chosen.Supported ??= host.Fits(Forms(type).First()()) && Forms(type).Skip(1).AsParallel().All(write => host.Fits(write()));
+        }
+    }
+
+    private IEnumerable<Func<GcnKernelSource>> Forms(ElementType type)
+    {
+        var one = type.DecoderFor(1)!;
+        var form = new GcnKernels.StoredForm(one, settings.Unaligned, Scales: true, Zeros: true, ColumnScales: true);
+        int depth = TileDepth();
+        yield return () => GcnKernels.StoredExpand(form);
+        yield return () => GcnKernels.StoredRowsProduct(form, MostFewRows, slices: 4, inputs: 1, experts: false);
+        yield return () => GcnKernels.StoredRowsProduct(form, MostFewRows, slices: 1, inputs: 1, experts: true);
+        yield return () => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Product);
+        yield return () => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Experts);
+        yield return () => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Transposed);
+        yield return () => GcnKernels.StoredGather(form, indexed: true, ragged: true);
+        if (type.Encoder is { } encoder)
+        {
+            var joined = WholeWords(encoder);
+            yield return () => GcnKernels.StoredWrite(joined, ragged: true, keepAll: false);
+            yield return () => GcnKernels.StoredAttentionRows(new(one, one, settings.Unaligned));
+        }
+    }
+
     // ---- Products ----------------------------------------------------------------------------------------------------
 
     /// <summary>The rows up to which a product decodes as it multiplies, where the sum's order leaves the choice.</summary>
@@ -303,7 +380,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         lock (_gate)
         {
-            int usual = LanesOf(w.Type, chosen, most, rows, whole)[0];
+            int usual = LanesOf(w.Type, chosen, few ? Use.Rows : Use.Tiles, most, rows, whole)[0];
             var candidates = new List<int>();
             for (int lanes = Math.Max(1, usual / 4); lanes <= Math.Min(most, 4 * usual) && settings.Lanes is null; lanes *= 2)
             {
@@ -577,13 +654,11 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        // Blocks joined until they end on a word.
-        int blocks = 4 / Divides(4, encoder.BlockBytes % 4), padded = type.RowValues(dim), words = type.RowWords(dim), bytes = (int)type.ByteCount(padded);
-        var joined = encoder.Join(blocks);
+        int padded = type.RowValues(dim), words = type.RowWords(dim), bytes = (int)type.ByteCount(padded);
+        var joined = WholeWords(encoder);
         int chunks = Blocks(padded, joined.BlockValues);
         long total = (long)heads * steps * chunks;
-        if (4L * heads * capacity * words > MostReach || 4L * heads * steps * dim > MostReach || total > 1L << 30 || !Fits(Blocks(total, GcnKernels.StoredWave), 1)
-            || 4 * joined.Lanes > GcnBlockEmitter.MostOffset)
+        if (4L * heads * capacity * words > MostReach || 4L * heads * steps * dim > MostReach || total > 1L << 30 || !Fits(Blocks(total, GcnKernels.StoredWave), 1))
         {
             return false;
         }
@@ -599,6 +674,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             [source, cache, position, ready.Tables, U(steps), U(capacity), U(dim), U(words), U(chunks), U(total), last], host.Named ? Text($"stored_kv_write {heads * steps}x{dim}") : "", 0);
         return true;
     }
+
+    // An encoder's blocks joined until they end on a word.
+    private static BlockProgram WholeWords(BlockProgram encoder) => encoder.Join(4 / Divides(4, encoder.BlockBytes % 4));
 
     private Ready? WriteKernel(ElementType type, BlockProgram joined, bool ragged)
     {

@@ -478,7 +478,7 @@ internal sealed partial class GcnAssembler
         return RegisterFile(name[..digits]);
     }
 
-    private static bool TryIndex(ReadOnlySpan<byte> digits, out int index)
+    private static bool TryIndex(ReadOnlySpan<byte> digits, out int index, int most = 4)
     {
         int first = SkipSpaces(digits, 0), last = digits.Length;
         while (last > first && digits[last - 1] == (byte)' ')
@@ -488,7 +488,7 @@ internal sealed partial class GcnAssembler
 
         digits = digits[first..last];
         index = 0;
-        if (digits.IsEmpty || digits.Length > 4 || (digits.Length > 1 && digits[0] == (byte)'0'))
+        if (digits.IsEmpty || digits.Length > most || (digits.Length > 1 && digits[0] == (byte)'0'))
         {
             return false;
         }

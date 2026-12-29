@@ -12,6 +12,7 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] BlockProgramsGroup =
     [
         ("block programs: every registered type's decoder (each of ggml's block formats has one) gives its conversion's values bit for bit, plain, widened to 2 to 32 lanes and at constant positions; a program that disagrees with its type is refused naming the type", BlockProgramValues),
+        ("block programs: blocks of any number of values (3, 5, 6, 7, 12, 1,021 and more) widen to 2 to 64 lanes as whole blocks joined, giving the plain program's values bit for bit at a position known only as it runs and at constant ones, where nothing is left of finding the block; joined blocks past 32,768 values are refused, and programs whose lanes divide their blocks stay the ones they were", JoinedBlocks),
         ("block programs: types an app defines from a decoder alone (5 bits a value with a codebook, 3 values in 7 bytes, 12-bit floats) multiply as the float32 weights bit for bit on every device that stores decoded formats", AppDefinedTypes),
         ("block programs: the input's gradient through stored weights equals the float32 weights' bit for bit on the CPU and within rounding on a device, with nothing expanded whole", StoredGradients),
         ("block programs: a type described both ways stores and reads a key/value cache on every device (a row's padding zeros, blocks ending within a word), attends as the float32 cache over its values, and its tables and experts give the float32 ones'", TypedCacheAndTables),
@@ -87,6 +88,91 @@ internal abstract partial class DesktopTests : Tests
         catch (InvalidOperationException e)
         {
             Check(e.Message.Contains("wrong", StringComparison.Ordinal), e.Message);
+        }
+    }
+
+    private static void JoinedBlocks(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(JoinedBlocks)))
+        {
+            return;
+        }
+
+        var random = new Random(31);
+        foreach (int size in (int[])[3, 5, 6, 7, 12, 1021])
+        {
+            // Codes of 4 bits and a float16 scale.
+            int blockBytes = 2 + (size + 1) / 2;
+            var plain = BlockProgram.Create(size, blockBytes, (b, i) => b.Half(0) * (((b.Byte((i >> 1) + 2) >> ((i & 1) << 2)) & 15) - 8).ToFloat());
+            for (int lanes = 2; lanes <= 64; lanes *= 2)
+            {
+                int blocks = lanes / Math.Min(lanes, size & -size), joined = blocks * size;
+                Check(plain.CanWiden(lanes) == joined <= 32768, $"blocks of {size} at {lanes} lanes: {(joined <= 32768 ? "refused" : "taken")}");
+                if (joined > 32768)
+                {
+                    bool refused = false;
+                    try
+                    {
+                        plain.Widen(lanes);
+                    }
+                    catch (ArgumentException)
+                    {
+                        refused = true;
+                    }
+
+                    Check(refused, $"{lanes} lanes over blocks of {size} were joined");
+                    continue;
+                }
+
+                var wide = plain.Widen(lanes);
+                Check(wide.BlockValues == joined && wide.BlockBytes == blocks * blockBytes && wide.Lanes == lanes && wide.JoinedBlocks == blocks, $"blocks of {size} at {lanes} lanes: {wide.JoinedBlocks} joined, {wide.BlockValues} values");
+                var bytes = new byte[2 * wide.BlockBytes];
+                random.NextBytes(bytes);
+                float[] expected = new float[2 * joined], given = new float[2 * joined];
+                for (int i = 0; i < expected.Length; i++)
+                {
+                    int at = i / size * blockBytes, place = i % size;
+                    expected[i] = (float)BitConverter.ToHalf(bytes, at) * (((bytes[at + 2 + place / 2] >> (4 * (place & 1))) & 15) - 8);
+                }
+
+                wide.Decode(bytes, given);
+                Check(SameFloats(expected, given, out int differs), $"blocks of {size}, {lanes} lanes: value {differs}");
+                if (lanes > 2)
+                {
+                    plain.Widen(2).Widen(lanes).Decode(bytes, given);
+                    Check(SameFloats(expected, given, out differs), $"blocks of {size}, widened to 2 and to {lanes} lanes: value {differs}");
+                }
+
+                for (int first = 0; first < joined; first += lanes * Math.Max(1, joined / lanes / 7))
+                {
+                    var fixedAt = wide.At(first);
+                    fixedAt.Decode(bytes, given);
+                    Check(SameFloats(expected.AsSpan(first, lanes), given.AsSpan(0, lanes), out differs) && SameFloats(expected.AsSpan(joined + first, lanes), given.AsSpan(joined, lanes), out differs),
+                        $"blocks of {size}, {lanes} lanes at {first}: value {differs}");
+                    Check(!fixedAt.Instructions.ToArray().Any(x => x is { Op: BlockOp.Multiply, Kind: BlockKind.Int }) && fixedAt.JoinedBlocks == blocks, $"blocks of {size}, {lanes} lanes at {first}: the block is still worked out");
+                }
+            }
+        }
+
+        // Every size to 200 at 64 lanes, and the longest joined block of each number of lanes: each value says its block and its place.
+        foreach (var (size, lanes) in Enumerable.Range(3, 198).Select(s => (s, 64)).Concat([(16383, 2), (8191, 4), (4095, 8), (2047, 16), (1023, 32), (511, 64)]))
+        {
+            var wide = BlockProgram.Create(size, 1, (b, i) => (b.Byte(0) * 65536 + i).ToFloat()).Widen(lanes);
+            var bytes = Enumerable.Range(0, wide.BlockBytes).Select(i => (byte)(i * 37 + 1)).ToArray();
+            float[] given = new float[wide.BlockValues];
+            wide.Decode(bytes, given);
+            int differs = Enumerable.Range(0, given.Length).FirstOrDefault(i => given[i] != bytes[i / size] * 65536 + i % size, -1);
+            Check(differs < 0, $"blocks of {size} at {lanes} lanes: value {differs} is {given[Math.Max(0, differs)]}");
+        }
+
+        // What devices keep and apps ship is found by the program's signature: these were so before blocks of any size widened.
+        var coded = MadeUpTypes().First(t => t.Name == "made_up_5bit").Decoder!;
+        foreach (var (lanes, signature) in ((int, string)[])
+                 [(4, "3941188e2ef60f88ff32b146b08aef0e7db796d35ed77207e40c41126603c36b"), (8, "f5ae50d02da895ee1509127f3a6aa7fd6d62502bd88e6a94e852cdc780b52b6c"),
+                  (32, "696d649c98399e48f1cc18f82b6026d9cb9059f0e67c60f83856b35cc6596042")])
+        {
+            Check(coded.Widen(lanes).Signature == signature, $"{lanes} lanes: another program, {coded.Widen(lanes).Signature}");
         }
     }
 

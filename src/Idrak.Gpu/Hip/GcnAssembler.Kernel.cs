@@ -10,21 +10,22 @@ using Idrak.Gpu.Abstractions;
 namespace Idrak.Gpu.Hip;
 
 /// <summary>
-/// A kernel needs more registers than its declared block lets a lane (or a wave) hold: the kernel, the register file
-/// ('v' or 's'), how many it needs where it ran out and how many fit. Idrak's assembler does not spill yet.
+/// A kernel does not fit the device: it needs more registers than its declared block lets a lane (or a wave) hold (the kernel,
+/// the register file, 'v' or 's', how many it needs where it ran out and how many fit; Idrak's assembler does not spill yet),
+/// or its code is longer than a branch reaches over ('c').
 /// </summary>
 internal sealed class GcnAllocationException(string kernel, char file, int needed, int budget, string message) : InvalidOperationException(message)
 {
     /// <summary>The kernel's name.</summary>
     public string Kernel { get; } = kernel;
 
-    /// <summary>'v' for vector registers, 's' for scalar ones.</summary>
+    /// <summary>'v' for vector registers, 's' for scalar ones, 'c' for code.</summary>
     public char File { get; } = file;
 
-    /// <summary>The registers live where it ran out, the one being placed included.</summary>
+    /// <summary>The registers live where it ran out, the one being placed included; for code the dwords a branch passes over.</summary>
     public int Needed { get; } = needed;
 
-    /// <summary>The registers that fit.</summary>
+    /// <summary>The registers that fit; for code the dwords a branch reaches over.</summary>
     public int Budget { get; } = budget;
 }
 
@@ -33,7 +34,7 @@ internal sealed class GcnAllocationException(string kernel, char file, int neede
 /// turned into machine code. Its text is <see cref="Assemble"/>'s syntax, plus:
 /// <list type="bullet">
 /// <item>Virtual registers: <c>%v12</c> a vector register (a value per lane), <c>%s3</c> a scalar one (a value per wave),
-/// and ranges <c>%v[4:7]</c>, <c>%s[0:3]</c> of adjacent ones, numbered as the writer likes (0 to 9999 a file). A range
+/// and ranges <c>%v[4:7]</c>, <c>%s[0:3]</c> of adjacent ones, numbered as the writer likes (0 to 999999 a file). A range
 /// is placed where the hardware takes it (a scalar pair even, a scalar quad or more 4-aligned); a register named both
 /// alone and in a range is the range's.</item>
 /// <item>Directives, before the first instruction: <c>.kernel name</c> (first); <c>.arg name, bytes, global|value[,
@@ -550,6 +551,9 @@ internal sealed partial class GcnAssembler
     // Instructions of a kernel's text: checked, then kept.
     // ---------------------------------------------------------------------------------------------------------------
 
+    // The digits of a virtual register's number: a long program's kernel names tens of thousands.
+    private const int VirtualDigits = 6;
+
     // %s3, %v12, %s[4:7], %v[0:3]
     private int ParseVirtual(ReadOnlySpan<byte> line, int at)
     {
@@ -567,7 +571,7 @@ internal sealed partial class GcnAssembler
             int close = line[at..].IndexOf((byte)']');
             ReadOnlySpan<byte> range = close < 0 ? [] : line[(at + 1)..(at + close)];
             int colon = range.IndexOf((byte)':');
-            if (close < 0 || colon < 0 || !TryIndex(range[..colon], out low) || !TryIndex(range[(colon + 1)..], out int high) || high < low || high - low >= 16)
+            if (close < 0 || colon < 0 || !TryIndex(range[..colon], out low, VirtualDigits) || !TryIndex(range[(colon + 1)..], out int high, VirtualDigits) || high < low || high - low >= 16)
             {
                 throw Syntax(start, $"'{Text(line[start..(close < 0 ? line.Length : at + close + 1)])}' is not a range of 1 to 16 virtual registers (%v[low:high])");
             }
@@ -578,9 +582,9 @@ internal sealed partial class GcnAssembler
         else
         {
             int end = NameEnd(line, at);
-            if (!TryIndex(line[at..end], out low))
+            if (!TryIndex(line[at..end], out low, VirtualDigits))
             {
-                throw Syntax(start, $"'{Text(line[start..end])}' is not a virtual register (%v or %s and 0 to 9999)");
+                throw Syntax(start, $"'{Text(line[start..end])}' is not a virtual register (%v or %s and 0 to 999999)");
             }
 
             count = 1;

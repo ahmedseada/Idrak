@@ -13,8 +13,9 @@ namespace Idrak.Gpu.Hip;
 // Encoder where values are written): every operation of Backend.Stored.cs on GCN kernels Idrak writes at run time around
 // the type's program (GcnStoredKernels, GcnKernels.Stored.cs, .StoredAttention.cs) and loads as it loads a plug-in's
 // (HipBackend.Plugins.cs: assembled by Idrak's assembler for the device's target, kept in the kernel cache, unloaded with
-// the backend). A type without a description, a program that does not fit the device's registers one value at a time, and
-// sizes past the kernels' 32-bit offsets take the host fallback, as every other operation does; so do all of them while
+// the backend). A type without a description and one whose program does not fit the device's registers even one value at a
+// time are refused before anything is kept as stored (SupportsStoredType), so a load makes them float32; sizes past the
+// kernels' 32-bit offsets take the host fallback, as every other operation does, and so does everything while
 // IDRAK_HIP_KERNELS turns the library's kernels off. An app's kernel for a type (Kernels.RegisterFor) is chosen before any
 // of these is called.
 //
@@ -64,6 +65,9 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
         return Interlocked.CompareExchange(ref _stored, kernels, null) ?? kernels;
     }
 
+    /// <summary>Whether the type describes its blocks and the kernels written from the description fit this device's registers.</summary>
+    public override bool SupportsStoredType(ElementType type) => base.SupportsStoredType(type) && StoredKernels(type)?.Supports(type) == true;
+
     (int X, int Y) IGcnStoredHost.MostBlocks => (DeviceLimits.MaxGridDimX, DeviceLimits.MaxGridDimY);
 
     int IGcnStoredHost.LocalMemory => DeviceLimits.SharedMemoryPerBlock;
@@ -96,6 +100,24 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
         {
             exhausted = e.File;
             return null;
+        }
+    }
+
+    bool IGcnStoredHost.Fits(GcnKernelSource kernel)
+    {
+        if (TargetUnavailable(Name, DeviceLimits.Architecture, out var isa, out _) is not null)
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = new GcnKernel(Encoding.UTF8.GetString(kernel.Text), kernel.Name).Assemble(isa);
+            return true;
+        }
+        catch (GcnAllocationException)
+        {
+            return false;
         }
     }
 

@@ -43,6 +43,9 @@ internal sealed class GcnBlockNode
     /// <summary>The largest an integer may be, read as unsigned.</summary>
     internal uint Most { get; init; } = uint.MaxValue;
 
+    /// <summary>The operations one on another that it ends.</summary>
+    internal int Depth { get; init; }
+
     /// <summary>The memory reads it waits for, one after another.</summary>
     internal int Level;
 
@@ -152,7 +155,7 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
             _made[key] = node = new()
             {
                 Id = _ids++, Op = op, Kind = kind, A = a, B = b, C = c, Value = value, Bytes = bytes, Alignment = alignment, Place = place, Most = most,
-                Result = index is null ? null : Held(index),
+                Result = index is null ? null : Held(index), Depth = 1 + Math.Max(a?.Depth ?? 0, Math.Max(b?.Depth ?? 0, c?.Depth ?? 0)),
             };
         }
 
@@ -176,6 +179,7 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
 
     public GcnBlockNode Table(int number, BlockTable table, GcnBlockNode index)
     {
+        number = NumberOf(number, table);
         if (!_mostEntry.TryGetValue(table, out uint most))
         {
             foreach (int word in table.Words)
@@ -190,6 +194,26 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
     }
 
     private readonly Dictionary<BlockTable, uint> _mostEntry = [];
+
+    // A program written for one position numbers the tables it still reads there: each is one of those the kernel was given.
+    private int NumberOf(int number, BlockTable table)
+    {
+        static bool Same(BlockTable a, BlockTable b) => ReferenceEquals(a, b) || (a.Kind == b.Kind && a.Words.SequenceEqual(b.Words));
+        if (number < programTables.Count && Same(programTables[number], table))
+        {
+            return number;
+        }
+
+        for (int i = 0; i < programTables.Count; i++)
+        {
+            if (Same(programTables[i], table))
+            {
+                return i;
+            }
+        }
+
+        throw new InvalidOperationException("The program reads a table the kernel was not given.");
+    }
 
     public GcnBlockNode Value(int index) => Make(BlockOp.Value, BlockKind.Float, uint.MaxValue, value: index, place: Place);
 
@@ -649,10 +673,30 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
             return ReadAgain(n);
         }
 
-        var result = Written(n);
+        bool chain = n.Depth > 2 * DeepStep && !_deep;
+        if (chain)
+        {
+            // A value is written through what it reads, a call each: a long chain's links first, so that the stack holds a few.
+            _deep = true;
+            foreach (var link in Unwritten([n]))
+            {
+                if (link.Depth % DeepStep == 0)
+                {
+                    Get(link);
+                }
+            }
+        }
+
+        var result = n.Result ?? Written(n);
+        _deep &= !chain;
         n.Result = result;
         return result;
     }
+
+    // The operations one on another written by one call within another (no registered type's program has as many).
+    private const int DeepStep = 128;
+
+    private bool _deep;
 
     private Source Written(GcnBlockNode n)
     {

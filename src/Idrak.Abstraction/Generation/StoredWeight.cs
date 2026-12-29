@@ -321,7 +321,7 @@ public static class WeightStorage
 
     /// <summary>
     /// Whether <paramref name="backend"/> multiplies weights stored as <paramref name="type"/> with a kernel of its own
-    /// (<see cref="BackendCapabilities.StoresAnyFormat"/>, <see cref="BackendCapabilities.StoredFormats"/>) or with one
+    /// (<see cref="Backend.SupportsStoredType"/>) or with one
     /// registered for the type (<see cref="Ops.StoredMatMul"/>, <see cref="Kernels.RegisteredFor"/>): where it does
     /// not, a load expands them to float32 (a product through the host fallback would copy the weights on every call).
     /// </summary>
@@ -329,15 +329,8 @@ public static class WeightStorage
     {
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(type);
-        var capabilities = backend.Capabilities;
-        return type.ToFloat32 is not null && (capabilities.StoresAnyFormat || capabilities.StoresDecodedFormats && type.Decoder is not null
-            || Reads(capabilities, type) || Kernels.RegisteredFor(Ops.StoredMatMul, backend, type));
+        return type.ToFloat32 is not null && (backend.SupportsStoredType(type) || Kernels.RegisteredFor(Ops.StoredMatMul, backend, type));
     }
-
-    // Whether the device's own kernels read `type`: they know a format by its name, so an app's type registered under a
-    // built-in's name, with a layout of its own, is not the one they read.
-    private static bool Reads(BackendCapabilities capabilities, ElementType type) =>
-        capabilities.StoredFormats.Contains(type.Name) && (ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type));
 
     /// <summary>Publishes a load's <paramref name="summary"/> on <paramref name="device"/> to telemetry (<see cref="WeightsKept"/>, at <see cref="TelemetryLevel.Devices"/>).</summary>
     public static void Report(StoredWeightsSummary summary, Device device)

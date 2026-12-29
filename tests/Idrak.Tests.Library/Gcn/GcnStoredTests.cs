@@ -2,9 +2,15 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Runtime.InteropServices;
+using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Abstraction.Generation;
+using Idrak.Abstraction.Operations;
 using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
+using Idrak.Models;
 using Idrak.Tests.Gcn;
+using Idrak.Text;
+using Idrak.Text.Abstractions;
 
 // HIP's kernels over stored types (GcnStoredKernels, GcnKernels.Stored, .StoredAttention), written at run time around a
 // type's own program and run by the GCN interpreter: the planner itself runs, with the interpreter for its device, so
@@ -21,12 +27,14 @@ internal abstract partial class Tests
         ("gcn kernels: stored: every registered type with a decoder and made-up ones (3 values in 7 bytes, 2-bit codes, 256-value blocks, an 8,192-entry table, a codebook) expand and gather to their conversion's values bit for bit on gfx90c, gfx906, gfx1030 and gfx1100, at every number of values at a time", GcnStoredValues),
         ("gcn kernels: stored: with aligned reads alone (IDRAK_HIP_UNALIGNED=0) every type decodes to the same bits and no access is misaligned", GcnStoredAligned),
         ("gcn kernels: stored: a product over stored weights equals gemv_nn_f32's (few rows, sliced sums) and matmul_f32's (one chain; few rows and tiles) over the expanded weights bit for bit, for 1 to 70 rows, every type, with scales and zero points a row, a block of columns and a block of rows", GcnStoredProducts),
+        ("gcn kernels: stored: blocks of 3, 5, 6, 7, 12 and 1,021 values, joined to be decoded 1 to 16 at a time: products of 1, 8 and 64 rows, the input's gradient, the expansion and gathered rows equal the float32 kernels' over the types' values bit for bit", GcnStoredBlockSizes),
         ("gcn kernels: stored: a stored product of few rows plus a bias equals gemv_multi_f32's over the expanded weights with that bias bit for bit (what a float32 layer with a bias runs)", GcnStoredBias),
         ("gcn kernels: stored: the input's gradient equals matmul_f32's over the transposed expanded weights bit for bit, added to what dx held", GcnStoredTransposed),
         ("gcn kernels: stored: experts of few rows, many rows and none, with biases and without, more than a launch's, equal expert_matmul_f32's over the expanded weights bit for bit", GcnStoredExperts),
-        ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word), leaves the other positions alone, and expands to the CPU's values", GcnStoredCache),
+        ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word, blocks of 2,400 bytes), leaves the other positions alone, and expands to the CPU's values", GcnStoredCache),
         ("gcn kernels: stored: attention over a stored cache equals attention_decode_f32's and attention_tiled_r2/r4/r8_f32's over the expanded cache bit for bit (a window, a soft-cap, two splits merged)", GcnStoredAttention),
         ("gcn kernels: stored: kernels are made once for a program and its shape whatever the type's name, tables kept once, more lanes than the registers hold halved until they fit, the settings obeyed, and a type past every register refused without a failure", GcnStoredPlans),
+        ("gcn kernels: stored: a type whose program takes more registers than the GPU has is refused before it is kept: a GGUF model loads it as float32, its summary naming the device and the type, with no stored operation through the host; the file's own type is kept there", GcnStoredRefusedAtLoad),
         ("hip: the kernel set's image declares every kernel within the launch's argument bytes (the experts' about a kilobyte)", HipKernelSetLayouts),
     ];
 
@@ -87,6 +95,20 @@ internal abstract partial class Tests
             var image = GcnCodeObjectReader.Read(GcnCodeObject.Write(target, isa, 5, [code]), kernel.Name);
             Loads.Add((kernel.Name, image.Descriptor.Vgprs, default));
             return (code, image, System.Text.Encoding.UTF8.GetString(kernel.Text));
+        }
+
+        public bool Fits(GcnKernelSource kernel)
+        {
+            using var asm = new GcnAssembler(KernelTarget(isa), isa);
+            try
+            {
+                _ = asm.AssembleKernel(kernel.Text);
+                return true;
+            }
+            catch (GcnAllocationException)
+            {
+                return false;
+            }
         }
 
         public void Launch(object kernel, int blocksX, int blocksY, ReadOnlySpan<ulong> values, string what, double flops)
@@ -434,6 +456,57 @@ internal abstract partial class Tests
         }
     }
 
+    // Blocks of any number of values: codes of 4 bits and a float16 scale.
+    private static ElementType StoredSized(int values) => new()
+    {
+        Name = $"made_up_{values}_values", Summary = "codes of 4 bits and a float16 scale", BlockSize = values, BlockBits = 8 * (2 + (values + 1) / 2), IsFloat = true, IsSigned = true,
+        Decoder = BlockProgram.Create(values, 2 + (values + 1) / 2, (b, i) => b.Half(0) * (((b.Byte((i >> 1) + 2) >> ((i & 1) << 2)) & 15) - 8).ToFloat()),
+    };
+
+    internal static void GcnStoredBlockSizes(Device device)
+    {
+        _ = device;
+        var random = new Random(70);
+        foreach (var type in StoredMadeUp.Where(t => t.Name == "made_up_odd").Concat(((int[])[3, 5, 6, 7, 12, 1021]).Select(StoredSized)))
+        {
+            // Rows that 16 values at a time divide (8 of the longest, whose joined blocks are 8,168 values).
+            bool longest = type.BlockSize == 1021;
+            int k = (longest ? 8 : 16) * type.BlockSize, n = longest ? 5 : 67;
+            var (bytes, values) = StoredBlocks(type, n * k, random);
+            float[] w = StoredTransposed(values, n, k);
+            int[] picks = [n - 1, 0, 2, 2];
+            float[] gathered = [.. picks.SelectMany(p => values.Skip(p * k).Take(k))];
+            foreach (var isa in longest ? StoredIsas[1..2] : StoredIsas)
+            {
+                foreach (int? lanes in (int?[])[null, 1, 2, 4, 8, 16])
+                {
+                    if (lanes > (longest ? 8 : 16))
+                    {
+                        continue;
+                    }
+
+                    var host = new StoredInterpreter(isa);
+                    var kernels = new GcnStoredKernels(host, new() { Lanes = lanes });
+                    string what = $"{type.Name}, {(lanes is { } set ? $"{set} at a time" : "the planner's lanes")}";
+                    var matrix = new GcnStoredMatrix(type, StoredMap(host, type, bytes), 0, 0, n, k, default);
+                    Check(kernels.ProductLanes(matrix, 1, false).Default is var picked && (lanes is { } forced ? picked == forced : longest || picked > 1), $"{what} ({isa}): {picked} values at a time");
+                    foreach (var (m, sliced) in ((int, bool)[])[(1, true), (1, false), (8, true), (8, false), (64, false)])
+                    {
+                        StoredProductCase(host, kernels, matrix, w, RowsRandom(random, m * k, 1f), m, sliced, what);
+                    }
+
+                    float[] g = RowsRandom(random, 64 * n, 1f), old = RowsRandom(random, 64 * k, 1f);
+                    ulong dx = host.Memory.Map<float>("dx", old), expanded = host.Memory.Map("w", 4 * n * k), rows = host.Memory.Map("rows", 4 * picks.Length * k);
+                    Check(kernels.ProductTransposed(host.Memory.Map<float>("g", g), matrix, dx, 64), $"{what} ({isa}): no gradient");
+                    StoredSame(host.Memory.Read<float>(dx, 64 * k), FloatProductOf(isa, g, w, 64, k, n, false, old), $"{what}, transposed ({isa})");
+                    Check(kernels.Expand(matrix, expanded) && kernels.Gather(matrix, host.Memory.Map<int>("picks", picks), rows, picks.Length), $"{what} ({isa}): not expanded");
+                    StoredSame(host.Memory.Read<float>(expanded, n * k), w, $"{what}, expanded ({isa})");
+                    StoredSame(host.Memory.Read<float>(rows, picks.Length * k), gathered, $"{what}, gathered ({isa})");
+                }
+            }
+        }
+    }
+
     internal static void GcnStoredBias(Device device)
     {
         _ = device;
@@ -548,7 +621,15 @@ internal abstract partial class Tests
         var random = new Random(65);
         const int Heads = 3, Capacity = 7, Steps = 3, Position = 2;
         var cpu = CpuBackend.Instance;
-        foreach (var type in StoredTypes.Where(t => t.Encoder is not null))
+
+        // A block longer than an instruction's constant reaches: the address moves on as its words are written.
+        var longest = new ElementType
+        {
+            Name = "made_up_long", Summary = "600 float32 values, each turned over", BlockSize = 600, BlockBits = 600 * 32, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(600, 2400, (b, i) => (b.UInt32(i << 2) ^ -1).AsFloat()),
+            Encoder = BlockProgram.CreateEncoder(600, 2400, b => [.. Enumerable.Range(0, 600).Select(i => b.Value(i).AsInt() ^ -1)]),
+        };
+        foreach (var type in StoredTypes.Where(t => t.Encoder is not null).Append(longest))
         {
             foreach (int dim in (int[])[StoredRow(type, 16), StoredRow(type, 16) + 1, 5])
             {
@@ -695,20 +776,21 @@ internal abstract partial class Tests
         Check(kernels.KernelCount == 1 && host.Tables == 1, $"{kernels.KernelCount} kernels and {host.Tables} tables for one program of two names");
         Check(kernels.Product(x, new(type, weight, 0, 0, n, k, default), y, 3, false) && kernels.KernelCount == 2 && host.Tables == 1, "another number of rows is another kernel over the same tables");
 
-        // A type's own lane decoder runs where a row is whole blocks of it, and the plain one where it is not: 72 and 36 values of
-        // blocks of 24 and of 3, which a row of 72 first must not decide for the other.
+        // A type's own lane decoder runs where a row is whole blocks of it, and the plain one widened where it is not: 72 and 36
+        // values of blocks of 24 and of 12, which a row of 72 first must not decide for the other.
         var own = StoredMadeUp.First(t => t.LaneDecoder is not null);
         var lanesHost = new StoredInterpreter(isa);
         var lanesKernels = new GcnStoredKernels(lanesHost, new());
-        foreach (var (values4, joined) in ((int, bool)[])[(72, true), (36, false), (72, true)])
+        foreach (var (values4, made) in ((int, int)[])[(72, 1), (36, 2), (72, 2)])
         {
             var (ownBytes, ownValues) = StoredBlocks(own, 3 * values4, random);
             float[] ox = RowsRandom(random, values4, 1f);
             var ownMatrix = new GcnStoredMatrix(own, StoredMap(lanesHost, own, ownBytes), 0, 0, 3, values4, default);
             ulong oy = lanesHost.Memory.Map("y", 4 * 3);
             int picked = lanesKernels.ProductLanes(ownMatrix, 1, false).Default;
-            Check(picked > 1 == joined, $"rows of {values4}: {picked} values at a time, which {(joined ? "its lane decoder's blocks fit" : "no whole block of its lane decoder fits")}");
+            Check(picked > 1, $"rows of {values4}: {picked} values at a time");
             Check(lanesKernels.Product(lanesHost.Memory.Map<float>("x", ox), ownMatrix, oy, 1, false), $"rows of {values4}: no product");
+            Check(lanesKernels.KernelCount == made, $"rows of {values4}: {lanesKernels.KernelCount} kernels, not {made} (one for its lane decoder, one for its decoder widened)");
             StoredSame(lanesHost.Memory.Read<float>(oy, 3), FloatProductOf(isa, ox, StoredTransposed(ownValues, 3, values4), 1, 3, values4, false), $"{own.Name}, rows of {values4}");
         }
 
@@ -742,6 +824,14 @@ internal abstract partial class Tests
         ulong sy = small.Memory.Map("y", 4 * 20 * n);
         Check(new GcnStoredKernels(small, new()).Product(small.Memory.Map<float>("x", RowsRandom(random, 20 * k, 1f)), new(type, StoredMap(small, type, bytes), 0, 0, n, k, default), sy, 20, false), "no tile fits");
 
+        // Every registered and made-up type has a kernel for each operation, on each kind of card.
+        foreach (var target in StoredIsas)
+        {
+            var asked = new GcnStoredKernels(new StoredInterpreter(target), new());
+            string refused = string.Join(", ", StoredTypes.Where(t => !asked.Supports(t)));
+            Check(refused.Length == 0, $"refused on {target}: {refused}");
+        }
+
         // A program that takes many registers a value: as many lanes as fit, and refused when one does not.
         ElementType Wide(int held) => new()
         {
@@ -774,15 +864,141 @@ internal abstract partial class Tests
             bool made = planned.Product(registers.Memory.Map<float>("x", wx), new(wide, StoredMap(registers, wide, wideBytes), 0, 0, 3, 16, default), wy, 1, false);
             Check(made == fits, $"{held} registers a value: {(made ? "" : "no ")}kernel ({string.Join(", ", registers.Loads)})");
             Check(registers.Loads.Any(l => l.Exhausted == 'v'), $"{held} registers a value at 8 lanes fit: {string.Join(", ", registers.Loads)}");
+            int loads = registers.Loads.Count;
+            Check(planned.Supports(wide) == fits && planned.Supports(wide) == fits && registers.Loads.Count == loads, $"{held} registers a value: supported is {!fits}, or a kernel was loaded to tell");
             if (made)
             {
                 StoredSame(registers.Memory.Read<float>(wy, 3), FloatProductOf(isa, wx, StoredTransposed(wideValues, 3, 16), 1, 3, 16, false), wide.Name);
             }
         }
 
+        // A program longer than a branch reaches over, which holds few registers: refused as well, whoever asks.
+        var endless = new ElementType
+        {
+            Name = "made_up_endless", Summary = "a value of 40,000 steps", BlockSize = 1, BlockBits = 32, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(1, 4, (b, _) =>
+            {
+                var value = b.UInt32(0);
+                for (int i = 0; i < 20000; i++)
+                {
+                    value = (value ^ (i + 100)) * 5;
+                }
+
+                return (value >> 8).ToFloat();
+            }),
+        };
+        var lengths = new StoredInterpreter(isa);
+        var refusing = new GcnStoredKernels(lengths, new());
+        ulong ly = lengths.Memory.Map("y", 4 * 3);
+        Check(!refusing.Supports(endless) && !refusing.Product(lengths.Memory.Map<float>("x", RowsRandom(random, 16, 1f)), new(endless, StoredMap(lengths, endless, new byte[4 * 3 * 16]), 0, 0, 3, 16, default), ly, 1, false)
+              && lengths.Loads.Count > 0 && lengths.Loads.All(l => l.Exhausted == 'c'), $"a program of 40,000 steps: {string.Join(", ", lengths.Loads)}");
+
         var settings = HipBackend.StoredSettings("8", "32", "0", "off");
         Check(settings is { Lanes: 8, Depth: 32, FewRows: 0, Unaligned: false }, $"the settings read: {settings}");
         Check(HipBackend.StoredSettings(null, "deep", "-1", "1") is { Lanes: null, Depth: null, FewRows: null, Unaligned: true }, "settings that say nothing");
+    }
+
+    // ---- A load ------------------------------------------------------------------------------------------------------
+
+    // Memory and copies like the minimum backend's, its capabilities a test's, and for a type the answer HIP gives.
+    internal sealed class TypedBackend(BackendCapabilities capabilities, Func<ElementType, bool>? supports = null) : MinimalBackend
+    {
+        public override BackendCapabilities Capabilities { get; } = capabilities;
+
+        public override string Kind => "typed";
+
+        public override string Name => "typed (tests)";
+
+        public override bool SupportsStoredType(ElementType type) => base.SupportsStoredType(type) && supports?.Invoke(type) != false;
+    }
+
+    private sealed class TypedProvider(Backend backend) : IDeviceProvider
+    {
+        public string Name => "typed";
+
+        public string Summary => "a test device that takes the stored types HIP's planner has kernels for";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public int Count => 1;
+
+        public Backend Create(int ordinal) => backend;
+
+        public bool IsStarted(int ordinal) => false;
+
+        public bool Listed(int ordinal) => false;
+
+        public string? Note(int ordinal) => "test backend: by name only";
+    }
+
+    internal static void GcnStoredRefusedAtLoad(Device device)
+    {
+        _ = device;
+
+        // q8_0's values by a program that holds hundreds of integers together: every part joined twice, so that they cancel.
+        var heavy = new ElementType
+        {
+            Name = "q8_0", Summary = "q8_0's blocks, decoded with more registers than a GPU has", BlockSize = 32, BlockBits = 8 * 34, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(32, 34, (b, i) =>
+            {
+                var code = b.SByte(i + 2);
+                var parts = Enumerable.Range(1, 300).Select(p => (code + p) * (2 * p + 1)).ToArray();
+                var none = b.Int(0);
+                foreach (var part in parts.Concat(parts))
+                {
+                    none ^= part;
+                }
+
+                return (code + none).ToFloat() * b.Half(0);
+            }),
+        };
+        var planner = new GcnStoredKernels(new StoredInterpreter(StoredIsas[1]), new());
+        Check(!planner.Supports(heavy) && planner.Supports(ElementTypes.Get("q8_0")), "the heavy type fits the registers, or q8_0 does not");
+        var backend = new TypedBackend(CpuBackend.Instance.Capabilities with { SpanAttentionHeadDim = 0, StoresAnyFormat = false, StoresDecodedFormats = true }, planner.Supports);
+        string cache = Path.Combine(Path.GetTempPath(), "ns-refused-" + Guid.NewGuid().ToString("N"));
+        DeviceProviders.Register(new TypedProvider(backend));
+        try
+        {
+            var typed = Device.Get("typed");
+            string folder = GgufModel.Prepare(TestData("gguf/tiny-qwen3-q8.gguf"), cache);
+            (float Loss, StoredWeightsSummary? Weights, string[] Stored) Run(bool keep)
+            {
+                using var trace = Kernels.Trace(backend);
+                using var model = PretrainedModel.Load(folder, new PretrainedOptions { Device = typed, KeepPacked = keep });
+                int[] ids = [.. model.Tokenizer!.Encode("the answer is in the thin rain, and then another answer")];
+                float loss = FineTuner.Evaluate(model, [new TrainingSequence(ids, [.. ids.Select(_ => true)])]);
+                return (loss, model.KeptWeights, [.. trace.HostCallsByOperation.Keys.Where(o => o.Contains("Stored", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
+            }
+
+            var expanded = Run(keep: false);
+            ElementTypes.Register(heavy);
+            (float Loss, StoredWeightsSummary? Weights, string[] Stored) refused;
+            try
+            {
+                refused = Run(keep: true);
+            }
+            finally
+            {
+                ElementTypes.Unregister(heavy.Name);
+            }
+
+            Check(refused.Weights is { Kept: 0, Expanded: > 0, Why: { } why } && why.Contains("typed", StringComparison.Ordinal) && why.Contains("q8_0", StringComparison.Ordinal),
+                $"refused: {refused.Weights}");
+            Check(refused.Stored.Length == 0, $"stored operations through the host: {string.Join(", ", refused.Stored)}");
+            Check(BitConverter.SingleToInt32Bits(refused.Loss) == BitConverter.SingleToInt32Bits(expanded.Loss), $"loss {refused.Loss} refused, {expanded.Loss} asked for as float32");
+
+            // What the check is for: q8_0's own program is taken, and this device, which has no kernel for it, runs it on the host.
+            var kept = Run(keep: true);
+            Check(kept.Weights is { Kept: > 0, Expanded: 0 } && kept.Stored.Contains(nameof(Backend.StoredMatMul)), $"kept: {kept.Weights}, through the host: {string.Join(", ", kept.Stored)}");
+        }
+        finally
+        {
+            DeviceProviders.Unregister("typed");
+            if (Directory.Exists(cache))
+            {
+                Directory.Delete(cache, true);
+            }
+        }
     }
 
     // The set as a device's load checks it: every kernel's layout read from the image's own metadata.

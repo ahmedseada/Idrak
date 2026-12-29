@@ -20,8 +20,11 @@ internal interface IGcnStoredHost
     /// <summary>The device address of <paramref name="words"/>, copied to it and kept while the host lives.</summary>
     ulong Keep(int[] words);
 
-    /// <summary><paramref name="kernel"/> made ready, or null when it takes more registers than the device has: <paramref name="exhausted"/> 'v' (vector) or 's' (scalar).</summary>
+    /// <summary><paramref name="kernel"/> made ready, or null when it does not fit the device: <paramref name="exhausted"/> 'v' (vector registers), 's' (scalar ones) or 'c' (its code, longer than a branch reaches).</summary>
     object? Load(GcnKernelSource kernel, out char exhausted);
+
+    /// <summary>Whether <paramref name="kernel"/> fits the device, as <see cref="Load"/> says it (nothing is loaded; called from several threads at once).</summary>
+    bool Fits(GcnKernelSource kernel);
 
     /// <summary>Queues a kernel <see cref="Load"/> gave over <paramref name="blocksX"/> x <paramref name="blocksY"/> blocks; <paramref name="what"/> names it (empty unless <see cref="Named"/>).</summary>
     void Launch(object kernel, int blocksX, int blocksY, ReadOnlySpan<ulong> values, string what, double flops);

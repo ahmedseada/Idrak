@@ -180,6 +180,10 @@ public delegate BlockValue[] BlockEncode(BlockBuilder block);
 /// </example>
 public sealed class BlockProgram
 {
+    // The most values of a joined block whose blocks are found from the position (Widen): rows are whole blocks, so a longer one
+    // would fit next to none, and up to here a position's block follows from one 32-bit product (BlockBuilder.Locate).
+    private const int MostJoinedValues = 1 << 15;
+
     private readonly BlockLaneDecode _body;
     private readonly BlockEncode? _encode;
     private readonly ConcurrentDictionary<int, BlockProgram> _widened = new();
@@ -189,9 +193,9 @@ public sealed class BlockProgram
     private string? _signature;
     private BlockEvaluator? _evaluator;
 
-    private BlockProgram(int values, int bytes, int lanes, BlockLaneDecode body, int? at)
+    private BlockProgram(int values, int bytes, int lanes, BlockLaneDecode body, int? at, int joined = 1)
     {
-        (BlockValues, BlockBytes, Lanes, _body) = (values, bytes, lanes, body);
+        (BlockValues, BlockBytes, Lanes, _body, JoinedBlocks) = (values, bytes, lanes, body, joined);
         var builder = new BlockBuilder(values, bytes, lanes);
         var index = at is { } constant ? builder.Int(constant) : builder.IndexValue();
         _encode = null;
@@ -237,7 +241,7 @@ public sealed class BlockProgram
 
     private BlockProgram(int values, int bytes, BlockEncode encode, int blocks)
     {
-        (BlockValues, BlockBytes, Lanes, _body, _encode) = (checked(values * blocks), checked(bytes * blocks), (checked(bytes * blocks) + 3) / 4, null!, encode);
+        (BlockValues, BlockBytes, Lanes, _body, _encode, JoinedBlocks) = (checked(values * blocks), checked(bytes * blocks), (checked(bytes * blocks) + 3) / 4, null!, encode, blocks);
         var builder = new BlockBuilder(BlockValues, BlockBytes, encoding: true);
         var words = new BlockValue[Lanes];
         for (int b = 0; b < blocks; b++)
@@ -305,6 +309,14 @@ public sealed class BlockProgram
     /// <summary>Bytes a block takes.</summary>
     public int BlockBytes { get; }
 
+    /// <summary>
+    /// Blocks of the program it was made from that one of this one's holds: 1, or as many as <see cref="Widen"/> or <see cref="Join"/>
+    /// put together. Where a decoder joins several and still takes more than one step to a block (blocks of 3 values, 8 at a
+    /// time: 24 values in 3 steps), which of them a value lies in follows from the position, so a kernel that writes the steps
+    /// out one after another (<see cref="At"/>) leaves that arithmetic out.
+    /// </summary>
+    public int JoinedBlocks { get; }
+
     /// <summary>Values the program gives at a time (an encoder's words).</summary>
     public int Lanes { get; }
 
@@ -322,10 +334,11 @@ public sealed class BlockProgram
 
     /// <summary>
     /// The program giving <paramref name="lanes"/> values at a time (a power of two): this one's values at each position, their
-    /// shared work done once. Lanes past the block join whole blocks into one (int8 with 4 lanes: blocks of 4 values in 4
-    /// bytes), so the program's own <see cref="BlockValues"/> say what rows it takes. Made once for each number.
+    /// shared work done once. Lanes that do not divide the block join the fewest blocks they do divide into one (int8 with 4
+    /// lanes: blocks of 4 values in 4 bytes; blocks of 3 values with 8 lanes: 8 of them, 24 values), so the program's own
+    /// <see cref="BlockValues"/> say what rows it takes: any row of whole blocks that the lanes divide too. Made once for each number.
     /// </summary>
-    /// <exception cref="ArgumentException">The lanes are no power of two, below this program's, or neither divide the block nor hold whole ones.</exception>
+    /// <exception cref="ArgumentException">The lanes are no power of two, below this program's, or would join blocks past 32,768 values.</exception>
     public BlockProgram Widen(int lanes)
     {
         CheckLanes(lanes);
@@ -344,25 +357,53 @@ public sealed class BlockProgram
     }
 
     /// <summary>Whether <see cref="Widen"/> takes <paramref name="lanes"/>.</summary>
-    public bool CanWiden(int lanes) =>
-        !Encodes && lanes >= Lanes && System.Numerics.BitOperations.IsPow2(lanes) && (BlockValues % lanes == 0 || lanes % BlockValues == 0);
+    public bool CanWiden(int lanes)
+    {
+        if (Encodes || lanes < Lanes || !System.Numerics.BitOperations.IsPow2(lanes))
+        {
+            return false;
+        }
+
+        long blocks = BlocksFor(lanes);
+        return blocks == 1 || lanes % BlockValues == 0 || (blocks * BlockValues <= MostJoinedValues && blocks * BlockBytes <= int.MaxValue);
+    }
+
+    // The fewest blocks whose values a power of two divides: as many as it has factors of two that a block has not.
+    private int BlocksFor(int lanes) => lanes / Math.Min(lanes, BlockValues & -BlockValues);
 
     private BlockProgram WidenTo(int lanes)
     {
-        int blocks = Math.Max(1, lanes / BlockValues);
-        return new BlockProgram(BlockValues * blocks, checked(BlockBytes * blocks), lanes, (b, index) =>
+        int blocks = BlocksFor(lanes), joined = checked(BlockValues * blocks);
+        return new BlockProgram(joined, checked(BlockBytes * blocks), lanes, (b, index) =>
         {
             var values = new BlockValue[lanes];
             for (int i = 0; i < lanes; i += Lanes)
             {
-                using (b.Block(blocks == 1 ? 0 : i / BlockValues * BlockBytes))
+                BlockBuilder.Restore block;
+                BlockValue place;
+                if (blocks == 1)
                 {
-                    _body(b, blocks == 1 ? index + i : b.Int(i % BlockValues)).CopyTo(values, i);
+                    (block, place) = (b.Block(0), index + i);
+                }
+                else if (b.Constant(index) is { } at)
+                {
+                    (block, place) = (b.Block((at + i) / BlockValues * BlockBytes), b.Int((at + i) % BlockValues));
+                }
+                else
+                {
+                    // The block a value lies in and its place there follow from the position.
+                    (var start, place) = b.Locate(index + i, BlockValues, BlockBytes, joined - 1);
+                    block = b.Block(start);
+                }
+
+                using (block)
+                {
+                    _body(b, place).CopyTo(values, i);
                 }
             }
 
             return values;
-        }, null);
+        }, null, JoinedBlocks * blocks);
     }
 
     /// <summary>
@@ -377,7 +418,7 @@ public sealed class BlockProgram
             throw new ArgumentOutOfRangeException(nameof(first), first, $"A position in a block of {BlockValues} values is a multiple of {Lanes} below it.");
         }
 
-        return new BlockProgram(BlockValues, BlockBytes, Lanes, _body, first);
+        return new BlockProgram(BlockValues, BlockBytes, Lanes, _body, first, JoinedBlocks);
     }
 
     /// <summary>Decodes <paramref name="destination"/>.Length values (whole blocks) from <paramref name="source"/> on the CPU, many at a time with vectors.</summary>

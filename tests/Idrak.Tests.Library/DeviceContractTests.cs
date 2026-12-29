@@ -122,6 +122,21 @@ internal abstract partial class Tests
         Check(((Operation[])[Ops.StoredMatMul, Ops.ExpandStored, Ops.StoredMatMulTransposed, Ops.StoredGather, Ops.ExpertStoredMatMul, Ops.KeyValueWriteStored, Ops.KeyValueExpandStored,
             Ops.AttentionStored]).All(hip.OwnKernels.Contains), "HIP has a kernel for every operation over values kept as stored");
 
+        // What a device takes as stored follows from its capabilities unless it answers for a type itself: any type that widens,
+        // one that describes its blocks, or one named, where an app's type under a built-in's name is not the one its kernels read.
+        var none = CpuBackend.Instance.Capabilities with { StoresAnyFormat = false, StoresDecodedFormats = false, StoredFormats = System.Collections.Frozen.FrozenSet<string>.Empty };
+        ElementType int8 = ElementType.Int8, plain = new() { Name = "test-plain", Summary = "a conversion alone", BlockSize = 2, BlockBits = 16, ToFloat32 = (_, values) => values.Clear() };
+        var renamed = new ElementType { Name = int8.Name, Summary = "an app's own", BlockBits = 8, Decoder = BlockProgram.Create(1, 1, (b, _) => b.Byte(0).ToFloat()) };
+        foreach (var (capabilities, takes) in ((BackendCapabilities, (bool Int8, bool Plain, bool Renamed))[])
+                 [(none, (false, false, false)), (none with { StoresAnyFormat = true }, (true, true, true)), (none with { StoresDecodedFormats = true }, (true, false, true)),
+                  (none with { StoredFormats = System.Collections.Frozen.FrozenSet.ToFrozenSet([int8.Name]) }, (true, false, false))])
+        {
+            var typed = new TypedBackend(capabilities);
+            var given = (typed.SupportsStoredType(int8), typed.SupportsStoredType(plain), typed.SupportsStoredType(renamed));
+            Check(given == takes, $"any {capabilities.StoresAnyFormat}, decoded {capabilities.StoresDecodedFormats}, named {capabilities.StoredFormats.Count}: takes {given}, not {takes}");
+            Check(!new TypedBackend(capabilities, _ => false).SupportsStoredType(int8) && !WeightStorage.Multiplies(new TypedBackend(capabilities, _ => false), int8), "a type the device itself refuses is taken");
+        }
+
         // What the check is for: the CPU's capabilities taken over whole, as HIP's were, name what only the CPU has.
         claimed = ClaimsWithoutKernel(hip, Device.Cpu.Backend.Capabilities);
         Check(claimed.SequenceEqual(["StridedInputs: AttentionTiledStrided", "StridedInputs: AttentionTiledStridedBackward", "StridedInputs: BatchedMatMulStrided", "StridedInputs: StridedCopy"]),

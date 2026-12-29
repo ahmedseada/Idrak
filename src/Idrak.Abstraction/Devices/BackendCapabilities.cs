@@ -71,7 +71,8 @@ public sealed record BackendCapabilities
 
     /// <summary>
     /// Whether this device multiplies weights kept in their file's format of every element type that describes its decoding
-    /// (<see cref="ElementType.Decoder"/>), with kernels it makes from the description. Default: false.
+    /// (<see cref="ElementType.Decoder"/>), with kernels it makes from the description; one whose description does not fit the
+    /// device is refused by itself (<see cref="Backend.SupportsStoredType"/>, what a load asks). Default: false.
     /// </summary>
     public bool StoresDecodedFormats { get; init; }
 

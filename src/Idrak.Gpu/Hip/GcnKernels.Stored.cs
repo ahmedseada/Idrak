@@ -174,6 +174,44 @@ internal static partial class GcnKernels
 
     private static uint MostIndex(BlockProgram program) => (uint)(program.BlockValues - program.Lanes);
 
+    // The most instructions of a program one kernel writes out for its positions: an instruction is 8 bytes at most with its
+    // constant, and every family's instruction cache holds 32 KB, half of it left to the rest of the kernel.
+    private const int MostWrittenOut = 2048;
+
+    /// <summary>
+    /// The program at each place in its block, for a kernel whose lanes all decode at the same one and that writes each
+    /// <paramref name="copies"/> times: where several of the type's blocks are joined and still take more than one step (3 values a
+    /// block, 8 at a time), which block a value lies in is then a constant, not worked out a lane at a time. Null where that is
+    /// not so, or where it would be too long: the kernel then keeps the place in a register.
+    /// </summary>
+    internal static BlockProgram[]? WrittenOut(BlockProgram program, int copies)
+    {
+        long steps = program.BlockValues / program.Lanes, most = MostWrittenOut / Math.Max(1, copies);
+        if (copies < 1 || program.JoinedBlocks == 1 || steps == 1 || steps * program.Lanes > most)
+        {
+            return null;
+        }
+
+        var written = new BlockProgram[steps];
+        long total = 0;
+        for (int s = 0; s < written.Length; s++)
+        {
+            written[s] = program.At(s * program.Lanes);
+            total += written[s].Instructions.Length;
+        }
+
+        return total <= most ? written : null;
+    }
+
+    /// <summary>The times a tile's kernel writes a program of <paramref name="lanes"/> values: its steps along a wave's quarter of the depth.</summary>
+    internal static int TileSteps(int depth, int lanes) => depth / 4 / lanes;
+
+    /// <summary>
+    /// The times the transposed product's kernel does, with a wave's lanes a stored row each and all at one place of theirs: 0 for a
+    /// tile of fewer rows than a wave has lanes.
+    /// </summary>
+    internal static int TransposedSteps(int depth, int lanes) => depth >= StoredWave ? depth / lanes / 4 : 0;
+
     // `count` words from a scalar address into adjacent scalar registers.
     private static void LoadScalars(IGcnText w, int first, int count, string from, int bytes)
     {
@@ -312,9 +350,15 @@ internal static partial class GcnKernels
     }
 
     // Positions [start, end) of the stored rows at `from` + each lane's `offset`, a wave's lanes together, L values a step
-    // (start, end: scalar registers, multiples of L; start "0" for the row's own start).
-    private static void StoredWalk(IGcnText w, BlockProgram program, bool unaligned, string tables, string from, string offset, string start, string end, StoredSteps steps)
+    // (start, end: scalar registers, multiples of L; start "0" for the row's own start). `whole`: whole blocks of the program.
+    private static void StoredWalk(IGcnText w, BlockProgram program, bool unaligned, string tables, string from, string offset, string start, string end, StoredSteps steps, bool whole = false)
     {
+        if (WrittenOut(program, 1) is { } places)
+        {
+            StoredWalkWritten(w, program, places, unaligned, tables, from, offset, start, end, steps, whole);
+            return;
+        }
+
         int lanes = program.Lanes;
         bool many = program.BlockValues > lanes;
         string position = w.S(), at = w.SPair(), index = many ? w.S() : "";
@@ -365,6 +409,61 @@ internal static partial class GcnKernels
             w.L($"s_cmp_lt_u32 {index}, {program.BlockValues}");
             w.L($"s_cbranch_scc1 {step}");
             w.L($"s_mov_b32 {index}, 0");
+        }
+
+        w.L($"s_add_u32 {PairLo(at)}, {PairLo(at)}, {program.BlockBytes}");
+        w.L($"s_addc_u32 {PairHi(at)}, {PairHi(at)}, 0");
+        w.L($"s_cmp_lt_u32 {position}, {end}");
+        w.L($"s_cbranch_scc1 {block}");
+        w.Label(done);
+    }
+
+    // The same walk with each place in the block written out: the loop is over blocks, entered at the place `start` lies at.
+    private static void StoredWalkWritten(IGcnText w, BlockProgram program, BlockProgram[] places, bool unaligned, string tables, string from, string offset, string start, string end,
+        StoredSteps steps, bool whole)
+    {
+        string position = w.S(), at = w.SPair(), block = w.NewLabel(), done = w.NewLabel(), index = "";
+        var enter = Array.ConvertAll(places, _ => w.NewLabel());                // a place's own basic block: its loads take the last one's registers
+        w.L($"s_mov_b32 {position}, {start}");
+        w.L($"s_cmp_ge_u32 {position}, {end}");
+        w.L($"s_cbranch_scc1 {done}");
+        if (start == "0")
+        {
+            w.L($"s_mov_b64 {at}, {from}");
+        }
+        else
+        {
+            (string bytes, index) = BlockOf(w, start, program);
+            w.L($"s_add_u32 {PairLo(at)}, {PairLo(from)}, {bytes}");
+            w.L($"s_addc_u32 {PairHi(at)}, {PairHi(from)}, 0");
+        }
+
+        var emitter = new GcnBlockEmitter(w, tables, program.Tables, unaligned) { Place = new(at, offset) };
+        emitter.Begin();
+        steps.Begin?.Invoke(position);
+        for (int p = 1; p < places.Length && index.Length > 0; p++)
+        {
+            w.L($"s_cmp_eq_u32 {index}, {p * program.Lanes}");
+            w.L($"s_cbranch_scc1 {enter[p]}");
+        }
+
+        w.Label(block);
+        for (int p = 0; p < places.Length; p++)
+        {
+            if (p > 0)
+            {
+                w.Label(enter[p]);
+            }
+
+            steps.Step?.Invoke(position);
+            emitter.Write(places[p].EmitValues(emitter, places[p].EmitBlock(emitter)), steps.Use, steps.Before);
+            w.L($"s_add_u32 {position}, {position}, {program.Lanes}");
+            steps.Next?.Invoke();
+            if (!whole && p + 1 < places.Length)
+            {
+                w.L($"s_cmp_ge_u32 {position}, {end}");
+                w.L($"s_cbranch_scc1 {done}");
+            }
         }
 
         w.L($"s_add_u32 {PairLo(at)}, {PairLo(at)}, {program.BlockBytes}");
@@ -541,7 +640,7 @@ internal static partial class GcnKernels
                     w.Add64(pointer, StoredText($"{4 * lanes}"));
                 }
             },
-        });
+        }, whole: slices == 1);
 
         if (slices > 1)
         {
@@ -873,10 +972,12 @@ internal static partial class GcnKernels
         private readonly string _matrix, _offset, _slot, _shift, _scaleRow, _tables;
         private readonly (string Scale, string Zero) _scale = ("", "");
         private readonly int _lds, _steps;
+        private readonly BlockProgram[]? _places;
 
         public StoredRowsOfK(ProductWriter w, StoredForm form, StoredOperands from, string first, int lds, int depth)
         {
-            (_w, _form, _lds, _steps) = (w, form, lds, depth / 4 / form.Program.Lanes);
+            (_w, _form, _lds, _steps) = (w, form, lds, TileSteps(depth, form.Program.Lanes));
+            _places = WrittenOut(form.Program, _steps);
             string last = w.S(), lane = w.V(), wave = w.S(), t = w.S(), clamped = w.V();
             w.L($"s_sub_u32 {last}, {w.Scalar("n")}, {first}");
             w.L($"s_sub_u32 {last}, {last}, 1");
@@ -927,8 +1028,23 @@ internal static partial class GcnKernels
                 _w.L($"s_addc_u32 {PairHi(at)}, {PairHi(_matrix)}, 0");
                 var by = _form is { Scales: true, ColumnScales: true } ? _reader.Load(_scaleRow, _reader.Column(position)) : _scale;
                 _emitter.Place = new(at, _offset, index, MostIndex: MostIndex(program));
-                _emitter.Write(program.EmitValues(_emitter, program.EmitBlock(_emitter)), (e, value) => _w.L($"ds_write_b32 {_slot}, {_reader.Apply(value, by)}{Slot(e)}"));
-                _w.L($"s_branch {done}");
+                void Written(BlockProgram one)
+                {
+                    _emitter.Write(one.EmitValues(_emitter, one.EmitBlock(_emitter)), (e, value) => _w.L($"ds_write_b32 {_slot}, {_reader.Apply(value, by)}{Slot(e)}"));
+                    _w.L($"s_branch {done}");
+                }
+
+                // The wave's place in the block chooses the code written for it.
+                for (int p = 1; p < (_places?.Length ?? 0); p++)
+                {
+                    string other = _w.NewLabel();
+                    _w.L($"s_cmp_lg_u32 {index}, {p * program.Lanes}");
+                    _w.L($"s_cbranch_scc1 {other}");
+                    Written(_places![p]);
+                    _w.Label(other);
+                }
+
+                Written(_places?[0] ?? program);
                 _w.Label(past);
                 for (int e = 0; e < program.Lanes; e++)
                 {
@@ -944,14 +1060,18 @@ internal static partial class GcnKernels
         }
     }
 
-    // Outputs along k, the sums along the stored rows: a lane decodes L columns of one stored row at a time.
+    // Outputs along k, the sums along the stored rows: a lane decodes L columns of one stored row at a time, a wave's lanes
+    // the chunks of L columns of some rows; or, where the program is written out for each place in its block (WrittenOut), one
+    // chunk of 64 rows, so that the place is one for the wave.
     private sealed class StoredColumns : IStoredTileMatrix
     {
         private readonly ProductWriter _w;
         private readonly StoredForm _form;
         private readonly StoredScaleReader _reader;
         private readonly GcnBlockEmitter _emitter;
-        private readonly string _matrix, _tileBytes, _bytes, _index, _row, _slot, _scaleColumn = "";
+        private readonly BlockProgram[]? _places;
+        private readonly string _matrix, _tileBytes, _bytes = "", _index = "", _row, _slot, _scaleColumn = "";
+        private readonly string _first, _last, _wave = "";
         private readonly int _lds, _rounds, _rowsApart;
 
         public StoredColumns(ProductWriter w, StoredForm form, StoredOperands from, string first, int lds, int depth)
@@ -959,23 +1079,40 @@ internal static partial class GcnKernels
             var program = form.Program;
             int lanes = program.Lanes, across = StoredWave / lanes;
             (_w, _form, _lds, _rounds, _rowsApart) = (w, form, lds, depth * across / MatMulThreads, MatMulThreads / across);
-            string chunk = w.V(), position = w.V(), last = w.S(), column = w.V(), rowBytes = w.Scalar("rowbytes");
-            (_row, _slot) = (w.V(), w.V());
-            w.L($"v_and_b32_e32 {chunk}, {across - 1}, {w.Tid}");
-            w.L($"v_lshrrev_b32_e32 {_row}, {BitOperations.Log2((uint)across)}, {w.Tid}");
-            w.L($"v_lshlrev_b32_e32 {column}, {BitOperations.Log2((uint)lanes)}, {chunk}");
-            w.L($"v_lshl_add_u32 {_slot}, {_row}, 6, {column}");
-            w.L($"v_lshlrev_b32_e32 {_slot}, 2, {_slot}");
+            _places = WrittenOut(program, TransposedSteps(depth, lanes));
+            string position = w.V(), last = w.S(), column = w.V(), rowBytes = w.Scalar("rowbytes");
+            (_row, _slot, _first, _last) = (w.V(), w.V(), first, last);
             w.L($"s_sub_u32 {last}, {w.Scalar("k")}, {lanes}");
-            w.L($"v_add_u32_e32 {position}, {first}, {column}");
-            w.L($"v_min_u32_e32 {position}, {last}, {position}        ; the columns past k read the last ones (not stored)");
-            (_bytes, _index) = BlockOf(w, position, program);
+            if (_places is not null)
+            {
+                string t = w.S();
+                _wave = w.S();
+                w.L($"v_readfirstlane_b32 {t}, {w.Tid}");
+                w.L($"s_lshr_b32 {_wave}, {t}, 6");
+                w.L($"v_and_b32_e32 {_row}, 63, {w.Tid}");
+                w.L($"s_mul_i32 {t}, {_wave}, {lanes}");
+                w.L($"v_lshl_add_u32 {_slot}, {_row}, 6, {t}");
+                w.L($"v_lshlrev_b32_e32 {_slot}, 2, {_slot}");
+            }
+            else
+            {
+                string chunk = w.V();
+                w.L($"v_and_b32_e32 {chunk}, {across - 1}, {w.Tid}");
+                w.L($"v_lshrrev_b32_e32 {_row}, {BitOperations.Log2((uint)across)}, {w.Tid}");
+                w.L($"v_lshlrev_b32_e32 {column}, {BitOperations.Log2((uint)lanes)}, {chunk}");
+                w.L($"v_lshl_add_u32 {_slot}, {_row}, 6, {column}");
+                w.L($"v_lshlrev_b32_e32 {_slot}, 2, {_slot}");
+                w.L($"v_add_u32_e32 {position}, {first}, {column}");
+                w.L($"v_min_u32_e32 {position}, {last}, {position}        ; the columns past k read the last ones (not stored)");
+                (_bytes, _index) = BlockOf(w, position, program);
+            }
+
             _matrix = w.SPair();
             w.L($"s_mov_b64 {_matrix}, {from.Weight}");
             _tileBytes = w.S();
             w.L($"s_mul_i32 {_tileBytes}, {rowBytes}, {depth}");
             _reader = new StoredScaleReader(w, form, from.Scales, from.Zeros);
-            if (form is { Scales: true, ColumnScales: true })
+            if (form is { Scales: true, ColumnScales: true } && _places is null)
             {
                 _scaleColumn = _reader.Column(position);
             }
@@ -989,7 +1126,12 @@ internal static partial class GcnKernels
             var program = _form.Program;
             string last = _w.S();
             _w.L($"s_sub_u32 {last}, {left}, 1");
-            for (int r = 0; r < _rounds; r++)
+            for (int r = 0; _places is not null && r < _rounds; r++)
+            {
+                DecodeWritten(_places, r, t0, left, last);
+            }
+
+            for (int r = 0; _places is null && r < _rounds; r++)
             {
                 string row = _w.V(), clamped = _w.V(), offset = _w.V(), inside = _w.SPair();
                 _w.L($"v_add_u32_e32 {row}, {r * _rowsApart}, {_row}");
@@ -1018,6 +1160,56 @@ internal static partial class GcnKernels
                     _w.Label(_w.NewLabel());
                 }
             }
+        }
+
+        // Chunk 4c + wave of 64 of the tile's rows, a lane each: every lane at the same place of its block, whose own code runs.
+        private void DecodeWritten(BlockProgram[] places, int round, string t0, string left, string last)
+        {
+            int lanes = _form.Program.Lanes, chunks = StoredWave / lanes / 4, c = round % chunks, rows = StoredWave * (round / chunks);
+            string row = _w.V(), clamped = _w.V(), offset = _w.V(), inside = _w.SPair(), position = _w.S(), done = _w.NewLabel();
+            _w.L($"v_add_u32_e32 {row}, {rows}, {_row}");
+            _w.L($"v_cmp_gt_u32_e64 {inside}, {left}, {row}");
+            _w.L($"v_min_u32_e32 {clamped}, {last}, {row}");
+            _w.L($"v_mul_lo_u32 {offset}, {clamped}, {_w.Scalar("rowbytes")}");
+            _w.L($"s_mul_i32 {position}, {_wave}, {lanes}");
+            _w.L($"s_add_u32 {position}, {position}, {4 * c * lanes}");
+            _w.L($"s_add_u32 {position}, {position}, {_first}");
+            _w.L($"s_min_u32 {position}, {position}, {_last}           ; the columns past k read the last ones (not stored)");
+            var (bytes, index) = BlockOf(_w, position, _form.Program);
+            string at = _w.V();
+            _w.L($"v_add_u32_e32 {at}, {bytes}, {offset}");
+            (string Scale, string Zero) by = ("", "");
+            if (_form.Scales)
+            {
+                string stored = _w.V();
+                _w.L($"v_add_u32_e32 {stored}, {t0}, {clamped}");
+                by = _reader.Load(_reader.Row(stored), _form.ColumnScales ? _reader.Column(position) : "");
+            }
+
+            _emitter.Place = new(_matrix, at);
+            for (int p = places.Length - 1; p >= 0; p--)
+            {
+                string other = _w.NewLabel();
+                if (p > 0)
+                {
+                    _w.L($"s_cmp_lg_u32 {index}, {p * lanes}");
+                    _w.L($"s_cbranch_scc1 {other}");
+                }
+
+                _emitter.Write(places[p].EmitValues(_emitter, places[p].EmitBlock(_emitter)), (e, value) =>
+                {
+                    string kept = _w.V();
+                    _w.L($"v_cndmask_b32_e64 {kept}, 0, {_reader.Apply(value, by)}, {inside}");
+                    _w.L($"ds_write_b32 {_slot}, {kept}{ProductWriter.Offset(_lds + 4 * (StoredWave * rows + 4 * c * lanes + e))}");
+                });
+                if (p > 0)
+                {
+                    _w.L($"s_branch {done}");
+                    _w.Label(other);
+                }
+            }
+
+            _w.Label(done);
         }
 
         public void Next() => _w.Add64(_matrix, _tileBytes);
@@ -1054,7 +1246,7 @@ internal static partial class GcnKernels
         {
             Begin = scales.Begin,
             Step = scales.Step,
-        });
+        }, whole: true);
         w.L($"s_endpgm");
         return w.Source();
     }
@@ -1190,7 +1382,22 @@ internal static partial class GcnKernels
 
         string cache = w.Pointer("cache"), saved = w.SPair(), lastWord = w.S();
         w.L($"s_sub_u32 {lastWord}, {w.Scalar("words")}, 1");
-        int four = 0;
+        int four = 0, reached = 0;
+
+        // Word e of the block, the words taken in order: the address moves on where an instruction's constant ends.
+        string Cached(int e)
+        {
+            if (4 * e - reached > GcnBlockEmitter.MostOffset)
+            {
+                string moved = w.SPair();
+                w.L($"s_add_u32 {PairLo(moved)}, {PairLo(cache)}, {4 * e - reached}");
+                w.L($"s_addc_u32 {PairHi(moved)}, {PairHi(cache)}, 0");
+                (cache, reached) = (moved, 4 * e);
+            }
+
+            return cache + ProductWriter.Offset(4 * e - reached);
+        }
+
         emitter.Write(encoder.EmitValues(emitter, encoder.EmitBlock(emitter)), (e, value) =>
         {
             if (ragged)
@@ -1204,7 +1411,7 @@ internal static partial class GcnKernels
                 w.L($"v_and_b32_e32 {kept}, {value}, {kept}");
                 w.L($"v_cmp_ge_u32_e32 vcc, {lastWord}, {index}");
                 w.L($"s_and_saveexec_b64 {saved}, vcc");
-                w.L($"global_store_dword {target}, {kept}, {cache}{ProductWriter.Offset(4 * e)}");
+                w.L($"global_store_dword {target}, {kept}, {Cached(e)}");
                 w.L($"s_mov_b64 exec, {saved}");
                 return;
             }
@@ -1212,7 +1419,7 @@ internal static partial class GcnKernels
             int run = words - words % 4;
             if (e >= run)
             {
-                w.L($"global_store_dword {target}, {value}, {cache}{ProductWriter.Offset(4 * e)}");
+                w.L($"global_store_dword {target}, {value}, {Cached(e)}");
                 return;
             }
 
@@ -1220,7 +1427,7 @@ internal static partial class GcnKernels
             w.L($"v_mov_b32_e32 %v{four + e % 4}, {value}");
             if (e % 4 == 3)
             {
-                w.L($"global_store_dwordx4 {target}, %v[{four}:{four + 3}], {cache}{ProductWriter.Offset(4 * (e - 3))}");
+                w.L($"global_store_dwordx4 {target}, %v[{four}:{four + 3}], {Cached(e - 3)}");
             }
         }, keepAll: keepAll);
         w.L($"s_endpgm");
