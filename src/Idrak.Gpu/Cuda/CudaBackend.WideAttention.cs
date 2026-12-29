@@ -27,12 +27,9 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Tests and benchmarks: the rows a block of the wide kernel serves together, its warps, and whether its sums stay in shared memory, instead of what the device's limits give.</summary>
     internal static (int Rows, int Warps, bool Shared)? WideAttentionCut { get; set; }
 
-    // The registers a thread can name.
-    private const int ThreadRegisters = 255;
-
     // The rows a block serves together at most: each keeps about eight registers through the loop (its range, maximum, sum,
     // decay and score) beside a tile's values (32) and some 80 more, within those a thread can name.
-    private const int WideRowRegisters = 8, WideTileRegisters = 32 + 80;
+    private static readonly int WideRows = PtxKernels.RowsWithin(each: 8, besides: 32 + 80);
 
     // The shape for heads of `dim`. Several rows (a prompt): as many together as a thread's registers hold, each key and value
     // decoded once for them, their sums in the block's part of the partial results, so nothing of the head's width is in
@@ -41,7 +38,7 @@ internal sealed unsafe partial class CudaBackend
     private PtxKernels.WideAttentionShape WideShape(int dim, int rowsPerHead, bool together, bool starts, ulong query)
     {
         int units = (dim + 31) / 32, registers = _limits.RegistersPerBlock > 0 ? _limits.RegistersPerBlock : 65536;
-        int most = Math.Clamp(registers / (32 * ThreadRegisters), 1, units);
+        int most = Math.Clamp(registers / (32 * PtxKernels.ThreadRegisters), 1, units);
         int width = query % 16 == 0 && dim % 4 == 0 ? 4 : query % 8 == 0 && dim % 2 == 0 ? 2 : 1;
         bool tail = dim % 32 != 0;
         if (WideAttentionCut is { } cut)
@@ -49,8 +46,8 @@ internal sealed unsafe partial class CudaBackend
             return new PtxKernels.WideAttentionShape(together ? cut.Rows : 1, cut.Warps, cut.Shared ? units * 32 : 0, starts, tail, width);
         }
 
-        int rows = together ? Math.Min(rowsPerHead, (ThreadRegisters - WideTileRegisters) / WideRowRegisters) : 1;
-        var shape = new PtxKernels.WideAttentionShape((int)BitOperations.RoundUpToPowerOf2((uint)(rows / 2 + 1)), together ? Math.Min(2, most)
+        int rows = together ? Math.Min(WideRows, (int)BitOperations.RoundUpToPowerOf2((uint)rowsPerHead)) : 1;
+        var shape = new PtxKernels.WideAttentionShape(rows, together ? Math.Min(2, most)
             : (int)BitOperations.RoundUpToPowerOf2((uint)(most / 2 + 1)), together ? 0 : units * 32, starts, tail, width);
         if (shape.SharedBytes > _limits.SharedPerBlock)
         {
@@ -87,7 +84,7 @@ internal sealed unsafe partial class CudaBackend
         {
             // A prompt's groups fill the device by themselves, or are shared out until they do: nothing to measure, and a
             // prompt's launches are long ones to time.
-            int resident = Math.Max(1, _multiprocessors) * Math.Max(1, (_limits.RegistersPerBlock > 0 ? _limits.RegistersPerBlock : 65536) / (32 * shape.Warps * ThreadRegisters));
+            int resident = Math.Max(1, _multiprocessors) * Math.Max(1, (_limits.RegistersPerBlock > 0 ? _limits.RegistersPerBlock : 65536) / (32 * shape.Warps * PtxKernels.ThreadRegisters));
             RunDecode(attention, SplitCounters(groups), Math.Clamp((resident + groups - 1) / groups, 1, Math.Clamp(capacity / 64, 1, 64)), 1, P(position));
             return;
         }

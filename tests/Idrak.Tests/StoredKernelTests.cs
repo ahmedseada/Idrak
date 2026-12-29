@@ -14,7 +14,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("stored kernels: few rows (1, 3, 8 and 13) through large stored weights give the float32 weights' products on the device bit for bit, for block formats, tables, sub-byte codes and made-up blocks, whatever a row's length", OnTheDevice(StoredFewRowProducts)),
         ("stored kernels: many rows through stored weights, and the input's gradient, give the float32 weights' within rounding or bit for bit, tiles of every size alike", OnTheDevice(StoredTileProducts)),
-        ("stored kernels: many rows through stored weights in bfloat16 (MixedPrecision) give the float32 weights' bfloat16 products bit for bit, and the input's gradient within rounding", OnTheDevice(StoredReducedProducts)),
+        ("stored kernels: many rows through stored weights in bfloat16, float16 and fp8 (MixedPrecision) give the float32 weights' products in that precision bit for bit, and the input's gradient within rounding, on the same kinds of kernel", OnTheDevice(StoredReducedProducts)),
         ("stored kernels: scales and zero points of any layout (a value, a part of a step, more than a step, a whole row; blocks of rows) in every stored operation", OnTheDevice(StoredScaleLayouts)),
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
         ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts'", OnTheDevice(StoredExpertProducts)),
@@ -132,17 +132,29 @@ internal abstract partial class DesktopTests : Tests
                 using var plain = Tensor.Persistent(Transposed(values, n, k), [k, n], device);
                 using var scope = new TensorScope();
                 using var none = Autograd.NoGrad();
-                using var mode = MixedPrecision.Use(MatMulPrecision.BFloat16);
                 var x = Tensor.From(RandomFloats(random, m * k), [m, k], device);
-                float[] a = x.MatMul(plain).ToArray(), b = stored.MatMul(x).ToArray();
-                Check(SameFloats(a, b, out int at), $"{type} on {device} in bfloat16, [{m}, {k}] x [{k}, {n}]: output {at} is {b[Math.Min(at, b.Length - 1)]}, not {a[Math.Min(at, a.Length - 1)]}");
-
                 var g = Tensor.From(RandomFloats(random, m * n), [m, n], device);
                 var start = RandomFloats(random, m * k);
-                Tensor da = Tensor.From(start, [m, k], device), db = Tensor.From(start, [m, k], device);
-                device.Backend.BatchedMatMul(g.Storage, plain.Storage, da.Storage, 1, m, k, n, false, true, 1f);
-                device.Backend.StoredMatMulTransposed(g.Storage, stored.StoredValues.Storage, null, null, db.Storage, m, n, k, default);
-                Close(da.ToArray(), db.ToArray(), $"{type} on {device} in bfloat16, gradient [{m}, {n}] x [{n}, {k}]");
+                foreach (var precision in new[] { MatMulPrecision.BFloat16, MatMulPrecision.Float16, MatMulPrecision.Float8 })
+                {
+                    using var mode = MixedPrecision.Use(precision);
+                    long InFloat32(Action run)
+                    {
+                        long before = ElementTypes.Conversions;
+                        run();
+                        return ElementTypes.Conversions - before;
+                    }
+
+                    float[] a = [], b = [];
+                    long plainly = InFloat32(() => a = x.MatMul(plain).ToArray()), storedly = InFloat32(() => b = stored.MatMul(x).ToArray());
+                    string what = $"{type} on {device} in {precision}";
+                    Check(SameFloats(a, b, out int at), $"{what}, [{m}, {k}] x [{k}, {n}]: output {at} is {b[Math.Min(at, b.Length - 1)]}, not {a[Math.Min(at, a.Length - 1)]}");
+                    Tensor da = Tensor.From(start, [m, k], device), db = Tensor.From(start, [m, k], device);
+                    plainly += InFloat32(() => device.Backend.BatchedMatMul(g.Storage, plain.Storage, da.Storage, 1, m, k, n, false, true, 1f));
+                    storedly += InFloat32(() => device.Backend.StoredMatMulTransposed(g.Storage, stored.StoredValues.Storage, null, null, db.Storage, m, n, k, default));
+                    Close(da.ToArray(), db.ToArray(), $"{what}, gradient [{m}, {n}] x [{n}, {k}]");
+                    Check(!device.Backend.Capabilities.StoresDecodedFormats || storedly <= plainly, $"{what}: {storedly} stored products ran in float32, {plainly} of the float32 weights'");
+                }
             }
         }
     }
@@ -605,6 +617,8 @@ internal abstract partial class DesktopTests : Tests
             Tensor cache = Tensor.Zeros([heads, capacity, words], device), wide = Tensor.Zeros([heads * capacity, dim], device), attended = Tensor.Zeros([heads, dim], device);
             Tensor tiled = Tensor.Zeros([heads, dim], device), experts = Tensor.Zeros([100, n], device), whole = Tensor.Zeros([k, n], device);
             Tensor wideStep = Tensor.Zeros([heads, wideDim], device), widePrompt = Tensor.Zeros([heads, prompt, wideDim], device);
+            var reduced = new[] { MatMulPrecision.BFloat16, MatMulPrecision.Float16, MatMulPrecision.Float8 }
+                .Select(p => (Precision: p, Product: Tensor.Zeros([100, n], device), Gradient: Tensor.Zeros([100, k], device))).ToArray();
             void Step()
             {
                 backend.StoredMatMul(x.Storage, w, null, null, few.Storage, 2, n, k, default);
@@ -620,6 +634,13 @@ internal abstract partial class DesktopTests : Tests
                 backend.AttentionStored(wideQueries.Storage, wideCache.Storage, wideCache.Storage, position.Storage, wideStep.Storage, heads, 1, 1, capacity, wideDim, 0.05f, false, type);
                 backend.AttentionStored(wideQueries.Storage, wideCache.Storage, wideCache.Storage, position.Storage, widePrompt.Storage, heads, prompt, prompt, capacity, wideDim, 0.05f, true, type);
                 backend.ExpertStoredMatMul(x.Storage, offsets.Storage, [(w, null, null, null), (w, null, null, null)], experts.Storage, 100, k, n, default);
+                foreach (var (precision, product, gradient) in reduced)
+                {
+                    using var mode = MixedPrecision.Use(precision);
+                    backend.StoredMatMul(x.Storage, w, null, null, product.Storage, 100, n, k, default);
+                    backend.Fill(gradient.Storage, 100 * k, 0f);
+                    backend.StoredMatMulTransposed(product.Storage, w, null, null, gradient.Storage, 100, n, k, default);
+                }
             }
 
             // Two tokens, one position after the other.
@@ -640,13 +661,14 @@ internal abstract partial class DesktopTests : Tests
                 Step();
             }
 
-            return [few, many, back, rows, cache, wide, attended, tiled, experts, whole, wideStep, widePrompt];
+            return [few, many, back, rows, cache, wide, attended, tiled, experts, whole, wideStep, widePrompt, .. reduced.SelectMany(r => new[] { r.Product, r.Gradient })];
         }
 
         // Recorded first, before any of these kernels exists.
         var replayed = Run(recorded: true);
         var called = Run(recorded: false);
-        string[] names = ["few rows", "many rows", "the input's gradient", "gathered rows", "the cache", "the widened cache", "attention", "tiled attention", "experts", "the expanded weights", "a wide head's attention", "a prompt's wide heads"];
+        string[] names = ["few rows", "many rows", "the input's gradient", "gathered rows", "the cache", "the widened cache", "attention", "tiled attention", "experts", "the expanded weights", "a wide head's attention", "a prompt's wide heads",
+            "the bfloat16 product", "the bfloat16 gradient", "the float16 product", "the float16 gradient", "the fp8 product", "the fp8 gradient"];
         for (int i = 0; i < names.Length; i++)
         {
             Close(called[i].ToArray(), replayed[i].ToArray(), $"{device}: {names[i]} of a recorded graph");

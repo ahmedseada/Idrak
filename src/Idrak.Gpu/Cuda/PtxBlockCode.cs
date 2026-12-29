@@ -20,12 +20,19 @@ internal sealed class StoredFormat
     /// <summary>Values the kernels step a row by: the slices of k the few-row float32 product sums (gemv_nn_f32) and a tile's step.</summary>
     public const int Unit = 32;
 
-    // The longest stretch written out: past it (blocks of an odd number of values, say 1021) positions are worked out as the
-    // kernel runs instead, so no type makes a kernel without bound.
-    private const int LongestStretch = 4096;
+    /// <summary>
+    /// The longest stretch written out, in values: past it (blocks of an odd number of values, say 1021) positions are worked
+    /// out as the kernel runs instead, so no type makes a kernel without bound. IDRAK_CUDA_STORED_STRETCH sets it at start
+    /// (a kernel's text and the time to compile it grow with it). Results never depend on it.
+    /// </summary>
+    internal static int LongestStretch { get; } =
+        int.TryParse(Environment.GetEnvironmentVariable("IDRAK_CUDA_STORED_STRETCH"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int values) && values > 0 ? values : 4096;
 
-    // The few-row product's stretch grows to this many bytes in flight a thread, and up to these values of code, where the row allows.
-    private const int WideBytes = 128, WideValues = 512;
+    // A stretch grows past the shortest only for wider loads, so at most to an eighth of the longest; the few-row product's
+    // until a thread has a word of its own line for each lane of a warp in flight (32 lanes of 4 bytes: a line).
+    private static int WideValues => LongestStretch / 8;
+
+    private const int WideBytes = Unit * sizeof(float);
 
     private static readonly ConditionalWeakTable<ElementType, StoredFormat> Formats = [];
 

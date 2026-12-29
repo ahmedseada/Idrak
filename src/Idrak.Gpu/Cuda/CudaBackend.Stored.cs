@@ -32,6 +32,10 @@ internal sealed unsafe partial class CudaBackend
         AttentionRows,
         AttentionTiled,
         AttentionWide,
+        TensorHalf,
+        TensorHalfTransposed,
+        RowShifts,
+        ColumnShifts,
     }
 
     // A stored kernel: what it does, the program it is made from (its content, never a type's name) and what it is cut to.
@@ -72,10 +76,14 @@ internal sealed unsafe partial class CudaBackend
                 StoredKernelKind.Few => PtxKernels.StoredFew(source, kernel.Few),
                 StoredKernelKind.Tile => PtxKernels.StoredTile(source, kernel.Rows, kernel.Columns, transposed: false),
                 StoredKernelKind.TileTransposed => PtxKernels.StoredTile(source, kernel.Rows, kernel.Columns, transposed: true),
-                StoredKernelKind.Tensor => PtxKernels.StoredTensor(source, transposed: false),
-                StoredKernelKind.TensorTransposed => PtxKernels.StoredTensor(source, transposed: true),
-                StoredKernelKind.Rows => PtxKernels.StoredRows(source, gathered: false),
-                StoredKernelKind.Gather => PtxKernels.StoredRows(source, gathered: true),
+                StoredKernelKind.Tensor => PtxKernels.StoredTensor(source, transposed: false, half: false),
+                StoredKernelKind.TensorTransposed => PtxKernels.StoredTensor(source, transposed: true, half: false),
+                StoredKernelKind.TensorHalf => PtxKernels.StoredTensor(source, transposed: false, half: true),
+                StoredKernelKind.TensorHalfTransposed => PtxKernels.StoredTensor(source, transposed: true, half: true),
+                StoredKernelKind.RowShifts => PtxKernels.StoredShifts(source, columns: false),
+                StoredKernelKind.ColumnShifts => PtxKernels.StoredShifts(source, columns: true),
+                StoredKernelKind.Rows => PtxKernels.StoredRows(source, gathered: false, kernel.Columns),
+                StoredKernelKind.Gather => PtxKernels.StoredRows(source, gathered: true, kernel.Columns),
                 StoredKernelKind.Expand => PtxKernels.StoredExpand(source),
                 StoredKernelKind.Experts => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns),
                 StoredKernelKind.AttentionRows => PtxKernels.StoredAttention(source, tiled: false),
@@ -97,6 +105,49 @@ internal sealed unsafe partial class CudaBackend
             Interlocked.Add(ref _storedCompileTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started);
             return function;
         }
+    }
+
+    // The kernels of choices still to be measured that compile beside the calls, by the choice they are for.
+    private readonly ConcurrentDictionary<TuneKey, Task> _storedCandidates = new();
+
+    // Whether the kernels of a choice's candidates are there to be measured. The first call compiles only the formula's
+    // (`first`) and leaves the others to threads of their own: it, and the calls until they are done, run on that one, so a
+    // type's first product waits for one compilation, not for all of them. Results never depend on the choice.
+    private bool StoredCandidates(TuneKey key, StoredFormat format, StoredKernel first, StoredKernel[] kernels)
+    {
+        if (!ComputeResources.AllowParallel || kernels.All(_storedKernels.ContainsKey))
+        {
+            _storedCandidates.TryRemove(key, out _);
+            return true;
+        }
+
+        if (_storedCandidates.TryGetValue(key, out var compiling))
+        {
+            if (compiling.IsCompleted)
+            {
+                compiling.GetAwaiter().GetResult();                        // the driver's error, if one did not compile
+            }
+
+            return compiling.IsCompleted;
+        }
+
+        StoredFunction(first, format);
+        _storedCandidates.GetOrAdd(key, _ => Task.Run(() => CompileStored(format, kernels)));
+        return false;
+    }
+
+    /// <summary>Whether kernels of choices still to be measured are compiling (tests and benchmarks: a call after they are measures them).</summary>
+    internal bool StoredCandidatesCompiling => _storedCandidates.Values.Any(c => !c.IsCompleted);
+
+    // Waits for the kernels still compiling (the backend's release). Their errors are nobody's then.
+    private void AwaitStoredCandidates()
+    {
+        foreach (var compiling in _storedCandidates.Values)
+        {
+            ((IAsyncResult)compiling).AsyncWaitHandle.WaitOne();
+        }
+
+        _storedCandidates.Clear();
     }
 
     // The kernels of the choices about to be measured, compiled on as many threads as the library may use: most of the time
@@ -210,12 +261,12 @@ internal sealed unsafe partial class CudaBackend
             ? (one, second) : null;
     }
 
-    // The row sums a thread of the few-row stored product keeps at most: with as many inputs in flight, about what the 255
-    // registers a thread can name hold.
-    private const int StoredSums = 64;
+    // The row sums a thread of the few-row stored product keeps at most: each with an input in flight, beside a unit's values
+    // and as many registers for finding and decoding them.
+    private static readonly int StoredSums = PtxKernels.RowsWithin(each: 2, besides: 2 * StoredFormat.Unit);
 
-    // The bytes of each stored row a block reads at a time when it reads them together: four lines, so every load is whole
-    // lines and the block still fits beside others in a multiprocessor's shared memory.
+    // The bytes of each stored row a block reads at a time when it reads them together, before the device's shared memory
+    // asks for fewer: four lines, so every load is whole lines. IDRAK_CUDA_STORED_FEW sets others.
     private const int StoredStageBytes = 512;
 
     // Few rows through stored weights: how many slices of k a thread sums (fewer threads that each decode more of a row, or
@@ -234,29 +285,33 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        Span<int> candidates = stackalloc int[8];
-        int found = 0;
-        for (int chains = most; chains >= Math.Max(4, most / 2); chains /= 2)
+        // Each thread as many slices as it can hold, reading its own words; or the rows' bytes read together, with eight slices
+        // a thread or sixteen. The cuts between never won where these were timed beside them, and each is a kernel to compile.
+        Span<int> candidates = [most, 0, 0];
+        int found = 1, few = Math.Min(8, most);
+        if (stage > 0)
         {
-            candidates[found++] = chains;
+            candidates[found++] = few | stage << 8;
+            if (2 * few <= most)
+            {
+                candidates[found++] = 2 * few | stage << 8;
+            }
         }
-
-        for (int chains = most; stage > 0 && chains >= 4; chains /= 2)
+        else if (most >= 8)
         {
-            candidates[found++] = chains | stage << 8;
+            candidates[found++] = most / 2;
         }
 
         candidates = candidates[..found];
-        // Before measuring: read together with a few warps a block, where decoding is a few operations; else each thread the
-        // most slices it can.
-        int formula = stage > 0 && w.Format.Program.Tables.Count == 0 ? Math.Min(8, most) | stage << 8 : most;
+        // Before measuring: read together, where decoding is a few operations; else each thread the most slices it can.
+        int formula = stage > 0 && w.Format.Program.Tables.Count == 0 ? few | stage << 8 : most;
         var key = new TuneKey(TuneOp.StoredFewRows, w.Format.Identity, m, n, w.K, w.Shape.Identity);
         if (!TryTuned(key, candidates, formula, out int chosen))
         {
             var operand = w;
             int[] cuts = candidates.ToArray();
-            CompileStored(w.Format, [.. cuts.Select(c => FewKernel(operand, P(x), m, rows, c))]);
-            chosen = Tune(key, cuts, formula, c => LaunchStoredFew(operand, x, y, m, n, rows, c), cold: true);
+            chosen = !StoredCandidates(key, w.Format, FewKernel(w, P(x), m, rows, formula), [.. cuts.Select(c => FewKernel(operand, P(x), m, rows, c))]) ? formula
+                : Tune(key, cuts, formula, c => LaunchStoredFew(operand, x, y, m, n, rows, c), cold: true, ready: c => LaunchStoredFew(operand, x, y, m, Math.Min(n, StoredFormat.Unit), rows, c));
         }
 
         LaunchStoredFew(w, x, y, m, n, rows, chosen);
@@ -335,17 +390,54 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        if (precision != MatMulPrecision.BFloat16 || TensorCoreKernels() is null)
+        int columnTiles = (outputs + PtxKernels.TensorTile - 1) / PtxKernels.TensorTile, most = Math.Max(1, _limits.MaxGridY > 0 ? _limits.MaxGridY : 65535) * PtxKernels.TensorTile;
+        var tensorCore = TensorCoreKernels();
+        if (tensorCore is not null && precision == MatMulPrecision.Float8 && TensorCoreLarge(m, outputs, inner) && EightBitReady(fp8: true))
+        {
+            StoredEightBit(w, x, y, m, outputs, inner, transposed);
+            return true;
+        }
+
+        // As the float32 weights' product: in float16 every row in one launch, its lines' shifts found once.
+        bool half = precision == MatMulPrecision.Float16;
+        if (tensorCore is null || precision == MatMulPrecision.Float8 || half && (m > most || !tensorCore.ContainsKey("line_shifts_rows_f32")))
         {
             ReducedPrecision.InFloat32(this, transposed ? Ops.StoredMatMulTransposed : Ops.StoredMatMul, (long)m * inner + (long)inner * outputs);
             return false;
         }
 
         var (whole, width) = w.Tiled(transposed ? PtxKernels.TensorTile : 0);
-        var function = StoredFunction(new StoredKernel(transposed ? StoredKernelKind.TensorTransposed : StoredKernelKind.Tensor, w.Format.Program.Signature, w.Shape, w.Skewed,
-            Whole: whole, Width: width), w.Format);
-        int columnTiles = (outputs + PtxKernels.TensorTile - 1) / PtxKernels.TensorTile, most = Math.Max(1, _limits.MaxGridY > 0 ? _limits.MaxGridY : 65535) * PtxKernels.TensorTile;
+        var function = StoredFunction(new StoredKernel(half ? transposed ? StoredKernelKind.TensorHalfTransposed : StoredKernelKind.TensorHalf
+            : transposed ? StoredKernelKind.TensorTransposed : StoredKernelKind.Tensor, w.Format.Program.Signature, w.Shape, w.Skewed, Whole: whole, Width: width), w.Format);
         float beta = transposed ? 1f : 0f;
+        int splitsOf = (half ? 16 : 0) + (transposed && !PretransposeForTensorCores ? 1 : 0);
+        if (half)
+        {
+            var shifts = Allocate(checked(m + outputs), zeroed: false);
+            try
+            {
+                ulong rows = P(shifts), columns = rows + (ulong)m * sizeof(float);
+                LineShifts(tensorCore, P(x), rows, m, inner, inner, contiguous: true, 1, 0UL);
+                StoredLineShifts(w, columns, transposed ? inner : outputs, transposed);
+                void RunHalf(int splits, ulong target)
+                {
+                    Span<ulong> stored = stackalloc ulong[StoredOperandArguments];
+                    StoredArguments(stored, w);
+                    LaunchTensor(function, columnTiles, (m + PtxKernels.TensorTile - 1) / PtxKernels.TensorTile, PtxKernels.TensorTile, splits, (uint)splits, P(x), stored[0], target,
+                        U(m), U(outputs), U(inner), F(beta), 0UL, 0UL, 0UL, 0UL, U(inner), 0UL, U(outputs), 0UL, rows, columns, stored[1], stored[2], stored[3], stored[4], stored[5]);
+                }
+
+                RunHalf(TensorSplits(m, outputs, inner, beta, P(y), outputs, splitsOf, RunHalf), P(y));
+                Interlocked.Increment(ref TensorCoreLaunches);
+            }
+            finally
+            {
+                shifts.Release();
+            }
+
+            return true;
+        }
+
         for (int row = 0; row < m; row += most)
         {
             int count = Math.Min(most, m - row);
@@ -358,11 +450,72 @@ internal sealed unsafe partial class CudaBackend
                     U(count), U(outputs), U(inner), F(beta), 0UL, 0UL, 0UL, 0UL, U(inner), 0UL, U(outputs), 0UL, stored[1], stored[2], stored[3], stored[4], stored[5]);
             }
 
-            Run(TensorSplits(count, outputs, inner, beta, to, outputs, transposed && !PretransposeForTensorCores ? 1 : 0, Run), to);
+            Run(TensorSplits(count, outputs, inner, beta, to, outputs, splitsOf, Run), to);
             Interlocked.Increment(ref TensorCoreLaunches);
         }
 
         return true;
+    }
+
+    // The shift of each of the n stored rows, or of each of their k columns (the lines of W the float16 product scales).
+    private void StoredLineShifts(in StoredOperand w, ulong shifts, int n, bool columns)
+    {
+        var (whole, width) = w.Tiled();
+        Span<ulong> args = stackalloc ulong[3 + StoredOperandArguments];
+        (args[0], args[1], args[2]) = (shifts, U(n), U(w.K));
+        StoredArguments(args[3..], w);
+        Launch(StoredFunction(new StoredKernel(columns ? StoredKernelKind.ColumnShifts : StoredKernelKind.RowShifts, w.Format.Program.Signature, w.Shape, w.Skewed, Whole: whole, Width: width), w.Format),
+            (uint)(((columns ? w.K : n) + 31) / 32), 1, 1, PtxKernels.StoredRowThreads, 1, args);
+    }
+
+    // The fp8 product: its kernel reads both operands as bytes with a scale a line, so the weights are decoded and rounded a
+    // slice of outputs at a time (never the whole matrix), each slice a product of its own over the same rounded x: enough
+    // outputs that its tiles give every multiprocessor a block, and no more than stay in the L2 cache. What it gives is the float32 weights' fp8 product: a scale belongs to one output.
+    private void StoredEightBit(in StoredOperand w, Storage x, Storage y, int m, int outputs, int inner, bool transposed)
+    {
+        const int Tile = PtxKernels.TensorTile;
+        int padded = PtxKernels.EightBitPaddedK(inner);
+        long cache = _limits.L2Bytes > 0 ? _limits.L2Bytes : (long)Math.Max(1, _multiprocessors) * _limits.SharedPerBlock;
+        int rowTiles = (m + Tile - 1) / Tile, filling = (Math.Max(1, _multiprocessors) + rowTiles - 1) / rowTiles;
+        int slice = (int)Math.Min(Math.Min(filling, (outputs + Tile - 1) / Tile), Math.Max(1, cache / ((long)Tile * (sizeof(float) * inner + padded)))) * Tile;
+        var (rounded, scales, owned) = Quantized(true, P(x), inner, byRows: true, m, inner, padded);
+        Storage? floats = null, bytes = null, lines = null;
+        try
+        {
+            floats = Allocate(checked(slice * inner), zeroed: false);
+            bytes = Allocate(checked(slice * (padded / 4)), zeroed: false);
+            lines = Allocate(slice, zeroed: false);
+            IntPtr product = TensorKernel(PtxKernels.EightBitKernel(true, GemmEpilogue.None))!.Value;
+            for (int first = 0; first < outputs; first += slice)
+            {
+                int count = Math.Min(slice, outputs - first);
+                if (transposed)
+                {
+                    StoredExpanded(w, P(floats), inner, first, count);
+                }
+                else
+                {
+                    StoredRowsWidened(w, null, P(floats), count, inner, outputs, first: first);
+                }
+
+                QuantizeOperand(true, P(floats), inner, byRows: true, bytes, lines, count, inner, padded);
+                t_sharedBytes = PtxKernels.EightBitShared;
+                Launch(product, (uint)((count + Tile - 1) / Tile), (uint)rowTiles, 1, PtxKernels.TensorThreads, 1,
+                    P(rounded), P(bytes), P(y) + (ulong)first * sizeof(float), U(m), U(count), U(padded), F(transposed ? 1f : 0f), P(scales), P(lines), 0UL, U(padded), U(padded), U(outputs), 0UL);
+                Interlocked.Increment(ref TensorCoreLaunches);
+            }
+        }
+        finally
+        {
+            floats?.Release();
+            bytes?.Release();
+            lines?.Release();
+            if (owned)
+            {
+                rounded.Release();
+                scales.Release();
+            }
+        }
     }
 
     // The tiled product: a tile's rows and columns (rows << 16 | columns), measured per program and shape where the product
@@ -394,8 +547,9 @@ internal sealed unsafe partial class CudaBackend
         {
             tile = Math.Clamp((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, cut.Rows)), 16, 128) << 16 | Math.Clamp((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, cut.Columns)), 32, 128);
         }
-        else if ((long)m * outputs * inner >= StoredTileMeasured)
+        else if ((long)m * outputs >= (long)Math.Max(1, _limits.Multiprocessors) * _limits.MaxThreadsPerMultiprocessor)
         {
+            // (With fewer outputs than the device holds threads at once, the formula's tile: every cut leaves some idle.)
             // The formula's tile and those a step from it: each candidate is a kernel to compile, and the best lies near.
             Span<int> candidates = stackalloc int[5];
             int found = 0;
@@ -421,14 +575,15 @@ internal sealed unsafe partial class CudaBackend
         LaunchStoredTile(w, x, P(y), m, n, tile, transposed);
     }
 
-    // Below this many multiply-adds a tiled product takes the formula's tile: the measurement would cost more than it saves.
-    private const long StoredTileMeasured = 1L << 24;
-
     // Into y itself (the launch after writes it again), or where the product adds to it into scratch memory; the formula's
     // tile when there is no room for that.
     private int MeasureStoredTile(TuneKey key, int[] candidates, int formula, StoredOperand w, Storage x, Storage y, int m, int n, bool transposed)
     {
-        CompileStored(w.Format, [.. candidates.Select(t => TileKernel(w, t, transposed))]);
+        if (!StoredCandidates(key, w.Format, TileKernel(w, formula, transposed), [.. candidates.Select(t => TileKernel(w, t, transposed))]))
+        {
+            return formula;
+        }
+
         if (!transposed)
         {
             return Tune(key, candidates, formula, t => LaunchStoredTile(w, x, P(y), m, n, t, false));
@@ -478,18 +633,19 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        var stored = new StoredOperand(format, weight, scales, zeros, layout, k);
-        Span<ulong> args = stackalloc ulong[3 + StoredOperandArguments];
-        args[0] = P(w);
-        args[1] = U(n);
-        args[2] = U(k);
-        StoredArguments(args[3..], stored);
-        Launch(StoredFunction(new StoredKernel(StoredKernelKind.Expand, format.Program.Signature, stored.Shape, stored.Skewed), format),
-            (uint)((n + 31) / 32), (uint)((k + StoredTileThreadValues - 1) / StoredTileThreadValues), 1, PtxKernels.StoredTileThreads, 1, args);
+        StoredExpanded(new StoredOperand(format, weight, scales, zeros, layout, k), P(w), n, 0, k);
     }
 
-    // Values of a row a block of the row kernels takes: 32 a warp, eight warps.
-    private const int StoredTileThreadValues = 256;
+    // w [count, n]: the values first (a multiple of 32) to first + count of each of the n stored rows, a row of w for each.
+    private void StoredExpanded(in StoredOperand stored, ulong w, int n, int first, int count)
+    {
+        Span<ulong> args = stackalloc ulong[5 + StoredOperandArguments];
+        (args[0], args[1], args[2], args[3], args[4]) = (w, U(n), U(stored.K), U(first), U(count));
+        StoredArguments(args[5..], stored);
+        var (whole, words) = stored.Tiled();
+        Launch(StoredFunction(new StoredKernel(StoredKernelKind.Expand, stored.Format.Program.Signature, stored.Shape, stored.Skewed, Whole: whole, Width: words), stored.Format),
+            (uint)((n + 31) / 32), (uint)((count + PtxKernels.StoredRowValues - 1) / PtxKernels.StoredRowValues), 1, PtxKernels.StoredRowThreads, 1, args);
+    }
 
     public override void StoredGatherKernel(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
     {
@@ -499,7 +655,7 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        StoredRowsWidened(new StoredOperand(format, weight, scales, zeros, layout, dim), indices, y, count, dim, vocabulary);
+        StoredRowsWidened(new StoredOperand(format, weight, scales, zeros, layout, dim), indices, P(y), count, dim, vocabulary);
     }
 
     public override void KeyValueExpandStoredKernel(Storage cache, Storage y, int rows, int dim, ElementType type)
@@ -510,33 +666,37 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        StoredRowsWidened(new StoredOperand(format, cache, null, null, default, type.RowValues(dim)), null, y, rows, dim, rows, (long)type.RowWords(dim) * sizeof(float));
+        StoredRowsWidened(new StoredOperand(format, cache, null, null, default, type.RowValues(dim)), null, P(y), rows, dim, rows, (long)type.RowWords(dim) * sizeof(float));
     }
 
-    // y [count, length] = the first `length` values of `count` stored rows, or of the rows `indices` names. `rowBytes`: a
-    // cached row's, padded to whole words; else the row's own.
-    private void StoredRowsWidened(in StoredOperand w, Storage? indices, Storage y, int count, int length, int stored, long rowBytes = 0)
+    // y [count, length] = the first `length` values of `count` stored rows from row `first`, or of the rows `indices` names.
+    // `rowBytes`: a cached row's, padded to whole words; else the row's own.
+    private void StoredRowsWidened(in StoredOperand w, Storage? indices, ulong y, int count, int length, int stored, long rowBytes = 0, int first = 0)
     {
         if (count == 0 || length == 0)
         {
             return;
         }
 
-        Span<ulong> args = stackalloc ulong[6 + StoredOperandArguments];
+        Span<ulong> args = stackalloc ulong[7 + StoredOperandArguments];
         args[0] = indices is null ? 0UL : P(indices);
-        args[1] = P(y);
+        args[1] = y;
         args[2] = U(count);
         args[3] = U(length);
         args[4] = U(w.K);
         args[5] = U(stored - 1);
-        StoredArguments(args[6..], w);
+        args[6] = U(first);
+        StoredArguments(args[7..], w);
         if (rowBytes > 0)
         {
-            args[7] = (ulong)rowBytes;
+            args[8] = (ulong)rowBytes;
         }
 
-        var kernel = new StoredKernel(indices is null ? StoredKernelKind.Rows : StoredKernelKind.Gather, w.Format.Program.Signature, w.Shape, rowBytes == 0 && w.Skewed);
-        Launch(StoredFunction(kernel, w.Format), (uint)((count + 31) / 32), (uint)((length + StoredTileThreadValues - 1) / StoredTileThreadValues), 1, PtxKernels.StoredTileThreads, 1, args);
+        var (whole, words) = rowBytes > 0 ? (0, 1) : w.Tiled();
+        int width = y % 16 == 0 && length % 4 == 0 ? 4 : y % 8 == 0 && length % 2 == 0 ? 2 : 1;
+        var kernel = new StoredKernel(indices is null ? StoredKernelKind.Rows : StoredKernelKind.Gather, w.Format.Program.Signature, w.Shape, rowBytes == 0 && w.Skewed,
+            Columns: width, Whole: whole, Width: words);
+        Launch(StoredFunction(kernel, w.Format), (uint)((count + 31) / 32), (uint)((length + PtxKernels.StoredRowValues - 1) / PtxKernels.StoredRowValues), 1, PtxKernels.StoredRowThreads, 1, args);
     }
 
     public override void KeyValueWriteStoredKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
@@ -562,8 +722,9 @@ internal sealed unsafe partial class CudaBackend
             P(source), P(cache), P(position), U(heads), U(steps), U(capacity), U(dim), U(type.RowWords(dim)), U(groups), U(checked((int)type.ByteCount(padded))));
     }
 
-    // The rows of an expert a warp takes at a time at most: past them its sums and inputs crowd a thread's registers.
-    private const int StoredExpertRows = 8;
+    // The rows of an expert a warp takes at a time at most: a sum, where the row's inputs lie (two) and its place in the
+    // output for each, beside a unit's values, four rows' inputs under way and as many registers for finding them.
+    internal static int StoredExpertRows { get; set; } = PtxKernels.RowsWithin(each: 4, besides: 5 * StoredFormat.Unit);
 
     public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
         int rows, int k, int n, StoredScales layout)

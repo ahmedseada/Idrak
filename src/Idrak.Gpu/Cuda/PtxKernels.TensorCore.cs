@@ -232,7 +232,7 @@ internal static partial class PtxKernels
     private static void TensorCoreGemm(StringBuilder sb, bool ta, bool tb, int mode, int packed = 0, bool multi = false, int tileM = TensorTile,
         bool lowRank = false, bool bf16B = false, bool residual = false, bool half = false, PtxBlockCode? code = null, StoredSource stored = default)
     {
-        if (code is not null && (ta || mode != 0 || packed != 0 || multi || lowRank || bf16B || residual || half))
+        if (code is not null && (ta || mode != 0 || packed != 0 || multi || lowRank || bf16B || residual))
         {
             throw new ArgumentException("The products over stored rows take A as stored, no epilogue, no other packing and no low-rank stage.");
         }
@@ -464,6 +464,7 @@ internal static partial class PtxKernels
 
         Coordinates(a, "%r13", "%r14", "%r15", "%r11", "%rd9", "%r58");
         string storedRow = "", storedAt = "", storedTo = "", storedLane = "";
+        string[] storedScales = [];
         if (code is not null)
         {
             // The thread's 16 decoded values: along k of stored row %r10 + (tid & 127) (its address once, before the loop), or
@@ -638,7 +639,17 @@ internal static partial class PtxKernels
                 }
             }
 
-            if (!tb)
+            if (code is not null)
+            {
+                // The lines of a stored operand the thread decodes: its own row's one (x · W), or its 16 values' columns.
+                storedScales = [.. Enumerable.Range(0, tb ? 1 : StoredTensorValues).Select(_ => code.Float32())];
+                for (int i = 0; i < storedScales.Length; i++)
+                {
+                    s.AppendLine(tb ? $"    and.b32 %hr3, %r4, {TensorTile - 1};\n    add.u32 %hr3, %hr3, %r10;" : $"    add.u32 %hr3, {storedAt}, {i};");
+                    s.AppendLine(ShiftScale(storedScales[i], "%hr3", "%r2", "%hrd1"));
+                }
+            }
+            else if (!tb)
             {
                 for (int e = 0; e < 2; e++)
                 {
@@ -869,7 +880,15 @@ internal static partial class PtxKernels
             for (int i = 0; i < pairs.Length; i++)
             {
                 pairs[i] = code!.Int32();
-                s.AppendLine($"    cvt.rn.bf16x2.f32 {pairs[i]}, {decoded[2 * i + 1]}, {decoded[2 * i]};");
+                if (half)
+                {
+                    foreach (int at in new[] { 2 * i, 2 * i + 1 })
+                    {
+                        s.AppendLine($"    mul.f32 {decoded[at]}, {decoded[at]}, {storedScales[tb ? 0 : at]};");
+                    }
+                }
+
+                s.AppendLine($"    cvt.rn.{(half ? "f16x2" : "bf16x2")}.f32 {pairs[i]}, {decoded[2 * i + 1]}, {decoded[2 * i]};");
             }
 
             s.AppendLine($"    add.u32 %r35, {storedTo}, %r34;");

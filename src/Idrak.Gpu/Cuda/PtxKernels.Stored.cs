@@ -21,8 +21,18 @@ internal static partial class PtxKernels
     /// <summary>Threads of a stored tile product's block.</summary>
     internal const int StoredTileThreads = 256;
 
-    // Values a warp decodes at a time in the kernels that write rows out: a unit a thread, eight warps a block.
+    // The warps of a block of the kernels that write rows out, a unit of a row each: they share nothing, so the count only
+    // says how a launch's threads are parcelled.
     private const int StoredRowWarps = 8;
+
+    /// <summary>Threads of a block of the kernels that write stored rows out, and the values of a row it takes: a unit a warp.</summary>
+    internal const int StoredRowThreads = 32 * StoredRowWarps, StoredRowValues = StoredFormat.Unit * StoredRowWarps;
+
+    /// <summary>The registers a thread can name: a register is a byte of the instruction, one value of it standing for zero.</summary>
+    internal const int ThreadRegisters = 255;
+
+    /// <summary>The rows (a power of two) a thread can keep <paramref name="each"/> registers for beside <paramref name="besides"/> others.</summary>
+    internal static int RowsWithin(int each, int besides) => (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)((ThreadRegisters - besides) / each / 2 + 1));
 
     /// <summary>
     /// What a stored kernel is made from: the type's format, its scales' shape, and whether rows start within a word. The
@@ -762,24 +772,125 @@ internal static partial class PtxKernels
     /// The bfloat16 tensor-core stored product (<see cref="TensorCoreGemm"/> with a decoded operand): y [m, n] = x [m, k] · W, or
     /// <paramref name="transposed"/>, c [m, k] = beta·c + g [m, n] · Wᵀ, W stored as n rows of k values. Its tiles hold what the
     /// float32 weights' product rounds into them, so with the same splits the results are that product's bit for bit.
+    /// <paramref name="half"/>: the float16 product, its lines scaled by powers of two first (<see cref="StoredShifts"/>).
     /// </summary>
-    internal static string StoredTensor(in StoredSource source, bool transposed)
+    internal static string StoredTensor(in StoredSource source, bool transposed, bool half)
     {
         var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         var body = new StringBuilder();
-        TensorCoreGemm(body, ta: false, tb: !transposed, mode: 0, code: code, stored: source);
+        TensorCoreGemm(body, ta: false, tb: !transposed, mode: 0, half: half, code: code, stored: source);
         return $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n\n{code.Tables}{body}";
     }
 
     /// <summary>
-    /// Stored rows widened: y [count, length] = row i, or row indices[i] (<paramref name="gathered"/>), of the stored rows, its
-    /// first <c>length</c> values (<c>stored</c> of them in a row). Warps take 32 values of 32 rows. Grid: x = ⌈count / 32⌉,
-    /// y = ⌈length / 256⌉, blocks of 256 threads.
+    /// The shifts the float16 product scales its weights' lines by (line_shifts_* over a stored operand): s[i] = the power of
+    /// two that brings the largest magnitude of stored row i, or of column i of the rows (<paramref name="columns"/>), into
+    /// [2^14, 2^15). A block takes 32 lines and its warps share out their length: 32 values of a row each, or 32 rows.
+    /// Grid: x = ⌈lines / 32⌉.
     /// </summary>
-    internal static string StoredRows(in StoredSource source, bool gathered)
+    internal static string StoredShifts(in StoredSource source, bool columns)
+    {
+        const int Step = StoredFormat.Unit, Warps = StoredRowWarps;
+        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
+        var s = new StringBuilder();
+        string lane = code.Int32(), warp = code.Int32(), group = code.Int32(), at = code.Int32(), ended = code.Truth(), shared = code.Int32(), root = code.Int32();
+        s.AppendLine(CultureInfo.InvariantCulture, $"""
+                mov.u32 {root}, shift_shared;
+                mov.u32 {warp}, %tid.x;
+                mad.lo.u32 {shared}, {warp}, 4, {root};
+                and.b32 {lane}, {warp}, 31;
+                shr.u32 {warp}, {warp}, 5;
+                mov.u32 {group}, %ctaid.x;
+                shl.b32 {group}, {group}, 5;
+                shl.b32 {at}, {warp}, 5;
+            """);
+        string line = code.Int32(), last = code.Int32(), stored = code.Int32(), limit = columns ? "%k_k" : "%k_n";
+        string[] most = [.. Enumerable.Range(0, columns ? Step : 1).Select(_ => code.Int32())];
+        foreach (string largest in most)
+        {
+            s.AppendLine($"    mov.u32 {largest}, 0;");
+        }
+
+        s.AppendLine($"    add.u32 {line}, {group}, {lane};\n    sub.u32 {last}, %k_n, 1;");
+        string address = "";
+        if (!columns)
+        {
+            s.AppendLine($"    min.u32 {stored}, {line}, {last};");
+            address = StoredRow(s, code, source, stored);
+        }
+
+        s.AppendLine($"LENGTH:\n    setp.ge.u32 {ended}, {at}, {(columns ? "%k_n" : "%k_k")};\n    @{ended} bra.uni LENGTH_END;");
+        string inside = code.Truth();
+        if (columns)
+        {
+            s.AppendLine($"    add.u32 {stored}, {at}, {lane};\n    setp.lt.u32 {inside}, {stored}, %k_n;\n    min.u32 {stored}, {stored}, {last};");
+            address = StoredRow(s, code, source, stored);
+        }
+
+        string[] values = code.Unit(s, Step, address, columns ? group : at, "%k_k", source.Whole);
+        for (int i = 0; i < Step; i++)
+        {
+            string bits = code.Int32();
+            s.AppendLine($"    mov.b32 {bits}, {values[i]};\n    and.b32 {bits}, {bits}, 0x7FFFFFFF;");
+            if (columns)
+            {
+                s.AppendLine($"    selp.b32 {bits}, {bits}, 0, {inside};");
+            }
+
+            s.AppendLine($"    max.u32 {most[columns ? i : 0]}, {most[columns ? i : 0]}, {bits};");
+        }
+
+        s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {at}, {at}, {32 * Warps};\n    bra.uni LENGTH;\nLENGTH_END:");
+        string other = code.Int32(), mine = code.Int32();
+        s.AppendLine($"    mov.u32 {mine}, {most[0]};");
+        for (int i = 0; columns && i < Step; i++)
+        {
+            // Column i's largest over the lanes' rows, kept by lane i.
+            foreach (int offset in new[] { 16, 8, 4, 2, 1 })
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    shfl.sync.bfly.b32 {other}, {most[i]}, {offset}, 31, 0xffffffff;\n    max.u32 {most[i]}, {most[i]}, {other};");
+            }
+
+            s.AppendLine(CultureInfo.InvariantCulture, $"    setp.eq.u32 {inside}, {lane}, {i};\n    selp.b32 {mine}, {most[i]}, {mine}, {inside};");
+        }
+
+        s.AppendLine($"""
+                st.shared.u32 [{shared}], {mine};
+                bar.sync 0;
+                setp.ne.u32 {ended}, {warp}, 0;
+                @{ended} ret;
+                setp.ge.u32 {ended}, {line}, {limit};
+                @{ended} ret;
+            """);
+        for (int w = 1; w < Warps; w++)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.u32 {other}, [{shared}+{128 * w}];\n    max.u32 {mine}, {mine}, {other};");
+        }
+
+        string to = code.Int64();
+        s.AppendLine($"""
+                shr.u32 {mine}, {mine}, 23;
+                sub.s32 {mine}, 141, {mine};
+                max.s32 {mine}, {mine}, -126;
+                min.s32 {mine}, {mine}, 126;
+                mul.wide.u32 {to}, {line}, 4;
+                add.u64 {to}, {to}, %k_y;
+                st.global.s32 [{to}], {mine};
+            """);
+        return StoredModule(code, [("ptr", "y"), ("u32", "n"), ("u32", "k"), .. StoredRowParameters], StoredRowThreads,
+            string.Create(CultureInfo.InvariantCulture, $"    .shared .align 4 .b8 shift_shared[{4 * StoredRowThreads}];\n"), s);
+    }
+
+    /// <summary>
+    /// Stored rows widened: y [count, length] = row <c>first</c> + i, or row indices[i] (<paramref name="gathered"/>), of the
+    /// stored rows, its first <c>length</c> values (<c>stored</c> of them in a row). Warps take 32 values of 32 rows. Grid: x = ⌈count / 32⌉,
+    /// y = ⌈length / 256⌉, blocks of 256 threads. <paramref name="width"/>: the values a store takes (a thread writes its row's
+    /// neighbouring values, so stores of one value each ask for 32 parts of lines a warp).
+    /// </summary>
+    internal static string StoredRows(in StoredSource source, bool gathered, int width)
     {
         const int Step = StoredFormat.Unit;
-        var code = new PtxBlockCode(source.Format, source.Scales);
+        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         var s = new StringBuilder();
         string row = code.Int32(), at = code.Int32(), past = code.Truth(), stored = code.Int32(), group = code.Int32();
         s.AppendLine(CultureInfo.InvariantCulture, $"""
@@ -794,7 +905,7 @@ internal static partial class PtxKernels
                 setp.ge.u32 {past}, {at}, %k_length;
                 setp.ge.or.u32 {past}, {row}, %k_count, {past};
                 @{past} ret;
-                mov.u32 {stored}, {row};
+                add.u32 {stored}, {row}, %k_first;
             """);
         if (gathered)
         {
@@ -802,7 +913,7 @@ internal static partial class PtxKernels
             s.AppendLine($"    mul.wide.u32 {index}, {row}, 4;\n    add.u64 {index}, {index}, %k_indices;\n    ld.global.u32 {stored}, [{index}];\n    min.u32 {stored}, {stored}, %k_last;");
         }
 
-        var values = code.Unit(s, Step, StoredRow(s, code, source, stored), at, "%k_stored");
+        var values = code.Unit(s, Step, StoredRow(s, code, source, stored), at, "%k_stored", source.Whole);
         string address = code.Int64(), offset = code.Int64();
         s.AppendLine($"""
                 mul.wide.u32 {address}, {row}, %k_length;
@@ -811,23 +922,26 @@ internal static partial class PtxKernels
                 shl.b64 {address}, {address}, 2;
                 add.u64 {address}, {address}, %k_y;
             """);
-        for (int i = 0; i < Step; i++)
+        for (int i = 0; i < Step; i += width)
         {
             string position = code.Int32(), inside = code.Truth();
-            s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {position}, {at}, {i};\n    setp.lt.u32 {inside}, {position}, %k_length;\n    @{inside} st.global.f32 [{address}+{4 * i}], {values[i]};");
+            s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {position}, {at}, {i};\n    setp.lt.u32 {inside}, {position}, %k_length;");
+            s.AppendLine(width == 1 ? string.Create(CultureInfo.InvariantCulture, $"    @{inside} st.global.f32 [{address}+{4 * i}], {values[i]};")
+                : string.Create(CultureInfo.InvariantCulture, $"    @{inside} st.global.v{width}.f32 [{address}+{4 * i}], {{{string.Join(", ", values.AsSpan(i, width).ToArray())}}};"));
         }
 
-        return StoredModule(code, [("ptr", "indices"), ("ptr", "y"), ("u32", "count"), ("u32", "length"), ("u32", "stored"), ("u32", "last"), .. StoredRowParameters], 32 * StoredRowWarps, "", s);
+        return StoredModule(code, [("ptr", "indices"), ("ptr", "y"), ("u32", "count"), ("u32", "length"), ("u32", "stored"), ("u32", "last"), ("u32", "first"), .. StoredRowParameters], StoredRowThreads, "", s);
     }
 
     /// <summary>
-    /// The stored matrix expanded, transposed: w [k, n], w[p, j] = value p of stored row j. A warp takes 32 values of 32 rows, so
-    /// its stores lie together. Grid: x = ⌈n / 32⌉, y = ⌈k / 256⌉, blocks of 256 threads.
+    /// The stored matrix expanded, transposed: w [k, n], w[p, j] = value p of stored row j, or its rows <c>first</c> (a multiple
+    /// of 32) to <c>first</c> + <c>count</c>. A warp takes 32 values of 32 rows, so
+    /// its stores lie together. Grid: x = ⌈n / 32⌉, y = ⌈count / 256⌉, blocks of 256 threads.
     /// </summary>
     internal static string StoredExpand(in StoredSource source)
     {
         const int Step = StoredFormat.Unit;
-        var code = new PtxBlockCode(source.Format, source.Scales);
+        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         var s = new StringBuilder();
         string row = code.Int32(), at = code.Int32(), past = code.Truth(), group = code.Int32();
         s.AppendLine(CultureInfo.InvariantCulture, $"""
@@ -839,11 +953,13 @@ internal static partial class PtxKernels
                 mul.lo.u32 {at}, {at}, {Step};
                 mov.u32 {group}, %ctaid.x;
                 mad.lo.u32 {row}, {group}, 32, {row};
-                setp.ge.u32 {past}, {at}, %k_k;
+                setp.ge.u32 {past}, {at}, %k_count;
                 setp.ge.or.u32 {past}, {row}, %k_n, {past};
                 @{past} ret;
             """);
-        var values = code.Unit(s, Step, StoredRow(s, code, source, row), at, "%k_k");
+        string from = code.Int32();
+        s.AppendLine($"    add.u32 {from}, {at}, %k_first;");
+        var values = code.Unit(s, Step, StoredRow(s, code, source, row), from, "%k_k", source.Whole);
         string address = code.Int64(), offset = code.Int64(), stride = code.Int64();
         s.AppendLine($"""
                 mul.wide.u32 {address}, {at}, %k_n;
@@ -856,10 +972,10 @@ internal static partial class PtxKernels
         for (int i = 0; i < Step; i++)
         {
             string position = code.Int32(), inside = code.Truth();
-            s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {position}, {at}, {i};\n    setp.lt.u32 {inside}, {position}, %k_k;\n    @{inside} st.global.f32 [{address}], {values[i]};\n    add.u64 {address}, {address}, {stride};");
+            s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {position}, {at}, {i};\n    setp.lt.u32 {inside}, {position}, %k_count;\n    @{inside} st.global.f32 [{address}], {values[i]};\n    add.u64 {address}, {address}, {stride};");
         }
 
-        return StoredModule(code, [("ptr", "y"), ("u32", "n"), ("u32", "k"), .. StoredRowParameters], 32 * StoredRowWarps, "", s);
+        return StoredModule(code, [("ptr", "y"), ("u32", "n"), ("u32", "k"), ("u32", "first"), ("u32", "count"), .. StoredRowParameters], StoredRowThreads, "", s);
     }
 
     /// <summary>
@@ -1237,26 +1353,35 @@ internal static partial class PtxKernels
         }
 
         var values = code.Unit(s, Unit, row, position, "%k_k", source.Whole);
+        // Four terms of every row in turn: the rows' sums do not wait for one another.
+        for (int g = 0; g < Unit; g += 4)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                string[] x = [code.Float32(), code.Float32(), code.Float32(), code.Float32()];
+                foreach (string value in x)
+                {
+                    // Written whatever the guard says: a register only a guarded load writes stays alive all around the loop,
+                    // and 32 of them a row are more than a thread has.
+                    s.AppendLine($"    mov.f32 {value}, {Zero};");
+                }
+
+                for (int c = 0; c < 4; c += width)
+                {
+                    s.AppendLine(width == 1
+                        ? string.Create(CultureInfo.InvariantCulture, $"    @{guards[g + c]} ld.global.f32 {x[c]}, [{inputs[r]}+{4 * (g + c)}];")
+                        : string.Create(CultureInfo.InvariantCulture, $"    @{guards[(g + c) / width]} ld.global.v{width}.f32 {{{string.Join(", ", x.AsSpan(c, width).ToArray())}}}, [{inputs[r]}+{4 * (g + c)}];"));
+                }
+
+                for (int c = 0; c < 4; c++)
+                {
+                    s.AppendLine($"    @{guards[(g + c) / width]} fma.rn.f32 {sums[r]}, {x[c]}, {values[g + c]}, {sums[r]};");
+                }
+            }
+        }
+
         for (int r = 0; r < rows; r++)
         {
-            var x = new string[Unit];
-            for (int c = 0; c < Unit; c++)
-            {
-                x[c] = code.Float32();
-            }
-
-            for (int c = 0; c < Unit; c += width)
-            {
-                s.AppendLine(width == 1
-                    ? string.Create(CultureInfo.InvariantCulture, $"    @{guards[c]} ld.global.f32 {x[c]}, [{inputs[r]}+{4 * c}];")
-                    : string.Create(CultureInfo.InvariantCulture, $"    @{guards[c / width]} ld.global.v{width}.f32 {{{string.Join(", ", x.AsSpan(c, width).ToArray())}}}, [{inputs[r]}+{4 * c}];"));
-            }
-
-            for (int c = 0; c < Unit; c++)
-            {
-                s.AppendLine($"    @{guards[c / width]} fma.rn.f32 {sums[r]}, {x[c]}, {values[c]}, {sums[r]};");
-            }
-
             s.AppendLine(CultureInfo.InvariantCulture, $"    add.u64 {inputs[r]}, {inputs[r]}, {4 * Unit};");
         }
 
