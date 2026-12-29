@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
@@ -188,6 +189,60 @@ public sealed class BlockProgram
     private readonly int[] _outputs;
     private string? _signature;
     private BlockEvaluator? _evaluator;
+    private volatile BlockCompiler? _compiled;
+    private volatile bool _compileTried;
+    private readonly Lock _compiling = new();
+    private long _decoded;
+
+    // Values a program decodes before its vector code is made (some milliseconds' work): fewer cost less interpreted.
+    private const int CompileAfter = 1 << 18;
+
+    // Whether this program's vector code decodes faster than `other` here: the best of a few runs each over the same blocks,
+    // taken in turn.
+    internal bool IsFasterThan(ElementDecoder other)
+    {
+        if (Compile() is not { } compiled)
+        {
+            return false;
+        }
+
+        int blocks = Math.Max(1, (1 << 13) / BlockValues);
+        var bytes = new byte[checked(blocks * BlockBytes)];                // zeros would let a decoder skip work: any bytes
+        new Random(1).NextBytes(bytes);
+        var values = new float[blocks * BlockValues];
+        long mine = long.MaxValue, theirs = long.MaxValue;
+        for (int run = 0; run < 8; run++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            compiled.Run(bytes, values);
+            long middle = Stopwatch.GetTimestamp();
+            other(bytes, values);
+            (mine, theirs) = (Math.Min(mine, middle - start), Math.Min(theirs, Stopwatch.GetTimestamp() - middle));
+        }
+
+        return mine < theirs;
+    }
+
+    // The program's vector code, made by the thread whose values reach the count that pays for it; null before, and where
+    // there is none.
+    private BlockCompiler? Compiled(int values)
+    {
+        return _compileTried ? _compiled : Interlocked.Add(ref _decoded, values) >= CompileAfter ? Compile() : null;
+    }
+
+    private BlockCompiler? Compile()
+    {
+        lock (_compiling)
+        {
+            if (!_compileTried)
+            {
+                _compiled = BlockCompiler.TryCreate(this);
+                _compileTried = true;
+            }
+
+            return _compiled;
+        }
+    }
 
     private BlockProgram(int values, int bytes, int lanes, BlockLaneDecode body, int? at)
     {
@@ -389,6 +444,13 @@ public sealed class BlockProgram
         if (destination.Length % BlockValues != 0 || source.Length < (long)blocks * BlockBytes)
         {
             throw new ArgumentException($"{destination.Length} values from {source.Length} bytes are not whole blocks of {BlockValues} values in {BlockBytes} bytes.", nameof(destination));
+        }
+
+        // Interpreted until it has decoded enough to be worth compiling.
+        if (Compiled(destination.Length) is { } compiled)
+        {
+            compiled.Run(source, destination);
+            return;
         }
 
         (_evaluator ??= new BlockEvaluator(this)).Run(source, destination, blocks);

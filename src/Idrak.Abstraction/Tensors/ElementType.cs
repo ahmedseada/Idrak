@@ -351,7 +351,7 @@ public sealed class ElementType : IKind
         var bytes = new byte[ByteCount(values)];
         new Random(BlockBits).NextBytes(bytes);
         float[] expected = new float[values], given = new float[values];
-        Decode(bytes, expected);
+        ToFloat32!(bytes, expected);                                       // the type's own, whichever the CPU decodes with
         foreach (var (program, what) in (ReadOnlySpan<(BlockProgram?, string)>)[(plain, nameof(Decoder)), (LaneDecoder, nameof(LaneDecoder))])
         {
             if (program is null || values % program.BlockValues != 0)
@@ -432,7 +432,48 @@ public sealed class ElementType : IKind
             throw new ArgumentException($"{destination.Length} {Name} values take {ByteCount(destination.Length)} bytes; {source.Length} given.", nameof(source));
         }
 
+        if (Decoder is { } program && UsesProgram(program, decode, destination.Length) && destination.Length % program.BlockValues == 0)
+        {
+            program.Decode(source, destination);
+            return;
+        }
+
         decode(source, destination);
+    }
+
+    // Whether the CPU decodes with the type's program rather than its ToFloat32: the two give the same values (checked), and
+    // the faster one on this machine is kept, timed once the type has decoded enough to be worth it.
+    private bool UsesProgram(BlockProgram program, ElementDecoder own, int values)
+    {
+        if (_faster != 0)
+        {
+            return _faster > 0;
+        }
+
+        if (Interlocked.Add(ref _decoded, values) >= TimeAfter && Interlocked.Exchange(ref _timed, 1) == 0)
+        {
+            _faster = ReferenceEquals(own.Target, program) || Agrees(program) && program.IsFasterThan(own) ? 1 : -1;
+        }
+
+        return false;
+    }
+
+    private const int TimeAfter = 1 << 18;
+    private long _decoded;
+    private int _timed;
+    private volatile int _faster;                                          // 1: the program, -1: ToFloat32, 0: not known yet
+
+    private bool Agrees(BlockProgram program)
+    {
+        try
+        {
+            CheckPrograms(program);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;                                                  // a device's kernel refuses it (DecoderFor); here the type's own decoder is right
+        }
     }
 
     /// <summary>Stores <paramref name="source"/> in this type into <paramref name="destination"/>.</summary>

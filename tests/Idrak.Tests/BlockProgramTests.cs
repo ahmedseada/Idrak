@@ -14,6 +14,7 @@ internal abstract partial class DesktopTests : Tests
         ("block programs: every registered type's decoder (each of ggml's block formats has one) gives its conversion's values bit for bit, plain, widened to 2 to 32 lanes and at constant positions; a program that disagrees with its type is refused naming the type", BlockProgramValues),
         ("block programs: types an app defines from a decoder alone (5 bits a value with a codebook, 3 values in 7 bytes, 12-bit floats) multiply as the float32 weights bit for bit on every device that stores decoded formats", AppDefinedTypes),
         ("block programs: the input's gradient through stored weights equals the float32 weights' bit for bit on the CPU and within rounding on a device, with nothing expanded whole", StoredGradients),
+        ("block programs: the CPU's compiled vector code gives the interpreted values bit for bit, for every registered type and made-up ones, from one block to many (blocks that fill no whole vector, shifts and tables read from the data)", CompiledPrograms),
         ("block programs: a type described both ways stores and reads a key/value cache on every device (a row's padding zeros, blocks ending within a word), attends as the float32 cache over its values, and its tables and experts give the float32 ones'", TypedCacheAndTables),
     ];
 
@@ -248,7 +249,7 @@ internal abstract partial class DesktopTests : Tests
             backend.AttentionDecode(q.Storage, fk.Storage, fv.Storage, last.Storage, a.Storage, heads, group, 1, capacity, dim, 0.25f);
             backend.AttentionStored(q.Storage, keys.Storage, values.Storage, last.Storage, b.Storage, heads, group, 1, capacity, dim, 0.25f, false, type);
             float[] av = a.ToArray(), bv = b.ToArray();
-            Check(av.Zip(bv).All(p => MathF.Abs(p.First - p.Second) <= 2e-5f), $"{device}, dim {dim}: attention over the stored cache differs");
+            Check(device.Type == DeviceType.Cpu ? SameFloats(av, bv, out _) : av.Zip(bv).All(p => MathF.Abs(p.First - p.Second) <= 2e-5f), $"{device}, dim {dim}: attention over the stored cache differs");
         }
 
         // A stored table's rows and stored experts, against their float32 ones.
@@ -279,5 +280,54 @@ internal abstract partial class DesktopTests : Tests
         {
             w.Dispose();
         }
+    }
+
+    private static void CompiledPrograms(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        var random = new Random(77);
+        var table = new BlockTable(Enumerable.Range(0, 300).Select(i => i * 0.5f - 7f).ToArray());
+        BlockProgram[] odd =
+        [
+            BlockProgram.Create(3, 7, (b, i) => b.Single(0) * b.Byte(i + 4).ToFloat()),                                             // no whole vector a block
+            BlockProgram.Create(8, 7, (b, i) => (((b.UInt16(4) | (b.Byte(6) << 16)) >> (i * 3)) & 7).ToFloat() * b.Half(0)),
+            BlockProgram.Create(5, 9, (b, i) => b.Table(table, b.Byte(i) + (b.Byte(8) & 31))),                                       // a table that holds every index
+            BlockProgram.Create(16, 17, (b, i) => (b.Byte(i) >> (b.Byte(16) & 7)).ToFloat() - (b.Int(3) << (b.Byte(i) & 15)).ToFloat()),   // counts from the data
+            BlockProgram.Create(1, 1, (b, i) => b.Select(b.Byte(0) < 100, b.Byte(0).ToFloat(), b.Float(-1f))),
+            BlockProgram.Create(256, 257, (b, i) => b.SByte(i + 1).ToFloat() + b.Byte(0).ToFloat()),
+        ];
+        int compiled = 0;
+        foreach (var (name, program) in ElementTypes.Names.Select(n => (n, ElementTypes.Get(n).Decoder)).Concat(odd.Select((p, i) => ($"made up {i}", (BlockProgram?)p))))
+        {
+            if (program is null)
+            {
+                continue;
+            }
+
+            var made = BlockCompiler.TryCreate(program);
+            if (made is null)
+            {
+                Check(!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled || !System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated, $"{name}: its program was not compiled");
+                continue;
+            }
+
+            compiled++;
+            foreach (int blocks in new[] { 1, 2, 3, 7, 8, 9, 61 })
+            {
+                var bytes = new byte[blocks * program.BlockBytes];
+                random.NextBytes(bytes);
+                float[] expected = new float[blocks * program.BlockValues + 1], given = new float[expected.Length];
+                expected[^1] = given[^1] = 12345f;                         // nothing past the blocks is written
+                new BlockEvaluator(program).Run(bytes, expected.AsSpan(0, expected.Length - 1), blocks);
+                made.Run(bytes, given.AsSpan(0, given.Length - 1));
+                Check(SameFloats(expected, given, out int at), $"{name}, {blocks} blocks: value {at} is {given[Math.Min(at, given.Length - 1)]}, not {expected[Math.Min(at, given.Length - 1)]}");
+            }
+        }
+
+        Check(compiled > 0 || !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled, "no program was compiled");
     }
 }

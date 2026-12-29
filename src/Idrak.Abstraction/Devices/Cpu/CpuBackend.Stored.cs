@@ -88,14 +88,7 @@ internal sealed partial class CpuBackend
                     source = decoded.AsSpan(0, columns * k);
                 }
 
-                for (int j = 0; j < columns; j++)
-                {
-                    var row = source.Slice(j * k, k);
-                    for (int p = 0; p < k; p++)
-                    {
-                        wv[p * n + j0 + j] = row[p];
-                    }
-                }
+                TransposeRows(source, k, wv.AsSpan(j0), n, columns, k);
             }
             finally
             {
@@ -147,16 +140,21 @@ internal sealed partial class CpuBackend
             bool dots = m <= CpuTuning.TransposedInPlace;
             if (dots)
             {
-                part = ArrayPool<float>.Shared.Rent(columns);
+                part = ArrayPool<float>.Shared.Rent(8 * columns);           // eight rows at a time, turned
             }
 
-            for (int j = 0; j < n; j++)
+            for (int j = 0; j < n; j += 8)
             {
-                var values = part is null ? panel.AsSpan(j * columns, columns) : part.AsSpan(0, columns);
-                rows.WidenPart(j, p0, values);
-                for (int p = 0; part is not null && p < columns; p++)
+                int several = Math.Min(8, n - j);
+                var values = part is null ? panel.AsSpan(j * columns, several * columns) : part.AsSpan(0, several * columns);
+                for (int r = 0; r < several; r++)
                 {
-                    panel[p * n + j] = values[p];
+                    rows.WidenPart(j + r, p0, values.Slice(r * columns, columns));
+                }
+
+                if (part is not null)
+                {
+                    TransposeRows(values, columns, panel.AsSpan(j), n, several, columns);
                 }
             }
 
@@ -199,6 +197,12 @@ internal sealed partial class CpuBackend
     // `how` says (TileProduct).
     private static void StoredTileProduct(StoredRows rows, float[] x, float[] y, int m, int n, int k, int j0, int columns, TileProduct how)
     {
+        if (how != TileProduct.SplitK && MultipliesAsWidened)
+        {
+            MultiplyAsWidened(rows, x, y, m, n, k, j0, columns);
+            return;
+        }
+
         float[]? decoded = null;
         float[] panel = ArrayPool<float>.Shared.Rent(k * columns);
         float[] c = ArrayPool<float>.Shared.Rent(m * columns);
@@ -213,14 +217,7 @@ internal sealed partial class CpuBackend
                 source = decoded.AsSpan(0, columns * k);
             }
 
-            for (int j = 0; j < columns; j++)
-            {
-                var row = source.Slice(j * k, k);
-                for (int p = 0; p < k; p++)
-                {
-                    panel[p * columns + j] = row[p];
-                }
-            }
+            TransposeRows(source, k, panel, columns, columns, k);
 
             switch (how)
             {
@@ -257,10 +254,19 @@ internal sealed partial class CpuBackend
         var rows = StoredRows.Of(weight, scales, zeros, layout, vocabulary, dim);
         float[] yv = D(y);
         var at = I(indices);
+        int[] picked = new int[count];
         for (int i = 0; i < count; i++)
         {
-            rows.WidenPart(CheckIndex(at[i], vocabulary), 0, yv.AsSpan(i * dim, dim));
+            picked[i] = CheckIndex(at[i], vocabulary);                     // all of them before any row is written
         }
+
+        HostParallel.For(count, Math.Max(1, (1 << 16) / Math.Max(1, dim)), (first, last) =>
+        {
+            for (int i = first; i < last; i++)
+            {
+                rows.WidenPart(picked[i], 0, yv.AsSpan(i * dim, dim));
+            }
+        });
     }
 
     public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
@@ -362,7 +368,15 @@ internal sealed partial class CpuBackend
     public override void AttentionStoredKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant = default)
     {
-        // The filled positions of every head widened once, then the float32 cache's attention over them.
+        // A few query rows a head (generation) read the cache in place, each row widened as it is read; more of them (a
+        // prompt) would widen every row again for each, so the filled positions are widened once and the float32 cache's
+        // attention runs over them. The same arithmetic on the same values either way.
+        if (rowsPerHead <= CachedRowsInPlace)
+        {
+            AttendCache(new TypedRows(D(keys), D(values), capacity, dim, scale, type), D(q), D(y), heads, rowsPerHead, steps, capacity, dim, (int)D(position)[0], null, 1, variant);
+            return;
+        }
+
         int filled = Math.Clamp((int)D(position)[0] + steps, 1, capacity);
         Storage k = Allocate(checked(heads * filled * dim), zeroed: false), v = Allocate(heads * filled * dim, zeroed: false);
         try
@@ -379,6 +393,49 @@ internal sealed partial class CpuBackend
         {
             k.Release();
             v.Release();
+        }
+    }
+
+    // Query rows a head up to which a cache is widened as it is read: each row's sums cost about what widening its keys does.
+    private const int CachedRowsInPlace = 4;
+
+    // A cache of any type's blocks: each cached row widened by the type into a buffer of the thread's, then the float32
+    // cache's arithmetic (AttentionTiledRows: Dot, AddScaled).
+    private readonly struct TypedRows(float[] keys, float[] values, int capacity, int dim, float scale, ElementType type) : ICacheRows
+    {
+        [ThreadStatic]
+        private static float[]? t_row;
+
+        private readonly int _words = type.RowWords(dim), _padded = type.RowValues(dim), _unit = type.RowValues(1);
+
+        public int ElementBytes => Math.Max(1, (type.BlockBits + 8 * type.BlockSize - 1) / (8 * type.BlockSize));
+
+        public float Score(ReadOnlySpan<float> query, int head, int position) => Dot(query, Widened(keys, head, position, 0, dim)) * scale;
+
+        public float Weight(float term, float sum, int head, int position) => term / sum;
+
+        public void Accumulate(ReadOnlySpan<float> weights, int head, int begin, int from, Span<float> output)
+        {
+            output.Clear();
+            for (int c = 0; c < weights.Length; c++)
+            {
+                AddScaled(output, Widened(values, head, begin + c, from, output.Length), weights[c]);
+            }
+        }
+
+        // Values from .. from + count of a cached row: the whole blocks holding them widened.
+        private ReadOnlySpan<float> Widened(float[] cache, int head, int position, int from, int count)
+        {
+            var row = t_row;
+            if (row is null || row.Length < _padded)
+            {
+                t_row = row = new float[_padded];
+            }
+
+            int first = from / _unit * _unit, end = Math.Min(_padded, (from + count + _unit - 1) / _unit * _unit);
+            var bytes = MemoryMarshal.AsBytes(cache.AsSpan(checked((int)(((long)head * capacity + position) * _words)), _words));
+            type.Decode(bytes[(int)type.ByteCount(first)..], row.AsSpan(0, end - first));
+            return row.AsSpan(from - first, count);
         }
     }
 
@@ -409,21 +466,40 @@ internal abstract class StoredRows(ElementType elementType, float[]? scaleValues
         long rowBytes = elementType.ByteCount(k);
         var values = destination[..(count * k)];
         elementType.Decode(StoredBytes(first * rowBytes, checked((int)(count * rowBytes))), values);
+        for (int r = 0; scaleValues is not null && r < count; r++)
+        {
+            Scale(first + r, 0, values.Slice(r * k, k));
+        }
+    }
+
+    // values = (values − zero) · scale for the values of `row` from `column`: a run of one scale at a time.
+    private void Scale(int row, int column, Span<float> values)
+    {
         if (scaleValues is not { } scales)
         {
             return;
         }
 
-        var zeros = zeroValues;
-        for (int r = 0; r < count; r++)
+        int block = Math.Max(1, scaleLayout.BlockColumns);
+        for (int c = 0; c < values.Length;)
         {
-            int row = first + r;
-            var span = values.Slice(r * k, k);
-            for (int c = 0; c < span.Length; c++)
+            int i = scaleLayout.IndexOf(row, column + c), length = Math.Min(values.Length - c, block - (column + c) % block);
+            var run = values.Slice(c, length);
+            float scale = scales[i], zero = zeroValues?[i] ?? 0f;
+            bool shifted = zeroValues is not null;
+            int v = 0;
+            for (; v <= run.Length - System.Numerics.Vector<float>.Count; v += System.Numerics.Vector<float>.Count)
             {
-                int i = scaleLayout.IndexOf(row, c);
-                span[c] = zeros is null ? span[c] * scales[i] : (span[c] - zeros[i]) * scales[i];
+                var x = new System.Numerics.Vector<float>(run[v..]);
+                ((shifted ? x - new System.Numerics.Vector<float>(zero) : x) * scale).CopyTo(run[v..]);
             }
+
+            for (; v < run.Length; v++)
+            {
+                run[v] = shifted ? (run[v] - zero) * scale : run[v] * scale;
+            }
+
+            c += length;
         }
     }
 
@@ -446,14 +522,7 @@ internal abstract class StoredRows(ElementType elementType, float[]? scaleValues
     public void WidenPart(int row, int column, Span<float> values)
     {
         elementType.Decode(StoredBytes(row * elementType.ByteCount(rowValues) + elementType.ByteCount(column), checked((int)elementType.ByteCount(values.Length))), values);
-        if (scaleValues is { } scales)
-        {
-            for (int c = 0; c < values.Length; c++)
-            {
-                int i = scaleLayout.IndexOf(row, column + c);
-                values[c] = zeroValues is { } zeros ? (values[c] - zeros[i]) * scales[i] : values[c] * scales[i];
-            }
-        }
+        Scale(row, column, values);
     }
 
     /// <summary>
