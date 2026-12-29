@@ -44,14 +44,18 @@ internal sealed partial class VulkanBackend
     /// <summary>Tests and benchmarks only: how stored products run, instead of the measured or formula's choice, where the shape takes it.</summary>
     internal static StoredChoice? StoredProduct { get; set; }
 
+    /// <summary>Tests and benchmarks only: the values an invocation of an expansion, a lookup or an expert's product decodes at a time, at most, instead of the measured number.</summary>
+    internal static int? StoredLanes { get; set; }
+
     // Tables of at most this many entries may stay in the kernel (StoredChoice.Inside): one driver reads them there about three
     // times as fast as a storage, another as much slower, so a product measures it. Larger ones, slower inside on both, take
     // the drivers seconds to compile; they are storages, read through the caches like the weights.
     private const int MostInside = 256;
 
-    // The values an invocation of an expansion, a lookup or an expert's product decodes at a time, and of an attention kernel's
-    // keys (at most; fewer where a type's program gives fewer).
-    private const int StoredExpandLanes = 32, StoredKeyLanes = 8;
+    // The values an invocation decodes at a time, at most (fewer where a type's program gives fewer): of an attention kernel's
+    // keys, and until measured (Reading) of an operation that writes a row's values where they lie, whose invocations then
+    // write nearly consecutive addresses, and of one that writes them a column apart or adds them, where decoding decides.
+    private const int StoredKeyLanes = 8, RowLanes = 4, ColumnLanes = 32;
 
     // The bindings of the stored kernels, at most (an expert's: x, offsets, weight, tables, scales, zeros, bias, y).
     private const uint StoredBindings = 8;
@@ -101,8 +105,13 @@ internal sealed partial class VulkanBackend
     // An element type as this backend reads it: its programs by the lanes asked for, and the number its measured choices go by.
     private sealed class StoredFormat
     {
-        private const int MaxLanes = 64;
-        private readonly BlockProgram?[] _programs = new BlockProgram?[System.Numerics.BitOperations.Log2(MaxLanes) + 1];
+        /// <summary>The most values a program gives at a time.</summary>
+        public const int MaxLanes = 64;
+
+        /// <summary>The numbers of values a program may give at a time: powers of two, this many of them from 1 on.</summary>
+        public static readonly int LanePowers = System.Numerics.BitOperations.Log2(MaxLanes) + 1;
+
+        private readonly BlockProgram?[] _programs = new BlockProgram?[LanePowers];
 
         public StoredFormat(ElementType type)
         {
@@ -499,7 +508,8 @@ internal sealed partial class VulkanBackend
 
         if (shape.M >= 4)
         {
-            foreach (int width in CandidateWidths)
+            // The device's own width first: the tuning's budget may end before the last candidate is tried.
+            foreach (int width in CandidateWidths.OrderBy(w => w != Width))
             {
                 all.AddRange(StoredDepths(width).Take(2).Select(depth => new StoredChoice(StoredWay.Tile, width, 1, depth)));
             }
@@ -575,9 +585,10 @@ internal sealed partial class VulkanBackend
 
     // ------------------------------------------------------------------ panels
 
-    // The fewest outputs of a panel: whole blocks of the float32 kernels, and of the type along k.
+    // The fewest outputs of a panel: whole blocks of the float32 kernels, and of the type along k (of its longest program, so an
+    // expansion of the panel may be measured with any).
     private static long PanelUnit(in StoredShape shape) =>
-        shape.Transposed ? Lcm(VulkanKernels.CoopBlock, shape.Format.Program(StoredExpandLanes, shape.K)!.BlockValues) : VulkanKernels.CoopBlock;
+        shape.Transposed ? Lcm(VulkanKernels.CoopBlock, shape.Format.Program(StoredFormat.MaxLanes, shape.K)!.BlockValues) : VulkanKernels.CoopBlock;
 
     // The outputs of a panel: whole units, at least one, within the panels' bytes, the panel and its part of y each in one binding.
     private int PanelOutputs(in StoredShape shape)
@@ -632,7 +643,50 @@ internal sealed partial class VulkanBackend
         ExpandRows(shape.Format, weight, scales, zeros, panel, firstRow, rows, from, values, shape.K, transpose, shape.Layout ?? default);
     }
 
-    // ------------------------------------------------------------------ where the tables are
+    // ------------------------------------------------------------------ how a type is decoded
+
+    // How a kernel decodes its type: the values an invocation takes at a time (few: neighbours write consecutive addresses;
+    // many: a block's scale is decoded for fewer of them), and whether small tables are inside it.
+    private readonly record struct Reading(int Lanes, bool Inside)
+    {
+        public int Code => Lanes | (Inside ? 1 << 8 : 0);
+
+        public static Reading Of(int code) => new(code & 0xFF, (code & (1 << 8)) != 0);
+    }
+
+    private static VulkanTuneKey ReadingKey(StoredFormat format, VulkanKernels.StoredForm form, bool scaled, int rows, int length, int outputs = 0) =>
+        new(VulkanTuneOp.StoredReading, format.Id, (int)form, (scaled ? 1 : 0) | (StoredTableEntries is null ? 0 : 2), TuneSizes.Class(rows), TuneSizes.Class(length), outputs);
+
+    // How to decode rows of `row` values: as known for the key, else `lanes` values at a time with the tables bound, to be
+    // measured (`measure`) where the device can now and there is more than one way.
+    private Reading ReadingOf(VulkanTuneKey key, StoredFormat format, long row, int lanes, out bool measure)
+    {
+        measure = false;
+        if (StoredLanes is null && TryTuned(key, out int code) && Reads(Reading.Of(code), format, row))
+        {
+            return Reading.Of(code);
+        }
+
+        measure = StoredLanes is null && CanTune && TunesOp(key.Op) && (format.Program(StoredFormat.MaxLanes, row)!.Lanes > 2 || format.SmallTables && StoredTableEntries is null);
+        return new Reading(format.Program(StoredLanes ?? lanes, row)!.Lanes, false);
+    }
+
+    private static bool Reads(Reading reading, StoredFormat format, long row) =>
+        reading.Lanes > 0 && format.Program(reading.Lanes, row)?.Lanes == reading.Lanes && (!reading.Inside || format.SmallTables && StoredTableEntries is null);
+
+    // Measures an operation at each number of values a program of the type gives (one only where there is no other: it decodes a
+    // block's scale for every value, and was never the fastest), the nearest to the formula's first, as many as the tuning's
+    // budget lasts, its small tables bound and inside. It writes its output whole and reads none of it, so it
+    // is run where it writes.
+    private Reading MeasureReading(VulkanTuneKey key, StoredFormat format, long row, Reading formula, Action<Reading> run)
+    {
+        int fewest = format.Program(StoredFormat.MaxLanes, row)!.Lanes == 1 ? 0 : 1;
+        int[] candidates = [.. Enumerable.Range(fewest, StoredFormat.LanePowers - fewest).Select(i => 1 << i)
+            .OrderBy(lanes => Math.Abs(System.Numerics.BitOperations.Log2((uint)lanes) - System.Numerics.BitOperations.Log2((uint)formula.Lanes)))
+            .SelectMany(lanes => new[] { new Reading(lanes, false), new Reading(lanes, true) })
+            .Where(reading => Reads(reading, format, row)).Select(reading => reading.Code)];
+        return Reading.Of(Tune(key, candidates, formula.Code, code => run(Reading.Of(code))));
+    }
 
     // The key of a choice of where a kernel keeps its type's small tables: the type, the form, whether scaled, and the sizes.
     private static VulkanTuneKey TablesKey(StoredFormat format, VulkanKernels.StoredForm form, bool scaled, int rows, int length) =>
@@ -656,30 +710,27 @@ internal sealed partial class VulkanBackend
     private void ExpandRows(StoredFormat format, Storage weight, Storage? scales, Storage? zeros, Storage w, int firstRow, int rows, int from, int values, int k,
         bool transpose, StoredScales layout)
     {
-        bool inside = false;
-        if (format.SmallTables && StoredTableEntries is null)
+        long row = Gcd(Gcd(k, values), from == 0 ? k : from);
+        var key = ReadingKey(format, transpose ? VulkanKernels.StoredForm.ExpandTransposed : VulkanKernels.StoredForm.Expand, scales is not null, rows, values);
+        var reading = ReadingOf(key, format, row, transpose ? ColumnLanes : RowLanes, out bool measure);
+        if (measure)
         {
-            var key = TablesKey(format, transpose ? VulkanKernels.StoredForm.ExpandTransposed : VulkanKernels.StoredForm.Expand, scales is not null, rows, values);
-            inside = TablesInside(key, out bool known);
-            if (!known && CanTune)
-            {
-                inside = MeasureExpand(key, format, weight, scales, zeros, w, firstRow, rows, from, values, k, transpose, layout);
-            }
+            reading = MeasureExpand(key, reading, row, format, weight, scales, zeros, w, firstRow, rows, from, values, k, transpose, layout);
         }
 
-        RunExpand(inside, format, weight, scales, zeros, w, firstRow, rows, from, values, k, transpose, layout);
+        RunExpand(reading, row, format, weight, scales, zeros, w, firstRow, rows, from, values, k, transpose, layout);
     }
 
-    private bool MeasureExpand(VulkanTuneKey key, StoredFormat format, Storage weight, Storage? scales, Storage? zeros, Storage w, int firstRow, int rows, int from, int values, int k,
-        bool transpose, StoredScales layout) =>
-        MeasureTables(key, inside => RunExpand(inside, format, weight, scales, zeros, w, firstRow, rows, from, values, k, transpose, layout));
+    private Reading MeasureExpand(VulkanTuneKey key, Reading formula, long row, StoredFormat format, Storage weight, Storage? scales, Storage? zeros, Storage w, int firstRow, int rows,
+        int from, int values, int k, bool transpose, StoredScales layout) =>
+        MeasureReading(key, format, row, formula, reading => RunExpand(reading, row, format, weight, scales, zeros, w, firstRow, rows, from, values, k, transpose, layout));
 
-    private void RunExpand(bool inside, StoredFormat format, Storage weight, Storage? scales, Storage? zeros, Storage w, int firstRow, int rows, int from, int values, int k,
+    private void RunExpand(Reading reading, long row, StoredFormat format, Storage weight, Storage? scales, Storage? zeros, Storage w, int firstRow, int rows, int from, int values, int k,
         bool transpose, StoredScales layout)
     {
-        var program = format.Program(StoredExpandLanes, Gcd(Gcd(k, values), from == 0 ? k : from))!;
+        var program = format.Program(reading.Lanes, row)!;
         var kernel = StoredKernelOf(Spec(transpose ? VulkanKernels.StoredForm.ExpandTransposed : VulkanKernels.StoredForm.Expand, Width,
-            scales: ScaleForm(scales, layout, program.Lanes), zeros: zeros is not null, inside: inside), program);
+            scales: ScaleForm(scales, layout, program.Lanes), zeros: zeros is not null, inside: reading.Inside), program);
         long rowBytes = weight.ElementType.ByteCount(k), bytes = BlockBytes(weight.Length);
         Span<byte> b = stackalloc byte[44];
         for (int done = 0; done < rows;)
@@ -789,7 +840,7 @@ internal sealed partial class VulkanBackend
 
     public override void StoredGatherKernel(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
     {
-        if (FormatOf(weight.ElementType) is not { } format || format.Program(StoredExpandLanes, dim) is not { } program || !Fit(indices, y) || !FitRows(weight, scales, zeros, weight.ElementType.ByteCount(dim)))
+        if (FormatOf(weight.ElementType) is not { } format || format.Program(1, dim) is null || !Fit(indices, y) || !FitRows(weight, scales, zeros, weight.ElementType.ByteCount(dim)))
         {
             base.StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
             return;
@@ -800,26 +851,25 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        bool inside = false;
-        if (format.SmallTables && StoredTableEntries is null)
+        var key = ReadingKey(format, VulkanKernels.StoredForm.Gather, scales is not null, count, dim);
+        var reading = ReadingOf(key, format, dim, RowLanes, out bool measure);
+        if (measure)
         {
-            var key = TablesKey(format, VulkanKernels.StoredForm.Gather, scales is not null, count, dim);
-            inside = TablesInside(key, out bool known);
-            if (!known && CanTune)
-            {
-                inside = MeasureGather(key, program, weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
-            }
+            reading = MeasureGather(key, reading, format, weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
         }
 
-        RunGather(inside, program, weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        RunGather(reading, format, weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
     }
 
-    private bool MeasureGather(VulkanTuneKey key, BlockProgram program, Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary,
-        StoredScales layout) => MeasureTables(key, inside => RunGather(inside, program, weight, scales, zeros, indices, y, count, dim, vocabulary, layout));
+    private Reading MeasureGather(VulkanTuneKey key, Reading formula, StoredFormat format, Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim,
+        int vocabulary, StoredScales layout) =>
+        MeasureReading(key, format, dim, formula, reading => RunGather(reading, format, weight, scales, zeros, indices, y, count, dim, vocabulary, layout));
 
-    private void RunGather(bool inside, BlockProgram program, Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    private void RunGather(Reading reading, StoredFormat format, Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary,
+        StoredScales layout)
     {
-        var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.Gather, Width, scales: ScaleForm(scales, layout, program.Lanes), zeros: zeros is not null, inside: inside), program);
+        var program = format.Program(reading.Lanes, dim)!;
+        var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.Gather, Width, scales: ScaleForm(scales, layout, program.Lanes), zeros: zeros is not null, inside: reading.Inside), program);
         long rowBytes = weight.ElementType.ByteCount(dim), bytes = BlockBytes(weight.Length);
         Span<byte> b = stackalloc byte[40];
         for (int first = 0; first < vocabulary;)
@@ -835,11 +885,10 @@ internal sealed partial class VulkanBackend
     public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
         int rows, int k, int n, StoredScales layout)
     {
-        bool fit = Fit(x, offsets, y), small = false;
+        bool fit = Fit(x, offsets, y);
         foreach (var (weight, scales, zeros, bias) in experts)
         {
-            small |= FormatOf(weight.ElementType) is { SmallTables: true };
-            fit = fit && Fit(weight) && (scales is null || Fit(scales)) && (zeros is null || Fit(zeros)) && (bias is null || Fit(bias)) && FormatOf(weight.ElementType)?.Program(StoredExpandLanes, k) is not null;
+            fit = fit && Fit(weight) && (scales is null || Fit(scales)) && (zeros is null || Fit(zeros)) && (bias is null || Fit(bias)) && FormatOf(weight.ElementType)?.Program(1, k) is not null;
         }
 
         if (!fit)
@@ -849,24 +898,27 @@ internal sealed partial class VulkanBackend
         }
 
         // The experts' choice by the first's type: a mixture's experts are of one.
-        bool inside = false;
-        if (small && StoredTableEntries is null)
+        if (experts.Length == 0)
         {
-            var key = TablesKey(FormatOf(experts[0].Weight.ElementType)!, VulkanKernels.StoredForm.Expert, experts[0].Scales is not null, rows, k) with { F = n };
-            inside = TablesInside(key, out bool known);
-            if (!known && CanTune)
-            {
-                inside = MeasureExperts(key, x, offsets, experts.ToArray(), y, k, n, layout);
-            }
+            return;
         }
 
-        RunExperts(inside, x, offsets, experts, y, k, n, layout);
+        var format = FormatOf(experts[0].Weight.ElementType)!;
+        var key = ReadingKey(format, VulkanKernels.StoredForm.Expert, experts[0].Scales is not null, rows, k, n);
+        var reading = ReadingOf(key, format, k, ColumnLanes, out bool measure);
+        if (measure)
+        {
+            reading = MeasureExperts(key, reading, format, x, offsets, experts.ToArray(), y, k, n, layout);
+        }
+
+        RunExperts(reading, x, offsets, experts, y, k, n, layout);
     }
 
-    private bool MeasureExperts(VulkanTuneKey key, Storage x, Storage offsets, (Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)[] experts, Storage y, int k, int n,
-        StoredScales layout) => MeasureTables(key, inside => RunExperts(inside, x, offsets, experts, y, k, n, layout));
+    private Reading MeasureExperts(VulkanTuneKey key, Reading formula, StoredFormat format, Storage x, Storage offsets, (Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)[] experts,
+        Storage y, int k, int n, StoredScales layout) =>
+        MeasureReading(key, format, k, formula, reading => RunExperts(reading, x, offsets, experts, y, k, n, layout));
 
-    private void RunExperts(bool inside, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int k, int n,
+    private void RunExperts(Reading reading, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int k, int n,
         StoredScales layout)
     {
         var dispatches = ExpertSizes(offsets, experts.Length);
@@ -876,8 +928,8 @@ internal sealed partial class VulkanBackend
         for (int e = 0; e < experts.Length; e++)
         {
             var (weight, scales, zeros, bias) = experts[e];
-            var program = FormatOf(weight.ElementType)!.Program(StoredExpandLanes, k)!;
-            var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.Expert, Width, scales: ScaleForm(scales, layout, program.Lanes), zeros: zeros is not null, inside: inside), program);
+            var program = FormatOf(weight.ElementType)!.Program(reading.Lanes, k)!;
+            var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.Expert, Width, scales: ScaleForm(scales, layout, program.Lanes), zeros: zeros is not null, inside: reading.Inside), program);
             int count = 0;
             foreach (var s in (ReadOnlySpan<Storage?>)[x, offsets, weight, kernel.Tables, scales, zeros, bias ?? x, y])      // an absent bias binds x, never read
             {
@@ -937,7 +989,7 @@ internal sealed partial class VulkanBackend
     public override void KeyValueExpandStoredKernel(Storage cache, Storage y, int rows, int dim, ElementType type)
     {
         int values = type.RowValues(Math.Max(1, dim));
-        if (FormatOf(type) is not { } format || format.Program(StoredExpandLanes, values) is not { } program || !Fit(cache, y))
+        if (FormatOf(type) is not { } format || format.Program(1, values) is null || !Fit(cache, y))
         {
             base.KeyValueExpandStoredKernel(cache, y, rows, dim, type);
             return;
@@ -948,26 +1000,23 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        bool inside = false;
-        if (format.SmallTables && StoredTableEntries is null)
+        var key = ReadingKey(format, VulkanKernels.StoredForm.CacheExpand, false, rows, dim);
+        var reading = ReadingOf(key, format, values, RowLanes, out bool measure);
+        if (measure)
         {
-            var key = TablesKey(format, VulkanKernels.StoredForm.CacheExpand, false, rows, dim);
-            inside = TablesInside(key, out bool known);
-            if (!known && CanTune)
-            {
-                inside = MeasureCacheExpand(key, program, cache, y, rows, dim, type);
-            }
+            reading = MeasureCacheExpand(key, reading, format, cache, y, rows, dim, type);
         }
 
-        RunCacheExpand(inside, program, cache, y, rows, dim, type);
+        RunCacheExpand(reading, format, cache, y, rows, dim, type);
     }
 
-    private bool MeasureCacheExpand(VulkanTuneKey key, BlockProgram program, Storage cache, Storage y, int rows, int dim, ElementType type) =>
-        MeasureTables(key, inside => RunCacheExpand(inside, program, cache, y, rows, dim, type));
+    private Reading MeasureCacheExpand(VulkanTuneKey key, Reading formula, StoredFormat format, Storage cache, Storage y, int rows, int dim, ElementType type) =>
+        MeasureReading(key, format, type.RowValues(dim), formula, reading => RunCacheExpand(reading, format, cache, y, rows, dim, type));
 
-    private void RunCacheExpand(bool inside, BlockProgram program, Storage cache, Storage y, int rows, int dim, ElementType type)
+    private void RunCacheExpand(Reading reading, StoredFormat format, Storage cache, Storage y, int rows, int dim, ElementType type)
     {
-        var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.CacheExpand, Width, inside: inside), program);
+        var program = format.Program(reading.Lanes, type.RowValues(dim))!;
+        var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.CacheExpand, Width, inside: reading.Inside), program);
         Span<byte> b = stackalloc byte[16];
         var push = Rows(new Push(b).I(rows).I(dim), 4L * type.RowWords(dim), 0, null, default).Bytes;
         RunStored(kernel, GridGroups((long)rows * ((dim + program.Lanes - 1) / program.Lanes)), 1, [], cache, null, null, [y], push, 0);

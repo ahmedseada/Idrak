@@ -79,8 +79,11 @@ internal enum VulkanTuneOp : byte
     /// <summary>Attention over many query rows of a cache kept in a type's blocks: the tiled kernel (at a width) or the decoding kernel.</summary>
     StoredAttention,
 
-    /// <summary>A kernel over values kept as stored, other than a product's: the type's small lookup tables bound (0) or inside the kernel (1).</summary>
+    /// <summary>A cache's write and attention over a cache kept in a type's blocks: the type's small lookup tables bound (0) or inside the kernel (1).</summary>
     StoredTables,
+
+    /// <summary>How an expansion, a lookup or an expert's product decodes a stored type: the values an invocation takes, and whether the type's small tables are bound or inside the kernel.</summary>
+    StoredReading,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>

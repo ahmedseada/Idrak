@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Idrak.Abstraction.Devices;
@@ -252,9 +253,9 @@ internal abstract partial class DesktopTests : Tests
                     forms.Add((new StoredScales(3, k / 4, 4), Scales(12), null));
                 }
 
-                foreach (int? entries in new int?[] { null, 64, 256 })
+                foreach (var (entries, lanes) in new (int?, int)[] { (null, 1), (null, 4), (64, 16), (256, 64) })
                 {
-                    VulkanBackend.StoredTableEntries = entries ?? inline;
+                    (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes) = (entries ?? inline, lanes);
                     foreach (var (layout, scales, zeros) in forms)
                     {
                         int[] picks = [8, 0, 3, 3, 5];
@@ -276,15 +277,15 @@ internal abstract partial class DesktopTests : Tests
                         }
 
                         var (expected, given) = (Run(cpu), Run(backend));
-                        Check(SameFloats(expected.Item1, given.Item1, out int at), $"{type} on {device}, {layout}, tables {entries}: expanded value {at} is {given.Item1[Math.Min(at, n * k - 1)]:g9}, not {expected.Item1[Math.Min(at, n * k - 1)]:g9}");
-                        Check(SameFloats(expected.Item2, given.Item2, out at), $"{type} on {device}, {layout}, tables {entries}: gathered value {at}");
+                        Check(SameFloats(expected.Item1, given.Item1, out int at), $"{type} on {device}, {layout}, tables {entries}, {lanes} values at a time: expanded value {at} is {given.Item1[Math.Min(at, n * k - 1)]:g9}, not {expected.Item1[Math.Min(at, n * k - 1)]:g9}");
+                        Check(SameFloats(expected.Item2, given.Item2, out at), $"{type} on {device}, {layout}, tables {entries}, {lanes} values at a time: gathered value {at}");
                     }
                 }
             }
         }
         finally
         {
-            VulkanBackend.StoredTableEntries = inline;
+            (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes) = (inline, null);
         }
 
         Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
@@ -448,15 +449,15 @@ internal abstract partial class DesktopTests : Tests
             VulkanBackend.StoredTableEntries = 0;
             var bound = Run();
             Check(bound.All(r => r.Values.Any(v => v != 0f)), $"{device}: an operation wrote nothing");
-            foreach (int? entries in new int?[] { 256, null })
+            foreach (var (entries, lanes) in new (int?, int?)[] { (256, 2), (0, 8), (256, 64), (256, null), (0, null), (null, null) })
             {
-                VulkanBackend.StoredTableEntries = entries;
+                (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes) = (entries, lanes);
                 foreach (var ((what, values), (_, expected)) in Run().Zip(bound))
                 {
                     // Attention's sums are split as each kernel measured fastest; every other operation has one order.
                     bool same = what.EndsWith("attention", StringComparison.Ordinal) ? values.Zip(expected).All(p => MathF.Abs(p.First - p.Second) <= 2e-5f)
                         : MemoryMarshal.Cast<float, int>(values).SequenceEqual(MemoryMarshal.Cast<float, int>(expected));
-                    Check(same, $"{device}: {what} with the tables {(entries is null ? "where measured faster" : "inside the kernel")} is not what bound tables give");
+                    Check(same, $"{device}: {what} with the tables {(entries switch { null => "where measured faster", 0 => "bound", _ => "inside the kernel" })}, {lanes?.ToString(CultureInfo.InvariantCulture) ?? "the measured number of"} values at a time, is not what bound tables give");
                 }
             }
 
@@ -466,7 +467,7 @@ internal abstract partial class DesktopTests : Tests
         }
         finally
         {
-            VulkanBackend.StoredTableEntries = inline;
+            (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes) = (inline, null);
             VulkanBackend.TiledAttentionKernel = null;
             foreach (var storage in owned)
             {
