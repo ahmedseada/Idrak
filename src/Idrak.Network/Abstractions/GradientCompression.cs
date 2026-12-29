@@ -115,11 +115,26 @@ public static class GradientCompressions
     /// <summary>Removes the app's compression of that name (the library's, if any, answers again).</summary>
     public static bool Unregister(string name) => Table.Unregister(name);
 
-    /// <summary>The compression of that name, or the element type's of that name (every value in it, times a scale a piece); null when there is neither.</summary>
+    /// <summary>
+    /// The compression of that name, or the element type's of that name (every value in it, times a scale a piece); null when
+    /// there is neither. The library's compressions store the library's types in those types' own bytes: a type an app registered
+    /// under one of their names, or one a method chosen by name writes (<see cref="BlockWriters.Choice"/>), has its own.
+    /// </summary>
     /// <exception cref="NotSupportedException">The element type named cannot be read or written: the message names the missing part.</exception>
-    public static IGradientCompression? Find(string name) => Table.Find(name) ?? (ElementTypes.Find(name) is not { } type ? null
-        : ReferenceEquals(type, ElementType.Float32) ? Table.Find("none") : ReferenceEquals(type, ElementType.BFloat16) ? Table.Find("bf16")
-        : new Compression.TypedCompression(type));
+    public static IGradientCompression? Find(string name)
+    {
+        var named = Table.Find(name);
+        if (ElementTypes.Find(name) is not { } type || named is not null && Table.Origin(name) != Overrides.Library)
+        {
+            return named;
+        }
+
+        bool library = ElementTypes.IsUnchanged(type);
+        return library && named is not null ? named
+            : library && ReferenceEquals(type, ElementType.Float32) ? Table.Find("none")
+            : library && ReferenceEquals(type, ElementType.BFloat16) ? Table.Find("bf16")
+            : new Compression.TypedCompression(type);
+    }
 
     /// <summary>The compression <see cref="Find"/> finds.</summary>
     /// <exception cref="NotSupportedException">None is registered under that name and no element type has it, or the type cannot be read or written.</exception>

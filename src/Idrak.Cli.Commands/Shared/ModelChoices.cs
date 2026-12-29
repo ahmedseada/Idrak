@@ -339,9 +339,10 @@ internal static class ModelChoices
     /// Without <c>-w</c> (or with <c>-w auto</c>) the weights' format is chosen before any weight is read
     /// (<see cref="PretrainedOptions.AutoWeights"/>: the largest that fits the device's free memory with the key/value room
     /// of the context), and the choice is said; <paramref name="autoWeights"/> false keeps float32 then (a reference
-    /// model, a conversion).
+    /// model, a conversion). <paramref name="keepPacked"/> false expands weights the file stores in a format of their own (a
+    /// model loaded to be written in another type); null takes the setting (<see cref="PretrainedOptions.KeepPacked"/>).
     /// </remarks>
-    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null, bool autoWeights = true)
+    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null, bool autoWeights = true, bool? keepPacked = null)
     {
         device ??= context.Device;
         string folder = Resolve(context, choice.Model);
@@ -366,6 +367,7 @@ internal static class ModelChoices
                 MaxPositions = choice.Context,
                 MergeAdapter = choice.Adapter,
                 AutoWeights = auto,
+                KeepPacked = keepPacked,
                 AutoWeightsContext = choice.Context ?? DefaultContext,
                 DeviceLayers = choice.DeviceLayers,
                 ElementType = choice.Dtype,

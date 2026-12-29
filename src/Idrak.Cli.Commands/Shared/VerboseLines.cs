@@ -128,7 +128,7 @@ internal sealed class VerboseLines : ITelemetryHook, IDisposable
             }
             else
             {
-                Line($"{e.Operation} ran on the host: {e.Device} has no kernel for it (its later calls are counted in the report)");
+                Line($"{e.Operation} ran on the host: {e.Reason ?? $"{e.Device} has no kernel for it"} (its later calls are counted in the report)");
             }
         }
     }

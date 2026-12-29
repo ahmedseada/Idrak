@@ -92,9 +92,8 @@ public static class DecoderBuilder
 
             // Whether weights packed as `format` (by name) are the library's bfloat16 ones: those are read through
             // IWeightSource.ReadBFloat16, which a bfloat16 checkpoint answers with its stored bits (the same weights, with
-            // no float32 copy of the matrix). A format an app registered under that name packs float values itself.
-            static bool LibraryBFloat16(string format) =>
-                string.Equals(format, "bfloat16", StringComparison.OrdinalIgnoreCase) && PackedWeightFormats.Origin(format) == Overrides.Library;
+            // no float32 copy of the matrix). A format or an element type an app registered under that name packs float values itself.
+            static bool LibraryBFloat16(string format) => PackedWeightFormats.Find(format) is { } found && PackedWeightFormats.BuiltInOf(found) == PackedFormat.BFloat16;
             bool headBFloat16 = headName is not null ? LibraryBFloat16(headName) : packedName is not null ? LibraryBFloat16(packedName) : packed == PackedFormat.BFloat16;
             bool projectionsBFloat16 = packedName is not null ? LibraryBFloat16(packedName) : packed == PackedFormat.BFloat16;
 
@@ -310,7 +309,7 @@ public static class DecoderBuilder
             var embedding = head is not null && Shared(head) ? Embedding.FromHead(head)
                 : tableType is not null && !tableFloat && !LibraryBFloat16(tableType) ? Embedding.FromStored(StoredTable(tableType))
                 : tableType is not null ? tableFloat ? FloatTable() : BFloat16Table()
-                : frozen && !headFloat ? BFloat16Table()
+                : frozen && !headFloat ? LibraryBFloat16("bfloat16") ? BFloat16Table() : Embedding.FromStored(StoredTable("bfloat16"))   // an app's version of the type
                 : !spec.TieEmbeddings && FileTable() is { } own ? Embedding.FromStored(own)
                 : FloatTable();
 

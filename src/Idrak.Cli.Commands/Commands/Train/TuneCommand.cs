@@ -436,15 +436,18 @@ internal static class TuneArguments
 {
     /// <summary>
     /// The tool's arguments for the base weights <paramref name="weights"/> names: a packed format, any element type or
-    /// rules by role (<see cref="ModelChoices.CheckWeights"/>), kept frozen under the adapters; none for float32.
+    /// rules by role (<see cref="ModelChoices.CheckWeights"/>), kept frozen under the adapters; none for float32. The library's own
+    /// three have flags of their own; a plug-in's version of one is a format of its name like any other.
     /// </summary>
     public static IEnumerable<string> Weights(string weights, string who = "") => weights.ToLowerInvariant() switch
     {
-        "int8" => ["--int8"],
-        "int4" => ["--int4"],
-        "bf16" or "bfloat16" => ["--bf16"],
+        "int8" when BuiltIn(weights) == PackedFormat.Int8 => ["--int8"],
+        "int4" when BuiltIn(weights) == PackedFormat.Int4 => ["--int4"],
+        "bf16" or "bfloat16" when BuiltIn(weights) == PackedFormat.BFloat16 => ["--bf16"],
         _ => ["--weights", ModelChoices.CheckWeights(weights, "--weights" + who)!],
     };
+
+    private static PackedFormat? BuiltIn(string weights) => PackedWeightFormats.Find(weights) is { } format ? PackedWeightFormats.BuiltInOf(format) : null;
 
     /// <summary>"train", the model, the data and --out, then the base weights (-w, or the alias's), the device and the seed when given.</summary>
     /// <param name="context">The command's options.</param>

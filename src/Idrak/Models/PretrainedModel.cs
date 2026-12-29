@@ -394,16 +394,15 @@ public sealed record PretrainedOptions
             return this;
         }
 
-        switch (name.ToLowerInvariant())
-        {
-            case "int8": return this with { Int8 = true };
-            case "int4": return this with { Int4 = true };
-            case "bf16" or "bfloat16": return this with { BFloat16 = true };
-        }
-
         try
         {
-            _ = PackedWeightFormats.Get(name);
+            // The library's own three have options of their own; an app's version of one is a format of its name like any other.
+            switch (PackedWeightFormats.BuiltInOf(PackedWeightFormats.Get(name)))
+            {
+                case PackedFormat.Int8: return this with { Int8 = true };
+                case PackedFormat.Int4: return this with { Int4 = true };
+                case PackedFormat.BFloat16: return this with { BFloat16 = true };
+            }
         }
         catch (NotRegisteredException e)
         {
@@ -602,14 +601,7 @@ public sealed class PretrainedModel : IDisposable
                     ? [.. AutoWeights.Formats.Where(f => f != "float32")] : AutoWeights.Formats);
             weightsChoice = AutoWeights.Choose(spec, context, options.AutoWeightsBudget ?? target.Backend.AvailableMemory(), ComputeResources.OffloadToHostMemory || mayLeaveDevice,
                 options.AutoWeightsHeadroom, formats, $"{name} on {target}");
-            options = weightsChoice.Format switch
-            {
-                "bfloat16" => options with { BFloat16 = true },
-                "int8" => options with { Int8 = true },
-                "int4" => options with { Int4 = true },
-                "float32" => options,
-                _ => options with { PackedFormatName = weightsChoice.Format },
-            };
+            options = options.WithWeights(weightsChoice.Format, "the weights chosen");
             notes.Add($"weights {weightsChoice}.");
         }
 

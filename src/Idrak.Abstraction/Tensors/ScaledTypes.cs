@@ -69,6 +69,9 @@ public static class ScaledTypes
             && ElementTypes.Find(name[..at]) is { } type && Refusal(type) is null ? Of(type, values) : null;
     }
 
+    // The scaled form real values named for `type` are stored in: the version of it an app registered by its name, else the made one.
+    internal static ElementType Registered(ElementType type) => ElementTypes.Registered(Of(type));
+
     // Why real values cannot go in `type` with a scale, or null when they can.
     internal static string? Refusal(ElementType type)
     {
@@ -102,7 +105,7 @@ public static class ScaledTypes
         {
             Name = string.Create(CultureInfo.InvariantCulture, $"{integer.Name}_x{values}"),
             Summary = string.Create(CultureInfo.InvariantCulture, $"{integer.Name} codes, {values} after their {(signed ? "float32 scale" : "smallest value and scale, float32")}"),
-            BlockSize = values, BlockBits = checked(8 * bytes), IsSigned = true,
+            BlockSize = values, BlockBits = checked(8 * bytes), IsSigned = true, Codes = integer,
             Scales = new BlockScales("float32", 1, ZeroPoints: !signed, signed ? "the scale, then the codes" : "the scale, the smallest value, then the codes"),
             Decoder = BlockProgram.Create(values, bytes, (b, i) =>
             {
@@ -114,27 +117,35 @@ public static class ScaledTypes
             }),
             Encoder = BlockProgram.CreateEncoder(values, bytes, b =>
             {
-                BlockValue low, most;
+                // A NaN or an infinity takes no part in the scale, and is stored as the code of 0 (the smallest value, where the
+                // block has one), so it spoils nothing beside it.
+                BlockValue low, most, none = b.Float(float.PositiveInfinity);
+                var sizes = new BlockValue[values];
+                for (int i = 0; i < values; i++)
+                {
+                    sizes[i] = b.Value(i).Abs();
+                }
+
                 if (signed)
                 {
-                    low = b.Float(0f);
-                    most = b.Value(0).Abs();
-                    for (int i = 1; i < values; i++)
+                    low = most = b.Float(0f);
+                    for (int i = 0; i < values; i++)
                     {
-                        most = b.Max(most, b.Value(i).Abs());
+                        most = b.Max(b.Select(sizes[i] < none, sizes[i], low), most);
                     }
                 }
                 else
                 {
-                    low = b.Value(0);
-                    var high = low;
-                    for (int i = 1; i < values; i++)
+                    low = none;
+                    var high = b.Float(float.NegativeInfinity);
+                    for (int i = 0; i < values; i++)
                     {
-                        low = b.Min(low, b.Value(i));
-                        high = b.Max(high, b.Value(i));
+                        low = b.Min(low, b.Select(sizes[i] < none, b.Value(i), none));
+                        high = b.Max(high, b.Select(sizes[i] < none, b.Value(i), high));
                     }
 
-                    most = high - low;
+                    low = b.Select(low < none, low, b.Float(0f));              // no finite value: all 0
+                    most = b.Min(b.Max(high - low, b.Float(0f)), b.Float(float.MaxValue));
                 }
 
                 // One division a block; a block of equal values (all 0 for a signed type) has scale 0 and codes 0.
@@ -144,7 +155,8 @@ public static class ScaledTypes
                 Array.Fill(packed, b.Int(0));
                 for (int i = 0; i < values; i++)
                 {
-                    var value = signed ? b.Value(i) : b.Value(i) - low;
+                    var value = b.Select(sizes[i] < none, b.Value(i), low);
+                    value = signed ? value : value - low;
                     var code = b.Min(b.Max((value * inverse).Round(), b.Int(signed ? -top : 0)), b.Int(top)) & mask;
                     long at = (long)i * bits;
                     int word = (int)(at >> 5), shift = (int)(at & 31);

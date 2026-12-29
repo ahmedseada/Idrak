@@ -395,7 +395,8 @@ public readonly record struct DeviceFailed(string Device, string? Operation, str
 /// <param name="Operation">The operation (as <c>Operation.Name</c>, or a copy's method name).</param>
 /// <param name="KernelsUnavailable">Why the device's kernels are unavailable as a whole (<see cref="Devices.IKernelAvailability"/>:
 /// a missing run-time compiler, a setting), or null when the device runs kernels and has none of its own for this one.</param>
-public readonly record struct HostFallback(string Device, string Operation, string? KernelsUnavailable = null);
+/// <param name="Reason">Why this call has no kernel where its arguments say so ("q4_k is written by 'generic', a method on the CPU"), reported once for each; else null.</param>
+public readonly record struct HostFallback(string Device, string Operation, string? KernelsUnavailable = null, string? Reason = null);
 
 /// <summary>
 /// Published each time the dispatcher converts an operation's storage to the element type the device's kernel for it

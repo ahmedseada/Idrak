@@ -347,8 +347,8 @@ internal sealed partial class TranscribeCommand : Command
         {
             case null or "as-stored" or "stored": return (EncoderWeights.AsStored, null);
             case "f32" or "float32": return (EncoderWeights.Float32, null);
-            case "bf16" or "bfloat16": return (EncoderWeights.BFloat16, null);
-            case "f16" or "float16": return (EncoderWeights.Float16, null);
+            case "bf16" or "bfloat16" when ElementTypes.IsUnchanged(ElementType.BFloat16): return (EncoderWeights.BFloat16, null);
+            case "f16" or "float16" when ElementTypes.IsUnchanged(ElementType.Float16): return (EncoderWeights.Float16, null);
         }
 
         try

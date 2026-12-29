@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Idrak.Abstraction.Formats;
@@ -39,9 +40,84 @@ public sealed record BlockScales(string Type, int PerBlock, bool ZeroPoints, str
 /// operations that read it natively (<see cref="Kernels"/>); any other operation reads it through a conversion the
 /// dispatcher makes and counts (<see cref="ElementTypes.Conversions"/>). A new format is registered, never coded into
 /// <see cref="Tensor"/>.
+/// <para>
+/// How it is written is its own to say too, and optional: a program every device runs (<see cref="Encoder"/>), or a method on
+/// the CPU (<see cref="Writer"/>). A type that says neither is written by the general method
+/// (<see cref="BlockWriters.Generic"/>), and the one a user chose by name (<see cref="BlockWriters.Choice"/>) comes before
+/// all. To have a library type behave otherwise, register a copy with the part changed; <see cref="ElementTypes.Unregister"/>
+/// gives the library's back.
+/// </para>
 /// </summary>
+/// <example>
+/// <code>
+/// ElementTypes.Register(new ElementType(ElementTypes.Get("q4_0"))
+/// {
+///     Writer = new BlockWriter("careful", "a longer search", (type, values, weights, effort, bytes) => …),
+/// });
+/// </code>
+/// </example>
 public sealed class ElementType : IKind
 {
+    /// <summary>A type described part by part.</summary>
+    public ElementType()
+    {
+    }
+
+    /// <summary>
+    /// A copy of <paramref name="type"/>, to change a part of: what an app registers over a library type. Parts that say the same
+    /// thing go together. Giving one way to write (<see cref="Encoder"/>, <see cref="Writer"/>, <see cref="FromFloat32"/>) drops
+    /// the copied ones, so no device goes on writing the old bytes. Giving another block (<see cref="BlockSize"/>,
+    /// <see cref="BlockBits"/>) or another way to read (<see cref="Decoder"/>, <see cref="ToFloat32"/>) drops all that was copied
+    /// of the reading, the writing and the <see cref="Kernels"/>, which were made for the old bytes.
+    /// </summary>
+    /// <param name="type">The type copied, which stays as it is.</param>
+    [SetsRequiredMembers]
+    public ElementType(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        (Name, Summary, BlockSize, BlockBits) = (type.Name, type.Summary, type.BlockSize, type.BlockBits);
+        (IsFloat, IsSigned, IsInteger, Scales, Codes, Kernels) = (type.IsFloat, type.IsSigned, type.IsInteger, type.Scales, type.Codes, type.Kernels);
+        (_decoder, _decode, _laneDecoder, _toFloat32) = (type._decoder, type._decode, type._laneDecoder, type._toFloat32);
+        (_encoder, _fromFloat32, _writer) = (type._encoder, type._fromFloat32, type._writer);
+        _copied = Copied.Reading | Copied.Writing | Copied.Kernels;
+    }
+
+    // What is still the copied type's: a part given anew drops the copied ones that said the same thing.
+    [Flags]
+    private enum Copied
+    {
+        None = 0,
+        Reading = 1,
+        Writing = 2,
+        Kernels = 4,
+    }
+
+    private Copied _copied;
+
+    private void NewWriting()
+    {
+        if ((_copied & Copied.Writing) != 0)
+        {
+            (_encoder, _fromFloat32, _writer) = (null, null, null);
+            _copied &= ~Copied.Writing;
+        }
+    }
+
+    private void NewReading()
+    {
+        NewWriting();                                                          // it wrote what the old reading read
+        if ((_copied & Copied.Reading) != 0)
+        {
+            (_decoder, _decode, _laneDecoder, _toFloat32) = (null, null, null, null);
+            _copied &= ~Copied.Reading;
+        }
+
+        if ((_copied & Copied.Kernels) != 0)
+        {
+            (_kernels, _copied) = ([], _copied & ~Copied.Kernels);
+        }
+    }
+
     /// <summary>32-bit IEEE float: what every operation computes in.</summary>
     public static readonly ElementType Float32 = new()
     {
@@ -219,14 +295,30 @@ public sealed class ElementType : IKind
     public int BlockSize
     {
         get;
-        init => field = value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(BlockSize), value, "A block holds at least one value.");
+        init
+        {
+            if (field != value)
+            {
+                NewReading();
+            }
+
+            field = value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(BlockSize), value, "A block holds at least one value.");
+        }
     } = 1;
 
     /// <summary>The bits a block takes, its scales and zero points included.</summary>
     public required int BlockBits
     {
         get;
-        init => field = value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(BlockBits), value, "A block takes at least one bit.");
+        init
+        {
+            if (field != value)
+            {
+                NewReading();
+            }
+
+            field = value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(BlockBits), value, "A block takes at least one bit.");
+        }
     }
 
     /// <summary>The bits a value takes on average: <see cref="BlockBits"/> / <see cref="BlockSize"/> (fractional for most block formats).</summary>
@@ -263,11 +355,20 @@ public sealed class ElementType : IKind
     /// <summary>A block format's scales and zero points, or null (a per-element type, or a format that does not describe them).</summary>
     public BlockScales? Scales { get; init; }
 
+    // The plain integer type a scaled form holds the codes of (ScaledTypes): a method chosen for it by name is chosen for this.
+    internal ElementType? Codes { get; init; }
+
     /// <summary>
     /// The operations that read or write the type natively, by name (<c>Operation.Name</c>; "*" for every one): any other
     /// reads it through a counted conversion.
     /// </summary>
-    public IReadOnlyList<string> Kernels { get; init; } = [];
+    public IReadOnlyList<string> Kernels
+    {
+        get => _kernels;
+        init => (_kernels, _copied) = (value, _copied & ~Copied.Kernels);
+    }
+
+    private IReadOnlyList<string> _kernels = [];
 
     /// <summary>
     /// How a stored block gives its float32 values, described once for every device: each makes its kernels from it, so
@@ -277,7 +378,7 @@ public sealed class ElementType : IKind
     /// </summary>
     public BlockProgram? Decoder
     {
-        get => field ?? CodeTable();
+        get => _decoder ?? CodeTable();
         init
         {
             if (value is { Encodes: true } or { Lanes: not 1 })
@@ -285,35 +386,85 @@ public sealed class ElementType : IKind
                 throw new ArgumentException($"A type's decoder gives one value at a time ({value}); one of several lanes is its {nameof(LaneDecoder)}.", nameof(value));
             }
 
-            field = value;
+            NewReading();
+            _decoder = value;
             _decode = value is null ? null : value.Decode;
         }
     }
 
     /// <summary>
-    /// How a block's values are stored, described once for every device (<see cref="BlockProgram.CreateEncoder"/>): what a
-    /// device writes the type with where values are made there (a key/value cache). Null when the type is only read, or
-    /// written on the CPU alone (<see cref="FromFloat32"/>).
+    /// How a block's values are stored, described once for every device (<see cref="BlockProgram.CreateEncoder"/>): what the CPU
+    /// and each device write the type with, so they write the same bytes. Null when the type is only read, or written on the
+    /// CPU alone: by a method (<see cref="Writer"/>, or one of <see cref="BlockWriters"/>, a chosen one even where the type has a
+    /// program) or a conversion (<see cref="FromFloat32"/>). A device then writes it there, counted and named
+    /// (<see cref="Diagnostics.HostFallback"/>).
     /// </summary>
+    /// <remarks>
+    /// A NaN or an infinity must not spoil the values that share its block: one may count as zero, as in the library's own programs.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The program decodes, or the type also has a <see cref="Writer"/>.</exception>
     public BlockProgram? Encoder
     {
-        get;
-        init => field = value is null || value.Encodes ? value : throw new ArgumentException($"The program decodes ({value}): an encoder is made with {nameof(BlockProgram)}.{nameof(BlockProgram.CreateEncoder)}.", nameof(value));
+        get => _encoder is { } own && !WritingChosen ? own : null;
+        init
+        {
+            NewWriting();
+            _encoder = value is null || value.Encodes ? value
+                : throw new ArgumentException($"The program decodes ({value}): an encoder is made with {nameof(BlockProgram)}.{nameof(BlockProgram.CreateEncoder)}.", nameof(value));
+            OneWriting();
+        }
     }
+
+    /// <summary>
+    /// Its own method of storing values, on the CPU, taking how much each value counts and how hard to search: the whole of it,
+    /// or a general method made with one step changed (how codes are picked from a table, say). Null (the default) where the type
+    /// has a program (<see cref="Encoder"/>) or a conversion (<see cref="FromFloat32"/>), or leaves it to the general method
+    /// (<see cref="BlockWriters.Generic"/>). <see cref="BlockWriters.For"/> tells which method writes a type now.
+    /// </summary>
+    /// <exception cref="ArgumentException">The type also has an <see cref="Encoder"/> or a <see cref="FromFloat32"/>: two ways to write would give two sets of bytes.</exception>
+    public IBlockWriter? Writer
+    {
+        get => _writer;
+        init
+        {
+            NewWriting();
+            _writer = value;
+            OneWriting();
+        }
+    }
+
+    private void OneWriting()
+    {
+        if (_writer is not null && (_encoder is not null || _fromFloat32 is not null))
+        {
+            throw new ArgumentException($"{Name} is given a {nameof(Writer)} and {(_encoder is not null ? $"an {nameof(Encoder)}" : $"a {nameof(FromFloat32)}")}: a type is written one way, "
+                + "or its bytes would depend on what writes them.");
+        }
+    }
+
+    private BlockProgram? _decoder, _laneDecoder, _encoder;
+    private ElementDecoder? _toFloat32;
+    private ElementEncoder? _fromFloat32;
+    private IBlockWriter? _writer;
 
     /// <summary>
     /// How several values at a time come out of a block, when the type knows a faster way than its <see cref="Decoder"/>
     /// widened; null (the default) widens the decoder for whatever lanes a kernel asks for. The values must be the decoder's.
     /// </summary>
-    public BlockProgram? LaneDecoder { get; init; }
+    public BlockProgram? LaneDecoder
+    {
+        get => _laneDecoder;
+        init => _laneDecoder = value;
+    }
 
     /// <summary>
     /// The program a kernel decoding <paramref name="lanes"/> values at a time is made from: <see cref="LaneDecoder"/> where it
     /// takes them, else the <see cref="Decoder"/> widened, else the decoder as it is; null when the type has none. Its own
     /// <see cref="BlockProgram.Lanes"/> and <see cref="BlockProgram.BlockValues"/> say what it gives. The first call checks the
-    /// type's programs against its <see cref="ToFloat32"/> on sample blocks, so no device computes other values than the CPU.
+    /// type's programs against its <see cref="ToFloat32"/> and <see cref="FromFloat32"/> on sample blocks, so no device computes
+    /// other values, or writes other bytes, than the CPU.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The type's programs and its <see cref="ToFloat32"/> give different values.</exception>
+    /// <exception cref="InvalidOperationException">The type's programs and its own conversions give different values or bytes.</exception>
     public BlockProgram? DecoderFor(int lanes)
     {
         if (Decoder is not { } plain)
@@ -324,6 +475,7 @@ public sealed class ElementType : IKind
         if (!_checked)
         {
             CheckPrograms(plain);
+            CheckEncoder();
             _checked = true;
         }
 
@@ -395,25 +547,110 @@ public sealed class ElementType : IKind
         }
     }
 
+    // The program devices write with against the conversion the CPU does, where a type gives both.
+    private void CheckEncoder()
+    {
+        if (_encoder is not { } program || _fromFloat32 is not { } convert)
+        {
+            return;
+        }
+
+        int values = program.BlockValues * Math.Max(4, 1024 / program.BlockValues);
+        if (!Describes(program))
+        {
+            throw new InvalidOperationException($"{Name}: its {nameof(Encoder)}'s blocks are not this type's {BlockSize} values in {BlockBits} bits.");
+        }
+
+        var random = new Random(BlockBits);
+        float[] sample = new float[values];
+        for (int i = 0; i < values; i++)
+        {
+            sample[i] = (random.NextSingle() * 2 - 1) * MathF.ScaleB(1f, random.Next(-12, 6));
+        }
+
+        byte[] expected = new byte[ByteCount(values)], given = new byte[expected.Length];
+        convert(sample, expected);
+        program.Encode(sample, given);
+        int at = expected.AsSpan().CommonPrefixLength(given);
+        if (at < expected.Length)
+        {
+            throw new InvalidOperationException($"{Name}: its {nameof(Encoder)} writes {given[at]} where {nameof(FromFloat32)} writes {expected[at]} (byte {at} of a sample): "
+                + "a type's ways to write must give the same bytes.");
+        }
+    }
+
     /// <summary>
     /// Its widening to float32 on the CPU, or null when it has none: the one the type gives, else its
     /// <see cref="Decoder"/> run with vectors.
     /// </summary>
     public ElementDecoder? ToFloat32
     {
-        get => field ?? _decode;
-        init;
+        get => _toFloat32 ?? _decode;
+        init
+        {
+            NewReading();
+            _toFloat32 = value;
+        }
     }
 
     /// <summary>
-    /// Its storing from float32 on the CPU: the one the type gives, else its <see cref="Encoder"/> run with vectors; null when
-    /// it has neither (a format read only, such as most of ggml's).
+    /// Its storing from float32 on the CPU, whatever writes it now: the method chosen for it by name
+    /// (<see cref="BlockWriters.Choice"/>), else the conversion the type gives here, its <see cref="Encoder"/> run with vectors or
+    /// its <see cref="Writer"/>, else the general method (<see cref="BlockWriters.Generic"/>). Null when nothing writes it: a type
+    /// read only. Given together with an <see cref="Encoder"/> it is the same bytes made faster.
     /// </summary>
+    /// <exception cref="ArgumentException">The type also has a <see cref="Writer"/>.</exception>
     public ElementEncoder? FromFloat32
     {
-        get => field ?? (Encoder is { } encoder ? encoder.Encode : null);
-        init;
+        get => Now.Encode;
+        init
+        {
+            NewWriting();
+            _fromFloat32 = value;
+            OneWriting();
+        }
     }
+
+    // What writes the type at the moment, kept until a method is registered or chosen.
+    private sealed record Writing(int Version, IBlockWriter? Method, ElementEncoder? Encode, bool Chosen);
+
+    private volatile Writing? _writing;
+
+    private Writing Now
+    {
+        get
+        {
+            int version = BlockWriters.Rules.Version;                          // read first: a change after this is found by the next call
+            return _writing is { } found && found.Version == version ? found : _writing = Find(version);
+        }
+    }
+
+    private Writing Find(int version)
+    {
+        bool own = _encoder is not null || _fromFloat32 is not null || _writer is not null;
+        bool chosen = BlockWriters.Chosen(this, own, out var method);
+        if (method is not null)
+        {
+            return new Writing(version, method, By(method), Chosen: true);
+        }
+
+        if (_writer is { } mine && !mine.Writes(this))
+        {
+            throw new NotSupportedException($"The element type {Name} is given the {nameof(Writer)} '{mine.Name}', which does not write it.");
+        }
+
+        method = own ? _writer : chosen ? null : BlockWriters.Default(this);   // chosen without a method: "none"
+        return new Writing(version, method, method is not null ? By(method) : _fromFloat32 ?? (_encoder is { } program ? program.Encode : null), Chosen: false);
+
+        ElementEncoder By(IBlockWriter writer) => (source, destination) => writer.Write(this, source, default, BlockWriters.Effort, destination[..checked((int)ByteCount(source.Length))]);
+    }
+
+    // The method that writes it now, or null when its own program or conversion does, or nothing (BlockWriters.For).
+    internal IBlockWriter? WrittenBy => Now.Method;
+
+    // Whether a method the user chose by name writes it in place of its own writing: kernels and formats made for the type's
+    // own bytes do not write it then.
+    internal bool WritingChosen => Now.Chosen;
 
     /// <summary>The bytes <paramref name="values"/> values take: whole blocks, a last partial byte rounded up.</summary>
     /// <exception cref="ArgumentException">A block format given a count that is not whole blocks.</exception>
@@ -470,6 +707,35 @@ public sealed class ElementType : IKind
         }
 
         encode(source, destination);
+    }
+
+    /// <summary>
+    /// <see cref="Encode"/> telling how much each value counts and how hard to search. A method that writes the type
+    /// (<see cref="BlockWriters.For"/>) takes both; a type written by its own program or conversion follows its formula, whatever
+    /// they are.
+    /// </summary>
+    /// <param name="source">The values.</param>
+    /// <param name="destination">Where the stored bytes go.</param>
+    /// <param name="weights">How much each value's error counts (none negative), as many as the values, or empty.</param>
+    /// <param name="effort">0 for the first guess, 1 for the method's own search, more for a finer one; <see cref="BlockWriters.Effort"/> when null.</param>
+    /// <exception cref="NotSupportedException">The type has no conversion from float32.</exception>
+    /// <exception cref="ArgumentException">Another number of weights than values, or too few bytes.</exception>
+    public void Write(ReadOnlySpan<float> source, Span<byte> destination, ReadOnlySpan<float> weights, int? effort = null)
+    {
+        if (!weights.IsEmpty && weights.Length != source.Length)
+        {
+            throw new ArgumentException($"{weights.Length} weights for {source.Length} values: one each, or none.", nameof(weights));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(effort ?? 0, nameof(effort));
+        long bytes = ByteCount(source.Length);
+        if (Now.Method is not { } method || destination.Length < bytes)
+        {
+            Encode(source, destination);                                       // its own formula, or the refusal
+            return;
+        }
+
+        method.Write(this, source, weights, effort ?? BlockWriters.Effort, destination[..checked((int)bytes)]);
     }
 
     /// <summary>"int32 (32 bits a value)", "q4_k (4.5 bits a value, blocks of 256)".</summary>
@@ -584,6 +850,33 @@ public static class ElementTypes
     /// <summary>Removes the app's type <paramref name="name"/> (a library name gets the library's back); false when the app registered none.</summary>
     public static bool Unregister(string name) => Table.Unregister(name);
 
+    /// <summary>
+    /// The type registered under <paramref name="type"/>'s name: the app's version of a library type where one is registered over
+    /// it, else <paramref name="type"/> itself. What code that means "the type of that name" asks, where a built-in such as
+    /// <see cref="ElementType.BFloat16"/> is always the library's own.
+    /// </summary>
+    public static ElementType Registered(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return Table.Find(type.Name) ?? type;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="type"/> is the library's, with no app's version registered over it and no method chosen by name to
+    /// write it (<see cref="BlockWriters.Choice"/>): what code with a faster way of its own for a built-in (a kernel, a file's
+    /// bytes read as they are) asks where the type was named, before it takes that way.
+    /// </summary>
+    public static bool IsUnchanged(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        bool library = Table.Find(type.Name) is { } registered ? ReferenceEquals(registered, type) && ReferenceEquals(Table.Default(type.Name), type)
+            : type.Codes is { } codes && ReferenceEquals(ScaledTypes.Of(codes, type.BlockSize), type) && IsUnchanged(codes);   // a scaled form is made, not registered
+        return library && !type.WritingChosen;
+    }
+
+    // The full name a short one stands for ("bf16"), any other as it is.
+    internal static string FullName(string name) => ShortNames.GetValueOrDefault(name, name);
+
     /// <summary>The registered names, in the order they were registered.</summary>
     public static IReadOnlyList<string> Names => Table.Names;
 
@@ -679,8 +972,9 @@ public static class ElementTypes
             return new ElementTypeChoice(Pick(capabilities), Picked: true, Source: null) { Device = device.ToString(), Native = native };
         }
 
-        var type = Find(value.AsSpan().Trim());
-        if (type is null || !ComputeTypes.Contains(type))
+        // What a run computes in is the arithmetic of the library's type, whatever an app's version of it stores.
+        var type = Find(value.AsSpan().Trim()) is { } named ? ComputeTypes.FirstOrDefault(t => t.Name.Equals(named.Name, StringComparison.OrdinalIgnoreCase)) : null;
+        if (type is null)
         {
             throw new ArgumentException($"{from} '{value}': the element type a run computes in is one of {string.Join(", ", Accepted)} (bf16, f16 and fp32 for short; auto picks what the device computes natively).");
         }

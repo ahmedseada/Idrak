@@ -93,7 +93,9 @@ internal static class ModelWork
     /// <summary>The dtype <paramref name="type"/> is written under in a safetensors file ("BF16").</summary>
     public static string NameOf(ElementType type) => SafeTensorsWriter.DTypeOf(type).Name;
 
-    private static IEnumerable<string> SavedTypes() => SafeTensorTypes.All.Where(d => d.Use != SafeTensorUse.Buffer && d.Type.FromFloat32 is not null).Select(d => d.Type.Name);
+    // Every type weights can be written in: those with a dtype of their own, then any other registered one that has a dtype.
+    private static IEnumerable<string> SavedTypes() => SafeTensorTypes.All.Select(d => d.Type).Concat(ElementTypes.All)
+        .Where(t => t.FromFloat32 is not null && SafeTensorTypes.For(t) is { Use: not SafeTensorUse.Buffer }).Select(t => t.Name).Distinct();
 
     /// <summary>
     /// Writes a float32 model as a Hugging Face folder; a model read from GGUF loses the marker of its prepared folder, so

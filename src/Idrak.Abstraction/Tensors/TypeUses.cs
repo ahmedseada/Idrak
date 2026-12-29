@@ -32,7 +32,7 @@ public static class TypeUses
 
         if (ScaledTypes.NeedsScale(type))
         {
-            return ScaledTypes.Refusal(type) is { } why ? throw new NotSupportedException($"The element type {type.Name} cannot store {use}: {why}") : ScaledTypes.Of(type);
+            type = ScaledTypes.Refusal(type) is { } why ? throw new NotSupportedException($"The element type {type.Name} cannot store {use}: {why}") : ScaledTypes.Registered(type);
         }
 
         if (type.ToFloat32 is null)
@@ -41,30 +41,32 @@ public static class TypeUses
         }
 
         return !written || type.FromFloat32 is not null ? type
-            : throw new NotSupportedException($"The element type {type.Name} cannot store {use}: it has no {nameof(ElementType.Encoder)} (nor {nameof(ElementType.FromFloat32)}), so values cannot be written in it.");
+            : throw new NotSupportedException($"The element type {type.Name} cannot store {use}: it has no {nameof(ElementType.Encoder)} or {nameof(ElementType.Writer)} (nor {nameof(ElementType.FromFloat32)}), "
+                + $"and no general method writes it ({nameof(BlockWriters)}, '{BlockWriters.Generic}'), so values cannot be written in it.");
     }
 
     /// <summary>
     /// Refuses <paramref name="type"/> for <paramref name="use"/> on <paramref name="device"/> when the device makes its
-    /// kernels from the type's programs and one the use needs is missing (and no kernel is registered for the type): the
-    /// message names the type, the device and the part. A device that makes no such kernels runs the use's
-    /// <paramref name="operations"/> on the host, counted, so nothing is refused there.
+    /// kernels from the type's <see cref="ElementType.Decoder"/> and it has none (and no kernel is registered for the type): the
+    /// message names the type and the device. A device that makes no such kernels runs the use's
+    /// <paramref name="operations"/> on the host, counted, so nothing is refused there. Nor is a type only the CPU can write
+    /// (it has no <see cref="ElementType.Encoder"/>, or a method chosen by name comes before it): the device reads it and the
+    /// host writes it, counted and named (<see cref="Diagnostics.HostFallback"/>).
     /// </summary>
-    /// <exception cref="NotSupportedException">A program is missing.</exception>
+    /// <exception cref="NotSupportedException">The type cannot hold the values, or has no program the device reads it with.</exception>
     public static void Check(ElementType type, Device device, string use, bool written, params ReadOnlySpan<Operation> operations)
     {
         ArgumentNullException.ThrowIfNull(device);
-        _ = For(type, use, written);
+        type = For(type, use, written);
         if (!device.Backend.Capabilities.StoresDecodedFormats || device.Backend.Capabilities.StoresAnyFormat || Registered(type, device.Backend, operations))
         {
             return;
         }
 
-        string? missing = type.Decoder is null ? nameof(ElementType.Decoder) : written && type.Encoder is null ? nameof(ElementType.Encoder) : null;
-        if (missing is not null)
+        if (type.Decoder is null)
         {
-            throw new NotSupportedException($"The element type {type.Name} cannot store {use} on {device}: it has no {missing}, the program {device} makes its kernels from "
-                + $"({(missing == nameof(ElementType.Decoder) ? nameof(ElementType.ToFloat32) : nameof(ElementType.FromFloat32))} runs on the CPU only).");
+            throw new NotSupportedException($"The element type {type.Name} cannot store {use} on {device}: it has no {nameof(ElementType.Decoder)}, the program {device} makes its kernels from "
+                + $"({nameof(ElementType.ToFloat32)} runs on the CPU only).");
         }
     }
 
@@ -75,7 +77,7 @@ public static class TypeUses
     /// </summary>
     /// <param name="type">The stored type.</param>
     /// <param name="backend">The device's backend.</param>
-    /// <param name="written">Whether the operations also store values (the type's <see cref="ElementType.Encoder"/>).</param>
+    /// <param name="written">Whether the operations also store values (with the type's <see cref="ElementType.Encoder"/>: one only the CPU writes goes through the host).</param>
     /// <param name="operations">The operations the use calls.</param>
     public static bool Runs(ElementType type, Backend backend, bool written, params ReadOnlySpan<Operation> operations)
     {

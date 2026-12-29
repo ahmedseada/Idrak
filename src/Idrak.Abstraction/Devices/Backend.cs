@@ -676,19 +676,22 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         Volatile.Read(ref _hostCallsByOperation) is { } counts ? new Dictionary<string, long>(counts, StringComparer.Ordinal) : new Dictionary<string, long>(StringComparer.Ordinal);
 
     /// <summary>
-    /// Counts one host fallback of the operation named <paramref name="operation"/>, and reports its first to telemetry.
+    /// Counts one host fallback of the operation named <paramref name="operation"/>, and reports its first to telemetry; the
+    /// first of each type too, for one that stores values in <paramref name="written"/> and that only the CPU writes.
     /// </summary>
-    internal void HostCalled(string operation)
+    internal void HostCalled(string operation, ElementType? written = null)
     {
         Interlocked.Increment(ref _hostCalls);
         Volatile.Read(ref _trace)?.HostCalled(operation);
         if (Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
             LazyInitializer.EnsureInitialized(ref _hostCallsByOperation, static () => new(StringComparer.Ordinal)).AddOrUpdate(operation, 1, static (_, n) => n + 1);
-            if (LazyInitializer.EnsureInitialized(ref _hostFallbacksReported, static () => new(StringComparer.Ordinal)).TryAdd(operation, true))
+            string? why = written is null || written.Encoder is not null ? null
+                : BlockWriters.For(written) is { } method ? $"{written.Name} is written by '{method.Name}', a method on the CPU" : $"{written.Name} has no {nameof(ElementType.Encoder)}, the program a device writes it with";
+            if (LazyInitializer.EnsureInitialized(ref _hostFallbacksReported, static () => new(StringComparer.Ordinal)).TryAdd(why is null ? operation : $"{operation}: {why}", true))
             {
                 // once per operation, while someone listens; with why the kernels are off when they all are
-                Telemetry.HostFallback(new HostFallback(Kind, operation, (this as IKernelAvailability)?.KernelsUnavailable()));
+                Telemetry.HostFallback(new HostFallback(Kind, operation, (this as IKernelAvailability)?.KernelsUnavailable(), why));
             }
         }
     }

@@ -18,7 +18,8 @@ internal static class WeightEncoding
     // The values of the fewest whole blocks that end on a byte boundary (int4: 2; a block of whole bytes: the block).
     public static int Unit(ElementType type) => checked(type.BlockSize * (8 / (int)BigInteger.GreatestCommonDivisor(type.BlockBits, 8)));
 
-    // The three formats every tensor of a file may be in, whatever its shape; null for any other type.
+    // The three formats every tensor of a file may be in, whatever its shape; null for any other type, an app's version of one
+    // of these among them.
     public static WeightFormat? PlainFormat(ElementType type) =>
         ReferenceEquals(type, ElementType.Float32) ? WeightFormat.Float32
         : ReferenceEquals(type, ElementType.Float16) ? WeightFormat.Float16
@@ -34,12 +35,19 @@ internal static class WeightEncoding
     // Whether matrices of the type are saved with a scale per row (integers, whose codes alone hold no fractions).
     public static bool TakesRowScales(ElementType type) => type is { IsInteger: true, BlockSize: 1 };
 
+    // Whether a file saved in `type` is read by the type registered as `registered`: one of its name and block, unless both
+    // describe their decoding and it differs.
+    public static bool ReadsAs(ElementType type, ElementType registered) => ReferenceEquals(type, registered)
+        || registered.BlockSize == type.BlockSize && registered.BlockBits == type.BlockBits && registered.Name.Equals(type.Name, StringComparison.OrdinalIgnoreCase)
+            && (type.Decoder is not { } a || registered.Decoder is not { } b || a.Signature == b.Signature);
+
     // Refuses a type a weight cannot be saved in.
     public static void CheckSaves(ElementType type)
     {
         if (type.FromFloat32 is null)
         {
-            throw new NotSupportedException($"The element type {type.Name} has no encoder (ElementType.FromFloat32): weights are read in it, not saved.");
+            throw new NotSupportedException($"The element type {type.Name} has no encoder (ElementType.Encoder, ElementType.Writer or ElementType.FromFloat32), and no general method writes it "
+                + $"(BlockWriters, '{BlockWriters.Generic}'): weights are read in it, not saved.");
         }
 
         if (type.ToFloat32 is null)
@@ -53,7 +61,8 @@ internal static class WeightEncoding
         }
     }
 
-    // The scale of each row that makes its largest magnitude the integer type's largest value (1 for a row of zeros).
+    // The scale of each row that makes its largest finite magnitude the integer type's largest value (1 for a row of zeros): a NaN
+    // or an infinity takes its own code and leaves the others' as they are.
     public static float[] RowScales(float[] values, int columns, ElementType type)
     {
         float largest = (float)type.MaxValue;
@@ -63,7 +72,7 @@ internal static class WeightEncoding
             for (int r = first; r < last; r++)
             {
                 float scale = Magnitude(values.AsSpan(r * columns, columns)) / largest;
-                scales[r] = scale > 0 && float.IsFinite(scale) ? scale : 1f;
+                scales[r] = scale > 0 ? scale : 1f;
             }
         });
         return scales;
@@ -75,10 +84,11 @@ internal static class WeightEncoding
         int i = 0;
         if (values.Length >= Vector<float>.Count)
         {
-            var max = Vector<float>.Zero;
+            Vector<float> max = Vector<float>.Zero, none = new(float.PositiveInfinity);
             for (; i <= values.Length - Vector<float>.Count; i += Vector<float>.Count)
             {
-                max = Vector.Max(max, Vector.Abs(new Vector<float>(values[i..])));
+                var size = Vector.Abs(new Vector<float>(values[i..]));
+                max = Vector.Max(max, Vector.ConditionalSelect(Vector.LessThan(size, none), size, Vector<float>.Zero));
             }
 
             for (int k = 0; k < Vector<float>.Count; k++)
@@ -89,7 +99,7 @@ internal static class WeightEncoding
 
         for (; i < values.Length; i++)
         {
-            most = Math.Max(most, MathF.Abs(values[i]));
+            most = float.IsFinite(values[i]) ? Math.Max(most, MathF.Abs(values[i])) : most;
         }
 
         return most;
@@ -130,7 +140,7 @@ internal static class WeightEncoding
     // The values (whole units) as `type` to the stream, a chunk at a time; with a scale per row of `columns`, value / scale.
     public static void Write(Stream stream, float[] values, ElementType type, int columns = 0, float[]? rowScales = null)
     {
-        var plain = PlainFormat(type);
+        var plain = BlockWriters.For(type) is null ? PlainFormat(type) : null; // the codecs write the formats' own bytes, a chosen method its own
         if (plain == WeightFormat.Float32 && BitConverter.IsLittleEndian)
         {
             for (var rest = values.AsSpan(); !rest.IsEmpty;)                  // the values are the stored bytes
