@@ -368,6 +368,20 @@ internal abstract partial class Tests
                     Console.WriteLine($"    vulkan:{ordinal}: subgroup size control {(first.SubgroupSizeControl ? $"on (sizes {facts.MinSubgroupSize}-{facts.MaxSubgroupSize}, candidates {string.Join(", ", first.SubgroupSizeCandidates(first.Width))}{(first.FullSubgroups ? ", full subgroups" : "")})" : "not reported")}");
                     measured = Run(first);
                     chosen = first.ChosenSubgroupSize("sum_partials");
+                    for (int i = 0; i < 50 && chosen is null && first.SubgroupSizeControl && first.Limits.SubgroupReductions && VulkanBackend.Autotune; i++)
+                    {
+                        Check(Run(first).SequenceEqual(measured), "the same results while the sizes are compared");
+                        chosen = first.ChosenSubgroupSize("sum_partials");
+                    }
+
+                    long before;
+                    do
+                    {
+                        before = first.Measurements;                       // the other kernels' sizes too
+                        _ = Run(first);
+                    }
+                    while (first.Measurements != before);
+
                     if (first.SubgroupSizeControl && first.Limits.SubgroupReductions && VulkanBackend.Autotune)
                     {
                         Check(chosen is not null, "a size was chosen for the sum kernel");

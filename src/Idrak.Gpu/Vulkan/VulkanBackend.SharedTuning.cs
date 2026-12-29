@@ -37,8 +37,8 @@ internal sealed partial class VulkanBackend
 
     // Stores `chosen` for `key` (measured now) and returns the choice to run: one of `candidates` another backend sharing this
     // table stored while this one measured, when there is one (every rank then runs the same kernel), else `chosen`, kept in
-    // the cache file. A stored choice that is no candidate (one that no longer fits) is replaced.
-    private int Keep(VulkanTuneKey key, int chosen, ReadOnlySpan<int> candidates)
+    // the cache file (`save`). A stored choice that is no candidate (one that no longer fits) is replaced.
+    private int Keep(VulkanTuneKey key, int chosen, ReadOnlySpan<int> candidates, bool save = true)
     {
         lock (_tuned)
         {
@@ -50,7 +50,11 @@ internal sealed partial class VulkanBackend
             _tuned[key] = chosen;
         }
 
-        SaveTuning(key, chosen);
+        if (save)
+        {
+            SaveTuning(key, chosen);
+        }
+
         return chosen;
     }
 
@@ -113,6 +117,8 @@ internal sealed partial class VulkanBackend
         {
             _tuned.Clear();
             _lent.Clear();
+            _trials.Clear();
+            _worth.Clear();
             foreach (var (key, value) in tuned)
             {
                 _tuned[key] = value;
@@ -156,6 +162,7 @@ internal sealed partial class VulkanBackend
         }
 
         _leader = leader;
+        Interlocked.Increment(ref leader._followers);
         return new MeasuredChoicesResult(true, leaderChoices.Entries.Count - 1, $"shares rank 0's choices at width {leader.Width} ({leader.Name})");
     }
 
@@ -165,6 +172,11 @@ internal sealed partial class VulkanBackend
         if (_leader is null && !_imported)
         {
             return;
+        }
+
+        if (_leader is { } leader)
+        {
+            Interlocked.Decrement(ref leader._followers);
         }
 
         lock (_tuned)
@@ -180,6 +192,8 @@ internal sealed partial class VulkanBackend
         {
             _tuned.Clear();
             _lent.Clear();
+            _trials.Clear();
+            _worth.Clear();
             _tuningLoaded = false;
         }
     }
@@ -249,6 +263,7 @@ internal sealed partial class VulkanBackend
         {
             _tuned.Remove(key);
             _lent.Remove(key);
+            _trials.Remove(key);
         }
     }
 
@@ -260,6 +275,8 @@ internal sealed partial class VulkanBackend
         {
             _tuned.Clear();
             _lent.Clear();
+            _trials.Clear();
+            _worth.Clear();
             _tuningLoaded = false;
         }
     }

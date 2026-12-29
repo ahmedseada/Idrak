@@ -24,11 +24,12 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] VulkanStoredGroup =
     [
-        ("vulkan stored: every way of a stored product and of its transpose (an invocation an output, tiles, panels; every lane count, depth and width) gives the float32 product's bits, for odd blocks, large tables and sub-byte types, with no host fallback", VulkanStoredWays),
+        ("vulkan stored: every way of a stored product and of its transpose (an invocation an output, tiles, panels; every lane count, depth and width) gives the float32 product's bits, a gradient added in parts the same to rounding, for odd blocks, large tables and sub-byte types, with no host fallback", VulkanStoredWays),
         ("vulkan stored: a weight larger than a storage binding is read in windows of its rows (blocks of 34, 7 and 13 bytes): products both ways, lookups and panels as with one binding, with no host fallback", VulkanStoredWindows),
         ("vulkan stored: expanded and gathered values equal the CPU's bit for bit, subnormal values, scales and results included, with tables kept in the kernel and in storages", VulkanStoredValues),
         ("vulkan stored: attention over a cache kept in a type's blocks, tiled and decoding, with a window and a softcap, equals the float32 cache's", VulkanStoredAttention),
         ("vulkan stored: small tables bound, inside the kernel and where the device measured them faster give the same bits in products, gradients, lookups, expansions, experts and caches, and the same attention; the place is measured once", VulkanStoredTables),
+        ("vulkan stored: decoding attention over a cache whose type has a small table gives the float32 cache's result at every workgroup width, split and number of values at a time", VulkanStoredAttentionWidths),
         ("vulkan stored: a kernel an app registers for one element type runs in place of the generated one, for that type alone, until it is removed", VulkanStoredOwnKernel),
         ("vulkan stored: a model whose weights and cache are kept as stored generates: its Q8_0 weights give the expanded model's loss, ids and log-probabilities, a cache of any described type those of the same cache expanded, to rounding, with nothing more on the host", VulkanStoredModel),
         ("vulkan stored: stored products, lookups and attention recorded in a graph replay with new inputs as they run directly", VulkanStoredGraph),
@@ -102,6 +103,17 @@ internal abstract partial class DesktopTests : Tests
         var types = new[] { "q4_0", "q8_0", "q4_k", "iq2_xxs", "int4" }.Select(n => ElementTypes.Get(n)).Concat(MadeUpTypes()).Concat(HardTypes().Take(1));
         long host = backend.HostCalls;
         long? panel = VulkanBackend.StoredPanelBytes;
+        int? parts = VulkanBackend.StoredParts;
+        VulkanBackend.StoredProduct = null;
+
+        // A gradient's sums added in parts: every width, few parts and many, few values a time and many, a row and several.
+        var split = new List<VulkanBackend.StoredChoice?> { null };
+        foreach (int width in widths)
+        {
+            split.AddRange(new[] { (1, width, 64), (1, 2, 1), (2, 16, 8), (8, 64, 4) }
+                .Select(s => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Split, width, s.Item1, s.Item2, s.Item3, Inside: s.Item1 == 2)));
+        }
+
         try
         {
             foreach (var type in types)
@@ -122,9 +134,21 @@ internal abstract partial class DesktopTests : Tests
                         (forward, back) = (Read(backend, y, m * n), Read(backend, dx, m * k));
                     }
 
-                    // The measured way gives the bits of the float32 kernel measured for the shape. A forced one runs only beside
-                    // a float32 kernel that adds in order (beside the matrix units, whose order is theirs, panels do), so that
-                    // is forced with it.
+                    // The measured way gives the bits of the float32 kernel measured for the shape (a gradient's with its sums in
+                    // one order: one part). A forced one runs only beside a float32 kernel that adds in order (beside the matrix
+                    // units, whose order is theirs, panels do), so that is forced with it.
+                    VulkanBackend.StoredParts = 1;
+                    long measured;
+                    int calls = 0;
+                    do
+                    {
+                        measured = backend.Measurements;                   // both measured to the end first, over as many calls as that takes
+                        Floating();
+                        backend.StoredMatMul(x, weight, null, null, y, m, n, k, default);
+                        backend.StoredMatMulTransposed(g, weight, null, null, dx, m, n, k, default);
+                    }
+                    while (backend.Measurements != measured && ++calls < 100);
+
                     Floating();
                     foreach (var way in ways)
                     {
@@ -143,6 +167,21 @@ internal abstract partial class DesktopTests : Tests
                         Check(SameFloats(back, Read(backend, dx, m * k), out at), $"{type} on {device}, {m} rows, {way}: transposed output {at}");
                     }
 
+                    // In parts it adds the same terms in another order. A sum of n products and dx rounds n + 2 times at most
+                    // whatever the order, so each result is within γ = (n + 2)u / (1 − (n + 2)u) times the sum of the terms'
+                    // magnitudes of the exact one, and two are within twice that (u = 2^-24).
+                    (VulkanBackend.StoredParts, VulkanBackend.StoredPanelBytes) = (parts, panel);
+                    double[] bound = SumBounds(gs, values, start, m, n, k);
+                    foreach (var way in split)
+                    {
+                        VulkanBackend.StoredProduct = way;
+                        backend.Upload(start, dx);
+                        backend.StoredMatMulTransposed(g, weight, null, null, dx, m, n, k, default);
+                        float[] got = Read(backend, dx, m * k);
+                        int bad = Enumerable.Range(0, got.Length).FirstOrDefault(i => !(Math.Abs((double)got[i] - back[i]) <= bound[i]), -1);
+                        Check(bad < 0, $"{type} on {device}, {m} rows, {way}: transposed output {bad} is {got[Math.Max(bad, 0)]}, not {back[Math.Max(bad, 0)]} within {bound[Math.Max(bad, 0)]:G3}");
+                    }
+
                     (VulkanBackend.StoredProduct, VulkanBackend.MatMulKernel) = (null, null);
                     foreach (var storage in new[] { x, g, y, dx })
                     {
@@ -156,11 +195,18 @@ internal abstract partial class DesktopTests : Tests
         }
         finally
         {
-            (VulkanBackend.StoredProduct, VulkanBackend.MatMulKernel) = (null, null);
+            (VulkanBackend.StoredProduct, VulkanBackend.MatMulKernel, VulkanBackend.StoredParts) = (null, null, parts);
             VulkanBackend.StoredPanelBytes = panel;
         }
 
         Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+
+    // How far two sums start + g · W, [m, k], over the same n rows of W in any two orders may be apart, by output.
+    private static double[] SumBounds(float[] g, float[] w, float[] start, int m, int n, int k)
+    {
+        double rounds = (n + 2) * Math.Pow(2, -24), gamma = rounds / (1 - rounds);
+        return [.. Enumerable.Range(0, m * k).Select(o => 2 * gamma * (Math.Abs(start[o]) + Enumerable.Range(0, n).Sum(j => Math.Abs((double)g[o / k * n + j] * w[j * k + o % k]))))];
     }
 
     private static void VulkanStoredWindows(Device device)
@@ -334,13 +380,13 @@ internal abstract partial class DesktopTests : Tests
                         VulkanBackend.TiledAttentionKernel = null;
                         backend.AttentionDecode(q, fk, fv, start, a, Heads, Steps, Steps, Capacity, dim, 0.25f, variant);
                         float[] expected = Read(backend, a, Heads * Steps * dim);
-                        foreach (bool? tiled in new bool?[] { null, true, false })
+                        foreach (var (tiled, lanes) in new (bool?, int?)[] { (null, null), (true, null), (false, null), (true, 1), (false, 1), (true, 64), (false, 64) })
                         {
-                            VulkanBackend.TiledAttentionKernel = tiled;
+                            (VulkanBackend.TiledAttentionKernel, VulkanBackend.StoredLanes) = (tiled, lanes);
                             backend.AttentionStored(q, keys, values, start, b, Heads, Steps, Steps, Capacity, dim, 0.25f, true, type, variant);
                             float[] given = Read(backend, b, Heads * Steps * dim);
                             int bad = Enumerable.Range(0, given.Length).FirstOrDefault(i => !(MathF.Abs(given[i] - expected[i]) <= 2e-5f), -1);
-                            Check(bad < 0, $"{type} on {device}, dim {dim}, {variant}, tiled {tiled}: value {bad} is {given[Math.Max(bad, 0)]}, not {expected[Math.Max(bad, 0)]}");
+                            Check(bad < 0, $"{type} on {device}, dim {dim}, {variant}, tiled {tiled}, {lanes} values at a time: value {bad} is {given[Math.Max(bad, 0)]}, not {expected[Math.Max(bad, 0)]}");
                         }
 
                         foreach (var storage in new[] { q, a, b })
@@ -358,10 +404,71 @@ internal abstract partial class DesktopTests : Tests
         }
         finally
         {
-            VulkanBackend.TiledAttentionKernel = null;
+            (VulkanBackend.TiledAttentionKernel, VulkanBackend.StoredLanes) = (null, null);
         }
 
         Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+
+    // Every kernel the measuring may choose, not only the one it does here: a driver's compiler may break one width alone.
+    private static void VulkanStoredAttentionWidths(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } own)
+        {
+            return;
+        }
+
+        const int Heads = 2, Steps = 12, Capacity = 32, Dim = 16;
+        var random = new Random(83);
+        float[] rows = [.. Enumerable.Range(0, Heads * Steps * Dim).Select(_ => random.NextSingle() * 2 - 1)];
+        var type = SmallTables();
+        int? inline = VulkanBackend.StoredTableEntries, splits = VulkanBackend.AttentionSplits, savedWidth = DeviceLimits.WidthOverride;
+        try
+        {
+            for (int width = VulkanKernels.MinWidth; width <= Math.Min(VulkanKernels.MaxWidth, own.Limits.MaxInvocations); width *= 2)
+            {
+                // Twice: a driver may compile a kernel otherwise when it finds it in its own cache.
+                for (int round = 0; round < 2; round++)
+                {
+                    DeviceLimits.WidthOverride = width;
+                    var backend = VulkanBackend.CreateSeparate(device.Ordinal, preferMapped: false);
+                    try
+                    {
+                        if (backend.Width != width || !backend.Capabilities.StoresDecodedFormats)
+                        {
+                            continue;
+                        }
+
+                        Storage source = FloatsOn(backend, rows), start = FloatsOn(backend, [0f]), y = backend.Allocate(rows.Length, zeroed: true);
+                        Storage cache = backend.Allocate(Heads * Capacity * type.RowWords(Dim), zeroed: true), wide = backend.Allocate(Heads * Capacity * Dim, zeroed: true);
+                        backend.KeyValueWriteStored(source, cache, start, Heads, Steps, Capacity, Dim, type);
+                        backend.KeyValueExpandStored(cache, wide, Heads * Capacity, Dim, type);
+                        foreach (int split in new[] { 1, 2 })
+                        {
+                            VulkanBackend.AttentionSplits = split;
+                            backend.AttentionDecode(source, wide, wide, start, y, Heads, Steps, Steps, Capacity, Dim, 0.25f);
+                            float[] expected = Read(backend, y, rows.Length);
+                            foreach (var (entries, lanes) in new[] { (0, 1), (0, 4), (0, 8), (256, 1), (256, 8) })
+                            {
+                                (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes) = (entries, lanes);
+                                backend.AttentionStored(source, cache, cache, start, y, Heads, Steps, Steps, Capacity, Dim, 0.25f, false, type);
+                                float[] given = Read(backend, y, rows.Length);
+                                int bad = Enumerable.Range(0, given.Length).FirstOrDefault(i => !(MathF.Abs(given[i] - expected[i]) <= 2e-5f), -1);
+                                Check(bad < 0, $"{device}, width {width}, {split} splits, tables {(entries == 0 ? "bound" : "inside")}, {lanes} values at a time: value {bad} is {given[Math.Max(bad, 0)]}, not {expected[Math.Max(bad, 0)]}");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        backend.Shutdown();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes, VulkanBackend.AttentionSplits, DeviceLimits.WidthOverride) = (inline, null, splits, savedWidth);
+        }
     }
 
     // 4-bit codes, 8 in 4 bytes, times a float32: a value's level and an encoded code's place are both read from small tables.
@@ -407,7 +514,7 @@ internal abstract partial class DesktopTests : Tests
         float[] Floats(int count) => Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1).ToArray();
         var type = SmallTables();
         long host = backend.HostCalls;
-        int? inline = VulkanBackend.StoredTableEntries;
+        int? inline = VulkanBackend.StoredTableEntries, parts = VulkanBackend.StoredParts;
         var owned = new List<Storage>();
         Storage On(float[] values)
         {
@@ -419,16 +526,20 @@ internal abstract partial class DesktopTests : Tests
         {
             Storage[] weights = [.. Enumerable.Range(0, 3).Select(_ => StoredOn(backend, type, RandomBlocks(type, N * K, random).Bytes, N * K))];
             owned.AddRange(weights);
-            Storage x = On(Floats(Rows * K)), g = On(Floats(M * N)), source = On(Floats(Heads * Steps * Dim)), start = On([0f]);
+            float[] pull = Floats(M * N);
+            Storage x = On(Floats(Rows * K)), g = On(pull), source = On(Floats(Heads * Steps * Dim)), start = On([0f]);
             using Tensor ids = Tensor.Indices([N - 1, 0, 7, 7], device), offsets = Tensor.Indices([0, 4, 4, Rows], device);
             int words = type.RowWords(Dim);
             (string What, float[] Values)[] Run()
             {
                 Storage Out(int count) => On(new float[count]);
-                Storage y = Out(M * N), dx = Out(M * K), found = Out(4 * K), w = Out(N * K), experts = Out(Rows * N), cache = Out(Heads * Capacity * words), wide = Out(Heads * Capacity * Dim);
+                Storage y = Out(M * N), dx = Out(M * K), split = Out(M * K), found = Out(4 * K), w = Out(N * K), experts = Out(Rows * N), cache = Out(Heads * Capacity * words), wide = Out(Heads * Capacity * Dim);
                 Storage tiled = Out(Heads * Steps * Dim), decoded = Out(Heads * Steps * Dim);
                 backend.StoredMatMul(x, weights[0], null, null, y, M, N, K, default);
+                VulkanBackend.StoredParts = 1;
                 backend.StoredMatMulTransposed(g, weights[0], null, null, dx, M, N, K, default);
+                VulkanBackend.StoredParts = parts;
+                backend.StoredMatMulTransposed(g, weights[0], null, null, split, M, N, K, default);
                 backend.StoredGather(weights[0], null, null, ids.Storage, found, 4, K, N, default);
                 backend.ExpandStored(weights[0], null, null, w, N, K, default);
                 backend.ExpertStoredMatMul(x, offsets.Storage, [.. weights.Select(e => (e, (Storage?)null, (Storage?)null, (Storage?)null))], experts, Rows, K, N, default);
@@ -440,7 +551,7 @@ internal abstract partial class DesktopTests : Tests
                 backend.AttentionStored(source, cache, cache, start, decoded, Heads, Steps, Steps, Capacity, Dim, 0.25f, false, type);
                 return
                 [
-                    ("the product", Read(backend, y, M * N)), ("the gradient", Read(backend, dx, M * K)), ("the lookup", Read(backend, found, 4 * K)), ("the expansion", Read(backend, w, N * K)),
+                    ("the product", Read(backend, y, M * N)), ("the gradient", Read(backend, dx, M * K)), ("the gradient in parts", Read(backend, split, M * K)), ("the lookup", Read(backend, found, 4 * K)), ("the expansion", Read(backend, w, N * K)),
                     ("the experts", Read(backend, experts, Rows * N)), ("the cache", Read(backend, cache, Heads * Capacity * words)), ("the cache's values", Read(backend, wide, Heads * Capacity * Dim)),
                     ("tiled attention", Read(backend, tiled, Heads * Steps * Dim)), ("decoding attention", Read(backend, decoded, Heads * Steps * Dim)),
                 ];
@@ -449,25 +560,35 @@ internal abstract partial class DesktopTests : Tests
             VulkanBackend.StoredTableEntries = 0;
             var bound = Run();
             Check(bound.All(r => r.Values.Any(v => v != 0f)), $"{device}: an operation wrote nothing");
+            double[] apart = SumBounds(pull, Transposed(bound.Single(r => r.What == "the expansion").Values, K, N), new float[M * K], M, N, K);
             foreach (var (entries, lanes) in new (int?, int?)[] { (256, 2), (0, 8), (256, 64), (256, null), (0, null), (null, null) })
             {
                 (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes) = (entries, lanes);
                 foreach (var ((what, values), (_, expected)) in Run().Zip(bound))
                 {
-                    // Attention's sums are split as each kernel measured fastest; every other operation has one order.
-                    bool same = what.EndsWith("attention", StringComparison.Ordinal) ? values.Zip(expected).All(p => MathF.Abs(p.First - p.Second) <= 2e-5f)
-                        : MemoryMarshal.Cast<float, int>(values).SequenceEqual(MemoryMarshal.Cast<float, int>(expected));
-                    Check(same, $"{device}: {what} with the tables {(entries switch { null => "where measured faster", 0 => "bound", _ => "inside the kernel" })}, {lanes?.ToString(CultureInfo.InvariantCulture) ?? "the measured number of"} values at a time, is not what bound tables give");
+                    // Attention's sums and a gradient's are split as each kernel measured fastest; every other operation has one order.
+                    double Apart(int i) => what.EndsWith("attention", StringComparison.Ordinal) ? 2e-5 : what.EndsWith("parts", StringComparison.Ordinal) ? apart[i] : 0;
+                    int bad = Enumerable.Range(0, values.Length).FirstOrDefault(i => BitConverter.SingleToInt32Bits(values[i]) != BitConverter.SingleToInt32Bits(expected[i])
+                        && !(Apart(i) > 0 && Math.Abs((double)values[i] - expected[i]) <= Apart(i)), -1);
+                    Check(bad < 0, $"{device}: {what} with the tables {(entries switch { null => "where measured faster", 0 => "bound", _ => "inside the kernel" })}, {lanes?.ToString(CultureInfo.InvariantCulture) ?? "the measured number of"} values at a time, gives {values[Math.Max(bad, 0)]} at {bad}, bound tables {expected[Math.Max(bad, 0)]} (within {Apart(Math.Max(bad, 0)):G3})");
                 }
             }
 
-            long measured = backend.Measurements;
+            long measured;
+            int passes = 0;
+            do
+            {
+                measured = backend.Measurements;                           // what one call leaves open, the next ones finish
+                _ = Run();
+            }
+            while (backend.Measurements != measured && ++passes < 50);
+
             _ = Run();
             Check(backend.Measurements == measured, $"{device}: {backend.Measurements - measured} choices were measured again");
         }
         finally
         {
-            (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes) = (inline, null);
+            (VulkanBackend.StoredTableEntries, VulkanBackend.StoredLanes, VulkanBackend.StoredParts) = (inline, null, parts);
             VulkanBackend.TiledAttentionKernel = null;
             foreach (var storage in owned)
             {
@@ -629,6 +750,7 @@ internal abstract partial class DesktopTests : Tests
         float[] Floats(int count) => Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1).ToArray();
         var capture = (IGraphCaptureBackend)backend;
         long host = backend.HostCalls;
+        int? parts = VulkanBackend.StoredParts;
         const int M = 3, N = 24, Heads = 2, Capacity = 12, Dim = 16;
         foreach (var type in new[] { ElementTypes.Get("iq2_xxs"), HardTypes().First() })
         {
@@ -638,7 +760,7 @@ internal abstract partial class DesktopTests : Tests
             Storage weight = StoredOn(backend, type, bytes, N * k), full = FloatsOn(backend, Transposed(values, N, k));
             Storage x = FloatsOn(backend, Floats(M * k)), source = FloatsOn(backend, Floats(Heads * Dim)), position = FloatsOn(backend, [0f]);
             Storage[] outputs = [backend.Allocate(M * N, zeroed: false), backend.Allocate(M * k, zeroed: true), backend.Allocate(2 * k, zeroed: false), backend.Allocate(Heads * Dim, zeroed: false),
-                backend.Allocate(M * N, zeroed: false), backend.Allocate(M * k, zeroed: true)];
+                backend.Allocate(M * N, zeroed: false), backend.Allocate(M * k, zeroed: true), backend.Allocate(M * k, zeroed: true)];
             var cache = backend.Allocate(Heads * Capacity * words, zeroed: true);
             using var ids = Tensor.Indices([N - 1, 2], device);
             void Step()
@@ -648,7 +770,10 @@ internal abstract partial class DesktopTests : Tests
                 backend.Affine(scratch, scratch, 8192, 1f, 1f);
                 scratch.Release();
                 backend.StoredMatMul(x, weight, null, null, outputs[0], M, N, k, default);
+                VulkanBackend.StoredParts = 1;                             // the gradient in the float32 product's order, then as measured
                 backend.StoredMatMulTransposed(outputs[0], weight, null, null, outputs[1], M, N, k, default);
+                VulkanBackend.StoredParts = parts;
+                backend.StoredMatMulTransposed(outputs[0], weight, null, null, outputs[6], M, N, k, default);
                 backend.StoredGather(weight, null, null, ids.Storage, outputs[2], 2, k, N, default);
                 backend.KeyValueWriteStored(source, cache, position, Heads, 1, Capacity, Dim, cached);
                 backend.AttentionStored(source, cache, cache, position, outputs[3], Heads, 1, 1, Capacity, Dim, 0.25f, false, cached);
@@ -680,6 +805,7 @@ internal abstract partial class DesktopTests : Tests
                 {
                     backend.Fill(outputs[1], M * k, 0f);
                     backend.Fill(outputs[5], M * k, 0f);
+                    backend.Fill(outputs[6], M * k, 0f);
                     if (run == 0)
                     {
                         capture.ReplayGraph(graph);
@@ -701,7 +827,7 @@ internal abstract partial class DesktopTests : Tests
                     Check(SameFloats(results[run][5], results[run][1], out at), $"{type} on {device}, round {round}, {how}: transposed output {at}");
                 }
 
-                for (int o = 0; o < 4; o++)
+                foreach (int o in new[] { 0, 1, 2, 3, 6 })
                 {
                     float[] replayed = results[0][o], direct = results[1][o];
                     float most = direct.Max(MathF.Abs);

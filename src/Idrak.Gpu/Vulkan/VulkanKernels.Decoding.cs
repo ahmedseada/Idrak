@@ -534,31 +534,24 @@ internal static partial class VulkanKernels
                 k.Barrier();
 
                 // 4. The block's weighted values, position by position from +0, and its total (by the part's first
-                // invocation along its first dimension, given to the part through workgroup memory).
+                // invocation, given to the part through workgroup memory). The total has a loop of its own: when that
+                // invocation read its values in a branch of its own, beside the others' same loop, NVIDIA's compiler made one
+                // of the two at some widths and gave every dimension the first one's values.
                 var row0 = part.ShiftLeft(blockBits);
-                var leader = d.Eq(0);
                 for (int jj = 0; jj < dimsPerLane; jj++)
                 {
                     var (sum, dj) = (k.Local(0f), d + jj * lanes);
-                    if (jj == 0)
-                    {
-                        var tally = k.Local(0f);
-                        k.If(leader, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj), (w, v) =>
-                        {
-                            sum.V = k.Fma(weights[row0 + w], v, sum.V);
-                            tally.V = k.AddRounded(tally.V, exps[row0 + w]);
-                        }), () => k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
-                            (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V))));
-                        k.If(leader, () => totals[part] = tally.V);
-                    }
-                    else
-                    {
-                        k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
-                            (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V)));
-                    }
-
+                    k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
+                        (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V)));
                     acc[jj].V = sum.V;
                 }
+
+                k.If(d.Eq(0), () =>
+                {
+                    var tally = k.Local(0f);
+                    Unrolled(k, used, 4, w => exps[row0 + w], (_, e) => tally.V = k.AddRounded(tally.V, e));
+                    totals[part] = tally.V;
+                });
 
                 k.Barrier();                                                  // scores, weights and totals read after this
                 blockTotal.V = totals[part];

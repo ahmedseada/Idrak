@@ -220,18 +220,40 @@ internal sealed partial class VulkanBackend : IMemoryReport
                     }
                 }
 
-                // One untimed run of each (pipelines, the choices each path needs itself), then one timed run of each: a
-                // path twice as fast as the other is kept at once. Tune's rounds settle closer calls, but keep the
-                // default without measuring where a run is too slow for its budget (a software driver at thousands of
-                // rows), which is where a clear winner matters most.
-                Run(0);
-                Run(1);
+                if (Open(key))
+                {
+                    chosen = Tune(key, [0, 1], 0, Run);                    // a close call, still being measured
+                    return;
+                }
+
+                // One untimed run of each (pipelines; the choices each path needs itself come first, however many calls they
+                // take), then one timed run of each, the slower path's twice (another program's burst slows a run): a path
+                // twice as fast as the other is kept at once. Tune's rounds settle closer calls, but cannot compare within its
+                // budget where a run is slow (a software driver at thousands of rows), which is where a clear winner matters
+                // most.
+                if (!Settle(() =>
+                {
+                    Run(0);
+                    Run(1);
+                }))
+                {
+                    return;
+                }
+
                 double spans, composed;
                 t_timing = true;
                 try
                 {
                     spans = TimeRuns(0, 1, Run);
                     composed = TimeRuns(1, 1, Run);
+                    if (composed * 2 < spans)
+                    {
+                        spans = Math.Min(spans, TimeRuns(0, 1, Run));
+                    }
+                    else if (spans * 2 < composed)
+                    {
+                        composed = Math.Min(composed, TimeRuns(1, 1, Run));
+                    }
                 }
                 finally
                 {

@@ -140,8 +140,11 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
                 bound[i] = scratch[i] ?? storages[i];
             }
 
-            RunRowsAttention(WithWidth(Width, TiledDecode), format, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
-            chosen = Tune(key, candidates, fallback, c => RunRowsAttention(c, format, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant));
+            void Run(int c) => RunRowsAttention(c, format, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
+            if (Settle(key, WithWidth(Width, TiledDecode), fallback, Run))
+            {
+                chosen = Tune(key, candidates, fallback, Run);
+            }
         });
         return chosen;
     }

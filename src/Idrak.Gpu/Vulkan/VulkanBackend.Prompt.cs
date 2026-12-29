@@ -103,12 +103,11 @@ internal sealed partial class VulkanBackend
                 bound[i] = scratch[i] ?? storages[i];
             }
 
-            if (!lse)
+            void Run(int c) => RunTiledAttention(c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            if (lse || Settle(key, WithWidth(Width, TiledDecode), fallback, Run))
             {
-                RunTiledAttention(WithWidth(Width, TiledDecode), bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                chosen = Tune(key, [.. candidates], fallback, Run);
             }
-
-            chosen = Tune(key, [.. candidates], fallback, c => RunTiledAttention(c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
         });
         return chosen;
     }
@@ -203,7 +202,7 @@ internal sealed partial class VulkanBackend
             return decided == 1 ? mixed : choice;
         }
 
-        if (!Autotune || t_timing)
+        if (!CanTune)
         {
             return choice;
         }
@@ -251,7 +250,7 @@ internal sealed partial class VulkanBackend
             return choice;
         }
 
-        if (!Autotune || t_timing)
+        if (!CanTune)
         {
             return fallback;
         }
@@ -268,15 +267,11 @@ internal sealed partial class VulkanBackend
         int choice = fallback;
         WithScratch([y.Length], scratch =>
         {
-            foreach (int c in candidates)
+            void Run(int c) => RunPrompt(c, format, x, weights, scales, scratch[0], m, n, k);
+            if (candidates.All(c => (c & Rest) is PromptTiled or PromptCoop || Settle(key, c, fallback, Run)))
             {
-                if ((c & Rest) is not (PromptTiled or PromptCoop))
-                {
-                    RunPrompt(c, format, x, weights, scales, scratch[0], m, n, k);
-                }
+                choice = Tune(key, candidates, fallback, Run);
             }
-
-            choice = Tune(key, candidates, fallback, c => RunPrompt(c, format, x, weights, scales, scratch[0], m, n, k));
         });
         return choice;
     }

@@ -153,15 +153,29 @@ internal abstract partial class DesktopTests : Tests
                 }
 
                 float[] a = Gradient(x => x.MatMul(plain)), b = Gradient(stored.MatMul);
-                if (device.Backend.Capabilities.StoresAnyFormat)
+                if (device.Backend.Capabilities.StoresAnyFormat && device.Type != DeviceType.Vulkan)
                 {
                     Check(SameFloats(a, b, out int at), $"{type} on {device}, {m} rows: gradient {at}");
                 }
                 else
                 {
+                    // Vulkan adds each sum in as many parts as measured fastest; in one order (one part) it has float32's bits.
                     float scale = a.Max(MathF.Abs);
                     int bad = Enumerable.Range(0, a.Length).FirstOrDefault(i => !(MathF.Abs(a[i] - b[i]) <= 1e-5f * scale + 1e-30f), -1);
                     Check(bad < 0, $"{type} on {device}, {m} rows: gradient {bad} is {b[Math.Max(bad, 0)]}, not {a[Math.Max(bad, 0)]}");
+                    if (device.Type == DeviceType.Vulkan && device.Backend.Capabilities.StoresAnyFormat)
+                    {
+                        int? parts = Idrak.Gpu.Vulkan.VulkanBackend.StoredParts;
+                        Idrak.Gpu.Vulkan.VulkanBackend.StoredParts = 1;
+                        try
+                        {
+                            Check(SameFloats(a, Gradient(stored.MatMul), out int at), $"{type} on {device}, {m} rows, in one order: gradient {at}");
+                        }
+                        finally
+                        {
+                            Idrak.Gpu.Vulkan.VulkanBackend.StoredParts = parts;
+                        }
+                    }
                 }
             }
         }

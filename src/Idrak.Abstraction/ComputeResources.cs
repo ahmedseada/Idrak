@@ -133,10 +133,10 @@ public static class ComputeResources
     }
 
     /// <summary>
-    /// How long the first use of a shape may stall while its kernel choices are measured (a backend that bounds its
-    /// measurement: Vulkan): each candidate runs once while this lasts, and the rounds that settle close calls run for as
-    /// many of the fastest as fit in it too; when not even two do, the single runs decide (a candidate clearly faster than
-    /// the formula's choice), and a formula's choice slower than half of it is kept without trying the others. 500 ms by
+    /// How long one call may stall while a kernel choice of its shape is measured (a backend that bounds its measurement:
+    /// Vulkan). The next calls of the shape go on where it ran out, each for as long at most, and run the best choice known
+    /// until then; a choice is stored once all its candidates were compared. Where the formula's choice alone takes more than
+    /// half of this, there is no room to compare another with it: it is used, and tried again ever more rarely. 500 ms by
     /// default; IDRAK_TUNE_BUDGET_MS sets it in milliseconds.
     /// </summary>
     public static TimeSpan TuningBudget

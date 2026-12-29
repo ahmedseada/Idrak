@@ -18,7 +18,9 @@ namespace Idrak.Gpu.Vulkan;
 // memory for many. Its sums are the float32 product's bits: the float32 kernels add every term in turn along k, one fused
 // multiply-add each, and so do these; where the float32 product of the shape runs on cooperative matrices (whose order the
 // hardware defines), the weights are expanded a bounded panel of outputs at a time (PanelBytes) and handed to that very
-// kernel. Which kernel serves a shape is measured on the device (VulkanTuneOp.Stored) as the float32 products' is.
+// kernel. A gradient of few rows alone may add its sums in parts (StoredWay.Split), equal to rounding: it adds along the
+// weight's rows, so one order leaves an invocation either few values of a block to decode or the device idle; one order is
+// asked for with StoredParts. Which kernel serves a shape is measured on the device (VulkanTuneOp.Stored) as the float32 products' is.
 //
 // The values must be the CPU's, subnormals included. A device that reports it keeps them (shaderDenormPreserveFloat32,
 // shaderRoundingModeRTEFloat32) is told to in each kernel; another is asked once, by a kernel whose results are compared
@@ -41,10 +43,17 @@ internal sealed partial class VulkanBackend
     /// </summary>
     internal static long? StoredPanelBytes { get; set; } = BytesSetting("IDRAK_VULKAN_STORED_PANEL_BYTES");
 
+    /// <summary>
+    /// The most parts a gradient through stored weights adds each of its sums in (<see cref="StoredWay.Split"/>): the result is
+    /// then the float32 product's to rounding. IDRAK_VULKAN_STORED_PARTS sets it for a process (1: never split, the float32
+    /// product's order and bits); by default the number is measured, not splitting among the choices.
+    /// </summary>
+    internal static int? StoredParts { get; set; } = IntSetting("IDRAK_VULKAN_STORED_PARTS");
+
     /// <summary>Tests and benchmarks only: how stored products run, instead of the measured or formula's choice, where the shape takes it.</summary>
     internal static StoredChoice? StoredProduct { get; set; }
 
-    /// <summary>Tests and benchmarks only: the values an invocation of an expansion, a lookup or an expert's product decodes at a time, at most, instead of the measured number.</summary>
+    /// <summary>Tests and benchmarks only: the values an invocation of an expansion, a lookup, an expert's product or an attention decodes at a time, at most, instead of the measured number.</summary>
     internal static int? StoredLanes { get; set; }
 
     // Tables of at most this many entries may stay in the kernel (StoredChoice.Inside): one driver reads them there about three
@@ -52,10 +61,10 @@ internal sealed partial class VulkanBackend
     // the drivers seconds to compile; they are storages, read through the caches like the weights.
     private const int MostInside = 256;
 
-    // The values an invocation decodes at a time, at most (fewer where a type's program gives fewer): of an attention kernel's
-    // keys, and until measured (Reading) of an operation that writes a row's values where they lie, whose invocations then
-    // write nearly consecutive addresses, and of one that writes them a column apart or adds them, where decoding decides.
-    private const int StoredKeyLanes = 8, RowLanes = 4, ColumnLanes = 32;
+    // The values an invocation decodes at a time until measured (Reading), at most (fewer where a type's program gives fewer):
+    // of an attention's keys, of an operation that writes a row's values where they lie, whose invocations then write nearly
+    // consecutive addresses, and of one that writes them a column apart or adds them, where decoding decides.
+    private const int KeyLanes = 16, RowLanes = 4, ColumnLanes = 32;
 
     // The bindings of the stored kernels, at most (an expert's: x, offsets, weight, tables, scales, zeros, bias, y).
     private const uint StoredBindings = 8;
@@ -74,11 +83,15 @@ internal sealed partial class VulkanBackend
 
         /// <summary>The weights expanded a bounded panel of outputs at a time for the float32 product.</summary>
         Panels,
+
+        /// <summary>A transposed product (a gradient) whose sums the invocations of a workgroup add in parts: the float32 product's to rounding, in an order of its own.</summary>
+        Split,
     }
 
     /// <summary>
     /// A choice of a stored product: how, at which width, the rows of x an invocation takes (Direct), the terms staged a step
-    /// (Tile), the values decoded at a time, and whether the kernel holds the type's small tables itself (Direct).
+    /// (Tile) or the parts of a sum (Split), the values decoded at a time, and whether the kernel holds the type's small tables
+    /// itself (Direct, Split).
     /// </summary>
     internal readonly record struct StoredChoice(StoredWay Way, int Width, int Rows = 1, int Depth = 0, int Lanes = 1, bool Inside = false)
     {
@@ -422,7 +435,7 @@ internal sealed partial class VulkanBackend
         {
             choice = forced;
         }
-        else if (!ordered)
+        else if (!ordered && !Splits(shape))
         {
             choice = new(StoredWay.Panels, Width);                          // the hardware's order: only that kernel gives its bits
         }
@@ -430,15 +443,15 @@ internal sealed partial class VulkanBackend
         {
             var layout = shape.Layout ?? default;
             var key = new VulkanTuneKey(VulkanTuneOp.Stored, shape.Format.Id, TuneSizes.Class(shape.M), shape.N, shape.K,
-                (shape.Transposed ? 16 : 0) | (scales is null ? 0 : 2) | (zeros is null ? 0 : 4) | (TablesMeasured(shape) ? 8 : 0), layout.BlockColumns, layout.ScaleColumns == 1 ? 1 : 0);
-            choice = StoredFormula(shape);
-            if (TryTuned(key, out int known) && StoredValid(StoredChoice.Of(known), shape))
+                (shape.Transposed ? 16 : 0) | (scales is null ? 0 : 2) | (zeros is null ? 0 : 4) | (TablesMeasured(shape) ? 8 : 0) | (StoredParts is null || !shape.Transposed ? 0 : 32) | (ordered ? 0 : 64), layout.BlockColumns, layout.ScaleColumns == 1 ? 1 : 0);
+            choice = StoredFormula(shape, ordered);
+            if (TryTuned(key, out int known) && StoredValid(StoredChoice.Of(known), shape) && (ordered || StoredChoice.Of(known).Way is StoredWay.Split or StoredWay.Panels))
             {
                 choice = StoredChoice.Of(known);
             }
             else if (CanTune)
             {
-                choice = MeasureStored(key, shape, choice, product, x, weight, scales, zeros, y);
+                choice = MeasureStored(key, shape, choice, ordered, product, x, weight, scales, zeros, y);
             }
         }
 
@@ -446,16 +459,36 @@ internal sealed partial class VulkanBackend
     }
 
     // Measures a stored product's candidates on a scratch output, apart from the operation so its usual calls make no closure.
-    private StoredChoice MeasureStored(VulkanTuneKey key, StoredShape shape, StoredChoice fallback, int product, Storage x, Storage weight, Storage? scales, Storage? zeros, Storage y)
+    private StoredChoice MeasureStored(VulkanTuneKey key, StoredShape shape, StoredChoice fallback, bool ordered, int product, Storage x, Storage weight, Storage? scales, Storage? zeros, Storage y)
     {
-        int[] candidates = [.. StoredCandidates(shape).Select(c => c.Encoded).Distinct()];
+        int[] candidates = [.. StoredCandidates(shape, ordered).Select(c => c.Encoded).Distinct()];
         return StoredChoice.Of(TuneWithScratch(key, candidates, fallback.Encoded, [y], 1,
             (c, s) => RunStoredProduct(StoredChoice.Of(c), shape, product, x, weight, scales, zeros, s[0])));
     }
 
-    // Formula: an invocation an output while the rows of x fill less than half a tile, else tiles, at the device's width.
-    private StoredChoice StoredFormula(in StoredShape shape)
+    // Whether a product's sums may be added in parts: a gradient's of rows that fill less than two tiles, unless one order is
+    // asked for (StoredParts).
+    private bool Splits(in StoredShape shape) => shape.Transposed && StoredParts is not <= 1 && shape.M < 2 * VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
+
+    // A gradient of m rows in `parts` parts at most, its invocations each holding `sums` sums at most (as many as the type's
+    // program gives values at a time, for each row).
+    private StoredChoice SplitOf(in StoredShape shape, int parts, int sums, bool inside = false)
     {
+        int rows = StoredRowsFor(shape.M);
+        return new(StoredWay.Split, Width, rows, LargestPowerOfTwo(Math.Min(Math.Min(parts, Width), Math.Min(shape.N, StoredParts ?? int.MaxValue))),
+            shape.Format.Program(Math.Max(1, sums / rows), shape.K)!.Lanes, inside);
+    }
+
+    // Formula: an invocation an output while the rows of x fill less than half a tile, else tiles, at the device's width. A
+    // gradient's sums in parts: more of them for one row, which has fewer invocations. Beside a float32 kernel of another order
+    // (not `ordered`): its panels, or parts.
+    private StoredChoice StoredFormula(in StoredShape shape, bool ordered)
+    {
+        if (!ordered)
+        {
+            return new(StoredWay.Panels, Width);
+        }
+
         int edge = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
         if (shape.M >= edge / 2)
         {
@@ -469,7 +502,8 @@ internal sealed partial class VulkanBackend
             }
         }
 
-        return new(StoredWay.Direct, Width, StoredRowsFor(shape.M), 0, shape.Transposed ? 1 : 64);
+        return Splits(shape) && SplitOf(shape, shape.M == 1 ? Width / 2 : Width / 8, 32) is var split && StoredValid(split, shape) ? split
+            : new(StoredWay.Direct, Width, StoredRowsFor(shape.M), 0, shape.Transposed ? 1 : 64);
     }
 
     // Rows of x an invocation takes: the most of 1, 2, 4 and 8 that m fills.
@@ -487,16 +521,40 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    // What a shape's measurement tries.
-    private IEnumerable<StoredChoice> StoredCandidates(StoredShape shape)
+    // What a shape's measurement tries (only what goes beside a float32 kernel of another order unless `ordered`).
+    private IEnumerable<StoredChoice> StoredCandidates(StoredShape shape, bool ordered)
     {
         var all = new List<StoredChoice>();
         int edge = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
+        bool splits = Splits(shape);
+        if (splits)
+        {
+            // Values decoded together share a block's work, parts keep the device busy; the sums an invocation holds are its registers.
+            foreach (int sums in (ReadOnlySpan<int>)[32, 64, 16])
+            {
+                for (int parts = Width / 2; parts >= 8; parts /= 4)
+                {
+                    all.Add(SplitOf(shape, parts, sums));
+                    if (TablesMeasured(shape))
+                    {
+                        all.Add(SplitOf(shape, parts, sums, inside: true));
+                    }
+                }
+            }
+        }
+
+        if (!ordered)
+        {
+            all.Add(new(StoredWay.Panels, Width));
+            var any = shape;
+            return all.Where(c => StoredValid(c, any));
+        }
+
         if (shape.M < 2 * edge)
         {
-            // Values decoded together share a block's work. A transposed product adds along n, one invocation a run of them, so
-            // few together keep more of the device busy.
-            foreach (int lanes in shape.Transposed ? (ReadOnlySpan<int>)[1, 2, 4, 16, 64] : [64, 32])
+            // In one order, a transposed product adds along n, one invocation a run of values, so few together keep more of the
+            // device busy.
+            foreach (int lanes in splits ? (ReadOnlySpan<int>)[1] : shape.Transposed ? [1, 2, 4, 16, 64] : [64, 32])
             {
                 all.Add(new(StoredWay.Direct, Width, StoredRowsFor(shape.M), 0, lanes));
                 if (TablesMeasured(shape))
@@ -541,6 +599,8 @@ internal sealed partial class VulkanBackend
                 return choice.Depth is 16 or 32 or 64 && VulkanKernels.StoredTileBytes(choice.Width, choice.Depth) <= Limits.SharedBytes && MatFits(edge, shape.M, shape.Outputs);
             case StoredWay.Panels:
                 return PanelsFit(shape);
+            case StoredWay.Split:
+                return shape.Transposed && choice.Rows is >= 1 and <= 8 && choice.Depth > 1 && choice.Depth <= Math.Min(choice.Width, StoredParts ?? int.MaxValue);
             default:
                 return false;
         }
@@ -556,19 +616,22 @@ internal sealed partial class VulkanBackend
 
         var (format, transposed, m, n, k, _) = shape;
         var layout = shape.Layout ?? default;
-        bool tile = choice.Way == StoredWay.Tile;
+        bool tile = choice.Way == StoredWay.Tile, split = choice.Way == StoredWay.Split;
         int side = VulkanKernels.MatSide(choice.Width), edge = VulkanKernels.MatPer * side;
         // A tile's values fall on every invocation; a transposed product keeps its lanes' sums in registers, for each row.
         int lanes = tile ? Math.Max(1, choice.Depth * edge / (side * side)) : transposed ? Math.Min(choice.Lanes, Math.Max(1, 64 / choice.Rows)) : choice.Lanes;
         var program = format.Program(lanes, k)!;
-        var form = (tile, transposed) switch
+        var form = split ? VulkanKernels.StoredForm.TransposedSplit : (tile, transposed) switch
         {
             (false, false) => VulkanKernels.StoredForm.Direct,
             (false, true) => VulkanKernels.StoredForm.TransposedDirect,
             (true, false) => VulkanKernels.StoredForm.Tile,
             _ => VulkanKernels.StoredForm.TransposedTile,
         };
-        var kernel = StoredKernelOf(Spec(form, choice.Width, tile ? 1 : choice.Rows, tile ? choice.Depth : 0, ScaleForm(scales, layout, program.Lanes), zeros is not null, choice.Inside), program);
+        // The sums of every invocation the parts of a split product meet by: as many at a time as workgroup memory holds.
+        int staged = split ? LargestPowerOfTwo(Math.Min(Math.Min(program.Lanes, choice.Depth), (int)(Limits.SharedBytes / sizeof(float) / choice.Width))) : 0;
+        var kernel = StoredKernelOf(Spec(form, choice.Width, tile ? 1 : choice.Rows, tile || split ? choice.Depth : 0, ScaleForm(scales, layout, program.Lanes), zeros is not null, choice.Inside)
+            with { Staged = staged }, program);
         long rowBytes = weight.ElementType.ByteCount(k), bytes = BlockBytes(weight.Length);
         Span<byte> b = stackalloc byte[40];
         for (int first = 0; first < n;)
@@ -577,7 +640,7 @@ internal sealed partial class VulkanBackend
             var window = WindowFrom(first, n, rowBytes, bytes);
             long columns = transposed ? k : window.Count;
             var push = Rows(new Push(b).I(m).I(n).I(k).I(window.First).I(window.Count), rowBytes, window.Skip, scales, layout).Bytes;
-            uint gx = tile ? Groups(columns, edge, Limits.MaxGroupsX) : Groups(transposed ? k / program.Lanes : columns, choice.Width, Limits.MaxGroupsX);
+            uint gx = tile ? Groups(columns, edge, Limits.MaxGroupsX) : split ? Groups(k / program.Lanes, choice.Width / choice.Depth, Limits.MaxGroupsX) : Groups(transposed ? k / program.Lanes : columns, choice.Width, Limits.MaxGroupsX);
             RunStored(kernel, gx, Groups(m, tile ? edge : choice.Rows, Limits.MaxGroupsY), [x], weight, scales, zeros, [y], push, window.Offset);
             first += window.Count;
         }
@@ -1026,7 +1089,7 @@ internal sealed partial class VulkanBackend
         int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant = default)
     {
         if (dim <= 0 || dim > VulkanKernels.AttentionMaxDim || steps <= 0 || !Fit(q, keys, values, position, y)
-            || FormatOf(type) is not { } format || CacheOf(format, type.RowValues(dim)) is null)
+            || FormatOf(type) is not { } format || CacheOf(format, type.RowValues(dim), new Reading(KeyLanes, false)) is null)
         {
             base.AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
             return;
@@ -1037,36 +1100,32 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        bool inside = false;
-        if (format.SmallTables && StoredTableEntries is null)
+        long row = type.RowValues(dim);
+        var key = new VulkanTuneKey(VulkanTuneOp.StoredReading, format.Id, (tiled ? TiledAttentionForm : AttentionForm) + (StoredTableEntries is null ? 0 : 64),
+            TuneSizes.Class(heads * rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, variant.Window > 0 && variant.Window < capacity ? variant.Window : 0);
+        var reading = ReadingOf(key, format, row, KeyLanes, out bool measure);
+        if (measure)
         {
-            var key = new VulkanTuneKey(VulkanTuneOp.StoredTables, format.Id, tiled ? TiledAttentionForm : AttentionForm, TuneSizes.Class(heads * rowsPerHead), TuneSizes.Class(steps),
-                TuneSizes.Class(capacity), dim, variant.Window > 0 && variant.Window < capacity ? variant.Window : 0);
-            inside = TablesInside(key, out bool known);
-            if (!known && CanTune)
-            {
-                inside = MeasureAttentionTables(key, format, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
-            }
+            reading = MeasureAttention(key, reading, format, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
         }
 
-        AttendStored(inside, format, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        AttendStored(reading, format, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
     }
 
-    // The attention kernels' numbers beside the forms' (StoredTables).
+    // The attention kernels' numbers beside the forms' (StoredReading).
     private const int AttentionForm = 32, TiledAttentionForm = 33;
 
-    // Measured over a nearly full cache, as attention's other choices are; each kernel's own choices are settled first, outside the timing.
-    private bool MeasureAttentionTables(VulkanTuneKey key, StoredFormat format, Storage q, Storage keys, Storage values, Storage y, int heads, int rowsPerHead, int steps, int capacity,
-        int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
+    // How to decode the keys, measured over a nearly full cache, as attention's other choices are; those (its splits, the tiled
+    // kernel), the same whichever way it decodes, are settled first, outside the timing.
+    private Reading MeasureAttention(VulkanTuneKey key, Reading formula, StoredFormat format, Storage q, Storage keys, Storage values, Storage y, int heads, int rowsPerHead,
+        int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
     {
         var full = Allocate(1, zeroed: false);
         try
         {
             Fill(full, 1, Math.Max(0, capacity - steps));
-            void Run(bool inside) => AttendStored(inside, format, q, keys, values, full, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
-            Run(false);
-            Run(true);
-            return MeasureTables(key, Run);
+            void Run(Reading reading) => AttendStored(reading, format, q, keys, values, full, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+            return Settle(() => Run(formula)) ? MeasureReading(key, format, type.RowValues(dim), formula, Run) : formula;
         }
         finally
         {
@@ -1074,12 +1133,12 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    private void AttendStored(bool inside, StoredFormat format, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
+    private void AttendStored(Reading reading, StoredFormat format, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
     {
-        var cache = CacheOf(format, type.RowValues(dim), inside)!;
+        var cache = CacheOf(format, type.RowValues(dim), reading)!;
         Span<Storage> storages = cache.Tables is { } tables ? [q, keys, values, tables, position, y] : [q, keys, values, position, y];
-        int variantId = (format.Id & ~7) | (inside ? 4 : 0);               // Attend's formats: the type's number, plus 3 with a window
+        int variantId = format.Id & ~7;                                    // Attend's formats: the type's number, plus 3 with a window
         if (!tiled)
         {
             Attend(cache.Decode, variantId, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -1132,8 +1191,11 @@ internal sealed partial class VulkanBackend
                 bound[i] = scratch[i] ?? storages[i];
             }
 
-            RunStoredAttention(WithWidth(Width, TiledDecode), cache, variantId, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
-            chosen = Tune(key, candidates, fallback, c => RunStoredAttention(c, cache, variantId, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
+            void Run(int c) => RunStoredAttention(c, cache, variantId, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            if (Settle(key, WithWidth(Width, TiledDecode), fallback, Run))
+            {
+                chosen = Tune(key, candidates, fallback, Run);
+            }
         });
         return chosen;
     }
@@ -1163,15 +1225,16 @@ internal sealed partial class VulkanBackend
     private readonly ConcurrentDictionary<string, (VulkanKernels.StoredCache Cache, bool Tiled)> _generated = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Name, int Width, int Butterfly), VulkanKernel> _generatedKernels = new();
 
-    // The attention kernels over a cache whose rows hold `values` values of a type, or null when they are not whole blocks.
-    private StoredCacheKernels? CacheOf(StoredFormat format, int values, bool inside = false)
+    // The attention kernels over a cache whose rows hold `values` values of a type, decoding as `reading` says, or null when
+    // they are not whole blocks.
+    private StoredCacheKernels? CacheOf(StoredFormat format, int values, Reading reading)
     {
-        if (format.Program(StoredKeyLanes, values) is not { } lanes || format.Program(1, values) is not { } single)
+        if (format.Program(reading.Lanes, values) is not { } lanes || format.Program(1, values) is not { } single)
         {
             return null;
         }
 
-        int inline = TableEntries(inside);
+        int inline = TableEntries(reading.Inside);
         var key = (lanes.Signature, lanes.Lanes, inline);
         if (_storedCaches.TryGetValue(key, out var known))
         {
@@ -1179,7 +1242,7 @@ internal sealed partial class VulkanBackend
         }
 
         var cache = new VulkanKernels.StoredCache(lanes, single, format.UnitValues, format.UnitBytes, inline, _declareFloats, _flushes);
-        string name = $"stored_attention_{lanes.Signature}_{format.UnitValues}_{inline}";
+        string name = $"stored_attention_{lanes.Signature}_{format.UnitValues}_{lanes.Lanes}_{inline}";
         var kernels = new StoredCacheKernels(name, name + "_tiled", TablesOf(cache.Tables()));
         _generated[kernels.Decode] = (cache, false);
         _generated[kernels.Tiled] = (cache, true);
