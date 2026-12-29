@@ -379,7 +379,7 @@ internal abstract partial class Tests
                     var a = OrderValues(random, batch * m * k);
                     var bv = OrderValues(random, batch * k * n);
                     var c0 = OrderValues(random, batch * m * n);
-                    foreach (var (kernel, name) in new[] { (0, "small"), (1, "tiled"), (2, "register-blocked") })
+                    foreach (var (kernel, name) in new[] { (0, "small"), (1, "tiled"), (2, "register-blocked"), (5, "staged") })
                     {
                         runs.Add(new OrderRun($"{batch} × {m}×{k}·{k}×{n}{(ta ? ", a transposed" : "")}{(tb ? ", b transposed" : "")}, beta {beta}", name, b =>
                         {

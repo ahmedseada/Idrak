@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Cuda;
 // such as a softmax over a 150k-token vocabulary), and matrix products with few rows (token-by-token decoding).
 internal static partial class PtxKernels
 {
-    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_decode_int8", "attention_rows_f32", "gemm128_f32", "gemm64_f32", "gemv_multi_f32", "attention_flash_f32", "attention_flash_int8", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "attention_decode_bf16", "attention_flash_bf16", "attention_rows_bf16", "attention_flash_rows_bf16", "gemm128_int8_f32", "gemm64_int8_f32", "gemm128_int4_f32", "gemm64_int4_f32", "gemm128_bf16_f32", "gemm64_bf16_f32", "gemm128_f16_f32", "gemm64_f16_f32", "gemm128_int8_nt_f32", "gemm64_int8_nt_f32", "gemm128_int4_nt_f32", "gemm64_int4_nt_f32", "gemm128_bf16_nt_f32", "gemm64_bf16_nt_f32", "gemm128_f16_nt_f32", "gemm64_f16_nt_f32", "adam8_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
+    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_decode_int8", "attention_rows_f32", "gemm128_f32", "gemm64_f32", "matmul_staged_f32", "gemv_multi_f32", "attention_flash_f32", "attention_flash_int8", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "attention_decode_bf16", "attention_flash_bf16", "attention_rows_bf16", "attention_flash_rows_bf16", "gemm128_int8_f32", "gemm64_int8_f32", "gemm128_int4_f32", "gemm64_int4_f32", "gemm128_bf16_f32", "gemm64_bf16_f32", "gemm128_f16_f32", "gemm64_f16_f32", "gemm128_int8_nt_f32", "gemm64_int8_nt_f32", "gemm128_int4_nt_f32", "gemm64_int4_nt_f32", "gemm128_bf16_nt_f32", "gemm64_bf16_nt_f32", "gemm128_f16_nt_f32", "gemm64_f16_nt_f32", "adam8_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
 
     /// <summary>Threads of a <c>gemm128_f32</c> / <c>gemm64_f32</c> block.</summary>
     public const int GemmThreads = 256;
@@ -686,6 +686,7 @@ internal static partial class PtxKernels
         AttentionSpansBackward(sb);
         Gemm(sb, "gemm128_f32", 128, 8);
         Gemm(sb, "gemm64_f32", 64, 4);
+        MatMulStaged(sb);
         foreach (var (format, packed) in new[] { ("int8", 1), ("int4", 2), ("bf16", 3), ("f16", 4) })
         {
             Gemm(sb, $"gemm128_{format}_f32", 128, 8, packed);
@@ -1756,6 +1757,225 @@ internal static partial class PtxKernels
             }
             """);
         sb.AppendLine(s.ToString());
+    }
+
+    /// <summary>Terms of k <c>matmul_staged_f32</c> holds in shared memory at a time.</summary>
+    public const int StagedTerms = 256;
+
+    /// <summary>Shared memory of a <c>matmul_staged_f32</c> block (bytes): 16 rows of A and 16 columns of B over the staged terms.</summary>
+    public const int StagedShared = 2 * sizeof(float) * Tile * StagedLine;
+
+    // Floats from a line of the staged values to the next: four more than the terms, so that four terms of neighbouring lines
+    // (one load) fall in different banks.
+    private const int StagedLine = StagedTerms + 4;
+
+    // matmul_f32 for long sums: the same 16 × 16 outputs a block, a thread each, whose terms are added in the same order with
+    // the same fused multiply-adds (so the same bits), but StagedTerms of k in shared memory at a time instead of 16, and
+    // the next ones on their way while a stage is added up: a block waits for the memory once a stage, not once in 16 terms.
+    // (A 1 × 4 × 8192 product is one block, whatever the device: with 16 terms a stage it waited 512 times, 0.3 ms.)
+    // Parameters as gemm64_f32. Shared memory: as[row][term] and bs[column][term] (StagedLine), read four terms at a time;
+    // consecutive threads read consecutive addresses of A and B, transposed or not.
+    private static void MatMulStaged(StringBuilder sb)
+    {
+        const int Loads = Tile * StagedTerms / GemmThreads, Step = 8;
+        int tile = System.Numerics.BitOperations.Log2(Tile), stage = System.Numerics.BitOperations.Log2(StagedTerms);
+        var s = new StringBuilder();
+        s.AppendLine(CultureInfo.InvariantCulture, $$"""
+            .visible .entry matmul_staged_f32(
+                .param .u64 p_a, .param .u64 p_b, .param .u64 p_c,
+                .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_ta, .param .u32 p_tb, .param .f32 p_beta,
+                .param .u64 p_sa, .param .u64 p_sb, .param .u64 p_sc
+            )
+            .maxntid {{GemmThreads}}, 1, 1
+            {
+                .reg .pred %p<8>;
+                .reg .pred %ain<{{Loads}}>;
+                .reg .pred %bin<{{Loads}}>;
+                .reg .f32 %acc, %beta, %old;
+                .reg .f32 %la<{{Loads}}>;
+                .reg .f32 %lb<{{Loads}}>;
+                .reg .f32 %x<{{Step}}>;
+                .reg .f32 %y<{{Step}}>;
+                .reg .b32 %r<32>;
+                .reg .b32 %ka<{{Loads}}>;
+                .reg .b32 %kb<{{Loads}}>;
+                .reg .b32 %sa<{{Loads}}>;
+                .reg .b32 %sb<{{Loads}}>;
+                .reg .b64 %rd<20>;
+                .reg .b64 %ga<{{Loads}}>;
+                .reg .b64 %gb<{{Loads}}>;
+                .shared .align 16 .f32 matmul_staged_as[{{Tile * StagedLine}}];
+                .shared .align 16 .f32 matmul_staged_bs[{{Tile * StagedLine}}];
+                ld.param.u64 %rd1, [p_a];
+                ld.param.u64 %rd2, [p_b];
+                ld.param.u64 %rd3, [p_c];
+                cvta.to.global.u64 %rd1, %rd1;
+                cvta.to.global.u64 %rd2, %rd2;
+                cvta.to.global.u64 %rd3, %rd3;
+                ld.param.u32 %r1, [p_m];
+                ld.param.u32 %r2, [p_n];
+                ld.param.u32 %r3, [p_k];
+                mov.u32 %r25, %r3;
+                ld.param.u32 %r4, [p_ta];
+                ld.param.u32 %r5, [p_tb];
+                ld.param.f32 %beta, [p_beta];
+                ld.param.u64 %rd4, [p_sa];
+                ld.param.u64 %rd5, [p_sb];
+                ld.param.u64 %rd6, [p_sc];
+                mov.u32 %r6, %ctaid.z;
+                cvt.u64.u32 %rd7, %r6;
+                mul.lo.u64 %rd8, %rd7, %rd4;
+                shl.b64 %rd8, %rd8, 2;
+                add.u64 %rd1, %rd1, %rd8;
+                mul.lo.u64 %rd8, %rd7, %rd5;
+                shl.b64 %rd8, %rd8, 2;
+                add.u64 %rd2, %rd2, %rd8;
+                mul.lo.u64 %rd8, %rd7, %rd6;
+                shl.b64 %rd8, %rd8, 2;
+                add.u64 %rd3, %rd3, %rd8;
+                setp.ne.u32 %p1, %r4, 0;
+                setp.ne.u32 %p2, %r5, 0;
+                mov.u32 %r7, %tid.x;
+                and.b32 %r8, %r7, {{Tile - 1}};
+                shr.u32 %r9, %r7, {{tile}};
+                mov.u32 %r10, %ctaid.y;
+                shl.b32 %r10, %r10, {{tile}};
+                mov.u32 %r11, %ctaid.x;
+                shl.b32 %r11, %r11, {{tile}};
+                add.u32 %r12, %r10, %r9;
+                add.u32 %r13, %r11, %r8;
+                setp.lt.u32 %p3, %r12, %r1;
+                setp.lt.and.u32 %p3, %r13, %r2, %p3;
+                mov.u32 %r14, matmul_staged_as;
+                mov.u32 %r15, matmul_staged_bs;
+                mul.wide.u32 %rd9, %r1, {{4 * StagedTerms}};
+                mov.u64 %rd10, {{4 * StagedTerms}};
+                selp.b64 %rd9, %rd9, %rd10, %p1;
+                mul.wide.u32 %rd11, %r2, {{4 * StagedTerms}};
+                selp.b64 %rd11, %rd10, %rd11, %p2;
+            """);
+        // The thread's values of every stage: a line of a matrix as stored is read by consecutive threads, along k (A as stored,
+        // B transposed) or across it. What does not change from stage to stage is worked out once (rule 85).
+        for (int i = 0; i < Loads; i++)
+        {
+            foreach (var (matrix, flipped, first, bound, stride, inside, term, at, shared) in new[]
+                     {
+                         ("%rd1", "%p1", "%r10", "%r1", true, "%ain", "%ka", "%ga", "%sa"),
+                         ("%rd2", "%p2", "%r11", "%r2", false, "%bin", "%kb", "%gb", "%sb"),
+                     })
+            {
+                // Along k: the line e / terms, the term e % terms; across it: the term e / 16, the line e % 16.
+                // The matrix's rows are its lines (A as stored, B transposed: k values each) or its terms.
+                var (alongWhenFlipped, along) = stride ? ("%r19", "%r18") : ("%r18", "%r19");
+                var (termWhenFlipped, termAs) = stride ? ("%r17", "%r16") : ("%r16", "%r17");
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        add.u32 %r20, %r7, {GemmThreads * i};
+                        and.b32 %r16, %r20, {StagedTerms - 1};
+                        shr.u32 %r18, %r20, {stage};
+                        shr.u32 %r17, %r20, {tile};
+                        and.b32 %r19, %r20, {Tile - 1};
+                        selp.b32 %r21, {alongWhenFlipped}, {along}, {flipped};
+                        selp.b32 {term}{i}, {termWhenFlipped}, {termAs}, {flipped};
+                        add.u32 %r22, {first}, %r21;
+                        setp.lt.u32 {inside}{i}, %r22, {bound};
+                        mul.wide.u32 %rd12, %r22, %r3;
+                        cvt.u64.u32 %rd13, {term}{i};
+                        add.u64 %rd12, %rd12, %rd13;
+                        mul.wide.u32 %rd14, {term}{i}, {bound};
+                        cvt.u64.u32 %rd15, %r22;
+                        add.u64 %rd14, %rd14, %rd15;
+                        selp.b64 {at}{i}, {(stride ? "%rd14, %rd12" : "%rd12, %rd14")}, {flipped};
+                        shl.b64 {at}{i}, {at}{i}, 2;
+                        add.u64 {at}{i}, {at}{i}, {matrix};
+                    """);
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        mad.lo.u32 {shared}{i}, %r21, {StagedLine}, {term}{i};
+                        shl.b32 {shared}{i}, {shared}{i}, 2;
+                        add.u32 {shared}{i}, {shared}{i}, {(stride ? "%r14" : "%r15")};
+                    """);
+            }
+        }
+
+        s.AppendLine(CultureInfo.InvariantCulture, $"""
+                mul.lo.u32 %r23, %r9, {4 * StagedLine};
+                add.u32 %r23, %r23, %r14;
+                mul.lo.u32 %r24, %r8, {4 * StagedLine};
+                add.u32 %r24, %r24, %r15;
+                mov.f32 %acc, 0f00000000;
+            """);
+        Load();
+        s.AppendLine("STAGE:");
+        for (int i = 0; i < Loads; i++)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $"    st.shared.f32 [%sa{i}], %la{i};\n    st.shared.f32 [%sb{i}], %lb{i};");
+        }
+
+        s.AppendLine("    bar.sync 0;");
+        for (int i = 0; i < Loads; i++)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                    add.u32 %ka{i}, %ka{i}, {StagedTerms};
+                    add.u32 %kb{i}, %kb{i}, {StagedTerms};
+                    add.u64 %ga{i}, %ga{i}, %rd9;
+                    add.u64 %gb{i}, %gb{i}, %rd11;
+                """);
+        }
+
+        Load();
+        s.AppendLine("    @!%p3 bra ADDED;");
+        for (int first = 0; first < StagedTerms; first += Step)
+        {
+            for (int i = 0; i < Step; i += 4)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.v4.f32 {{%x{i}, %x{i + 1}, %x{i + 2}, %x{i + 3}}}, [%r23+{4 * (first + i)}];");
+                s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.v4.f32 {{%y{i}, %y{i + 1}, %y{i + 2}, %y{i + 3}}}, [%r24+{4 * (first + i)}];");
+            }
+
+            for (int i = 0; i < Step; i++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    fma.rn.f32 %acc, %x{i}, %y{i}, %acc;");
+            }
+        }
+
+        s.AppendLine(CultureInfo.InvariantCulture, $$"""
+            ADDED:
+                bar.sync 0;
+                setp.gt.u32 %p4, %r3, {{StagedTerms}};
+                sub.u32 %r3, %r3, {{StagedTerms}};
+                @%p4 bra STAGE;
+                @!%p3 bra DONE;
+                mul.wide.u32 %rd16, %r12, %r2;
+                cvt.u64.u32 %rd17, %r13;
+                add.u64 %rd16, %rd16, %rd17;
+                shl.b64 %rd16, %rd16, 2;
+                add.u64 %rd16, %rd16, %rd3;
+                setp.eq.f32 %p5, %beta, 0f00000000;
+                @%p5 bra WRITE;
+                ld.global.f32 %old, [%rd16];
+                fma.rn.f32 %acc, %beta, %old, %acc;
+            WRITE:
+                st.global.f32 [%rd16], %acc;
+            DONE:
+                ret;
+            }
+            """);
+        sb.AppendLine(s.ToString());
+
+        // The stage's values, every load on its way before any is stored (rule 80); zeros outside the matrices.
+        void Load()
+        {
+            for (int i = 0; i < Loads; i++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        setp.lt.and.u32 %p6, %ka{i}, %r25, %ain{i};
+                        setp.lt.and.u32 %p7, %kb{i}, %r25, %bin{i};
+                        mov.f32 %la{i}, 0f00000000;
+                        mov.f32 %lb{i}, 0f00000000;
+                        @%p6 ld.global.f32 %la{i}, [%ga{i}];
+                        @%p7 ld.global.f32 %lb{i}, [%gb{i}];
+                    """);
+            }
+        }
     }
 
     // C[b] = op(A[b]) · op(B[b]) (+ beta · C) with register blocking: a block computes a tile × tile patch of C with

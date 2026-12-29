@@ -1474,11 +1474,65 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
                     continue;
                 }
 
-                Launch(_matmul, (uint)((n + T - 1) / T), (uint)((rows + T - 1) / T), (uint)count, T, T,
-                    P(a) + offset * mk + aRow, P(b) + offset * kn, P(c) + offset * mn + cRow, U(rows), U(n), U(k), U(transA ? 1 : 0), U(transB ? 1 : 0), F(beta),
-                    mk, kn, mn);
+                SmallProduct(new FloatProduct(P(a) + offset * mk + aRow, P(b) + offset * kn, rows, m, n, k, count, transA, transB, beta, mk, kn, mn),
+                    P(c) + offset * mn + cRow);
             }
         }
+    }
+
+    /// <summary>Tests only: the terms of k a block of the 16 × 16 product holds at a time (one of <see cref="SmallDepths"/>).</summary>
+    internal static int? SmallProductDepth { get; set; }
+
+    private static ReadOnlySpan<int> SmallDepths => [PtxKernels.StagedTerms, PtxKernels.Tile];
+
+    // The 16 × 16 product of `p` into `cAt`: 16 terms of k in shared memory at a time, or for sums longer than a stage many
+    // more (matmul_staged_f32), which waits for the memory far less often. Both add the terms in the same order (the same
+    // bits), so the device's own timing picks, once per shape; more terms a stage where nothing is measured.
+    private void SmallProduct(in FloatProduct p, ulong cAt)
+    {
+        int depth = PtxKernels.Tile;
+        if (p.K > PtxKernels.StagedTerms && PtxKernels.StagedShared <= _limits.SharedPerBlock)
+        {
+            var key = new TuneKey(TuneOp.SmallProduct, (p.TransA ? 2 : 0) + (p.TransB ? 1 : 0), TuneSizes.Class(p.Rows), p.N, p.K, TuneSizes.Class(p.Count), p.Beta == 0f ? 0 : 1);
+            if (SmallProductDepth is { } forced)
+            {
+                depth = forced;
+            }
+            else if (!TryTuned(key, SmallDepths, PtxKernels.StagedTerms, out depth))
+            {
+                depth = MeasureSmallProduct(key, p, cAt);
+            }
+        }
+
+        LaunchSmallProduct(p, depth, cAt);
+    }
+
+    // Measures the depth into `cAt` (written again by the launch after), or with beta != 0 into scratch memory. Apart from
+    // the choice, so its usual calls make no closure.
+    private int MeasureSmallProduct(TuneKey key, FloatProduct p, ulong cAt)
+    {
+        int depth = PtxKernels.StagedTerms;
+        if (p.Beta == 0f)
+        {
+            return Tune(key, SmallDepths, depth, d => LaunchSmallProduct(p, d, cAt));
+        }
+
+        WithScratch((long)p.Count * p.Rows * p.N, scratch => depth = Tune(key, SmallDepths, depth, d => LaunchSmallProduct(p, d, scratch)));
+        return depth;
+    }
+
+    private void LaunchSmallProduct(in FloatProduct p, int depth, ulong target)
+    {
+        const int T = PtxKernels.Tile;
+        bool staged = depth == PtxKernels.StagedTerms;
+        if (_profile is not null)
+        {
+            _profileLabel = $"matmul16{(staged ? "_staged" : "")}_{(p.TransA ? 't' : 'n')}{(p.TransB ? 't' : 'n')} {p.Rows}x{p.N}x{p.K}{(p.Count > 1 ? $" batch {p.Count}" : "")}";
+            _profileFlops = 2.0 * p.Rows * p.N * p.K * p.Count;
+        }
+
+        Launch(staged ? K("matmul_staged_f32") : _matmul, (uint)((p.N + T - 1) / T), (uint)((p.Rows + T - 1) / T), (uint)p.Count, (uint)(staged ? PtxKernels.GemmThreads : T), staged ? 1u : T,
+            p.A, p.B, target, U(p.Rows), U(p.N), U(p.K), U(p.TransA ? 1 : 0), U(p.TransB ? 1 : 0), F(p.Beta), p.Mk, p.Kn, p.Mn);
     }
 
     // One launch's rows of a float32 product (BatchedMatMulKernel) but for its output: the operands' addresses, `rows` of

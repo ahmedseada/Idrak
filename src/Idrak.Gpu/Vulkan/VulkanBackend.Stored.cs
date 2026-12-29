@@ -438,7 +438,7 @@ internal sealed partial class VulkanBackend
         }
 
         int product = FloatChoice(shape, x, weight, scales, zeros);
-        bool ordered = (product & Rest) is MatSmall or MatTiled or MatBlocked;
+        bool ordered = MatOrdered(product);
         StoredChoice choice;
         if (StoredProduct is { } forced && (ordered || forced.Way == StoredWay.Panels) && StoredValid(forced, shape))
         {
@@ -893,7 +893,7 @@ internal sealed partial class VulkanBackend
             var push = new Push(b).I(1).I(m).I(count).I(terms).B(false).B(shape.Transposed).F(0f).Bytes;
             if (chosen < 0)
             {
-                chosen = MeasureMatMul(key, MatFormula(m, count, terms), x, panel, part, 1, m, count, push);
+                chosen = MeasureMatMul(key, MatFormula(m, count, terms), x, panel, part, 1, m, count, terms, push);
             }
 
             if (reduced < 0)

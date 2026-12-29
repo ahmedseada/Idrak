@@ -855,7 +855,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     /// <summary>
     /// Tests and benchmarks only: the float32 product kernel (0 small, 1 tiled, 2 register-blocked, 3 cooperative matrices,
-    /// 4 the reduced-precision cooperative matrices, only where MixedPrecision asks for reduced precision) when it fits.
+    /// 4 the reduced-precision cooperative matrices, only where MixedPrecision asks for reduced precision, 5 staged) when it fits.
     /// </summary>
     internal static int? MatMulKernel { get; set; }
 
@@ -864,7 +864,10 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // bfloat16's.
     private const int GemvMinChunk = 128;
 
-    private const int MatSmall = 0, MatTiled = 1, MatBlocked = 2, MatCoop = 3, MatMixed = 4;
+    private const int MatSmall = 0, MatTiled = 1, MatBlocked = 2, MatCoop = 3, MatMixed = 4, MatStaged = 5;
+
+    // The float32 kernels that add every output's k terms in their order, so any of them gives the same bits.
+    private static bool MatOrdered(int choice) => (choice & Rest) is MatSmall or MatTiled or MatBlocked or MatStaged;
 
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
@@ -879,8 +882,9 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             return;
         }
 
-        // Formula: the device's width, register-blocked when every side is at least half its block, else small (an
-        // invocation per output wastes nothing on partial blocks). Measured: every candidate (MatCandidates).
+        // Formula: the device's width, register-blocked when every side is at least half its block, else staged for sums longer
+        // than a stage, else small (an invocation per output wastes nothing on partial blocks). Measured: every candidate
+        // (MatCandidates).
         int fallback = MatFormula(m, n, k);
         Span<byte> bytes = stackalloc byte[28];
         var push = new Push(bytes).I(batch).I(m).I(n).I(k).B(transA).B(transB).F(beta).Bytes;
@@ -897,7 +901,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 chosen = fallback;
                 if (CanTune)
                 {
-                    chosen = MeasureMatMul(key, fallback, a, b, c, batch, m, n, push);
+                    chosen = MeasureMatMul(key, fallback, a, b, c, batch, m, n, k, push);
                 }
             }
 
@@ -911,15 +915,16 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     private int MatFormula(int m, int n, int k)
     {
         int blocked = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
-        return WithWidth(Width, MatFits(blocked, m, n) && Math.Min(m, Math.Min(n, k)) >= blocked / 2 ? MatBlocked : MatSmall);
+        return WithWidth(Width, MatFits(blocked, m, n) && Math.Min(m, Math.Min(n, k)) >= blocked / 2 ? MatBlocked
+            : k > VulkanKernels.MatStage(Width) && MatValid(WithWidth(Width, MatStaged), m, n) ? MatStaged : MatSmall);
     }
 
     // Measures a float32 product's candidates (MatCandidates) on a scratch output. Kept apart from the operation so its
     // usual calls make no closure.
-    private int MeasureMatMul(VulkanTuneKey key, int fallback, Storage a, Storage b, Storage c, int batch, int m, int n, ReadOnlySpan<byte> push)
+    private int MeasureMatMul(VulkanTuneKey key, int fallback, Storage a, Storage b, Storage c, int batch, int m, int n, int k, ReadOnlySpan<byte> push)
     {
         var pushed = push.ToArray();
-        return TuneWithScratch(key, MatCandidates(m, n), fallback, [a, b, c], 1UL << 2,
+        return TuneWithScratch(key, MatCandidates(m, n, k), fallback, [a, b, c], 1UL << 2,
             (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, pushed));
     }
 
@@ -962,17 +967,17 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             (choice, s) => RunMatMul(choice == 1 ? mixed : chosen, s[0], s[1], s[2], batch, m, n, pushed));
     }
 
-    // At each candidate width: the small kernel (an invocation per output, any shape), the tiled one and the
-    // register-blocked one where their workgroup counts fit; and the cooperative-matrix kernel (its own width) where the
-    // device has cooperative matrices.
-    private int[] MatCandidates(int m, int n)
+    // At each candidate width: the small kernel (an invocation per output, any shape), the tiled one, the register-blocked
+    // one and, for sums longer than its stage, the staged one, where their workgroup counts fit; and the cooperative-matrix
+    // kernel (its own width) where the device has cooperative matrices.
+    private int[] MatCandidates(int m, int n, int k)
     {
-        var candidates = new List<int>(3 * CandidateWidths.Length + 1);
+        var candidates = new List<int>(4 * CandidateWidths.Length + 1);
         foreach (int width in CandidateWidths)
         {
-            foreach (int variant in new[] { MatSmall, MatTiled, MatBlocked })
+            foreach (int variant in new[] { MatSmall, MatTiled, MatBlocked, MatStaged })
             {
-                if (MatValid(WithWidth(width, variant), m, n))
+                if (MatValid(WithWidth(width, variant), m, n) && (variant != MatStaged || k > VulkanKernels.MatStage(width)))
                 {
                     candidates.Add(WithWidth(width, variant));
                 }
@@ -994,7 +999,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         return Array.IndexOf(CandidateWidths, width) >= 0 && variant switch
         {
             MatSmall => true,
-            MatTiled => MatFits(VulkanKernels.MatSide(width), m, n),
+            MatTiled or MatStaged => MatFits(VulkanKernels.MatSide(width), m, n),
             MatBlocked => MatFits(VulkanKernels.MatPer * VulkanKernels.MatSide(width), m, n),
             MatCoop => width == Width && MatFits(VulkanKernels.CoopBlock, m, n) && CoopKernel(null) is not null,
             MatMixed => width == Width && MatFits(VulkanKernels.CoopBlock, m, n) && MixedKernel(null) is not null,
@@ -1026,7 +1031,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         int edge = VulkanKernels.MatSide(width) * (variant == MatBlocked ? VulkanKernels.MatPer : 1);
-        RunAt(variant == MatBlocked ? "batched_matmul" : "batched_matmul_tile", width, (uint)((n + edge - 1) / edge), (uint)((m + edge - 1) / edge), gz, [a, b, c], push);
+        RunAt(variant switch { MatBlocked => "batched_matmul", MatStaged => "batched_matmul_staged", _ => "batched_matmul_tile" }, width, (uint)((n + edge - 1) / edge), (uint)((m + edge - 1) / edge), gz, [a, b, c], push);
     }
 
     public override void Int8MatMulKernel(Storage x, Storage q, Storage scales, Storage y, int m, int n, int k)
