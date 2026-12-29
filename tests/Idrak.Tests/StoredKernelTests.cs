@@ -20,7 +20,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: many rows through packed int8, int4 and bfloat16 weights in float16 and fp8 give the expanded weights' products in that precision bit for bit, none of them in float32", PackedReducedProducts),
         ("stored kernels: scales and zero points of any layout (a value, a part of a step, more than a step, a whole row; blocks of rows) in every stored operation", OnTheDevice(StoredScaleLayouts)),
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
-        ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts'", OnTheDevice(StoredExpertProducts)),
+        ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts', the same bits however the device walks a weight's row", OnTheDevice(StoredExpertProducts)),
         ("stored kernels: experts' gated pairs over float32 weights (more of them than a launch takes, some without rows, some with biases) are the two products and the device's gated activation bit for bit, the CPU's bit for bit for ReLU and within 1e-6 (1 + |gate|) (1 + |up|) for SiLU, GELU and tanh", ExpertGatedPairs),
         ("stored kernels: hundreds of experts together, most without rows, over a run of x's rows that starts past the first and ends before the last, give each expert's own bits (stored and float32, products and gated pairs), other rows untouched, with few address tables kept", OnTheDevice(ExpertsTogether)),
         ("stored kernels: attention over a cache of any type, few rows and tiled, with a window and a soft cap, for head sizes that fill a warp's lanes and that do not, is the widened cache's", OnTheDevice(StoredCacheAttention)),
@@ -412,6 +412,43 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
+    // Runs `run` once for each way the device has to walk a stored weight's row in the experts' product.
+    private static void EveryExpertWalk(Backend backend, Action<string> run)
+    {
+        if (backend is CudaBackend)
+        {
+            bool? usual = CudaBackend.StoredExpertStretches;
+            try
+            {
+                foreach (bool stretches in new[] { true, false })
+                {
+                    CudaBackend.StoredExpertStretches = stretches;
+                    run(stretches ? "a stretch at a time" : "a unit at a time");
+                }
+            }
+            finally
+            {
+                CudaBackend.StoredExpertStretches = usual;
+            }
+        }
+        else if (backend is VulkanBackend)
+        {
+            int? usual = VulkanBackend.StoredSteps;
+            try
+            {
+                foreach (int steps in new[] { 1, 2, 4, 8 })
+                {
+                    VulkanBackend.StoredSteps = steps;
+                    run($"{steps} times the lanes at a time");
+                }
+            }
+            finally
+            {
+                VulkanBackend.StoredSteps = usual;
+            }
+        }
+    }
+
     private static void StoredExpertProducts(Device device)
     {
         var random = new Random(131);
@@ -419,7 +456,7 @@ internal abstract partial class DesktopTests : Tests
         foreach (var type in StoredKernelTypes(device).Where(t => WeightStorage.Multiplies(backend, t)))
         {
             int unit = type.BlockSize == 1 && type.BlockBits < 8 ? 8 / type.BlockBits : type.BlockSize;
-            foreach (var (experts, rows, n, length, odd) in new[] { (3, 2, 70, 90, 1), (19, 60, 40, 128, 0) })
+            foreach (var (experts, rows, n, length, odd) in new[] { (3, 2, 70, 90, 1), (19, 60, 40, 128, 0), (2, 40, 40, 1024, 0) })
             {
                 using var scope = new TensorScope();
                 int k = ((length + unit - 1) / unit | odd) * unit;
@@ -466,7 +503,14 @@ internal abstract partial class DesktopTests : Tests
                         [.. hosted], c.Storage, rows, k, n);
                     Check(SameFloats(c.ToArray(), a.ToArray(), out int miss), $"float32 on {device}, {experts} experts of {rows} rows of {k} into {n}: output {miss} is not the CPU's");
 
-                    Close(a.ToArray(), b.ToArray(), $"{type} on {device}, {experts} experts of {rows} rows");
+                    float[] given = b.ToArray();
+                    Close(a.ToArray(), given, $"{type} on {device}, {experts} experts of {rows} rows");
+                    EveryExpertWalk(backend, walk =>
+                    {
+                        var other = Tensor.Zeros([rows, n], device);
+                        backend.ExpertStoredMatMul(x.Storage, offsets.Storage, [.. stored], other.Storage, rows, k, n, layout);
+                        Check(SameFloats(given, other.ToArray(), out int apart), $"{type} on {device}, {experts} experts of {rows} rows of {k} into {n}, {walk}: output {apart} is not the usual walk's");
+                    });
                 }
                 finally
                 {

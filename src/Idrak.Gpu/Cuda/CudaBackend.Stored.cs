@@ -43,7 +43,7 @@ internal sealed unsafe partial class CudaBackend
     // A stored kernel: what it does, the program it is made from (its content, never a type's name) and what it is cut to.
     // Whole and Width: PtxKernels.StoredSource's. Activation: the gated experts', none of them -1.
     private readonly record struct StoredKernel(StoredKernelKind Kind, string Program, StoredScaleShape Scales, bool Skewed, PtxKernels.StoredFewShape Few = default,
-        int Rows = 0, int Columns = 0, int Whole = 0, int Width = 1, PtxKernels.WideAttentionShape Wide = default, int Activation = -1);
+        int Rows = 0, int Columns = 0, int Whole = 0, int Width = 1, PtxKernels.WideAttentionShape Wide = default, int Activation = -1, int Stretch = 0, bool Tail = false);
 
     private readonly ConcurrentDictionary<StoredKernel, IntPtr> _storedKernels = new();
     // A gate a kernel: one thread compiles it, others that want it wait, and different kernels compile side by side.
@@ -87,7 +87,7 @@ internal sealed unsafe partial class CudaBackend
                 StoredKernelKind.Rows => PtxKernels.StoredRows(source, gathered: false, kernel.Columns),
                 StoredKernelKind.Gather => PtxKernels.StoredRows(source, gathered: true, kernel.Columns),
                 StoredKernelKind.Expand => PtxKernels.StoredExpand(source),
-                StoredKernelKind.Experts => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns),
+                StoredKernelKind.Experts => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns, stretch: kernel.Stretch, tail: kernel.Tail),
                 StoredKernelKind.ExpertsAcross => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns, across: true, kernel.Activation),
                 StoredKernelKind.AttentionRows => PtxKernels.StoredAttention(source, tiled: false),
                 StoredKernelKind.AttentionTiled => PtxKernels.StoredAttention(source, tiled: true),
@@ -775,6 +775,18 @@ internal sealed unsafe partial class CudaBackend
     // output for each, beside a unit's values, four rows' inputs under way and as many registers for finding them.
     internal static int StoredExpertRows { get; set; } = PtxKernels.RowsWithin(each: 4, besides: 5 * StoredFormat.Unit);
 
+    /// <summary>
+    /// Whether the experts' product over stored weights reads a row a whole stretch at a time (PtxKernels.ExpertStretch) or a
+    /// unit of 32 values at a time, instead of the measured choice. IDRAK_CUDA_STORED_EXPERTS sets it at start (stretch or
+    /// unit). Results never depend on it.
+    /// </summary>
+    internal static bool? StoredExpertStretches { get; set; } = Environment.GetEnvironmentVariable("IDRAK_CUDA_STORED_EXPERTS")?.Trim().ToLowerInvariant() switch
+    {
+        "stretch" => true,
+        "unit" => false,
+        _ => null,
+    };
+
     public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
         int rows, int k, int n, StoredScales layout)
     {
@@ -801,8 +813,7 @@ internal sealed unsafe partial class CudaBackend
                 // A launch's experts are stored alike: one type, scales and zero points in each or in none.
                 var alike = experts[first];
                 var w = new StoredOperand(StoredFormat.Of(alike.Weight.ElementType)!, alike.Weight, alike.Scales, alike.Zeros, layout, k);
-                var (whole, words) = w.Tiled();
-                int count = 0;
+                int count = 0, words = 4;
                 while (first + count < experts.Length && experts[first + count] is var (weight, scales, zeros, bias) && ReferenceEquals(weight.ElementType, alike.Weight.ElementType)
                     && scales is null == alike.Scales is null && zeros is null == alike.Zeros is null)
                 {
@@ -813,9 +824,7 @@ internal sealed unsafe partial class CudaBackend
                     count++;
                 }
 
-                var (together, width) = ExpertCut(input, rows, k, experts.Length, StoredExpertRows);
-                var kernel = new StoredKernel(StoredKernelKind.Experts, w.Format.Program.Signature, w.Shape, w.Skewed, Rows: together, Columns: width, Whole: whole, Width: words);
-                LaunchExperts(StoredFunction(kernel, w.Format), input, offsets, y, first, addresses.AsSpan(0, 4 * count), rows, k, n, together, (ulong)w.RowBytes, layout);
+                StoredExpertRun(w, input, offsets, y, first, addresses, count, rows, n, ExpertCut(input, rows, k, experts.Length, StoredExpertRows), words);
                 first += count;
             }
         }
@@ -823,6 +832,44 @@ internal sealed unsafe partial class CudaBackend
         {
             ArrayPool<ulong>.Shared.Return(addresses);
         }
+    }
+
+    // One launch over `count` experts stored as `w` is, from the `first`, on the kernel that reads a stretch of a row at a time
+    // or the one that reads a unit: a stretch waits for memory a fraction as often, which a few experts' rows (too few warps to
+    // fill the device) gain by; warps enough to fill it wait beside one another anyway. Measured per program and shape.
+    private void StoredExpertRun(StoredOperand w, ulong input, Storage offsets, Storage y, int first, ulong[] addresses, int count, int rows, int n, (int Together, int Width) cut, int words)
+    {
+        int k = w.K, stretch = PtxKernels.ExpertStretch(w.Format, k), whole = w.Tiled().Whole;
+        var unit = new StoredKernel(StoredKernelKind.Experts, w.Format.Program.Signature, w.Shape, w.Skewed, Rows: cut.Together, Columns: cut.Width, Whole: whole,
+            Width: whole > 0 ? words : 1);                                   // a row checked value by value loads word by word
+        var stretches = unit with { Stretch = stretch, Tail = stretch > 0 && k % stretch != 0, Whole = 0, Width = words };
+        int walk = stretch == 0 ? 0 : 1;
+        if (stretch > 0 && StoredExpertStretches is { } given)
+        {
+            walk = given ? 1 : 0;
+        }
+        else if (stretch > 0)
+        {
+            // The rows' class a power of two: a prompt's rows an expert follow its length, and the choice only how full the device is.
+            var key = new TuneKey(TuneOp.StoredExperts, w.Format.Identity, cut.Together, n, k, (int)BitOperations.RoundUpToPowerOf2((uint)rows), w.Shape.Identity);
+            if (!TryTuned(key, [1, 0], fallback: 1, out walk) && StoredCandidates(key, w.Format, stretches, [stretches, unit]))
+            {
+                walk = MeasureExpertWalk(key, w, stretches, unit, input, offsets, y, first, addresses, count, rows, n, cut.Together);
+            }
+        }
+
+        LaunchExperts(StoredFunction(walk > 0 ? stretches : unit, w.Format), input, offsets, y, first, addresses.AsSpan(0, PtxKernels.ExpertAddresses * count), rows, k, n, cut.Together,
+            (ulong)w.RowBytes, w.Layout);
+    }
+
+    // The faster walk of these experts' rows on this device. Apart from the launch: its closure is made only when measuring.
+    private int MeasureExpertWalk(TuneKey key, StoredOperand w, StoredKernel stretches, StoredKernel unit, ulong input, Storage offsets, Storage y, int first, ulong[] addresses, int count,
+        int rows, int n, int together)
+    {
+        return Tune(key, [1, 0], 1, choice => Run(choice), cold: true, ready: choice => Run(choice, blocks: 1));
+
+        void Run(int choice, int blocks = int.MaxValue) => LaunchExperts(StoredFunction(choice > 0 ? stretches : unit, w.Format), input, offsets, y, first,
+            addresses.AsSpan(0, PtxKernels.ExpertAddresses * count), rows, w.K, n, together, (ulong)w.RowBytes, w.Layout, blocks);
     }
 
     // How experts' products are cut: as many of an expert's rows a warp as an expert has when they share the rows evenly (the
@@ -836,14 +883,15 @@ internal sealed unsafe partial class CudaBackend
 
     internal AddressTables ExpertTables => _expertTables ?? Interlocked.CompareExchange(ref _expertTables, new AddressTables(this), null) ?? _expertTables;
 
-    // One launch over the experts from `first` whose addresses are given: a warp for each 32 outputs of each `together` rows.
-    private void LaunchExperts(IntPtr kernel, ulong x, Storage offsets, Storage y, int first, ReadOnlySpan<ulong> addresses, int rows, int k, int n, int together, ulong rowBytes, StoredScales layout)
+    // One launch over the experts from `first` whose addresses are given: a warp for each 32 outputs of each `together` rows;
+    // the first `blocks` of the launch's blocks at most (a measurement's short run).
+    private void LaunchExperts(IntPtr kernel, ulong x, Storage offsets, Storage y, int first, ReadOnlySpan<ulong> addresses, int rows, int k, int n, int together, ulong rowBytes, StoredScales layout, int blocks = int.MaxValue)
     {
         var table = ExpertTables.Take(addresses, _captureFree is not null && Environment.CurrentManagedThreadId == Volatile.Read(ref _captureThread), LiveGraphs > 0);
         try
         {
             long warps = (long)((n + 31) / 32) * ((rows + together - 1) / together);
-            Launch(kernel, (uint)Math.Min((warps * 32 + PtxKernels.StoredExpertThreads - 1) / PtxKernels.StoredExpertThreads, int.MaxValue), 1, PtxKernels.StoredExpertThreads, 1,
+            Launch(kernel, (uint)Math.Min((warps * 32 + PtxKernels.StoredExpertThreads - 1) / PtxKernels.StoredExpertThreads, blocks), 1, PtxKernels.StoredExpertThreads, 1,
                 x, P(offsets) + (ulong)first * sizeof(int), P(y), P(table), U(rows), U(addresses.Length / PtxKernels.ExpertAddresses), U(k), U(n), rowBytes, U(Math.Max(1, layout.BlockRows)), U(layout.ScaleColumns));
         }
         finally

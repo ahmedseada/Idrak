@@ -49,8 +49,14 @@ internal abstract partial class Tests
                             scale != VulkanKernels.StoredScaleForm.None, inline, declare, flushes, split ? 1 : 0);
                         foreach (var program in form == VulkanKernels.StoredForm.CacheWrite ? [encoder] : programs)
                         {
-                            var made = VulkanKernels.Stored(spec, program);
-                            kernels.Add((spec, made.Kernel, made.Tables.Length));
+                            // The experts' product also in passes of several of the program's lanes: a part of a block and several blocks.
+                            int[] passes = form == VulkanKernels.StoredForm.Experts ? [1, 2, 4 * program.BlockValues / program.Lanes] : [1];
+                            foreach (int steps in passes.Where(steps => VulkanKernels.StepsFit(program, steps, 4 * program.BlockValues)))
+                            {
+                                var stepped = spec with { Steps = steps };
+                                var made = VulkanKernels.Stored(stepped, program);
+                                kernels.Add((stepped, made.Kernel, made.Tables.Length));
+                            }
                         }
                     }
                 }
