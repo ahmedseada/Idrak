@@ -497,7 +497,7 @@ internal sealed partial class GcnAssembler : IDisposable
     }
 
     /// <summary>The code with every branch resolved, in an array of its exact size.</summary>
-    /// <exception cref="InvalidOperationException">A branch names a label never bound, or one too far for 16 bits.</exception>
+    /// <exception cref="InvalidOperationException">A branch names a label never bound, or one too far for 16 bits (a kernel's: <see cref="GcnAllocationException"/>).</exception>
     public byte[] ToArray()
     {
         for (int i = 0; i < _branchCount; i++)
@@ -514,6 +514,12 @@ internal sealed partial class GcnAssembler : IDisposable
             int dwords = (target - (at + 4)) / 4;
             if (dwords is < short.MinValue or > short.MaxValue)
             {
+                if (_kernel)
+                {
+                    throw new GcnAllocationException(_kernelName!, 'c', Math.Abs(dwords), short.MaxValue,
+                        $"GCN kernel '{_kernelName}' is too long: a branch passes over {Math.Abs(dwords)} dwords of its code, and 16 bits hold {short.MaxValue}.");
+                }
+
                 throw new InvalidOperationException($"The branch at byte {at} is {dwords} dwords from its label, past what 16 bits hold.");
             }
 

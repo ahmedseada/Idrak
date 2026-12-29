@@ -25,7 +25,7 @@ internal abstract partial class Tests
         public float[] Data = data;
     }
 
-    internal sealed class MinimalBackend(string? kernelsUnavailable = null) : Backend, IMemoryReport, IKernelAvailability
+    internal class MinimalBackend(string? kernelsUnavailable = null) : Backend, IMemoryReport, IKernelAvailability
     {
         public static readonly MinimalBackend Instance = new();
 

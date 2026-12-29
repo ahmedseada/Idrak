@@ -878,7 +878,17 @@ internal abstract partial class Tests
             float[] packedStarts = [0, 0, 0, 3, 3, 3, 3, 7, 7, 0, 0, 2, 2, 2, 2, 2, 2, 2], packedEnds = [3, 3, 3, 7, 7, 7, 7, 9, 9, 2, 2, 9, 9, 9, 9, 9, 9, 9];
             Both("attention over packed sequences", [Values(heads * 9 * 24), Values(heads * 9 * 24), Values(heads * 9 * 24), packedStarts, packedEnds], [heads * 9 * 24, heads * 9],
                 (k, s) => k.AttentionSegmented(s[0], s[1], s[2], s[5], s[6], s[3], s[4], heads, 2, 9, 9, 24, 0.2f, new AttentionVariant(3, 5f)), wired: true);
-            Check(hip.SupportsAttentionRows(dimP) && hip.SupportsSegmentedAttention(dimP), "HIP answers for rows and packed sequences as the CPU does");
+            float[] packedQ = Values(heads * 9 * 24), packedK = Values(heads * 9 * 24), packedV = Values(heads * 9 * 24);
+            Storage packedOut = On(cpu, new float[heads * 9 * 24]), packedLse = On(cpu, new float[heads * 9]);
+            cpu.AttentionSegmented(On(cpu, packedQ), On(cpu, packedK), On(cpu, packedV), packedOut, packedLse, On(cpu, packedStarts), On(cpu, packedEnds), heads, 2, 9, 9, 24, 0.2f,
+                new AttentionVariant(3, 5f));
+            Both("attention gradients over packed sequences",
+                [packedQ, packedK, packedV, packedStarts, packedEnds, Read(cpu, packedOut, heads * 9 * 24), Read(cpu, packedLse, heads * 9), Values(heads * 9 * 24)],
+                [heads * 9 * 24, heads * 9 * 24, heads * 9 * 24],
+                (k, s) => k.AttentionSegmentedBackward(s[0], s[1], s[2], s[5], s[6], s[7], s[8], s[9], s[10], s[3], s[4], heads, 2, 9, 9, 24, 0.2f, new AttentionVariant(3, 5f)), 1e-3f,
+                wired: true);
+            Check(hip.SupportsAttentionRows(dimP) && hip.SupportsSegmentedAttention(dimP) && !hip.SupportsAttentionRows(GcnKernels.AttentionMaxDim + 1)
+                  && !hip.SupportsSegmentedAttention(GcnKernels.AttentionMaxDim + 1), "HIP answers for rows and packed sequences by the head sizes its kernels take");
 
             // The fused packed products (IFusedPackedKernels) against the CPU's composed operations: on HIP's kernels they run
             // (true) and take no host fallback.

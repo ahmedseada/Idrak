@@ -68,6 +68,12 @@ public static class TypeUses
             throw new NotSupportedException($"The element type {type.Name} cannot store {use} on {device}: it has no {nameof(ElementType.Decoder)}, the program {device} makes its kernels from "
                 + $"({nameof(ElementType.ToFloat32)} runs on the CPU only).");
         }
+
+        if (!device.Backend.SupportsStoredType(type))
+        {
+            throw new NotSupportedException($"The element type {type.Name} cannot store {use} on {device}: the kernels {device} would make from its {nameof(ElementType.Decoder)} do not fit it "
+                + $"({nameof(Backend)}.{nameof(Backend.SupportsStoredType)}).");
+        }
     }
 
     /// <summary>
@@ -85,7 +91,7 @@ public static class TypeUses
         ArgumentNullException.ThrowIfNull(backend);
         var capabilities = backend.Capabilities;
         return type.ToFloat32 is not null && (!written || type.FromFloat32 is not null)
-            && (capabilities.StoresAnyFormat || capabilities.StoresDecodedFormats && type.Decoder is not null && (!written || type.Encoder is not null)
+            && (capabilities.StoresAnyFormat || capabilities.StoresDecodedFormats && type.Decoder is not null && (!written || type.Encoder is not null) && backend.SupportsStoredType(type)
                 || Registered(type, backend, operations));
     }
 

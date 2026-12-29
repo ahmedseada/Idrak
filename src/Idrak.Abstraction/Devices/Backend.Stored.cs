@@ -7,12 +7,34 @@ namespace Idrak.Abstraction.Devices;
 
 // Weights kept in their file's format: the product of a weight stored as a registered element type (a GGUF
 // block format, float8 or int8 codes with scales) expanded a tile at a time inside the kernel, and the whole matrix
-// expanded to float32. A device that runs them with kernels of its own says which types in its capabilities
-// (BackendCapabilities.StoresAnyFormat, StoredFormats); a load expands weights of other types at load for it, so the host
+// expanded to float32. A device that runs them with kernels of its own says so for each type (SupportsStoredType, by default
+// from its capabilities); a load expands weights of other types at load for it, so the host
 // fallbacks below run only for a caller that asks for them. tools/operations/generate.py reads this file after
 // Backend.Elements.cs: its operations come after those in the slot order.
 public abstract partial class Backend
 {
+    /// <summary>
+    /// Whether this device runs the operations over values kept as stored (<see cref="StoredMatMul"/> and those after it, and
+    /// where the type has an <see cref="ElementType.Encoder"/> a key/value cache's) with kernels of its own for
+    /// <paramref name="type"/>: what a load, a cache, experts and an embedding table ask before they keep values of the type
+    /// (<see cref="Generation.WeightStorage.Multiplies"/>, which also counts an app's registered kernels), and make them float32 where
+    /// the answer is no. By default what <see cref="Capabilities"/> say: any type that widens to float32
+    /// (<see cref="BackendCapabilities.StoresAnyFormat"/>), one that describes its blocks
+    /// (<see cref="BackendCapabilities.StoresDecodedFormats"/>), or one named (<see cref="BackendCapabilities.StoredFormats"/>). A device
+    /// that makes its kernels from the description overrides it to say no where a type's own does not fit it (a program that
+    /// takes more registers than the device has). The answer for a type does not change while the device lives.
+    /// </summary>
+    public virtual bool SupportsStoredType(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        var capabilities = Capabilities;
+
+        // Kernels chosen by name read the format the library knows by it: an app's type registered under a built-in's name, with
+        // a layout of its own, is not the one they read.
+        return type.ToFloat32 is not null && (capabilities.StoresAnyFormat || (capabilities.StoresDecodedFormats && type.Decoder is not null)
+            || (capabilities.StoredFormats.Contains(type.Name) && (ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type))));
+    }
+
     /// <summary>
     /// y [m, n] = x [m, k] · W, W [k, n] stored as <paramref name="weight"/>: n rows of k values of its element type
     /// (<see cref="Storage.ElementType"/>, which widens them to float32), each value times its scale from

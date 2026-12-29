@@ -57,11 +57,14 @@ internal static partial class GcnKernels
         return text.ToString();
     }
 
-    private static GcnKernelSource AttentionTiled(int rows)
+    // With `stored`, over a cache of a stored type's blocks (GcnKernels.StoredAttention.cs), decoded once for the R rows.
+    private static GcnKernelSource AttentionTiled(int rows, StoredAttention? stored = null)
     {
-        var w = new RowWriter(AttentionTiledKernel(rows), arrays: rows, extraLds: 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows);
+        var w = new RowWriter(stored is null ? AttentionTiledKernel(rows) : StoredAttentionKernel, arrays: rows, extraLds: 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows);
         int weightsLds = w.ExtraLdsBase, queryLds = w.ExtraLdsBase + 4 * AttentionTile * rows;
-        var a = w.Arguments(["q", "keys", "values", "pos", "y", "lse"], ["rph", "steps", "cap", "dim", "scale", "window", "softcap", "bph", "n"]);
+        var a = w.Arguments(stored is null ? ["q", "keys", "values", "pos", "y", "lse"] : ["q", "keys", "values", "pos", "y", "lse", "keytables", "valuetables"],
+            stored is null ? ["rph", "steps", "cap", "dim", "scale", "window", "softcap", "bph", "n"]
+                : ["rph", "steps", "cap", "dim", "scale", "words", "window", "softcap", "bph", "n"]);
         string dim = a.Scalar("dim"), scale = a.Scalar("scale"), softcap = a.Scalar("softcap"), rph = a.Scalar("rph"), window = a.Scalar("window");
         string q = a.Pointer("q"), keys = a.Pointer("keys"), values = a.Pointer("values"), y = a.Pointer("y"), lse = a.Pointer("lse");
 
@@ -69,7 +72,7 @@ internal static partial class GcnKernels
         string rowBytes = w.S(), ln2 = w.S(), capInverse = w.V(), dimBytes = w.V(), tid4 = w.V(), bits = w.S(), value = w.V(), position = w.S(), last = w.S();
         string capRow = w.S(), lastDim = w.S(), lastDimBytes = w.V();
         w.L($"""
-            s_lshl_b32 {rowBytes}, {dim}, 2
+            s_lshl_b32 {rowBytes}, {(stored is null ? dim : a.Scalar("words"))}, 2
             s_mov_b32 {ln2}, {RowWriter.Ln2}
             v_rcp_f32_e32 {capInverse}, {softcap}
             v_lshlrev_b32_e32 {dimBytes}, 2, {w.Tid}
@@ -78,11 +81,13 @@ internal static partial class GcnKernels
             v_cvt_u32_f32_e32 {value}, {bits}
             v_readfirstlane_b32 {position}, {value}
             s_sub_u32 {last}, {a.Scalar("cap")}, 1
-            s_mul_i32 {capRow}, {a.Scalar("cap")}, {dim}
+            s_mul_i32 {capRow}, {a.Scalar("cap")}, {(stored is null ? dim : a.Scalar("words"))}
             s_sub_u32 {lastDim}, {dim}, 1
             v_min_u32_e32 {lastDimBytes}, {lastDim}, {w.Tid}
             v_lshlrev_b32_e32 {lastDimBytes}, 2, {lastDimBytes}
             """);
+        var decoder = stored is null ? null : new StoredAttentionReader(w, stored, a.Pointer("keytables"), a.Pointer("valuetables"), dim);
+        var (storedAt, storedIndex) = decoder?.ValueAt(w.Tid) ?? ("", "");
         string bySteps = AttentionReciprocal(w, a.Scalar("steps")), byBlocks = AttentionReciprocal(w, a.Scalar("bph"));
         w.BeginRows(a.Scalar("n"));
 
@@ -132,6 +137,11 @@ internal static partial class GcnKernels
         // The block's query rows into LDS (a row 1,024 bytes apart; the rows past rph read the last row of the head:
         // their scores are masked).
         string inDim = w.SPair(), lastRow = w.S();
+        for (int r = 0; r < rows && stored is not null; r++)
+        {
+            w.L($"ds_write_b32 {dimBytes}, {w.Zero} offset:{queryLds + 1024 * r}         ; past the head: zeros to a whole step");
+        }
+
         w.L($"""
             v_cmp_gt_u32_e32 vcc, {dim}, {w.Tid}
             s_and_saveexec_b64 {inDim}, vcc
@@ -199,66 +209,75 @@ internal static partial class GcnKernels
         // thread computes (the keys past the tile read its last key's row, then score -∞ as past every row's range), so
         // no register is written under a narrowed EXEC (one so written stays live from before: the block's occupancy).
         string clamped = w.V();
-        w.L($"""
-            s_sub_u32 {lastKey}, {count}, 1
-            v_min_u32_e32 {clamped}, {lastKey}, {w.Tid}
-            v_add_u32_e32 {clamped}, {c0}, {clamped}
-            v_add_u32_e32 {key}, {c0}, {w.Tid}
-            v_mul_lo_u32 {at4}, {clamped}, {rowBytes}
-            v_mov_b32_e32 {queryRead}, 0x{queryLds:x}
-            s_mov_b32 {d}, 0
-            s_and_b32 {dim4}, {dim}, -4
-            """);
-        for (int r = 0; r < rows; r++)
+        if (decoder is not null)
         {
-            w.L($"v_mov_b32_e32 {dot[r]}, 0");
+            w.L($"v_add_u32_e32 {key}, {c0}, {w.Tid}");
+            decoder.Scores(kb, rowBytes, c0, count, queryLds, dot);
         }
-
-        w.Label(".Lt_dot");
-        w.L($"s_cmp_ge_u32 {d}, {dim4}");
-        w.L($"s_cbranch_scc1 .Lt_dot_end");
-        var xs = new string[4];
-        for (int e = 0; e < 4; e++)
+        else
         {
-            xs[e] = w.V();
-            w.L($"global_load_dword {xs[e]}, {at4}, {kb}{AttentionOffset(4 * e)}");
-        }
-
-        string queries = AttentionText($"%v[{AttentionRange(w, 4)}]");
-        int qFirst = AttentionFirst(queries);
-        for (int r = 0; r < rows; r++)
-        {
-            w.L($"ds_read_b128 {queries}, {queryRead} offset:{1024 * r}");
-            for (int e = 0; e < 4; e++)
-            {
-                w.L($"v_fma_f32 {dot[r]}, %v{qFirst + e}, {xs[e]}, {dot[r]}");
-            }
-        }
-
-        w.L($"""
-            v_add_u32_e32 {at4}, 16, {at4}
-            v_add_u32_e32 {queryRead}, 16, {queryRead}
-            s_add_u32 {d}, {d}, 4
-            s_branch .Lt_dot
-            """);
-        w.Label(".Lt_dot_end");
-        string rest = w.S();
-        w.L($"s_and_b32 {rest}, {dim}, 3");
-        string qe = w.V();
-        for (int e = 0; e < 3; e++)
-        {
-            string x = w.V();
-            w.L($"s_cmp_le_u32 {rest}, {e}");
-            w.L($"s_cbranch_scc1 .Lt_dot_tail");
-            w.L($"global_load_dword {x}, {at4}, {kb}{AttentionOffset(4 * e)}");
+            w.L($"""
+                s_sub_u32 {lastKey}, {count}, 1
+                v_min_u32_e32 {clamped}, {lastKey}, {w.Tid}
+                v_add_u32_e32 {clamped}, {c0}, {clamped}
+                v_add_u32_e32 {key}, {c0}, {w.Tid}
+                v_mul_lo_u32 {at4}, {clamped}, {rowBytes}
+                v_mov_b32_e32 {queryRead}, 0x{queryLds:x}
+                s_mov_b32 {d}, 0
+                s_and_b32 {dim4}, {dim}, -4
+                """);
             for (int r = 0; r < rows; r++)
             {
-                w.L($"ds_read_b32 {qe}, {queryRead} offset:{1024 * r + 4 * e}");
-                w.L($"v_fma_f32 {dot[r]}, {qe}, {x}, {dot[r]}");
+                w.L($"v_mov_b32_e32 {dot[r]}, 0");
             }
+
+            w.Label(".Lt_dot");
+            w.L($"s_cmp_ge_u32 {d}, {dim4}");
+            w.L($"s_cbranch_scc1 .Lt_dot_end");
+            var xs = new string[4];
+            for (int e = 0; e < 4; e++)
+            {
+                xs[e] = w.V();
+                w.L($"global_load_dword {xs[e]}, {at4}, {kb}{AttentionOffset(4 * e)}");
+            }
+
+            string queries = AttentionText($"%v[{AttentionRange(w, 4)}]");
+            int qFirst = AttentionFirst(queries);
+            for (int r = 0; r < rows; r++)
+            {
+                w.L($"ds_read_b128 {queries}, {queryRead} offset:{1024 * r}");
+                for (int e = 0; e < 4; e++)
+                {
+                    w.L($"v_fma_f32 {dot[r]}, %v{qFirst + e}, {xs[e]}, {dot[r]}");
+                }
+            }
+
+            w.L($"""
+                v_add_u32_e32 {at4}, 16, {at4}
+                v_add_u32_e32 {queryRead}, 16, {queryRead}
+                s_add_u32 {d}, {d}, 4
+                s_branch .Lt_dot
+                """);
+            w.Label(".Lt_dot_end");
+            string rest = w.S();
+            w.L($"s_and_b32 {rest}, {dim}, 3");
+            string qe = w.V();
+            for (int e = 0; e < 3; e++)
+            {
+                string x = w.V();
+                w.L($"s_cmp_le_u32 {rest}, {e}");
+                w.L($"s_cbranch_scc1 .Lt_dot_tail");
+                w.L($"global_load_dword {x}, {at4}, {kb}{AttentionOffset(4 * e)}");
+                for (int r = 0; r < rows; r++)
+                {
+                    w.L($"ds_read_b32 {qe}, {queryRead} offset:{1024 * r + 4 * e}");
+                    w.L($"v_fma_f32 {dot[r]}, {qe}, {x}, {dot[r]}");
+                }
+            }
+
+            w.Label(".Lt_dot_tail");
         }
 
-        w.Label(".Lt_dot_tail");
         string capped = w.V(), seen = w.SPair(), below = w.SPair(), negInf = w.V();
         w.L($"v_mov_b32_e32 {negInf}, {RowWriter.NegativeInfinity}");
         for (int r = 0; r < rows; r++)
@@ -338,7 +357,7 @@ internal static partial class GcnKernels
         string o = w.V(), weightRead = w.V(), j = w.S(), count4 = w.S();
         w.L($"""
             s_mul_i32 {tileAt}, {c0}, {rowBytes}
-            v_add_u32_e32 {o}, {tileAt}, {lastDimBytes}
+            v_add_u32_e32 {o}, {tileAt}, {(stored is null ? lastDimBytes : storedAt)}
             v_mov_b32_e32 {weightRead}, 0x{weightsLds:x}
             s_mov_b32 {j}, 0
             s_and_b32 {count4}, {count}, -4
@@ -348,61 +367,69 @@ internal static partial class GcnKernels
             w.L($"v_mul_f32_e32 {acc[r]}, {acc[r]}, {alpha[r]}");
         }
 
-        w.Label(".Lt_acc");
-        w.L($"s_cmp_ge_u32 {j}, {count4}");
-        w.L($"s_cbranch_scc1 .Lt_acc_tail");
-        var ats = new string[4];
-        var vs = new string[4];
-        ats[0] = o;
-        for (int e = 1; e < 4; e++)
+        if (decoder is not null)
         {
-            ats[e] = w.V();
-            w.L($"v_add_u32_e32 {ats[e]}, {rowBytes}, {ats[e - 1]}");
+            decoder.Values(".Lt_acc", vb, o, storedIndex, rowBytes, weightRead, j, count, count4, acc);
         }
-
-        for (int e = 0; e < 4; e++)
+        else
         {
-            vs[e] = w.V();
-            w.L($"global_load_dword {vs[e]}, {ats[e]}, {vb}");
-        }
+            w.Label(".Lt_acc");
+            w.L($"s_cmp_ge_u32 {j}, {count4}");
+            w.L($"s_cbranch_scc1 .Lt_acc_tail");
+            var ats = new string[4];
+            var vs = new string[4];
+            ats[0] = o;
+            for (int e = 1; e < 4; e++)
+            {
+                ats[e] = w.V();
+                w.L($"v_add_u32_e32 {ats[e]}, {rowBytes}, {ats[e - 1]}");
+            }
 
-        string weights = AttentionText($"%v[{AttentionRange(w, 4)}]");
-        int wFirst = AttentionFirst(weights);
-        for (int r = 0; r < rows; r++)
-        {
-            w.L($"ds_read_b128 {weights}, {weightRead} offset:{1024 * r}");
             for (int e = 0; e < 4; e++)
             {
-                w.L($"v_fma_f32 {acc[r]}, %v{wFirst + e}, {vs[e]}, {acc[r]}");
+                vs[e] = w.V();
+                w.L($"global_load_dword {vs[e]}, {ats[e]}, {vb}");
             }
+
+            string weights = AttentionText($"%v[{AttentionRange(w, 4)}]");
+            int wFirst = AttentionFirst(weights);
+            for (int r = 0; r < rows; r++)
+            {
+                w.L($"ds_read_b128 {weights}, {weightRead} offset:{1024 * r}");
+                for (int e = 0; e < 4; e++)
+                {
+                    w.L($"v_fma_f32 {acc[r]}, %v{wFirst + e}, {vs[e]}, {acc[r]}");
+                }
+            }
+
+            w.L($"""
+                v_add_u32_e32 {o}, {rowBytes}, {ats[3]}
+                v_add_u32_e32 {weightRead}, 16, {weightRead}
+                s_add_u32 {j}, {j}, 4
+                s_branch .Lt_acc
+                """);
+            w.Label(".Lt_acc_tail");
+            string v1 = w.V(), w1 = w.V();
+            w.L($"""
+                s_cmp_ge_u32 {j}, {count}
+                s_cbranch_scc1 .Lt_acc_end
+                global_load_dword {v1}, {o}, {vb}
+                """);
+            for (int r = 0; r < rows; r++)
+            {
+                w.L($"ds_read_b32 {w1}, {weightRead} offset:{1024 * r}");
+                w.L($"v_fma_f32 {acc[r]}, {w1}, {v1}, {acc[r]}");
+            }
+
+            w.L($"""
+                v_add_u32_e32 {o}, {rowBytes}, {o}
+                v_add_u32_e32 {weightRead}, 4, {weightRead}
+                s_add_u32 {j}, {j}, 1
+                s_branch .Lt_acc_tail
+                """);
+            w.Label(".Lt_acc_end");
         }
 
-        w.L($"""
-            v_add_u32_e32 {o}, {rowBytes}, {ats[3]}
-            v_add_u32_e32 {weightRead}, 16, {weightRead}
-            s_add_u32 {j}, {j}, 4
-            s_branch .Lt_acc
-            """);
-        w.Label(".Lt_acc_tail");
-        string v1 = w.V(), w1 = w.V();
-        w.L($"""
-            s_cmp_ge_u32 {j}, {count}
-            s_cbranch_scc1 .Lt_acc_end
-            global_load_dword {v1}, {o}, {vb}
-            """);
-        for (int r = 0; r < rows; r++)
-        {
-            w.L($"ds_read_b32 {w1}, {weightRead} offset:{1024 * r}");
-            w.L($"v_fma_f32 {acc[r]}, {w1}, {v1}, {acc[r]}");
-        }
-
-        w.L($"""
-            v_add_u32_e32 {o}, {rowBytes}, {o}
-            v_add_u32_e32 {weightRead}, 4, {weightRead}
-            s_add_u32 {j}, {j}, 1
-            s_branch .Lt_acc_tail
-            """);
-        w.Label(".Lt_acc_end");
         w.L($"s_add_u32 {c0}, {c0}, 0x{AttentionTile:x}");
         w.L($"s_branch .Lt_tile");
         w.Label(".Lt_tiles_end");

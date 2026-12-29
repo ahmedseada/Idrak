@@ -36,7 +36,7 @@ internal abstract partial class Tests
         ("gcn kernels: training: scatter_chain_u32 and scatter_walk_f32 add 300 rows into 37 ids (repeats past one tile of 256) bit for bit as the CPU's scatter-add, without atomics, the same bits on two grids and wave orders", GcnTrainingScatter),
         ("gcn kernels: training: norm_stats_f32 and group_reduce_f32 (one block a group), and norm_stats_part_f32 + norm_stats_final_f32 and group_reduce_part_f32 + group_reduce_final_f32 (groups of three chunks merged in chunk order) equal the CPU's statistics, the same bits on two grids and wave orders", GcnTrainingGroupStats),
         ("gcn kernels: training: attn_bwd_d_f32, attn_bwd_kv_f32 and attn_bwd_q_f32 equal the CPU's gradients of tiled attention over a cache (heads of 37, 64 and 300; plain, a window, a soft-cap, both), dk and dv summed without atomics, the same bits on two grids and wave orders", GcnTrainingAttentionTiled),
-        ("gcn kernels: training: attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32 equal the CPU's gradients of attention over key ranges (grouped heads, two tables, an empty range, a soft-cap), the same bits on two grids and wave orders", GcnTrainingAttentionSpans),
+        ("gcn kernels: training: attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32 equal the CPU's gradients of attention over key ranges (grouped heads, two tables, an empty range, a soft-cap) and, after segment_spans_f32, over packed sequences (a window), the same bits on two grids and wave orders", GcnTrainingAttentionSpans),
         ("gcn kernels: training: counts: the interpreter's instructions, memory instructions, waits and barriers per element of the attention backward passes (a causal cache and causal ranges) and the column sums, printed", GcnTrainingCounts),
     ];
 
@@ -797,6 +797,36 @@ internal abstract partial class Tests
                             TrainingDispatch("attn_spans_bwd_q_f32", isa, m, (Math.Min(grid, all), 1), seed, Args(all));
                         }, (2, Heads * Rows), worst, "attn_spans_bwd_kv_f32 + attn_spans_bwd_q_f32");
                 }
+            }
+        }
+
+        // Packed sequences: each row's range written first (segment_spans_f32), then the gradient over the ranges, as
+        // HipBackend runs AttentionSegmentedBackward. 4 heads, 2 a packed row (two tables of starts), 9 positions.
+        const int PackedDim = 24, All = Heads * Rows;
+        float[] firsts = [0, 0, 0, 3, 3, 3, 3, 7, 7, 0, 0, 2, 2, 2, 2, 2, 2, 2], pasts = [3, 3, 3, 7, 7, 7, 7, 9, 9, 2, 2, 9, 9, 9, 9, 9, 9, 9];
+        foreach (var variant in (AttentionVariant[])[default, new(3, 5f)])
+        {
+            float[] Values() => TrainingRandom(random, All * PackedDim, -1, 1);
+            float[] q = Values(), k = Values(), v = Values(), dout = Values();
+            float[][] forward = RowsOnCpu([q, k, v, new float[All * PackedDim], new float[All], firsts, pasts],
+                (b, s) => b.AttentionSegmented(s[0], s[1], s[2], s[3], s[4], s[5], s[6], Heads, Hpt, Rows, Rows, PackedDim, Scale, variant));
+            float[][] transposed = [.. new[] { q, dout, k, v }.Select(x => HeadsTransposed(x, Heads, Rows, PackedDim))];
+            foreach (var isa in TrainingIsas)
+            {
+                // Inputs: q, keys, values, starts, ends, output, lse, dout, dq, dk, dv, delta, the four transposed copies, begins, range ends.
+                TrainingCase($"segment_spans_f32 + attn_spans_bwd ({isa}), window {variant.Window}, soft-cap {variant.Softcap}",
+                    [q, k, v, firsts, pasts, forward[3], forward[4], dout, Values(), Values(), Values(), new float[All], .. transposed, new float[tables * Rows], new float[tables * Rows]], [8, 9, 10],
+                    (b, s) => b.AttentionSegmentedBackward(s[0], s[1], s[2], s[5], s[6], s[7], s[8], s[9], s[10], s[3], s[4], Heads, Hpt, Rows, Rows, PackedDim, Scale, variant),
+                    (m, a, grid, seed) =>
+                    {
+                        DecodingDispatch("segment_spans_f32", isa, m, (DecodingBlocks(tables * Rows, seed != 1), 1, 1), seed, a[3], a[16], a[17], Rows, Rows,
+                            (ulong)Math.Max(0, variant.Window), (ulong)(tables * Rows));
+                        TrainingDispatch("attn_bwd_d_f32", isa, m, (Math.Min(grid, All), 1), seed, a[5], a[7], a[11], PackedDim, All);
+                        ulong[] args = [a[0], a[1], a[2], a[16], a[17], a[7], a[6], a[11], a[8], a[9], a[10], a[12], a[13], a[14], a[15], Rows, Rows, PackedDim, Bits(Scale), 1, Hpt,
+                            Bits(variant.Softcap), Heads, All];
+                        TrainingDispatch("attn_spans_bwd_kv_f32", isa, m, (Math.Min(grid, All), 1), seed, args);
+                        TrainingDispatch("attn_spans_bwd_q_f32", isa, m, (Math.Min(grid, All), 1), seed, args);
+                    }, (2, All), worst, "segment_spans_f32 + attn_spans_bwd");
             }
         }
 

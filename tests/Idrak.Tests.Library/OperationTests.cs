@@ -145,7 +145,7 @@ internal abstract partial class Tests
     // capability interfaces, not virtual members.
     internal static readonly string[] DevicePlumbing =
     [
-        "CreateHostStaging", "TensorCoresUnavailable", "ReuseQuantizedOperands", "PrefersComposedAttention", "Copy", "Copy2D",
+        "CreateHostStaging", "TensorCoresUnavailable", "SupportsStoredType", "ReuseQuantizedOperands", "PrefersComposedAttention", "Copy", "Copy2D",
         "ResetPeakMemoryUsage", "LiveStorages", "UploadRange", "Dispose",
     ];
 

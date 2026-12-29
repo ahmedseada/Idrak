@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text;
+using Idrak.Gpu.Abstractions;
 
 namespace Idrak.Gpu.Hip;
 
@@ -1886,7 +1887,7 @@ internal static partial class GcnKernels
     /// arguments loaded once into one scalar range, 64-bit address arithmetic on the scalar unit, LLVM's unsigned
     /// division by a reciprocal, and the grid-stride loop of the expansions. Each kernel's text is written once a process.
     /// </summary>
-    private sealed class ProductWriter(string name)
+    private sealed class ProductWriter(string name) : IGcnText
     {
         private readonly StringBuilder _text = new StringBuilder().Append(CultureInfo.InvariantCulture, $".kernel {name}\n");
         private readonly Dictionary<string, int> _dwords = new(StringComparer.Ordinal);

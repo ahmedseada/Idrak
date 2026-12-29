@@ -120,21 +120,47 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     // The device's index among HIP devices (hip:N).
     private int Ordinal => Array.IndexOf(Probe.Value.Devices, _device);
 
-    // Every operation without a kernel of its own takes the host fallback, which runs the CPU's code: the layers follow
-    // the CPU's limits so the two agree. Its kernels read indices, token ids and offsets as int32, as the CPU's
-    // (the gathers, one-hot, scatter-add, top-k and the sampler's ids and history in GCN).
-    // Weights kept in their file's format have no product of its own yet: a load expands them for it. Its
-    // kernels compute float32 alone (no 16-bit product is built in GCN yet), so auto picks float32 here.
-    public override BackendCapabilities Capabilities { get; } = Device.Cpu.Backend.Capabilities with
+    public override BackendCapabilities Capabilities => field ??= CapabilitiesOf(DeviceLimits,
+        KernelsSettingReason(Environment.GetEnvironmentVariable(KernelsVariable)) is null && DeviceLimits.Problem() is null
+        && TargetUnavailable(Name, DeviceLimits.Architecture, out _, out _) is null);
+
+    /// <summary>
+    /// The largest head size the attention kernels take on a device of these <paramref name="limits"/>: none where a block may
+    /// not have their local memory (the layers then compose the attention on the device).
+    /// </summary>
+    internal static int DecodedHeadDim(HipDeviceLimits limits) => GcnKernels.AttentionLdsBytes <= limits.SharedMemoryPerBlock ? GcnKernels.AttentionMaxDim : 0;
+
+    /// <summary>The largest head size whose attention and its gradient both run on the kernels (<see cref="DecodedHeadDim"/>).</summary>
+    internal static int TrainedHeadDim(HipDeviceLimits limits) => GcnKernels.AttentionBackwardLdsBytes <= limits.SharedMemoryPerBlock ? DecodedHeadDim(limits) : 0;
+
+    /// <summary>
+    /// What the kernels do on a device of these <paramref name="limits"/>, each said here: nothing is taken over from the
+    /// CPU's capabilities, which would claim for this device what only the CPU's code does.
+    /// <paramref name="writesKernels"/>: whether GCN code can be written for the device while it runs.
+    /// </summary>
+    internal static BackendCapabilities CapabilitiesOf(HipDeviceLimits limits, bool writesKernels)
     {
-        IndexType = ElementType.Int32, StoresAnyFormat = false,
-        NativeTypes = [ElementType.Float32], NativeReport = "the HIP kernels compute float32 (no 16-bit products are built in GCN yet)",
-        // Its own report: the GCN kernels read and write float32 values and sum in float32,
-        // as the host fallback (the CPU's code) does.
-        DefaultValueTypes = [ElementType.Float32],
-        DefaultSumTypes = [ElementType.Float32],
-        ValueTypes = new Dictionary<Operation, IReadOnlyList<ElementType>> { [Ops.ConvertElements] = DeviceConversions.Types },   // its conversion kernels
-    };
+        // Within the CPU's limits for a cache and a prompt, so the two devices' layers take the same path.
+        int trained = TrainedHeadDim(limits);
+        var cpu = Device.Cpu.Backend.Capabilities;
+        return new()
+        {
+            FewRows = GcnKernels.GemvRows,
+            DecodeAttentionHeadDim = Math.Min(cpu.DecodeAttentionHeadDim, DecodedHeadDim(limits)),
+            TiledAttentionHeadDim = Math.Min(cpu.TiledAttentionHeadDim, trained),
+            SpanAttentionHeadDim = trained,
+            StridedInputs = new HashSet<Operation>(),                           // no kernel here reads strides (nor copies them)
+            IndexType = ElementType.Int32,                                      // indices, token ids and offsets
+            // Weights and caches kept in a type's own blocks run on kernels written from the type's description
+            // (HipBackend.Stored.cs); a type without one is expanded at load.
+            StoresDecodedFormats = writesKernels,
+            NativeTypes = [ElementType.Float32],                                // no 16-bit product is built in GCN yet: auto picks float32
+            NativeReport = "the HIP kernels compute float32 (no 16-bit products are built in GCN yet)",
+            DefaultValueTypes = [ElementType.Float32],                          // what the kernels, and the host fallback, read, write and sum in
+            DefaultSumTypes = [ElementType.Float32],
+            ValueTypes = new Dictionary<Operation, IReadOnlyList<ElementType>> { [Ops.ConvertElements] = DeviceConversions.Types },   // its conversion kernels
+        };
+    }
 
     /// <summary>"6.2.41134" for a runtime version 60241134 (major · 10⁷ + minor · 10⁵ + patch).</summary>
     internal static string FormatVersion(int version) => $"{version / 10_000_000}.{version / 100_000 % 100}.{version % 100_000}";

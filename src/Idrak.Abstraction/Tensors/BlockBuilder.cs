@@ -147,6 +147,7 @@ public sealed class BlockBuilder
     private readonly int _blockValues, _blockBytes, _lanes;
     private readonly bool _encoding;
     private int _origin;                                                    // where the current block starts: its byte, an encoder's its value (joined blocks)
+    private int _start = -1;                                                // the integer added to it where the block follows from the position, or -1
 
     internal BlockBuilder(int blockValues, int blockBytes, int lanes = 1, bool encoding = false) =>
         (_blockValues, _blockBytes, _lanes, _encoding) = (blockValues, blockBytes, lanes, encoding);
@@ -260,17 +261,59 @@ public sealed class BlockBuilder
             known: (Math.Max(_known[a.Id].Max, _known[b.Id].Max), Math.Min(_known[a.Id].Zeros, _known[b.Id].Zeros))));
     }
 
-    // The bytes read after this belong to the block that starts at byte `origin`, until disposed.
+    // The bytes read after this belong to the block that starts at byte `origin` of the current one, until disposed.
     internal Restore Block(int origin)
     {
-        var restore = new Restore(this, _origin);
-        _origin = origin;
+        var restore = new Restore(this, _origin, _start);
+        _origin += origin;
         return restore;
     }
 
-    internal readonly struct Restore(BlockBuilder builder, int origin) : IDisposable
+    // The same for a block whose first byte follows from the position.
+    internal Restore Block(BlockValue start)
     {
-        public void Dispose() => builder._origin = origin;
+        var restore = new Restore(this, _origin, _start);
+        _start = _start < 0 ? start.Id : (new BlockValue(this, _start) + start).Id;
+        return restore;
+    }
+
+    internal readonly struct Restore(BlockBuilder builder, int origin, int start) : IDisposable
+    {
+        public void Dispose() => (builder._origin, builder._start) = (origin, start);
+    }
+
+    /// <summary>The value where it is a constant.</summary>
+    internal int? Constant(BlockValue value) => Constant(value.Id);
+
+    /// <summary>
+    /// Where position <paramref name="at"/> (0 to <paramref name="most"/>, no constant) of blocks of <paramref name="values"/> values in
+    /// <paramref name="bytes"/> bytes, one after another, lies: its block's first byte, and its place in the block.
+    /// </summary>
+    internal (BlockValue Start, BlockValue Place) Locate(BlockValue at, int values, int bytes, int most)
+    {
+        // at / values, rounded down, is at * m >> s for m = 2^s / values rounded down + 1 as long as at * (m * values - 2^s) stays
+        // below 2^s: true from 2^s = most * values on, and the first s it is true for keeps the product within 32 bits.
+        int shift = 0;
+        long multiplier;
+        while (true)
+        {
+            long power = 1L << shift;
+            multiplier = power / values + 1;
+            if (most * (multiplier * values - power) < power)
+            {
+                break;
+            }
+
+            shift++;
+        }
+
+        var block = (at * (int)multiplier) >> shift;
+        var place = at - block * values;
+
+        // What a subtraction does not tell: it is below the block's values, with the low zero bits both share.
+        int zeros = Math.Min(_known[at.Id].Zeros, BitOperations.TrailingZeroCount(values));
+        _known[place.Id] = ((uint)(values - 1) >> zeros << zeros, zeros);
+        return (block * bytes, place);
     }
 
     private BlockValue Load(BlockValue offset, int bytes)
@@ -283,6 +326,11 @@ public sealed class BlockBuilder
         Expect(offset, BlockKind.Int);
         var (variable, constant) = Split(offset.Id);
         constant += _origin;
+        if (_start >= 0)
+        {
+            variable = variable < 0 ? _start : (new BlockValue(this, _start) + new BlockValue(this, variable)).Id;
+        }
+
         if (variable < 0 && (constant < 0 || constant + bytes > _blockBytes))
         {
             throw new ArgumentOutOfRangeException(nameof(offset), constant, $"{bytes} bytes there pass the block's {_blockBytes}.");

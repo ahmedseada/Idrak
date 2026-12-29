@@ -48,6 +48,9 @@ internal enum TuneOp : byte
     /// choice (<c>depth &lt;&lt; 8 | splits</c>). Kept in HIP's own cache files (tuning/hip/), which share this format.
     /// </summary>
     HipPackedProduct,
+
+    /// <summary>HIP's products over weights kept as stored (HipBackend.Stored.cs): the values decoded at a time.</summary>
+    HipStoredProduct,
 }
 
 /// <summary>

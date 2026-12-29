@@ -110,6 +110,7 @@ internal sealed unsafe partial class HipBackend
     {
         "attention_decode_f32" or "attention_spans_f32" => (4, 8),                // per row × position × dimension
         "attention_decode_bf16" => (4, 4),
+        GcnKernels.StoredAttentionKernel => (4, 0),                               // its bytes are the type's
         "attention_decode_int8" => (4, 2),
         "attention_merge_f32" => (3, 4),                                          // per row × split × dimension
         "attention_tiled_r2_f32" => (4, 4),                                       // per row × position × dimension: K and V once for R rows
@@ -182,14 +183,14 @@ internal sealed unsafe partial class HipBackend
 
     // Attention over a cache up to the device position (attention_decode_*): false when it cannot run here (the host's).
     // With `starts` (attention_rows_*, HipBackend.Decoding.cs), each row also from its sequence's start, headsPerRow heads a
-    // packed row of the table.
+    // packed row of the table. With `stored`, over a cache of a stored type's blocks, on the kernel written for it.
     private bool CacheAttention(string kernel, Storage q, Storage keys, Storage values, Storage? keyScales, Storage? valueScales, Storage position, Storage y,
         Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, int words, AttentionVariant variant, Storage? starts = null,
-        int headsPerRow = 0)
+        int headsPerRow = 0, StoredAttentionFunction? stored = null)
     {
         long rows = (long)heads * rowsPerHead;
         int rowWords = words > 0 ? words : dim;
-        if (AttentionKernel(kernel, dim) is not { } function || Gcn("attention_merge_f32") is not { } merge || steps <= 0 || capacity <= 0 || rows > int.MaxValue
+        if ((stored?.Function ?? AttentionKernel(kernel, dim)) is not { } function || Gcn("attention_merge_f32") is not { } merge || steps <= 0 || capacity <= 0 || rows > int.MaxValue
             || (long)capacity * rowWords * sizeof(float) >= 1L << 32 || SplitsFor((int)rows, capacity, dim) is not { } split)
         {
             return false;
@@ -221,6 +222,11 @@ internal sealed unsafe partial class HipBackend
         {
             arguments[at++] = P(starts);
         }
+        else if (stored is { } tables)
+        {
+            arguments[at++] = tables.KeyTables;
+            arguments[at++] = tables.ValueTables;
+        }
 
         arguments[at++] = U(rowsPerHead);
         arguments[at++] = U(steps);
@@ -249,14 +255,20 @@ internal sealed unsafe partial class HipBackend
 
     // The tiled kernel over a float32 cache: false where it does not serve (a head past its dimensions, rows of a head
     // fewer than its smallest block, a block's LDS past the device's, rows few enough to split, offsets past 32 bits).
+    // With a `stored` type, over a cache of its blocks, on the kernel written for it.
     private bool TiledAttention(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps,
-        int capacity, int dim, float scale, AttentionVariant variant)
+        int capacity, int dim, float scale, AttentionVariant variant, ElementType? stored = null)
     {
         long rows = (long)heads * rowsPerHead;
         int perBlock = AttentionTiledRowsFor(rowsPerHead, DeviceLimits.SharedMemoryPerBlock, ForcedAttentionRows);
         if (perBlock < 2 || dim < 1 || dim > GcnKernels.AttentionTiledMaxDim || heads <= 0 || steps <= 0 || capacity <= 0 || rows > int.MaxValue
-            || (long)capacity * dim * sizeof(float) >= 1L << 32 || rows * dim >= 1L << 31 || SplitsFor((int)rows, capacity, dim) is not { Splits: 1 }
-            || Gcn(GcnKernels.AttentionTiledKernel(perBlock)) is not { } function)
+            || (long)capacity * (stored?.RowWords(dim) ?? dim) * sizeof(float) >= 1L << 32 || rows * dim >= 1L << 31 || SplitsFor((int)rows, capacity, dim) is not { Splits: 1 })
+        {
+            return false;
+        }
+
+        var blocksKernel = stored is null ? null : StoredAttentionKernel(stored, dim, perBlock);
+        if ((stored is null ? Gcn(GcnKernels.AttentionTiledKernel(perBlock)) : blocksKernel?.Function) is not { } function)
         {
             return false;
         }
@@ -265,6 +277,14 @@ internal sealed unsafe partial class HipBackend
         if (Profiling)
         {
             LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {rows}x{capacity}x{dim}"), Cost(function.Name).Flops * rows * (double)capacity * dim);
+        }
+
+        if (stored is not null && blocksKernel is { } tables)
+        {
+            LaunchKernel(function, (uint)Math.Min(blocks, DeviceLimits.MaxGridDimX), 1, P(q), P(keys), P(values), P(position), P(y), logSumExp is null ? 0UL : P(logSumExp),
+                tables.KeyTables, tables.ValueTables, U(rowsPerHead), U(steps), U(capacity), U(dim), F(scale), U(stored.RowWords(dim)), U(Math.Max(0, variant.Window)),
+                F(variant.Softcap), U(blocksPerHead), U(blocks));
+            return true;
         }
 
         LaunchKernel(function, (uint)Math.Min(blocks, DeviceLimits.MaxGridDimX), 1, P(q), P(keys), P(values), P(position), P(y), logSumExp is null ? 0UL : P(logSumExp),

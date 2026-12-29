@@ -27,8 +27,9 @@ internal sealed unsafe partial class HipBackend
     /// <summary>The setting that turns HIP's kernels off: 0 or false (every operation through the host fallback).</summary>
     internal const string KernelsVariable = "IDRAK_HIP_KERNELS";
 
-    // The most bytes of kernel arguments a kernel of the set may declare: the launch's buffer is this, on the stack.
-    private const int MostArgumentBytes = 256;
+    // The most bytes of kernel arguments a kernel of the set may declare (its launch's buffer is on the stack): the experts'
+    // products pass each expert's addresses, about a kilobyte.
+    private const int MostArgumentBytes = 4096;
 
     private readonly Lock _kernelLock = new();
     private volatile GcnKernelSet? _kernelSet;
@@ -297,7 +298,7 @@ internal sealed unsafe partial class HipBackend
 
     // The code object's kernels as its metadata declares them, each of `all` present once with arguments that fit the
     // launch's buffer; the problem otherwise.
-    private static string? Layouts(byte[] image, IReadOnlyList<GcnKernelSource> all, out Dictionary<string, GcnKernelLayout> layouts)
+    internal static string? Layouts(byte[] image, IReadOnlyList<GcnKernelSource> all, out Dictionary<string, GcnKernelLayout> layouts)
     {
         layouts = new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal);
         try
@@ -398,8 +399,7 @@ internal sealed unsafe partial class HipBackend
             throw new InvalidOperationException($"Kernel {function.Name} declares {function.Arguments.Count} arguments but was launched with {values.Length}.");
         }
 
-        Span<byte> buffer = stackalloc byte[MostArgumentBytes];
-        var arguments = buffer[..function.ArgumentBytes];
+        Span<byte> arguments = stackalloc byte[function.ArgumentBytes];
         arguments.Clear();
         GcnKernels.PackArguments(function.Arguments, arguments, values);
         LaunchGcn(function, blocks, blocksY, (uint)function.Block, arguments);

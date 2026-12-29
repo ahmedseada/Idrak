@@ -30,9 +30,17 @@ whose metadata does not read, is deleted and assembled again. The load is report
 (`KernelsLoaded`: from the cache or assembled, the time, the kernels and the bytes), so `--verbose` shows the cold
 assembly apart from the warm load.
 
+Weights and key/value caches kept in a type's own blocks (a GGUF block format, or any element type an app describes with
+a `Decoder`, and an `Encoder` where values are written) are computed on as stored: Idrak writes the kernels for a type at
+run time from its description, once for each program and shape, and keeps them in the kernel cache as a plug-in's.
+Products give the bits the expanded weights would. A type whose description takes more registers than the GPU has, even
+one value at a time, is refused before it is kept: a load makes it float32 and its summary says so. These kernels are
+proven by Idrak's GCN interpreter alone so far; the test groups `block programs` and `keep packed` run them on a GPU
+(`IDRAK_DEVICES=hip:0 IDRAK_FILTER="block programs|keep packed"`).
+
 The kernels are unavailable, and every operation takes the host fallback, when `IDRAK_HIP_KERNELS=0` turns them off,
-when the GPU reports a target no registered GCN family handles (the reason names it: "not registered"; gfx9 is built
-in, other families are not built yet), or when the runtime refuses the code object in every format. The
+when the GPU reports a target no registered GCN family handles (the reason names it: "not registered"; gfx9, gfx10 and
+gfx11 are built in), or when the runtime refuses the code object in every format. The
 reason shows in `idrak kernels -d hip:0`, `idrak devices`, the host fallbacks' `--verbose` lines and the HIP device test.
 
 What the backend needs at run time (nothing at build time):
@@ -167,7 +175,7 @@ failure, send the failures file and the run again with `IDRAK_TRACE=1`.
   (each format tried with its error), a launch it refused (the kernel and its grid), a profile that cannot time.
 - **Telemetry.** The same events reach every hook at `TelemetryLevel.Devices` (`KernelsLoaded`, `DeviceFailed`,
   `HostFallback`), as on Vulkan.
-- **Bench.** `--bench-hip [launch|copies|fill|rows|pointwise|products|attention|shapes|decoding|training|convolution]` in the test runner times the launch cost of `fill_f32`
+- **Bench.** `--bench-hip [launch|copies|fill|rows|pointwise|products|attention|shapes|decoding|training|convolution|stored]` in the test runner times the launch cost of `fill_f32`
   (its code object loaded, cold and again; a launch over one float, queued, with a wait, and on the device; a launch
   over a large buffer), uploads, downloads and copies on the device, fill bandwidth (`fill_f32` beside the runtime's own
   fill), the kernel set (assembled cold, then read from a cache warm), each row and element-wise kernel, the products
@@ -177,7 +185,8 @@ failure, send the failures file and the run again with `IDRAK_TRACE=1`.
   rows of decoding with the heads' norm and rotation and the sampler's three paths, the element-wise operations with
   parameters), training's (the backward passes, SGD, Adam, fused AdamW, dropout, the sums and the attention gradients)
   and convolution's (the patches, the composed and depthwise convolutions, pooling, interpolation, CTC and the recurrent
-  steps) (its first call, then warm: GB/s and GFLOP/s), each first call apart from the warm ones, each section ending with the host
+  steps), and weights and caches kept as stored beside float32's (every registered type with a decoder, or those
+  `IDRAK_BENCH_HIP_TYPES` names) (its first call, then warm: GB/s and GFLOP/s), each first call apart from the warm ones, each section ending with the host
   fallbacks it took (none expected). The large buffer is a sixteenth of the memory the GPU has free (at most 256 MB), or
   `IDRAK_BENCH_HIP_MB`; `IDRAK_BENCH_HIP_REPEATS` sets the warm calls (default 20). Without a HIP device it prints one
   line saying why. `idrak bench -d hip:0` and `idrak report --bench -d hip:0` run their benchmarks on `hip:0` as on any
@@ -214,4 +223,8 @@ dotnet run -c Release --no-build --project src\Idrak.Cli -- bench -d hip:0 > tes
 | `IDRAK_HIP_ATTENTION_SPLIT` | Key positions one split of an attention row takes (rounded up to a multiple of 256; default 512; `0` turns splits off): few rows over many keys split them over blocks (at most 64 splits, 4,096 blocks), merged in split order. |
 | `IDRAK_HIP_ATTENTION_ROWS` | Query rows of a head one block of the tiled attention takes (2, 4 or 8: they share each tile of keys and values, read once for them all; `0` or `1`: a block a row). By default the most the GPU's reported shared memory per block allows. The tiled form serves many rows (a prompt, training) with heads up to 256; few rows over a long cache split it instead. |
 | `IDRAK_HIP_FINISH` | How split sums and the fused decoding kernels' tails are finished: `block` (default) by the launch's last block, which a completion counter names (the counter only signals; the parts are still added in split order, and it resets itself), so a product with its splits, the residual addition and norm after a product, a gate/up pair, a split attention row and a greedy sampling step each take one launch; `launch` by a second kernel, as before. Both give the same bits; which is faster depends on the device and the shape. |
+| `IDRAK_HIP_STORED_LANES` | Values the kernels over stored types decode at a time, at most (a power of two). These kernels are written at run time from a type's own description (`ElementType.Decoder`, and `Encoder` where values are written), so weights and caches of any described type stay as stored; an app's own kernel for a type still comes first. By default the choice follows from the type's program and, for products, is measured on the GPU per shape; it is lowered where a row's length, its scales or the GPU's registers ask for it. The bits are the same for every value. |
+| `IDRAK_HIP_STORED_DEPTH` | The part of a sum the tiled products over stored types decode into the block's shared memory at a time (16 to 128, rounded up to a power of two; by default 64, or 32 where the GPU reports little shared memory). |
+| `IDRAK_HIP_STORED_ROWS` | Rows up to which a product over stored types decodes as it multiplies (default 16); more rows go through tiles decoded once for 64 of them. `0`: always tiles, except where the few-row float32 product's order of sums is followed. |
+| `IDRAK_HIP_UNALIGNED=0` | The kernels over stored types read memory only at the alignment the type's blocks give, putting words together from bytes: for a GPU or driver that refuses reads that start on any byte (AMD's drivers allow them). Slower, the same bits. |
 | `IDRAK_HIP_CODE_OBJECT` | The code object version (5 or 4) Idrak writes the GCN kernels in, when the runtime needs one. |

@@ -35,6 +35,7 @@ internal sealed unsafe partial class HipBackend
             modules.AddRange(_pluginModules);
             _pluginModules.Clear();
             _pluginFunctions.Clear();
+            _stored = null;                                                    // its kernels are among the plug-ins'; its tables among the blocks below
         }
 
         lock (_ownedFunctions)

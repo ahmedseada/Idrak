@@ -155,7 +155,11 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
     /// No GCN code can be written for the device (its target unread or not registered), the text does not assemble for it
     /// (the assembler's line and column), or the runtime refused the code object in every format.
     /// </exception>
-    internal GcnFunction LoadPlugin(GcnKernel kernel, HipKernelCache cache)
+    /// <exception cref="GcnAllocationException">
+    /// The text needs more registers than the device has, for a caller that writes a smaller one then
+    /// (<paramref name="mayExceedRegisters"/>); an <see cref="HipException"/> otherwise.
+    /// </exception>
+    internal GcnFunction LoadPlugin(GcnKernel kernel, HipKernelCache cache, bool mayExceedRegisters = false)
     {
         ArgumentNullException.ThrowIfNull(kernel);
         ArgumentNullException.ThrowIfNull(cache);
@@ -203,7 +207,7 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
                         code ??= kernel.Assemble(isa);
                         image = GcnCodeObject.Write(target!, isa, format, [code]);
                     }
-                    catch (Exception e) when (e is GcnSyntaxException or GcnAllocationException or ArgumentException or NotSupportedException)
+                    catch (Exception e) when (e is GcnSyntaxException or ArgumentException or NotSupportedException || (e is GcnAllocationException && !mayExceedRegisters))
                     {
                         throw new HipException($"GCN kernel '{kernel.Name}' does not assemble for {isa} ({Name}): {e.Message}");
                     }

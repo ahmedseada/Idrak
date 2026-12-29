@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Idrak.Gpu.Hip;
 
 // --bench-hip attention and shapes: HIP's attention and shape operations on their GCN kernels, each timed
@@ -13,7 +14,7 @@ using Idrak.Gpu.Hip;
 internal abstract partial class DesktopTests
 {
     // Storages on the device for one section, released at its end.
-    private sealed class BenchStorages(HipBackend hip, Random random) : IDisposable
+    private sealed class BenchStorages(Backend backend, Random random) : IDisposable
     {
         private readonly List<Storage> _owned = [];
 
@@ -30,9 +31,49 @@ internal abstract partial class DesktopTests
 
         public Storage Of(float[] values)
         {
-            var s = hip.Allocate(values.Length, zeroed: false);
+            var s = Owned(backend.Allocate(values.Length, zeroed: false));
+            backend.Upload(values, s);
+            return s;
+        }
+
+        public Storage Zeros(int count) => Owned(backend.Allocate(count, zeroed: true));
+
+        public Storage Indices(int[] values)
+        {
+            var s = Owned(backend.Allocate(ElementType.Int32, values.Length, zeroed: false));
+            backend.Upload(MemoryMarshal.Cast<int, float>(values), s);
+            return s;
+        }
+
+        // n rows of k values in the type's own blocks: one row stored (random bits where nothing converts to the type), then
+        // repeated, since a kernel's time does not follow from the values.
+        public Storage Rows(ElementType type, int n, int k)
+        {
+            var row = new byte[type.ByteCount(k)];
+            if (type.FromFloat32 is null)
+            {
+                random.NextBytes(row);
+            }
+            else
+            {
+                type.Encode([.. Enumerable.Range(0, k).Select(_ => 2f * random.NextSingle() - 1f)], row);
+            }
+
+            var s = Owned(backend.Allocate(type, checked(n * k), zeroed: false));
+            var words = new float[s.Length];
+            var all = MemoryMarshal.AsBytes(words.AsSpan());
+            for (int j = 0; j < n; j++)
+            {
+                row.CopyTo(all[(j * row.Length)..]);
+            }
+
+            backend.Upload(words, s);
+            return s;
+        }
+
+        private Storage Owned(Storage s)
+        {
             _owned.Add(s);
-            hip.Upload(values, s);
             return s;
         }
 

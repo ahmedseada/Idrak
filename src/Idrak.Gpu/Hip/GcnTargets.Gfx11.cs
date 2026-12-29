@@ -71,6 +71,8 @@ public static partial class GcnTargets
                 ["global_load_dword"] = "global_load_b32",
                 ["global_load_dwordx4"] = "global_load_b128",
                 ["global_load_ubyte"] = "global_load_u8",
+                ["global_load_ushort"] = "global_load_u16",
+                ["global_load_dwordx2"] = "global_load_b64",
                 ["global_store_dword"] = "global_store_b32",
                 ["global_store_dwordx4"] = "global_store_b128",
                 ["global_store_byte"] = "global_store_b8",

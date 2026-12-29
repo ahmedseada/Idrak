@@ -382,8 +382,10 @@ public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadabl
     }
 
     /// <inheritdoc />
-    /// <remarks>"weight", the [vocabulary, dim] table.</remarks>
-    /// <remarks>Of a table stored in an element type, its own or the head's it reads: the stored values, [vocabulary, dim] in their type.</remarks>
+    /// <remarks>
+    /// "weight", the [vocabulary, dim] table; of one stored in an element type, its own or the head's it reads, the stored values
+    /// in their type (<see cref="INamedWeights.StoredWeightOf"/>).
+    /// </remarks>
     IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights() => [("weight", StoredTable?.StoredValues ?? Weight)];
 
     /// <inheritdoc />
