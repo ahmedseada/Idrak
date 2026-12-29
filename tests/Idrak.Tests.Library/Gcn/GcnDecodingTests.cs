@@ -261,7 +261,7 @@ internal abstract partial class Tests
                                 }
                             }
 
-                            float[][] inputs = [gate, up, packed, scales, new float[m * n], new float[splits * m * n], new float[columnBlocks + 1]];
+                            float[][] inputs = [gate, up, packed, scales, new float[m * n], new float[splits * m * n], Given(new float[columnBlocks + 1])];
                             float[][] want = [.. inputs];
                             want[4] = expected;
                             string what = $"{kernel}, {m} rows, {k} x {n}, {splits} split(s) ({isa})";
@@ -347,7 +347,7 @@ internal abstract partial class Tests
                             float[][] inputs =
                             [
                                 x, weights[0].Packed, weights[0].Scales, weights[1].Packed, weights[1].Scales, weights[2].Packed, weights[2].Scales, bias,
-                                new float[m * widths[0]], new float[m * widths[1]], new float[m * widths[2]], new float[count * splits * m * nmax], new float[3 * blocks],
+                                new float[m * widths[0]], new float[m * widths[1]], new float[m * widths[2]], new float[count * splits * m * nmax], Given(new float[3 * blocks]),
                             ];
                             float[][] want = [.. inputs];
                             for (int j = 0; j < count; j++)
@@ -410,7 +410,7 @@ internal abstract partial class Tests
                             float[][] inputs =
                             [
                                 x, gateWeights.Packed, gateWeights.Scales, weights[1].Packed, weights[1].Scales, new float[m * pairWidth], new float[m * pairWidth],
-                                new float[m * pairWidth], new float[2 * splits * m * pairWidth], new float[3 * pairBlocks],
+                                new float[m * pairWidth], new float[2 * splits * m * pairWidth], Given(new float[3 * pairBlocks]),
                             ];
                             float[][] want = [.. inputs];
                             (want[5], want[6], want[7]) = (pairExpected[5], pairExpected[6], pairExpected[7]);
@@ -447,7 +447,7 @@ internal abstract partial class Tests
                 {
                     // Inputs: x, packed, scales, residual, gain, y gain, y, sum, normalized, part, counters.
                     float[][] Inputs(int splits) => [x, packed, scales, residual, gain, yGain, new float[m * n], new float[m * n], new float[m * n], new float[splits * m * n],
-                        new float[columnBlocks + 1]];
+                        Given(new float[columnBlocks + 1])];
                     float[][] expected = RowsOnCpu(Inputs(1), (cpu, s) =>
                     {
                         DecodingCpuProduct(cpu, format, s[0], s[1], s[2], s[6], m, n, k);
@@ -524,7 +524,7 @@ internal abstract partial class Tests
                     float[][] Run(int wanted, GcnIsaVersion isa, int? depth)
                     {
                         var (chunk, splits) = Split(wanted);
-                        float[][] inputs = [x, packed, scales, residual, yGain, gain, new float[m * n], new float[m * n], new float[m * n], new float[splits * m * n], new float[columnBlocks + 1]];
+                        float[][] inputs = [x, packed, scales, residual, yGain, gain, new float[m * n], new float[m * n], new float[m * n], new float[splits * m * n], Given(new float[columnBlocks + 1])];
                         return RowsOnGcn(inputs, (memory, at) =>
                         {
                             ulong scaled = format == GcnWeights.BFloat16 ? 0UL : at[2], part = splits > 1 ? at[9] : at[6];
@@ -620,7 +620,7 @@ internal abstract partial class Tests
                             }
                         }
 
-                        float[][] inputs = [q, k, v, [position], new float[rows * Dim], starts, new float[rows * splits * (Dim + 2)], new float[rows]];
+                        float[][] inputs = [q, k, v, [position], new float[rows * Dim], starts, new float[rows * splits * (Dim + 2)], Given(new float[rows])];
                         float[][] want = [.. inputs];
                         want[4] = expected;
                         string what = $"{kernel}, {capacity} positions, window {variant.Window}, soft-cap {variant.Softcap}, {splits} split(s) ({isa})";
@@ -1143,7 +1143,7 @@ internal abstract partial class Tests
             float[][] inputs =
             [
                 logits, Int32Words(new int[Rows]), new float[Steps * Rows * 13], [0f], [1f], new float[Rows * slots], new float[Rows * slots], new float[Rows * blocks],
-                new float[Rows * blocks * 3], new float[Rows],
+                new float[Rows * blocks * 3], Given(new float[Rows]),
             ];
             float[][] expected = RowsOnCpu(inputs, (cpu, s) =>
             {

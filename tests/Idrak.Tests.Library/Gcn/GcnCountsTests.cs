@@ -45,7 +45,7 @@ internal abstract partial class Tests
         double work = (double)Heads * Steps * Steps * Dim;
         var runs = new GcnRunResult[2];
         float[][] transposed = [HeadsTransposed(q, Heads, Steps, Dim), HeadsTransposed(dout, Heads, Steps, Dim), HeadsTransposed(k, Heads, Steps, Dim), HeadsTransposed(v, Heads, Steps, Dim)];
-        float[][] tiled = RowsOnGcn([q, k, v, forward[0], forward[1], dout, new float[rows * Dim], new float[Heads * Steps * Dim], new float[Heads * Steps * Dim], new float[rows],
+        float[][] tiled = RowsOnGcn([q, k, v, forward[0], forward[1], dout, Given(new float[rows * Dim]), Given(new float[Heads * Steps * Dim]), Given(new float[Heads * Steps * Dim]), new float[rows],
             .. transposed], (m, a) =>
         {
             TrainingDispatch("attn_bwd_d_f32", isa, m, (rows, 1), 1, a[3], a[5], a[9], Dim, (ulong)rows);
@@ -57,9 +57,9 @@ internal abstract partial class Tests
         CountsLine($"attn_bwd_q_f32, causal, {Heads} heads x {Steps} rows x {Steps} positions, head {Dim} ({isa}; per row x position x dimension)", work, runs[1]);
 
         // Over key ranges: the same shape, causal ranges in one table.
-        float[] starts = new float[Steps], ends = [.. Enumerable.Range(1, Steps).Select(i => (float)i)];
+        float[] starts = Given(new float[Steps]), ends = [.. Enumerable.Range(1, Steps).Select(i => (float)i)];
         var spans = new GcnRunResult[1];
-        float[][] spanned = RowsOnGcn([q, k, v, starts, ends, dout, forward[1], new float[rows], new float[rows * Dim], new float[Heads * Steps * Dim], new float[Heads * Steps * Dim],
+        float[][] spanned = RowsOnGcn([q, k, v, starts, ends, dout, forward[1], Given(new float[rows]), Given(new float[rows * Dim]), Given(new float[Heads * Steps * Dim]), Given(new float[Heads * Steps * Dim]),
             .. transposed], (m, a) =>
         {
             ulong[] Args(int n) => [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], Steps, Steps, Dim, Bits(Scale), 1, Heads, 0,
@@ -71,7 +71,7 @@ internal abstract partial class Tests
         // The column sums: 64 rows of 1,000.
         const int SumRows = 64, SumCols = 1000;
         var sums = new GcnRunResult[2];
-        float[][] summed = RowsOnGcn([TrainingRandom(random, SumRows * SumCols, -1, 1), new float[SumCols], new float[SumCols]], (m, a) =>
+        float[][] summed = RowsOnGcn([TrainingRandom(random, SumRows * SumCols, -1, 1), Given(new float[SumCols]), Given(new float[SumCols])], (m, a) =>
         {
             sums[0] = TrainingDispatch("sum_rows_f32", isa, m, (4, 1), 1, a[0], a[1], SumRows, SumCols);
             sums[1] = TrainingDispatch("sum_cols_strided_f32", isa, m, (4, 1), 1, a[0], a[2], a[2], SumRows, SumCols, SumCols, SumRows);
@@ -160,7 +160,7 @@ internal abstract partial class Tests
         int splits = K / Chunk, words = N / 4, blocks = (words + GcnKernels.PackedGemvWords - 1) / GcnKernels.PackedGemvWords;
         var (packed, scales) = ProductsWeights(GcnWeights.Int8, random, K, N);
         float[] x = RowsRandom(random, K, 1f), residual = RowsRandom(random, N, 1f), gain = RowsRandom(random, N, 0.5f);
-        float[][] Product() => [x, packed, scales, new float[N], new float[splits * N], new float[blocks + 1], residual, gain, new float[N], new float[N]];
+        float[][] Product() => [x, packed, scales, new float[N], new float[splits * N], Given(new float[blocks + 1]), residual, gain, new float[N], new float[N]];
         GcnRunResult[] two = new GcnRunResult[2], one = new GcnRunResult[1];
         string plain = GcnKernels.PackedGemvKernel(GcnWeights.Int8, 1), fused = GcnKernels.FusedGemvKernel(GcnWeights.Int8, Variant.AddNorm, 1);
         ulong[] ProductArgs(ulong[] a, string kernel, ulong counters) =>
@@ -190,7 +190,7 @@ internal abstract partial class Tests
         var (upWeights, _) = ProductsWeights(GcnWeights.BFloat16, random, PairK, Pair);
         float[] px = RowsRandom(random, PairK, 1f);
         string multi = GcnKernels.FusedGemvKernel(GcnWeights.BFloat16, Variant.Multi, 1);
-        float[][] Pairs() => [px, gateWeights, upWeights, new float[Pair], new float[Pair], new float[Pair], new float[2 * pairSplits * Pair], new float[3 * pairBlocks]];
+        float[][] Pairs() => [px, gateWeights, upWeights, new float[Pair], new float[Pair], new float[Pair], new float[2 * pairSplits * Pair], Given(new float[3 * pairBlocks])];
         ulong[] MultiArgs(ulong[] a, bool lastBlock)
         {
             var values = new List<ulong> { a[0], a[6], 1, PairK, PairChunk, (ulong)pairSplits, lastBlock ? a[7] : 0UL, (ulong)pairBlocks, Pair };
@@ -224,7 +224,7 @@ internal abstract partial class Tests
         float[][] Attention() =>
         [
             RowsRandom(random, Heads * Dim, 1f), RowsRandom(random, Heads * Capacity * Dim, 1f), RowsRandom(random, Heads * Capacity * Dim, 1f), [Capacity - 1],
-            new float[Heads * Dim], new float[Heads * attentionSplits * (Dim + 2)], new float[Heads],
+            new float[Heads * Dim], new float[Heads * attentionSplits * (Dim + 2)], Given(new float[Heads]),
         ];
         ulong[] DecodeArgs(ulong[] a, ulong counters) =>
             [a[0], a[1], a[2], a[3], a[4], 0UL, a[5], counters, 1, 1, Capacity, Dim, Bits(0.125f), 0, 0, AttentionChunk, (ulong)attentionSplits, Heads];
@@ -265,7 +265,7 @@ internal abstract partial class Tests
         float[][] Sampling() =>
         [
             RowsRandom(random, Rows * Vocabulary, 6f), new float[Rows], new float[Rows * 13], [0f], new float[Rows * slots], new float[Rows * slots], new float[Rows * candidateBlocks],
-            new float[Rows * candidateBlocks * 3], new float[Rows],
+            new float[Rows * candidateBlocks * 3], Given(new float[Rows]),
         ];
         _ = RowsOnGcn(Sampling(), (m, a) =>
         {

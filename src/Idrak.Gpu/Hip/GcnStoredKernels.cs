@@ -88,7 +88,6 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         Gather,
         Rowwise,
         Attention,
-        Write,
     }
 
     // What a kernel of one type depends on: the most lanes the shape allows and the kernel's own choices.
@@ -120,9 +119,16 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         /// <summary>Whether every operation over the type has a kernel that fits (null: not asked yet).</summary>
         public bool? Supported { get; set; }
 
+        /// <summary>What writes the type's values into a cache: for rows of whole blocks, and for others.</summary>
+        public Writer?[] Writers { get; } = new Writer?[2];
+
         // The lanes a device times for a product, by the rows a block takes (0: tiles), the most lanes and the whole blocks.
         public ConcurrentDictionary<(int Rows, int Most, int Whole), (int[] Candidates, int Default)> Lanes { get; } = new();
     }
+
+    // The kernel of an encoder (null: none fits). A type's encoder is another program once its writing is searched harder or by
+    // another method (BlockWriters), with a kernel of its own.
+    private sealed record Writer(BlockProgram Encoder, Ready? Ready);
 
     private readonly ConditionalWeakTable<ElementType, Chosen> _types = new();
     private readonly Dictionary<string, object?> _kernels = new(StringComparer.Ordinal);
@@ -937,7 +943,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         // A row's last block may hold values past it; blocks joined to a word, whole blocks and part of the last word too.
         bool ragged = dim % program.BlockValues != 0 || (program.JoinedBlocks > 1 && (words != chunks * program.Lanes || bytes % 4 != 0));
-        if (WriteKernel(type, new(program, ragged, settings.Unaligned)) is not { } ready || !Fits(Blocks(total, ready.Threads), 1))
+        if (WriteKernel(type, encoder, new(program, ragged, settings.Unaligned)) is not { } ready || !Fits(Blocks(total, ready.Threads), 1))
         {
             return false;
         }
@@ -952,27 +958,29 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     // its last bytes by themselves where it ends within a word.
     private static BlockProgram WholeBytes(BlockProgram encoder) => encoder.BlockBytes < 4 ? encoder.Join(4 / Divides(4, encoder.BlockBytes)) : encoder;
 
-    private Ready? WriteKernel(ElementType type, GcnKernels.StoredWriteForm form)
+    private Ready? WriteKernel(ElementType type, BlockProgram encoder, GcnKernels.StoredWriteForm form)
     {
-        var program = form.Encoder;
-        var chosen = _types.GetOrCreateValue(type);
-        var shape = new Shape(Use.Write, 0, program.BlockValues, form.Ragged ? 1 : 0);
-        if (chosen.ByShape.TryGetValue(shape, out var ready))
+        ref var writer = ref _types.GetOrCreateValue(type).Writers[form.Ragged ? 1 : 0];
+        if (Volatile.Read(ref writer) is { } known && ReferenceEquals(known.Encoder, encoder))
         {
-            return ready;
+            return known.Ready;
         }
 
         lock (_gate)
         {
+            var program = form.Encoder;
+            Ready? ready = null;
             foreach (var (held, threads, write) in Writes(form))
             {
                 if (Kernel(Text($"write|{program.Signature}|{program.JoinedBlocks}|{form.Ragged}|{held}|{threads}"), write, out _) is { } kernel)
                 {
-                    return chosen.ByShape[shape] = new(kernel, program.Lanes, program.BlockValues, Tables(program.Tables), Threads: threads);
+                    ready = new(kernel, program.Lanes, program.BlockValues, Tables(program.Tables), Threads: threads);
+                    break;
                 }
             }
 
-            return chosen.ByShape[shape] = null;
+            Volatile.Write(ref writer, new Writer(encoder, ready));
+            return ready;
         }
     }
 

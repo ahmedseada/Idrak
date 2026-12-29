@@ -37,6 +37,7 @@ internal abstract partial class Tests
         ("gcn kernels: stored: an encoder written straight, as loops (random ones too) and with aligned accesses alone gives a cache the CPU's bytes; straight, more values alive at once than registers go to local memory", GcnStoredCacheForms),
         ("gcn kernels: stored: attention over a stored cache equals attention_decode_f32's and attention_tiled_r2/r4/r8_f32's over the expanded cache bit for bit (a window, a soft-cap, two splits merged)", AlsoInexact(GcnStoredAttention)),
         ("gcn kernels: stored: kernels are made once for a program and its shape whatever the type's name, tables kept once, more lanes than the registers hold halved until they fit, the settings obeyed, and a type past every register refused without a failure", GcnStoredPlans),
+        ("gcn kernels: stored: a cache is written by the program of the effort set at the time, as the CPU writes it, and by the first one's again when that is set back; over every type with a program for devices at each effort", GcnStoredCacheEfforts),
         ("gcn kernels: stored: a later start on the same device takes every kernel, choice and refusal from what the first kept, writing and assembling none, with the same results; kernels gone, answers spoiled or other settings are worked out anew", GcnStoredLaterStart),
         ("gcn kernels: stored: a type whose program takes more registers than the GPU has is refused before it is kept: a GGUF model loads it as float32, its summary naming the device and the type, with no stored operation through the host; the file's own type is kept there", GcnStoredRefusedAtLoad),
         ("hip: the kernel set's image declares every kernel within the launch's argument bytes (the experts' about a kilobyte)", HipKernelSetLayouts),
@@ -905,6 +906,60 @@ internal abstract partial class Tests
                 }
             }
         }
+    }
+
+    internal static void GcnStoredCacheEfforts(Device device)
+    {
+        _ = device;
+        const int Heads = 2, Capacity = 3, Steps = 2, Position = 1;
+        var random = new Random(69);
+        var cpu = CpuBackend.Instance;
+        int usual = BlockWriters.StepEffort;
+        var seen = new List<string>();
+        int told = 0;
+        try
+        {
+            foreach (var type in ElementTypes.All.Where(t => t.Decoder is not null))
+            {
+                (BlockWriters.StepEffort, var programs) = (1, new BlockProgram?[2]);
+                programs[1] = type.Encoder;
+                BlockWriters.StepEffort = 0;
+                programs[0] = type.Encoder;
+                if (programs is not [{ } guess, { } search] || guess.Signature == search.Signature)
+                {
+                    continue;
+                }
+
+                seen.Add($"{type.Name} ({guess.Instructions.Length} and {search.Instructions.Length} steps)");
+                int dim = StoredRow(type, 16), words = type.RowWords(dim);
+                float[] source = RowsRandom(random, Heads * Steps * dim, 2f), before = new float[Heads * Capacity * words];
+                random.NextBytes(MemoryMarshal.AsBytes(before.AsSpan()));
+                var host = new StoredInterpreter(StoredIsas[0]);
+                var kernels = new GcnStoredKernels(host, new());
+                var written = new List<uint[]>();
+                foreach (int effort in (int[])[0, 1, 0])
+                {
+                    BlockWriters.StepEffort = effort;
+                    uint[] wanted = MemoryMarshal.Cast<float, uint>(RowsOnCpu([source, before, [Position]], (_, s) => cpu.KeyValueWriteStored(s[0], s[1], s[2], Heads, Steps, Capacity, dim, type))[1].AsSpan()).ToArray();
+                    ulong cache = host.Memory.Map<float>("cache", before);
+                    Check(kernels.Write(type, host.Memory.Map<float>("source", source), cache, host.Memory.Map<float>("position", [Position]), Heads, Steps, Capacity, dim), $"{type.Name} at effort {effort}: not written");
+                    uint[] given = host.Memory.Read<uint>(cache, before.Length);
+                    int same = given.AsSpan().CommonPrefixLength(wanted);
+                    Check(same == given.Length, $"{type.Name} at effort {effort}: word {same} (row {same / words}, word {same % words} of {words}) is not the CPU's");
+                    written.Add(given);
+                }
+
+                Check(written[0].AsSpan().SequenceEqual(written[2]), $"{type.Name}: the first effort writes other bytes when it is set again");
+                told += written[0].AsSpan().SequenceEqual(written[1]) ? 0 : 1;      // both may choose the same codes for these rows
+            }
+        }
+        finally
+        {
+            BlockWriters.StepEffort = usual;
+        }
+
+        Check(told > 0 && 2 * told >= seen.Count, $"the efforts' bytes differ for {told} types of {seen.Count} with a program at each: too few to tell the programs apart");
+        Console.WriteLine($"    {string.Join(", ", seen)}");
     }
 
     // Rows written into a cache whose every word holds something else, beside the CPU's; `refused`: whether a kernel tried before

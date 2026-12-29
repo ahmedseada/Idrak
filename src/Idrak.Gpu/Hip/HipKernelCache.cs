@@ -12,7 +12,8 @@ namespace Idrak.Gpu.Hip;
 /// (ComputeResources.CacheFolder: IDRAK_CACHE, or ~/.cache/idrak) under hip/kernels/; the key hashes everything the
 /// code depends on: every kernel's GCN text (<see cref="KeyOf"/>: HIP's whole kernel set, one code object), the options
 /// (the code object format), the target, the runtime and driver versions, the device's identity and the library's
-/// version. No compiler version: Idrak is the compiler, so the library's version stands for it. A file of another key is
+/// build. No compiler version: Idrak is the compiler, so the library's build stands for it: another one may place a wait or
+/// a register differently for the same text, and code an older one got wrong must not come back. A file of another key is
 /// never read, and a file the runtime refuses (or whose metadata does not read) is deleted and assembled again. Each file
 /// holds the SHA-256 of its code object before it (<see cref="Store"/>): one whose contents no longer match (changed on
 /// disk, cut short, or written by an older format) is deleted and assembled again, never loaded. IDRAK_HIP_KERNEL_CACHE=0
@@ -20,8 +21,23 @@ namespace Idrak.Gpu.Hip;
 /// </summary>
 internal sealed class HipKernelCache(string? folder)
 {
-    /// <summary>Bumped when the way a key is formed, or a file is laid out, changes (2: the content hash before the code).</summary>
-    private const int FormatVersion = 2;
+    /// <summary>Bumped when the way a key is formed, or a file is laid out, changes (2: the content hash before the code; 3: the library's build).</summary>
+    private const int FormatVersion = 3;
+
+    // The library's version, and what names its build where it does (one made again from the same source has the same).
+    private static readonly string Build = $"{typeof(HipKernelCache).Assembly.GetName().Version} {ModuleOf()}";
+
+    private static string ModuleOf()
+    {
+        try
+        {
+            return typeof(HipKernelCache).Module.ModuleVersionId.ToString("N");
+        }
+        catch (Exception e) when (e is InvalidOperationException or NotSupportedException)
+        {
+            return "";
+        }
+    }
 
     // A file: this magic, the SHA-256 of the code object, then the code object.
     private static ReadOnlySpan<byte> Magic => "IDRKHCO2"u8;
@@ -62,7 +78,7 @@ internal sealed class HipKernelCache(string? folder)
     {
         var text = new StringBuilder()
             .Append(FormatVersion).Append('\n')
-            .Append(typeof(HipKernelCache).Assembly.GetName().Version).Append('\n')
+            .Append(Build).Append('\n')
             .Append(architecture).Append('\n')
             .Append(device).Append('\n')
             .Append(versions).Append('\n')
@@ -79,16 +95,24 @@ internal sealed class HipKernelCache(string? folder)
     /// </summary>
     public static string KeyOf(IReadOnlyList<GcnKernelSource> kernels, IEnumerable<string> options, string target, string device, string versions)
     {
-        ArgumentNullException.ThrowIfNull(kernels);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(Encoding.UTF8.GetBytes(new StringBuilder()
+        return HashOf(kernels, new StringBuilder()
             .Append(FormatVersion).Append('\n')
-            .Append(typeof(HipKernelCache).Assembly.GetName().Version).Append('\n')
+            .Append(Build).Append('\n')
             .Append(target).Append('\n')
             .Append(device).Append('\n')
             .Append(versions).Append('\n')
-            .AppendJoin(' ', options).Append('\n')
-            .Append(kernels.Count).Append('\n').ToString()));
+            .AppendJoin(' ', options).Append('\n').ToString());
+    }
+
+    /// <summary>
+    /// A hash of <paramref name="scope"/> and every kernel's name and text, whatever build of the library wrote them: what
+    /// measurements of the kernels are kept under, which another build need not take again.
+    /// </summary>
+    public static string HashOf(IReadOnlyList<GcnKernelSource> kernels, string scope)
+    {
+        ArgumentNullException.ThrowIfNull(kernels);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{scope}{kernels.Count}\n")));
         foreach (var kernel in kernels)
         {
             hash.AppendData(Encoding.UTF8.GetBytes(kernel.Name + "\n" + kernel.Text.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n"));

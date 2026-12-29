@@ -252,7 +252,7 @@ internal abstract partial class Tests
         uint[] Run(GcnKernelImage image, ulong seed)
         {
             var memory = new GcnMemory();
-            ulong parts = memory.Map("parts", 128 * 4), counter = memory.Map("counter", 4), output = memory.Map("out", 64 * 4);
+            ulong parts = memory.Map("parts", 128 * 4), counter = memory.Map<int>("counter", [0]), output = memory.Map("out", 64 * 4);
             var arguments = new byte[24];
             BinaryPrimitives.WriteUInt64LittleEndian(arguments, parts);
             BinaryPrimitives.WriteUInt64LittleEndian(arguments.AsSpan(8), counter);

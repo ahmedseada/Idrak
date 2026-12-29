@@ -673,6 +673,13 @@ internal static partial class GcnKernels
             {
                 w.L($"v_fma_f32 {acc[i]}, %s{held[e / inputs, i] + e % inputs}, {weight}, {acc[i]}");
             }
+
+            // The inputs of the next part, so they are there when its weights are. Scalar loads come back in any order, so the
+            // wait for one is for all of them: these are asked for once this part's have been waited for, not before.
+            if (e % inputs == 0 && e / inputs + 1 < lanes / inputs)
+            {
+                Inputs(e / inputs + 1);
+            }
         })
         {
             Begin = scales.Begin,
@@ -680,14 +687,6 @@ internal static partial class GcnKernels
             {
                 scales.Step(position);
                 Inputs(0);
-            },
-            Before = e =>
-            {
-                // The inputs a part ahead, so they are there when their weights are.
-                if (e % inputs == 0 && e / inputs + 1 < lanes / inputs)
-                {
-                    Inputs(e / inputs + 1);
-                }
             },
             Next = () =>
             {

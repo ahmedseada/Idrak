@@ -12,7 +12,10 @@ namespace Idrak.Gpu.Hip;
 // score for every operation issued (its upper bound) and what a wait has retired (its lower bound); a register holds
 // the score of the operation that writes it. Counters that complete in order wait for just the operations up to that
 // one (vmcnt(1) when one newer is in flight); a counter with an operation that completes out of order in flight (SMEM,
-// FLAT), or two classes mixed, waits to 0. s_barrier waits for every counter first where the family's barrier does not.
+// FLAT), or two classes mixed, waits to 0. Only a wait proves an operation done: a counter that has reached the most it
+// holds says that one of them is, not which, so an operation with more than that after it is waited for all the same (with
+// the counter's most less one, which it is likely past). s_barrier waits for every counter first where the family's
+// barrier does not.
 // Where the family counts stores apart (gfx10 and later: vscnt), they wait by s_waitcnt_vscnt null, n: their data
 // registers are read at issue, so only a barrier (or the text's own wait) waits for them.
 // Across blocks the state at a block's start merges its predecessors' (the most in flight, each register's newest
@@ -367,11 +370,13 @@ internal sealed partial class GcnAssembler
         return classes > 1;
     }
 
+    // The oldest operations but _need[c] are done, where all in flight complete in order; else any may be left, until none is (a
+    // wait the text writes for all but some of its scalar loads).
     private void ApplyWait()
     {
         for (int c = 0; c < Counters; c++)
         {
-            if (_need[c] >= 0)
+            if (_need[c] == 0 || (_need[c] > 0 && !OutOfOrder(c)))
             {
                 _lb[c] = Math.Max(_lb[c], _ub[c] - _need[c]);
             }
@@ -408,8 +413,6 @@ internal sealed partial class GcnAssembler
             {
                 _score[c * RegisterSpace + _writes[n]] = score;
             }
-
-            _lb[c] = Math.Max(_lb[c], _ub[c] - _limit[c]);
         }
 
         if ((counting.DataLock & GcnCounter.Exp) != 0)
@@ -423,14 +426,13 @@ internal sealed partial class GcnAssembler
                     _score.AsSpan(2 * RegisterSpace + code, count).Fill(score);
                 }
             }
-
-            _lb[2] = Math.Max(_lb[2], _ub[2] - _limit[2]);
         }
     }
 
     // ---------------------------------------------------------------------------------------------------------------
     // States at block starts, relative to each counter's newest operation: per counter the operations in flight, then
-    // per register and per class how many newer ones there are (255: none pending); then the hazards' part.
+    // per register and per class how many newer ones there are (255: none pending); then the hazards' part. More than the
+    // counter holds are kept as the most it does, each still pending: the wait for one of them is the same.
     // ---------------------------------------------------------------------------------------------------------------
 
     private void InitialState(Span<byte> state)
@@ -448,19 +450,19 @@ internal sealed partial class GcnAssembler
     {
         for (int c = 0; c < Counters; c++)
         {
-            int ub = _ub[c], lb = _lb[c];
+            int ub = _ub[c], lb = _lb[c], most = _limit[c];
             var counter = state.Slice(c * CounterBytes, CounterBytes);
-            counter[0] = (byte)Math.Min(ub - lb, 254);
+            counter[0] = (byte)Math.Min(ub - lb, most);
             for (int r = 0; r < RegisterSpace; r++)
             {
                 int score = _score[c * RegisterSpace + r];
-                counter[1 + r] = score > lb ? (byte)Math.Min(ub - score, 254) : byte.MaxValue;
+                counter[1 + r] = score > lb ? (byte)Math.Min(ub - score, most - 1) : byte.MaxValue;
             }
 
             for (int cls = 0; cls < Classes; cls++)
             {
                 int score = _classScore[c * Classes + cls];
-                counter[1 + RegisterSpace + cls] = score > lb ? (byte)Math.Min(ub - score, 254) : byte.MaxValue;
+                counter[1 + RegisterSpace + cls] = score > lb ? (byte)Math.Min(ub - score, most - 1) : byte.MaxValue;
             }
         }
 
