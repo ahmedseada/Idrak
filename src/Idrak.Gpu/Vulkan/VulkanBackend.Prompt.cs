@@ -279,8 +279,8 @@ internal sealed partial class VulkanBackend
     // Candidates of a prompt-sized packed product that can run here: the tiled kernel at each candidate width whose
     // blocks the device's workgroup counts take, the few-rows kernels in the prompt-sized products' order when their
     // blocks fit and the weights fit one binding (`windowed`: they do not), expanding the weights when a float copy fits
-    // one storage, the cooperative-matrix kernel where the device has one and its blocks fit; written to `into`
-    // (PromptCandidatesMost long).
+    // one storage, the cooperative-matrix kernel where the device has one, its blocks fit and the product fills one
+    // (FillsMatrixBlock; a test's forced kernel runs on any size); written to `into` (PromptCandidatesMost long).
     private ReadOnlySpan<int> PromptCandidates(VulkanKernels.PackedFormat format, int m, int n, int k, bool windowed, Span<int> into)
     {
         int count = 0;
@@ -304,7 +304,8 @@ internal sealed partial class VulkanBackend
         }
 
         const int Block = VulkanKernels.CoopBlock;
-        if ((n + Block - 1) / Block <= Limits.MaxGroupsX && (m + Block - 1) / Block <= Limits.MaxGroupsY && CoopKernel(format) is not null)
+        if ((n + Block - 1) / Block <= Limits.MaxGroupsX && (m + Block - 1) / Block <= Limits.MaxGroupsY && CoopKernel(format) is not null
+            && (PackedPromptKernel is not null || FillsMatrixBlock(m, n)))
         {
             into[count++] = WithWidth(Width, PromptCoop);
         }

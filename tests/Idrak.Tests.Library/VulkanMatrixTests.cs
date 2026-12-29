@@ -20,6 +20,7 @@ internal abstract partial class Tests
         ("vulkan matrix units: the cooperative-matrix shape comes from what the device reports (float16 operands, float32 sums, subgroup scope, a shape the kernels tile; the most multiply-adds per operation)", VulkanMatrixShapeChoice),
         ("vulkan matrix units: without cooperative matrices nothing changes (no matrix kernel is a candidate or runs; asking for one runs the float32 kernels, matching the CPU)", VulkanMatrixAbsent),
         ("vulkan matrix units: the cooperative-matrix products match the CPU within float32 error (float32 every transpose, batches, beta; int8, int4, bfloat16 prompts; partial blocks; rows and columns from 1e-12 to 1e12 and past 65504; the device's matrices, or emulated in several shapes and subgroup counts)", VulkanMatrixProducts),
+        ("vulkan matrix units: a product of less than a block of rows or columns (a decoding step, a short text) is never given to the cooperative matrices, whatever was measured or stored: a row gives the same bits alone and among others (float32; int8, int4, bfloat16 prompts)", VulkanMatrixSmall),
     ];
 
     internal static VkCooperativeMatrixProperties MatrixProperties(uint m, uint n, uint k, uint a = 0, uint b = 0, uint c = 1, uint result = 1, uint scope = 3) =>
@@ -150,6 +151,120 @@ internal abstract partial class Tests
             VulkanBackend.CoopWidthOverride = null;
             VulkanBackend.MatMulKernel = null;
             VulkanBackend.PackedPromptKernel = null;
+            VulkanBackend.TuningCacheFile = savedCache;
+            File.Delete(cache);
+        }
+    }
+
+    internal static void VulkanMatrixSmall(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_VULKAN_KERNELS") is "0" or "false")
+        {
+            Skip("IDRAK_VULKAN_KERNELS=0: kernels off");
+        }
+
+        var own = (VulkanBackend)device.Backend;
+        string? savedCache = VulkanBackend.TuningCacheFile;
+        string cache = Path.Combine(Path.GetTempPath(), $"idrak-matrix-small-{Environment.ProcessId}.tsv");
+        VulkanBackend.TuningCacheFile = cache;
+        VulkanBackend.EmulatedMatrixUnits = own.MatrixShape is null ? new(16, 16, 16) : null;
+        try
+        {
+            WithBackend(device.Ordinal, mapped: true, backend =>
+            {
+                if (backend.MatrixShape is null)
+                {
+                    Console.WriteLine($"    ({device}: no cooperative matrices, and the emulation cannot run)");
+                    return;
+                }
+
+                const int Matrix = 3;                                          // the cooperative matrices, of the float32 kernels
+                const int PromptMatrix = 4;                                    // and of the packed prompts'
+                var random = new Random(43);
+                var kernels = new ConcurrentDictionary<string, long>();
+                backend.DispatchesByKernel = kernels;
+                int otherBits = 0, cases = 0;
+                foreach (var (m, n, k) in new[] { (1, 32, 64), (1, 24, 32), (40, 32, 64), (1, 200, 300), (63, 64, 64), (64, 63, 64) })
+                {
+                    foreach (var (ta, tb) in new[] { (false, false), (true, false), (false, true), (true, true) })
+                    {
+                        string what = $"{m}×{n}×{k}{(ta ? ", a transposed" : "")}{(tb ? ", b transposed" : "")}";
+                        float[] a = [.. Enumerable.Range(0, m * k).Select(_ => 2 * random.NextSingle() - 1)], b = [.. Enumerable.Range(0, k * n).Select(_ => 2 * random.NextSingle() - 1)];
+                        using var held = new OrderStorages(backend);
+                        var (x, w) = (held.Up(a), held.Up(b));
+                        float[] Product(int? kernel)
+                        {
+                            var y = held.Out(m * n);
+                            VulkanBackend.MatMulKernel = kernel;
+                            try
+                            {
+                                backend.BatchedMatMul(x, w, y, 1, m, n, k, ta, tb, 0f);
+                                return held.Down(y);
+                            }
+                            finally
+                            {
+                                VulkanBackend.MatMulKernel = null;
+                            }
+                        }
+
+                        float[] ordered = Product(0);
+                        cases++;
+                        otherBits += Product(Matrix).AsSpan().SequenceEqual(ordered) ? 0 : 1;
+                        kernels.Clear();
+                        Check(Product(null).AsSpan().SequenceEqual(ordered), $"{what}, measured now: the ordered kernels' bits");
+                        backend.TakeChoice(new VulkanTuneKey(VulkanTuneOp.MatMul, (ta ? 2 : 0) + (tb ? 1 : 0), 1, m, n, k), Matrix);
+                        Check(Product(null).AsSpan().SequenceEqual(ordered), $"{what}, with the matrices stored as its choice: the ordered kernels' bits");
+                        Check(!kernels.Keys.Any(name => name.StartsWith("coop_", StringComparison.Ordinal)), $"{what}: ran {string.Join(", ", kernels.Keys)}");
+                    }
+                }
+
+                Console.WriteLine($"    ({device}: the cooperative matrices, asked for, give other bits in {otherBits} of {cases} of these products)");
+
+                // Packed prompts of fewer rows than a block, with the matrices stored as their choice.
+                foreach (var format in new[] { VulkanKernels.PackedFormat.Int8, VulkanKernels.PackedFormat.Int4, VulkanKernels.PackedFormat.BFloat16 })
+                {
+                    const int M = 48, K = 96, N = 128;
+                    int words = K * (N / VulkanKernels.ColumnsPerWord(format));
+                    float[] packed = [.. Enumerable.Range(0, words).Select(_ => BitConverter.Int32BitsToSingle(format == VulkanKernels.PackedFormat.BFloat16
+                        ? random.Next(0x3C00, 0x3F80) | random.Next(0x3C00, 0x3F80) << 16 : random.Next()))];
+                    using var held = new OrderStorages(backend);
+                    var (x, q) = (held.Up([.. Enumerable.Range(0, M * K).Select(_ => 2 * random.NextSingle() - 1)]), held.Up(packed));
+                    var scales = held.Up([.. Enumerable.Range(0, (K + 31) / 32 * N).Select(_ => 0.01f + 0.01f * random.NextSingle())]);
+                    float[] Prompt()
+                    {
+                        var y = held.Out(M * N);
+                        switch (format)
+                        {
+                            case VulkanKernels.PackedFormat.Int8:
+                                backend.Int8MatMul(x, q, scales, y, M, N, K);
+                                break;
+                            case VulkanKernels.PackedFormat.Int4:
+                                backend.Int4MatMul(x, q, scales, y, M, N, K);
+                                break;
+                            default:
+                                backend.BFloat16MatMul(x, q, y, M, N, K);
+                                break;
+                        }
+
+                        return held.Down(y);
+                    }
+
+                    kernels.Clear();
+                    float[] measured = Prompt();
+                    backend.TakeChoice(new VulkanTuneKey(VulkanTuneOp.PackedPrompt, (int)format, M, N, K), PromptMatrix);
+                    Check(Prompt().AsSpan().SequenceEqual(measured), $"{format} {M}×{K}→{N}, with the matrices stored as its choice: the same bits");
+                    Check(!kernels.Keys.Any(name => name.StartsWith("coop_", StringComparison.Ordinal)), $"{format} {M}×{K}→{N}: ran {string.Join(", ", kernels.Keys)}");
+                }
+            });
+        }
+        finally
+        {
+            VulkanBackend.EmulatedMatrixUnits = null;
             VulkanBackend.TuningCacheFile = savedCache;
             File.Delete(cache);
         }

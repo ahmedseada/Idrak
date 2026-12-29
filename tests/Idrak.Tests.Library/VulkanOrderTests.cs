@@ -162,7 +162,7 @@ internal abstract partial class Tests
     }
 
     // Storages of one case on a backend: uploaded inputs, zeroed outputs, downloaded at the end, freed together.
-    internal sealed class OrderStorages(VulkanBackend backend)
+    internal sealed class OrderStorages(VulkanBackend backend) : IDisposable
     {
         private readonly List<Storage> _made = [];
 
@@ -370,7 +370,8 @@ internal abstract partial class Tests
     {
         var random = new Random(47);
         var runs = new List<OrderRun>();
-        foreach (var (batch, m, n, k) in new[] { (2, 33, 70, 100), (1, 130, 65, 257), (3, 5, 9, 1000) })
+        // The last ones are a decoding step's (one row) and a short text's: a product no larger than a workgroup's block.
+        foreach (var (batch, m, n, k) in new[] { (2, 33, 70, 100), (1, 130, 65, 257), (3, 5, 9, 1000), (1, 1, 32, 64), (1, 40, 32, 64), (1, 1, 97, 32), (2, 1, 1, 300) })
         {
             foreach (var (ta, tb) in new[] { (false, false), (true, false), (false, true), (true, true) })
             {

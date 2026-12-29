@@ -870,13 +870,13 @@ internal sealed partial class VulkanBackend
     // The choice known for a float32 product, or its class's (kept for the shape too, so the float32 product follows), or -1.
     private int Known(VulkanTuneKey key, int m, int outputs)
     {
-        if (TryTuned(key, out int chosen) && MatValid(chosen, m, outputs))
+        if (TryTuned(key, out int chosen) && MatMay(chosen, m, outputs))
         {
             return chosen;
         }
 
         var kin = key with { B = TuneSizes.Class(m) };
-        return kin != key && TryTuned(kin, out chosen) && MatValid(chosen, m, outputs) ? Keep(key, chosen, [chosen]) : -1;
+        return kin != key && TryTuned(kin, out chosen) && MatMay(chosen, m, outputs) ? Keep(key, chosen, [chosen]) : -1;
     }
 
     // Measures the float32 product (and its reduced-precision kernel) over a panel of the weights laid out as it reads them.

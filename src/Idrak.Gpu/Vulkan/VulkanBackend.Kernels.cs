@@ -869,6 +869,18 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // The float32 kernels that add every output's k terms in their order, so any of them gives the same bits.
     private static bool MatOrdered(int choice) => (choice & Rest) is MatSmall or MatTiled or MatBlocked or MatStaged;
 
+    /// <summary>
+    /// Whether a product may be given to the cooperative matrices in float32: from a whole block of rows and columns
+    /// (<see cref="VulkanKernels.CoopBlock"/>). They are as precise as the other kernels but add in an order of their own, so
+    /// the bits differ. A smaller product (a decoding step, a short piece of a text) leaves most of the block idle, and a
+    /// timing that picks them there is chance; it keeps the one order of the other kernels, so tokens fed one at a time or in
+    /// short pieces round as they do together, whatever was measured.
+    /// </summary>
+    internal static bool FillsMatrixBlock(int m, int n) => Math.Min(m, n) >= VulkanKernels.CoopBlock;
+
+    // Whether a measured or stored choice of a float32 product may run it (a test's forced kernel asks MatValid alone).
+    private bool MatMay(int choice, int m, int n) => MatValid(choice, m, n) && ((choice & Rest) != MatCoop || FillsMatrixBlock(m, n));
+
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
         if (!Fit(a, b, c))
@@ -896,7 +908,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         else
         {
             var key = new VulkanTuneKey(VulkanTuneOp.MatMul, (transA ? 2 : 0) + (transB ? 1 : 0), batch, m, n, k);
-            if (!TryTuned(key, out chosen) || !MatValid(chosen, m, n))
+            if (!TryTuned(key, out chosen) || !MatMay(chosen, m, n))
             {
                 chosen = fallback;
                 if (CanTune)
@@ -969,7 +981,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // At each candidate width: the small kernel (an invocation per output, any shape), the tiled one, the register-blocked
     // one and, for sums longer than its stage, the staged one, where their workgroup counts fit; and the cooperative-matrix
-    // kernel (its own width) where the device has cooperative matrices.
+    // kernel (its own width) where the device has cooperative matrices and the product fills a block of them.
     private int[] MatCandidates(int m, int n, int k)
     {
         var candidates = new List<int>(4 * CandidateWidths.Length + 1);
@@ -984,7 +996,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             }
         }
 
-        if (MatValid(WithWidth(Width, MatCoop), m, n))
+        if (MatMay(WithWidth(Width, MatCoop), m, n))
         {
             candidates.Add(WithWidth(Width, MatCoop));
         }
