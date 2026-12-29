@@ -70,7 +70,7 @@ internal static partial class VulkanKernels
     /// <summary>What a kernel over stored values is made for, its programs apart.</summary>
     /// <param name="Form">The operation.</param>
     /// <param name="Width">Invocations a workgroup.</param>
-    /// <param name="Rows">Rows of x an invocation multiplies (<see cref="StoredForm.Direct"/>); the blocks of a cached row after the last whole group (<see cref="StoredForm.CacheWrite"/>).</param>
+    /// <param name="Rows">Rows of x an invocation multiplies (<see cref="StoredForm.Direct"/>).</param>
     /// <param name="Depth">Rows of k staged a step (<see cref="StoredForm.Tile"/>); the parts of a sum (<see cref="StoredForm.TransposedSplit"/>).</param>
     /// <param name="Scales">The scales' form.</param>
     /// <param name="Zeros">Whether there are zero points.</param>
@@ -625,7 +625,7 @@ internal static partial class VulkanKernels
 
     // source [heads · steps, dim] stored with a type's encoder at positions position[0] + step of cache [heads, capacity,
     // words]: an invocation stores the fewest blocks that end on a word (two write no word together), and one a row the blocks
-    // after the last whole group (spec.Rows, 0: none). Values past dim are zeros. Several blocks are written one after another
+    // after the last whole group (`rest`, 0: none), one kernel for rows of any length. Values past dim are zeros. Several blocks are written one after another
     // in a loop, their bytes put together in the invocation's own words: written out side by side they are so long a program
     // that a driver may take minutes to compile it (four blocks of 32 values in 17 bytes).
     private static StoredKernel StoredCacheWrite(string name, StoredSpec spec, BlockProgram encoder)
@@ -641,9 +641,9 @@ internal static partial class VulkanKernels
         var tables = new BlockTables(k, spec.Inline, encoder);
         var (cache, position) = (k.Buffer("cache"), k.Buffer("position"));
         var (heads, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
-        var (rowWords, groups) = (k.PushInt("words"), k.PushInt("groups"));   // a cached row's words, and its whole groups
+        var (rowWords, groups, rest) = (k.PushInt("words"), k.PushInt("groups"), k.PushInt("rest"));     // a cached row's words, its whole groups and the blocks after them
         var start = position[k.Int(0)].ToInt();
-        var each = spec.Rows > 0 ? groups + 1 : groups;
+        var each = k.Select(rest > 0, groups + 1, groups);
         var made = group > 1 ? k.LocalArray(words + 1) : null;
         Grid(k, heads * steps * each, i =>
         {
@@ -676,7 +676,7 @@ internal static partial class VulkanKernels
             }
 
             var whole = part < groups;
-            k.For(k.Int(0), k.Select(whole, k.Int(group), k.Int(spec.Rows)), b =>
+            k.For(k.Int(0), k.Select(whole, k.Int(group), rest), b =>
             {
                 var stored = Encoded((part * group + b) * encoder.BlockValues);
                 var (at, shift) = (b * size >> 2, ((b * size & 3) << 3));
@@ -690,7 +690,7 @@ internal static partial class VulkanKernels
 
                 made[k.Min(at + stored.Length, k.Int(words))] = low.AsFloat();     // the next block's first word starts from it
             });
-            k.For(k.Int(0), k.Select(whole, k.Int(words), k.Int((spec.Rows * size + 3) / 4)), w => cache[to + w] = made[w]);
+            k.For(k.Int(0), k.Select(whole, k.Int(words), (rest * size + 3) >> 2), w => cache[to + w] = made[w]);
         });
         return new StoredKernel(k.Build(), tables.Words);
     }

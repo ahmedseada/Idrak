@@ -1042,9 +1042,9 @@ internal sealed partial class VulkanBackend
     private void RunCacheWrite(bool inside, BlockProgram encoder, Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
     {
         int group = VulkanKernels.StoredWriteBlocks(encoder.BlockBytes), blocks = type.RowValues(dim) / encoder.BlockValues, groups = blocks / group, rest = blocks % group;
-        var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.CacheWrite, Width, rest, inside: inside), encoder);
-        Span<byte> b = stackalloc byte[24];
-        var push = new Push(b).I(heads).I(steps).I(capacity).I(dim).I(type.RowWords(dim)).I(groups).Bytes;
+        var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.CacheWrite, Width, inside: inside), encoder);
+        Span<byte> b = stackalloc byte[28];
+        var push = new Push(b).I(heads).I(steps).I(capacity).I(dim).I(type.RowWords(dim)).I(groups).I(rest).Bytes;
         uint count = GridGroups((long)heads * steps * (groups + (rest > 0 ? 1 : 0)));
         Dispatch(kernel.Kernel, count, 1, 1, kernel.Tables is { } tables ? [source, tables, cache, position] : [source, cache, position], push);
     }
