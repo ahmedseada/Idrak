@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Cuda;
 
 namespace Idrak.Gpu.Hip;
@@ -67,6 +68,8 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
 
     int IGcnStoredHost.LocalMemory => DeviceLimits.SharedMemoryPerBlock;
 
+    bool IGcnStoredHost.Named => Profiling;
+
     ulong IGcnStoredHost.Keep(int[] words)
     {
         var storage = Allocate(words.Length, zeroed: false);
@@ -98,7 +101,7 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
 
     void IGcnStoredHost.Launch(object kernel, int blocksX, int blocksY, ReadOnlySpan<ulong> values, string what, double flops)
     {
-        if (Profiling)
+        if (what.Length > 0)
         {
             LabelNextLaunch(what, flops);
         }

@@ -30,6 +30,12 @@ whose metadata does not read, is deleted and assembled again. The load is report
 (`KernelsLoaded`: from the cache or assembled, the time, the kernels and the bytes), so `--verbose` shows the cold
 assembly apart from the warm load.
 
+Weights and key/value caches kept in a type's own blocks (a GGUF block format, or any element type an app describes with
+a `Decoder`, and an `Encoder` where values are written) are computed on as stored: Idrak writes the kernels for a type at
+run time from its description, once for each program and shape, and keeps them in the kernel cache as a plug-in's.
+Products give the bits the expanded weights would. These kernels are proven by Idrak's GCN interpreter alone so far; the
+test groups `block programs` and `keep packed` run them on a GPU (`IDRAK_DEVICES=hip:0 IDRAK_FILTER="block programs|keep packed"`).
+
 The kernels are unavailable, and every operation takes the host fallback, when `IDRAK_HIP_KERNELS=0` turns them off,
 when the GPU reports a target no registered GCN family handles (the reason names it: "not registered"; gfx9 is built
 in, other families are not built yet), or when the runtime refuses the code object in every format. The

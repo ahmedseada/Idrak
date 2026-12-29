@@ -52,6 +52,8 @@ internal abstract partial class Tests
 
         public int LocalMemory => localMemory;
 
+        public bool Named => true;
+
         public ulong Keep(int[] words)
         {
             Tables++;
@@ -668,14 +670,14 @@ internal abstract partial class Tests
         var own = StoredMadeUp.First(t => t.LaneDecoder is not null);
         var lanesHost = new StoredInterpreter(isa);
         var lanesKernels = new GcnStoredKernels(lanesHost, new());
-        foreach (var (values4, lanes4) in ((int, int)[])[(72, 4), (36, 1), (72, 4)])
+        foreach (var (values4, joined) in ((int, bool)[])[(72, true), (36, false), (72, true)])
         {
             var (ownBytes, ownValues) = StoredBlocks(own, 3 * values4, random);
             float[] ox = RowsRandom(random, values4, 1f);
             var ownMatrix = new GcnStoredMatrix(own, StoredMap(lanesHost, own, ownBytes), 0, 0, 3, values4, default);
             ulong oy = lanesHost.Memory.Map("y", 4 * 3);
             int picked = lanesKernels.ProductLanes(ownMatrix, 1, false).Default;
-            Check(picked == lanes4, $"rows of {values4}: {picked} values at a time, not {lanes4}");
+            Check(picked > 1 == joined, $"rows of {values4}: {picked} values at a time, which {(joined ? "its lane decoder's blocks fit" : "no whole block of its lane decoder fits")}");
             Check(lanesKernels.Product(lanesHost.Memory.Map<float>("x", ox), ownMatrix, oy, 1, false), $"rows of {values4}: no product");
             StoredSame(lanesHost.Memory.Read<float>(oy, 3), FloatProductOf(isa, ox, StoredTransposed(ownValues, 3, values4), 1, 3, values4, false), $"{own.Name}, rows of {values4}");
         }

@@ -129,7 +129,8 @@ internal sealed class HipKernelCache(string? folder)
                 return null;
             }
 
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            // Shared for deletion too: a refused file is deleted while it is still open here, which Windows allows only then.
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             long length = file.Length;
             Span<byte> header = stackalloc byte[Magic.Length + HashBytes];
             if (length < HeaderBytes || length - HeaderBytes > Array.MaxLength)

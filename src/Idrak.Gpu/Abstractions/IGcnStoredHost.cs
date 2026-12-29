@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak.Gpu.Hip;
+
+namespace Idrak.Gpu.Abstractions;
+
+/// <summary>What runs the stored types' kernels: the HIP backend, or a test's interpreter.</summary>
+internal interface IGcnStoredHost
+{
+    /// <summary>The most blocks a launch takes in x and y.</summary>
+    (int X, int Y) MostBlocks { get; }
+
+    /// <summary>The local memory a block may declare, in bytes.</summary>
+    int LocalMemory { get; }
+
+    /// <summary>Whether launches are named (a profile is running): a name is written only then.</summary>
+    bool Named { get; }
+
+    /// <summary>The device address of <paramref name="words"/>, copied to it and kept while the host lives.</summary>
+    ulong Keep(int[] words);
+
+    /// <summary><paramref name="kernel"/> made ready, or null when it takes more registers than the device has: <paramref name="exhausted"/> 'v' (vector) or 's' (scalar).</summary>
+    object? Load(GcnKernelSource kernel, out char exhausted);
+
+    /// <summary>Queues a kernel <see cref="Load"/> gave over <paramref name="blocksX"/> x <paramref name="blocksY"/> blocks; <paramref name="what"/> names it (empty unless <see cref="Named"/>).</summary>
+    void Launch(object kernel, int blocksX, int blocksY, ReadOnlySpan<ulong> values, string what, double flops);
+}

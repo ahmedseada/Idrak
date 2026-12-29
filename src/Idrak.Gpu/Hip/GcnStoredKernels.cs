@@ -7,27 +7,9 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Idrak.Gpu.Abstractions;
 
 namespace Idrak.Gpu.Hip;
-
-/// <summary>What runs the stored types' kernels: the HIP backend, or a test's interpreter.</summary>
-internal interface IGcnStoredHost
-{
-    /// <summary>The most blocks a launch takes in x and y.</summary>
-    (int X, int Y) MostBlocks { get; }
-
-    /// <summary>The local memory a block may declare, in bytes.</summary>
-    int LocalMemory { get; }
-
-    /// <summary>The device address of <paramref name="words"/>, copied to it and kept while the host lives.</summary>
-    ulong Keep(int[] words);
-
-    /// <summary><paramref name="kernel"/> made ready, or null when it takes more registers than the device has: <paramref name="exhausted"/> 'v' (vector) or 's' (scalar).</summary>
-    object? Load(GcnKernelSource kernel, out char exhausted);
-
-    /// <summary>Queues a kernel <see cref="Load"/> gave over <paramref name="blocksX"/> x <paramref name="blocksY"/> blocks.</summary>
-    void Launch(object kernel, int blocksX, int blocksY, ReadOnlySpan<ulong> values, string what, double flops);
-}
 
 /// <summary>How the stored types' kernels are chosen; null leaves a choice to the type, the shape and the device.</summary>
 internal sealed record GcnStoredSettings
@@ -104,6 +86,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         public ConcurrentDictionary<Shape, Ready?> ByShape { get; } = new();
 
         public BlockProgram?[] Programs { get; } = new BlockProgram?[31];
+
+        // The lanes a device times for a product, by the rows a block takes (0: tiles), the most lanes and the whole blocks.
+        public ConcurrentDictionary<(int Rows, int Most, int Whole), (int[] Candidates, int Default)> Lanes { get; } = new();
     }
 
     private readonly ConditionalWeakTable<ElementType, Chosen> _types = new();
@@ -311,6 +296,11 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         var chosen = _types.GetOrCreateValue(w.Type);
         bool few = sliced || m <= FewRows;
         int rows = few ? RowsOf(m) : 0, most = few ? RowLanes(w, rows, sliced) : MostLanes(w, TileDepth() / 4), whole = WholeBlocks(w.Type, w.Values);
+        if (chosen.Lanes.TryGetValue((rows, most, whole), out var known))
+        {
+            return known;
+        }
+
         lock (_gate)
         {
             int usual = LanesOf(w.Type, chosen, most, rows, whole)[0];
@@ -323,7 +313,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                 }
             }
 
-            return (candidates.Count == 0 ? [usual] : [.. candidates], usual);
+            return chosen.Lanes[(rows, most, whole)] = (candidates.Count == 0 ? [usual] : [.. candidates], usual);
         }
     }
 
@@ -374,8 +364,8 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        ReadOnlySpan<ulong> values = [x, w.Weight, w.Scales, w.Zeros, ready.Tables, y, U(m), U(n), U(k), .. ScaleValues(w)];
-        host.Launch(ready.Kernel, columns, blocksY, values, Text($"stored_{(few ? "rows" : "tiles")} {m}x{n}x{k}"), 2.0 * m * n * k);
+        host.Launch(ready.Kernel, columns, blocksY, [x, w.Weight, w.Scales, w.Zeros, ready.Tables, y, U(m), U(n), U(k), RowBytes(w), ScaleRows(w), ScaleColumns(w), ScaleBlock(w)],
+            host.Named ? Text($"stored_{(few ? "rows" : "tiles")} {m}x{n}x{k}") : "", 2.0 * m * n * k);
         return true;
     }
 
@@ -393,14 +383,19 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        ReadOnlySpan<ulong> values = [g, w.Weight, w.Scales, w.Zeros, ready.Tables, dx, U(m), U(n), U(k), .. ScaleValues(w)];
-        host.Launch(ready.Kernel, columns, blocksY, values, Text($"stored_tiles_t {m}x{k}x{n}"), 2.0 * m * n * k);
+        host.Launch(ready.Kernel, columns, blocksY, [g, w.Weight, w.Scales, w.Zeros, ready.Tables, dx, U(m), U(n), U(k), RowBytes(w), ScaleRows(w), ScaleColumns(w), ScaleBlock(w)],
+            host.Named ? Text($"stored_tiles_t {m}x{k}x{n}") : "", 2.0 * m * n * k);
         return true;
     }
 
-    // rowbytes, scalerows, scalecols, scaleblock.
-    private static ulong[] ScaleValues(in GcnStoredMatrix w) =>
-        [U(w.Type.ByteCount(w.Values)), U(Math.Max(1, w.Layout.BlockRows)), U(Math.Max(1, w.Layout.ScaleColumns)), U(Math.Max(1, w.Layout.BlockColumns))];
+    // The kernels' rowbytes, scalerows, scalecols and scaleblock.
+    private static ulong RowBytes(in GcnStoredMatrix w) => U(w.Type.ByteCount(w.Values));
+
+    private static ulong ScaleRows(in GcnStoredMatrix w) => U(Math.Max(1, w.Layout.BlockRows));
+
+    private static ulong ScaleColumns(in GcnStoredMatrix w) => U(Math.Max(1, w.Layout.ScaleColumns));
+
+    private static ulong ScaleBlock(in GcnStoredMatrix w) => U(Math.Max(1, w.Layout.BlockColumns));
 
     private Ready? RowsKernel(in GcnStoredMatrix w, int most, int rows, int slices, bool experts, bool exact = false)
     {
@@ -459,7 +454,6 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        ulong[] shared = ScaleValues(like);
         Span<ulong> values = stackalloc ulong[14 + 4 * GcnKernels.ExpertsPerLaunch];
         for (int first = 0; first < experts.Length; first += GcnKernels.ExpertsPerLaunch)
         {
@@ -478,9 +472,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                     continue;
                 }
 
-                ReadOnlySpan<ulong> head = [x, offsets, ready.Tables, y, U(k), U(n), U(first), U(count), U(least), U(most), .. shared];
+                ReadOnlySpan<ulong> head = [x, offsets, ready.Tables, y, U(k), U(n), U(first), U(count), U(least), U(most), RowBytes(like), ScaleRows(like), ScaleColumns(like), ScaleBlock(like)];
                 head.CopyTo(values);
-                host.Launch(ready.Kernel, columns, Tiles(per, count, least), values, Text($"stored_experts_{(per == tile ? "rows" : "tiles")} {rows}x{n}x{k} ({count} experts)"),
+                host.Launch(ready.Kernel, columns, Tiles(per, count, least), values, host.Named ? Text($"stored_experts_{(per == tile ? "rows" : "tiles")} {rows}x{n}x{k} ({count} experts)") : "",
                     2.0 * rows * n * k * count / experts.Length);
             }
         }
@@ -501,8 +495,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         // A block's part of k: whole blocks of the program, enough of them for a wave to be worth starting.
         var shape = ShapeOf(Use.Expand, w, MostLanes(w, GcnKernels.StoredWave));
-        if (Pick(w.Type, shape, 1, (program, signature) =>
-                [(Text($"expand|{FormKey(signature, shape)}"), () => GcnKernels.StoredExpand(Form(program, shape)))]) is not { } ready)
+        if ((Known(w.Type, shape, out var known) ? known : MakeExpand(w.Type, shape)) is not { } ready)
         {
             return false;
         }
@@ -514,10 +507,13 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        ReadOnlySpan<ulong> values = [w.Weight, w.Scales, w.Zeros, ready.Tables, output, U(n), U(k), U(piece), .. ScaleValues(w)];
-        host.Launch(ready.Kernel, columns, blocksY, values, Text($"stored_expand {n}x{k}"), 0);
+        host.Launch(ready.Kernel, columns, blocksY, [w.Weight, w.Scales, w.Zeros, ready.Tables, output, U(n), U(k), U(piece), RowBytes(w), ScaleRows(w), ScaleColumns(w), ScaleBlock(w)],
+            host.Named ? Text($"stored_expand {n}x{k}") : "", 0);
         return true;
     }
+
+    private Ready? MakeExpand(ElementType type, Shape shape) => Pick(type, shape, 1, (program, signature) =>
+        [(Text($"expand|{FormKey(signature, shape)}"), () => GcnKernels.StoredExpand(Form(program, shape)))]);
 
     /// <summary>y [count, values] = rows indices[i] of the matrix as floats.</summary>
     public bool Gather(in GcnStoredMatrix w, ulong indices, ulong y, int count) =>
@@ -541,15 +537,10 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         }
 
         int most = MostLanes(w with { Values = padded }, GcnKernels.StoredWave);
-        bool indexed = indices != 0;
 
         // Whether a step ends past dim depends on the lanes: the kernel is written for the lanes it gets.
         var shape = ShapeOf(use, w, most, Divides(dim));
-        if (Pick(w.Type, shape, 0, (program, signature) =>
-            {
-                bool ragged = dim % program.Lanes != 0;
-                return [(Text($"gather|{FormKey(signature, shape)}|{indexed}|{ragged}"), () => GcnKernels.StoredGather(Form(program, shape), indexed, ragged))];
-            }) is not { } ready)
+        if ((Known(w.Type, shape, out var known) ? known : MakeGather(w.Type, shape, indices != 0, dim)) is not { } ready)
         {
             return false;
         }
@@ -561,11 +552,17 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        ulong[] shared = ScaleValues(w);
-        ReadOnlySpan<ulong> values = [w.Weight, w.Scales, w.Zeros, ready.Tables, indices, y, U(w.Rows), U(dim), U(chunks), U(total), U(rowBytes), shared[1], shared[2], shared[3]];
-        host.Launch(ready.Kernel, Blocks(total, GcnKernels.StoredWave), 1, values, Text($"stored_gather {count}x{dim}"), 0);
+        host.Launch(ready.Kernel, Blocks(total, GcnKernels.StoredWave), 1,
+            [w.Weight, w.Scales, w.Zeros, ready.Tables, indices, y, U(w.Rows), U(dim), U(chunks), U(total), U(rowBytes), ScaleRows(w), ScaleColumns(w), ScaleBlock(w)],
+            host.Named ? Text($"stored_gather {count}x{dim}") : "", 0);
         return true;
     }
+
+    private Ready? MakeGather(ElementType type, Shape shape, bool indexed, int dim) => Pick(type, shape, 0, (program, signature) =>
+    {
+        bool ragged = dim % program.Lanes != 0;
+        return [(Text($"gather|{FormKey(signature, shape)}|{indexed}|{ragged}"), () => GcnKernels.StoredGather(Form(program, shape), indexed, ragged))];
+    });
 
     // ---- A key/value cache -------------------------------------------------------------------------------------------
 
@@ -599,7 +596,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         ulong last = bytes % 4 == 0 ? uint.MaxValue : (1u << (8 * (bytes % 4))) - 1;
         host.Launch(ready.Kernel, Blocks(total, GcnKernels.StoredWave), 1,
-            [source, cache, position, ready.Tables, U(steps), U(capacity), U(dim), U(words), U(chunks), U(total), last], Text($"stored_kv_write {heads * steps}x{dim}"), 0);
+            [source, cache, position, ready.Tables, U(steps), U(capacity), U(dim), U(words), U(chunks), U(total), last], host.Named ? Text($"stored_kv_write {heads * steps}x{dim}") : "", 0);
         return true;
     }
 
@@ -633,9 +630,14 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     /// </summary>
     internal Ready? AttentionKernel(ElementType type, int dim, int rows)
     {
-        var one = type.Decoder!;
         int padded = type.RowValues(dim);
         var shape = new Shape(Use.Attention, Math.Min(GcnKernels.StoredWave, Divides(padded)), rows, Whole: WholeBlocks(type, padded));
+        return Known(type, shape, out var ready) ? ready : MakeAttention(type, shape, rows);
+    }
+
+    private Ready? MakeAttention(ElementType type, Shape shape, int rows)
+    {
+        var one = type.Decoder!;
         return Pick(type, shape, rows, (program, signature) =>
         {
             var stored = new GcnKernels.StoredAttention(program, one, settings.Unaligned);

@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Numerics;
+using Idrak.Gpu.Abstractions;
 
 namespace Idrak.Gpu.Hip;
 
