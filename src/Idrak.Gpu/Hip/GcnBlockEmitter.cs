@@ -363,13 +363,21 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
     /// <summary>
     /// Writes <paramref name="values"/> and what they still need: the reads first, then each value in order, given to
     /// <paramref name="use"/> in a vector register it may read (never write) as soon as it is there.
-    /// <paramref name="before"/> is called before a value's own arithmetic. With <paramref name="keepAll"/> false an
-    /// encoder's inputs are read again where they are used again, instead of all being held.
+    /// <paramref name="before"/> is called before a value's own arithmetic. With <paramref name="keepAll"/> false few registers
+    /// are held instead: nothing is read ahead, an encoder's inputs are read again where they are used again, and what follows from
+    /// them in a few steps is made again there (<see cref="WriteInOrder"/>).
     /// </summary>
     public void Write(IReadOnlyList<GcnBlockNode> values, Action<int, string>? use = null, Action<int>? before = null, bool keepAll = true)
     {
         _keepAll = keepAll;
         var open = Unwritten(values);
+        if (!keepAll)
+        {
+            WriteInOrder(values, open, use, before);
+            Forget();
+            return;
+        }
+
         int levels = 0;
         foreach (var n in open)
         {
@@ -399,6 +407,87 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
         }
 
         Forget();
+    }
+
+    // The most steps an operation may take from the block's own values, or from what is held, to be made again where it is
+    // read far away, and how many operations further on that is.
+    private const int CheapSteps = 6, FarAway = 64;
+
+    private readonly HashSet<GcnBlockNode> _again = [];
+    private readonly List<GcnBlockNode> _madeAgain = [];
+
+    // Few registers for a long program: an output at a time, the operations it still needs in the program's own order (the
+    // largest magnitude so far beside the value that has it, rather than every comparison held for a second pass), an operation
+    // within an instruction of the one that reads it left to that one. An operation that is cheap and read far from where it
+    // was made (a value of the block, a NaN as zero) is not held in between but made again.
+    private void WriteInOrder(IReadOnlyList<GcnBlockNode> values, List<GcnBlockNode> open, Action<int, string>? use, Action<int>? before)
+    {
+        static ReadOnlySpan<GcnBlockNode?> Operands(GcnBlockNode n) => new GcnBlockNode?[] { n.A, n.B, n.C };
+        var last = new Dictionary<GcnBlockNode, (int Uses, int Id)>();
+        var steps = new Dictionary<GcnBlockNode, int>();                         // the cheap ones'; the others are held
+        foreach (var n in open)
+        {
+            int cost = n.Op is BlockOp.AsInt or BlockOp.AsFloat ? 0 : 1;
+            foreach (var operand in Operands(n))
+            {
+                if (operand is not null)
+                {
+                    last[operand] = (last.GetValueOrDefault(operand).Uses + 1, n.Id);
+                    cost += steps.GetValueOrDefault(operand);
+                }
+            }
+
+            if (cost <= CheapSteps && n.Op is not (BlockOp.Table or BlockOp.Load or BlockOp.FloatDivide))
+            {
+                steps[n] = cost;
+            }
+        }
+
+        for (int i = open.Count - 1; i >= 0; i--)
+        {
+            var n = open[i];
+            if (steps.ContainsKey(n) && n.Op != BlockOp.Value && (_again.Contains(n) || last.GetValueOrDefault(n).Id - n.Id > FarAway))
+            {
+                _again.Add(n);
+                foreach (var operand in Operands(n))
+                {
+                    if (operand is not null && steps.ContainsKey(operand))
+                    {
+                        _again.Add(operand);
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < values.Count; i++)
+        {
+            before?.Invoke(i);
+            foreach (var n in Unwritten([values[i]]))
+            {
+                bool own = n.Kind == BlockKind.Float || n.Op is BlockOp.Select or BlockOp.Table or BlockOp.ToInt or BlockOp.ToHalf || last.GetValueOrDefault(n).Uses > 1;
+                if (own && n.Kind != BlockKind.Bool && n.Op != BlockOp.Value && !_again.Contains(n))
+                {
+                    Get(n);
+                    LetGo();
+                }
+            }
+
+            string value = InVector(Get(values[i])).Text;
+            use?.Invoke(i, value);
+            LetGo();
+        }
+
+        _again.Clear();
+
+        void LetGo()
+        {
+            foreach (var n in _madeAgain)
+            {
+                n.Result = null;
+            }
+
+            _madeAgain.Clear();
+        }
     }
 
     // Registers kept for one Write: a later one may be reached without it.
@@ -715,6 +804,11 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
         var result = n.Result ?? Written(n);
         _deep &= !chain;
         n.Result = result;
+        if (_again.Contains(n))
+        {
+            _madeAgain.Add(n);
+        }
+
         return result;
     }
 
@@ -1098,6 +1192,11 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
             string at = Vop2("v_lshlrev_b32", ConstantOf(2), index).Text, entry = text.V();
             text.L($"global_load_dword {entry}, {at}, {from}{Constant(start)}");
             n.Result = new(entry, GcnHeld.Vector);
+            if (!_keepAll)
+            {
+                CountRead();
+            }
+
             return;
         }
 
@@ -1189,6 +1288,11 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
             _kept.RemoveAt(0);
         }
 
+        CountRead();
+    }
+
+    private void CountRead()
+    {
         if (++_reads % (2 * KeptGroups) == 0)
         {
             text.Label(text.NewLabel());

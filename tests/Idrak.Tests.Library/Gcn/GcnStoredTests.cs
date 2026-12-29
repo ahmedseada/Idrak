@@ -33,7 +33,7 @@ internal abstract partial class Tests
         ("gcn kernels: stored: a stored product of few rows plus a bias equals gemv_multi_f32's over the expanded weights with that bias bit for bit (what a float32 layer with a bias runs)", GcnStoredBias),
         ("gcn kernels: stored: the input's gradient equals matmul_f32's over the transposed expanded weights bit for bit, added to what dx held", GcnStoredTransposed),
         ("gcn kernels: stored: experts of few rows, many rows and none, with biases and without, more than a launch's, equal expert_matmul_f32's over the expanded weights bit for bit", GcnStoredExperts),
-        ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word, blocks of 2,400 bytes), leaves the other positions alone, and expands to the CPU's values", AlsoInexact(GcnStoredCache)),
+        ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word, blocks of 2,400 bytes, more values alive at once than registers), leaves the other positions alone, and expands to the CPU's values", AlsoInexact(GcnStoredCache)),
         ("gcn kernels: stored: attention over a stored cache equals attention_decode_f32's and attention_tiled_r2/r4/r8_f32's over the expanded cache bit for bit (a window, a soft-cap, two splits merged)", AlsoInexact(GcnStoredAttention)),
         ("gcn kernels: stored: kernels are made once for a program and its shape whatever the type's name, tables kept once, more lanes than the registers hold halved until they fit, the settings obeyed, and a type past every register refused without a failure", GcnStoredPlans),
         ("gcn kernels: stored: a type whose program takes more registers than the GPU has is refused before it is kept: a GGUF model loads it as float32, its summary naming the device and the type, with no stored operation through the host; the file's own type is kept there", GcnStoredRefusedAtLoad),
@@ -663,6 +663,47 @@ internal abstract partial class Tests
 
     // ---- A cache -----------------------------------------------------------------------------------------------------
 
+    // A byte a value under one of two scales, the one whose squared error is less: both sets of codes are held until it is
+    // known, which for 128 values passes a device's registers, and for 256 a wave's part of local memory as well.
+    private static ElementType StoredBetter(int values) => new()
+    {
+        Name = $"made_up_better_{values}", Summary = "a byte a value under the better of two scales", BlockSize = values, BlockBits = 8 * (values + 4), IsFloat = true, IsSigned = true,
+        Decoder = BlockProgram.Create(values, values + 4, (b, i) => b.Byte(i + 4).SignExtend(8).ToFloat() * b.Single(0)),
+        Encoder = BlockProgram.CreateEncoder(values, values + 4, b =>
+        {
+            var (fine, less) = Under(0.03f);
+            var (coarse, more) = Under(0.05f);
+            var second = more < less;
+            var words = new BlockValue[values / 4 + 1];
+            words[0] = b.Select(second, b.Float(0.05f), b.Float(0.03f)).AsInt();
+            for (int w = 1; w < words.Length; w++)
+            {
+                words[w] = b.Int(0);
+                for (int i = 0; i < 4; i++)
+                {
+                    int at = 4 * (w - 1) + i;
+                    words[w] |= (b.Select(second, coarse[at], fine[at]) & 255) << (8 * i);
+                }
+            }
+
+            return words;
+
+            (BlockValue[] Codes, BlockValue Error) Under(float scale)
+            {
+                var error = b.Float(0f);
+                var codes = new BlockValue[values];
+                for (int i = 0; i < values; i++)
+                {
+                    codes[i] = b.Min(b.Max((b.Value(i) * (1f / scale)).Round(), b.Int(-127)), b.Int(127));
+                    var off = codes[i].ToFloat() * scale - b.Value(i);
+                    error += off * off;
+                }
+
+                return (codes, error);
+            }
+        }),
+    };
+
     internal static void GcnStoredCache(Device device)
     {
         _ = device;
@@ -677,7 +718,7 @@ internal abstract partial class Tests
             Decoder = BlockProgram.Create(600, 2400, (b, i) => (b.UInt32(i << 2) ^ -1).AsFloat()),
             Encoder = BlockProgram.CreateEncoder(600, 2400, b => [.. Enumerable.Range(0, 600).Select(i => b.Value(i).AsInt() ^ -1)]),
         };
-        foreach (var type in StoredTypes.Where(t => t.Encoder is not null).Append(longest))
+        foreach (var type in (ElementType[])[.. StoredTypes.Where(t => t.Encoder is not null), longest, StoredBetter(128), StoredBetter(256)])
         {
             foreach (int dim in (int[])[StoredRow(type, 16), StoredRow(type, 16) + 1, 5])
             {
@@ -693,6 +734,7 @@ internal abstract partial class Tests
                     ulong cache = host.Memory.Map<float>("cache", before), y = host.Memory.Map("y", 4 * Heads * Capacity * dim);
                     string what = $"{type.Name} cache, heads of {dim} ({isa})";
                     Check(kernels.Write(type, host.Memory.Map<float>("source", source), cache, host.Memory.Map<float>("position", [Position]), Heads, Steps, Capacity, dim), $"{what}: not written");
+                    Check(host.Loads.Any(l => l.Exhausted == 'v') == type.Name.StartsWith("made_up_better", StringComparison.Ordinal), $"{what}: {string.Join(", ", host.Loads)}");
                     uint[] given = host.Memory.Read<uint>(cache, before.Length), wanted = MemoryMarshal.Cast<float, uint>(expected[1].AsSpan()).ToArray();
                     int wrong = given.AsSpan().CommonPrefixLength(wanted);
                     Check(wrong == given.Length, $"{what}: word {wrong} (row {wrong / words}, word {wrong % words} of {words}) is 0x{given[Math.Min(wrong, given.Length - 1)]:X8}, not 0x{wanted[Math.Min(wrong, given.Length - 1)]:X8}");
@@ -876,7 +918,7 @@ internal abstract partial class Tests
         foreach (var target in StoredIsas)
         {
             var asked = new GcnStoredKernels(new StoredInterpreter(target), new());
-            string refused = string.Join(", ", StoredTypes.Where(t => !asked.Supports(t)));
+            string refused = string.Join(", ", StoredTypes.Append(StoredBetter(256)).Where(t => !asked.Supports(t)));
             Check(refused.Length == 0, $"refused on {target}: {refused}");
         }
 

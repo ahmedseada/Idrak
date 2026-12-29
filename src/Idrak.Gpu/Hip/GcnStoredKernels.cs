@@ -60,6 +60,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     // Values of an encoder's block above which its inputs are read again rather than held (a quarter and more of the registers).
     private const int MostHeldValues = 96;
 
+    // The fewest threads of a block that writes with values in local memory: 4 have 16 KB each of a block's 64.
+    private const int FewestThreads = 4;
+
     // The bytes a lane's 32-bit offsets reach.
     private const long MostReach = uint.MaxValue;
 
@@ -90,8 +93,8 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         public int Choice => Lanes | (Once ? OnceChoice : 0);
     }
 
-    /// <summary>A kernel ready to launch: its lanes, the values its program's block holds and its tables' addresses.</summary>
-    internal sealed record Ready(object Kernel, int Lanes, int BlockValues, ulong Tables, ulong MoreTables = 0);
+    /// <summary>A kernel ready to launch: its lanes, the values its program's block holds, its tables' addresses and a block's threads.</summary>
+    internal sealed record Ready(object Kernel, int Lanes, int BlockValues, ulong Tables, ulong MoreTables = 0, int Threads = GcnKernels.StoredWave);
 
     private sealed class Chosen
     {
@@ -425,27 +428,44 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         var chosen = _types.GetOrCreateValue(type);
         lock (chosen)
         {
-            return chosen.Supported ??= host.Fits(Forms(type).First()()) && Forms(type).Skip(1).AsParallel().All(write => host.Fits(write()));
+            return chosen.Supported ??= Forms(type).First().Any(write => host.Fits(write())) && Forms(type).Skip(1).AsParallel().All(forms => forms.Any(write => host.Fits(write())));
         }
     }
 
-    private IEnumerable<Func<GcnKernelSource>> Forms(ElementType type)
+    // The kernel of each operation over the type that holds the least, or several, the last holding less than those before it.
+    private IEnumerable<IEnumerable<Func<GcnKernelSource>>> Forms(ElementType type)
     {
         var one = type.DecoderFor(1)!;
         var form = new GcnKernels.StoredForm(one, settings.Unaligned, Scales: true, Zeros: true, ColumnScales: true);
         int depth = TileDepth();
-        yield return () => GcnKernels.StoredExpand(form);
-        yield return () => GcnKernels.StoredRowsProduct(form, MostFewRows, slices: 4, inputs: 1, experts: false);
-        yield return () => GcnKernels.StoredRowsProduct(form, MostFewRows, slices: 1, inputs: 1, experts: true);
-        yield return () => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Product);
-        yield return () => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Experts);
-        yield return () => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Transposed);
-        yield return () => GcnKernels.StoredGather(form, indexed: true, ragged: true);
+        yield return [() => GcnKernels.StoredExpand(form)];
+        yield return [() => GcnKernels.StoredRowsProduct(form, MostFewRows, slices: 4, inputs: 1, experts: false)];
+        yield return [() => GcnKernels.StoredRowsProduct(form, MostFewRows, slices: 1, inputs: 1, experts: true)];
+        yield return [() => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Product)];
+        yield return [() => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Experts)];
+        yield return [() => GcnKernels.StoredTiles(form, depth, GcnKernels.StoredTile.Transposed)];
+        yield return [() => GcnKernels.StoredGather(form, indexed: true, ragged: true)];
         if (type.Encoder is { } encoder)
         {
             var joined = WholeWords(encoder);
-            yield return () => GcnKernels.StoredWrite(joined, ragged: true, keepAll: false);
-            yield return () => GcnKernels.StoredAttentionRows(new(one, one, settings.Unaligned));
+            yield return Writes(joined, ragged: true).Where(w => w.Held != GcnKernels.StoredHeld.All).Select(w => w.Write);
+            yield return [() => GcnKernels.StoredAttentionRows(new(one, one, settings.Unaligned))];
+        }
+    }
+
+    // The kernels that may write a block of the encoder, the ones that hold the most in registers first.
+    private IEnumerable<(GcnKernels.StoredHeld Held, int Threads, Func<GcnKernelSource> Write)> Writes(BlockProgram joined, bool ragged)
+    {
+        if (joined.BlockValues <= MostHeldValues)
+        {
+            yield return (GcnKernels.StoredHeld.All, GcnKernels.StoredWave, () => GcnKernels.StoredWrite(joined, ragged, GcnKernels.StoredHeld.All));
+        }
+
+        yield return (GcnKernels.StoredHeld.Again, GcnKernels.StoredWave, () => GcnKernels.StoredWrite(joined, ragged, GcnKernels.StoredHeld.Again));
+        for (int threads = GcnKernels.StoredWave; threads >= FewestThreads; threads /= 4)
+        {
+            int block = threads;
+            yield return (GcnKernels.StoredHeld.Local, block, () => GcnKernels.StoredWrite(joined, ragged, GcnKernels.StoredHeld.Local, block, host.LocalMemory));
         }
     }
 
@@ -764,19 +784,19 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         var joined = WholeWords(encoder);
         int chunks = Blocks(padded, joined.BlockValues);
         long total = (long)heads * steps * chunks;
-        if (4L * heads * capacity * words > MostReach || 4L * heads * steps * dim > MostReach || total > 1L << 30 || !Fits(Blocks(total, GcnKernels.StoredWave), 1))
+        if (4L * heads * capacity * words > MostReach || 4L * heads * steps * dim > MostReach || total > 1L << 30)
         {
             return false;
         }
 
         bool ragged = dim % joined.BlockValues != 0 || words != chunks * joined.Lanes || bytes % 4 != 0;
-        if (WriteKernel(type, joined, ragged) is not { } ready)
+        if (WriteKernel(type, joined, ragged) is not { } ready || !Fits(Blocks(total, ready.Threads), 1))
         {
             return false;
         }
 
         ulong last = bytes % 4 == 0 ? uint.MaxValue : (1u << (8 * (bytes % 4))) - 1;
-        host.Launch(ready.Kernel, Blocks(total, GcnKernels.StoredWave), 1,
+        host.Launch(ready.Kernel, Blocks(total, ready.Threads), 1,
             [source, cache, position, ready.Tables, U(steps), U(capacity), U(dim), U(words), U(chunks), U(total), last], host.Named ? Text($"stored_kv_write {heads * steps}x{dim}") : "", 0);
         return true;
     }
@@ -795,11 +815,11 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         lock (_gate)
         {
-            foreach (bool keepAll in joined.BlockValues <= MostHeldValues ? (bool[])[true, false] : [false])
+            foreach (var (held, threads, write) in Writes(joined, ragged))
             {
-                if (Kernel(Text($"write|{joined.Signature}|{ragged}|{keepAll}"), () => GcnKernels.StoredWrite(joined, ragged, keepAll), out _) is { } kernel)
+                if (Kernel(Text($"write|{joined.Signature}|{ragged}|{held}|{threads}"), write, out _) is { } kernel)
                 {
-                    return chosen.ByShape[shape] = new(kernel, joined.Lanes, joined.BlockValues, Tables(joined.Tables));
+                    return chosen.ByShape[shape] = new(kernel, joined.Lanes, joined.BlockValues, Tables(joined.Tables), Threads: threads);
                 }
             }
 
