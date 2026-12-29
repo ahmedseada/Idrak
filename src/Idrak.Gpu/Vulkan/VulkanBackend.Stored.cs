@@ -501,7 +501,7 @@ internal sealed partial class VulkanBackend
                 int edge = VulkanKernels.MatPer * VulkanKernels.MatSide(choice.Width);
                 return choice.Depth is 16 or 32 or 64 && VulkanKernels.StoredTileBytes(choice.Width, choice.Depth) <= Limits.SharedBytes && MatFits(edge, shape.M, shape.Outputs);
             case StoredWay.Panels:
-                return true;
+                return PanelsFit(shape);
             default:
                 return false;
         }
@@ -546,18 +546,22 @@ internal sealed partial class VulkanBackend
 
     // ------------------------------------------------------------------ panels
 
-    // The outputs of a panel: whole blocks of the float32 kernels (and of the type, along k), at least one, within the panels' bytes.
+    // The fewest outputs of a panel: whole blocks of the float32 kernels, and of the type along k.
+    private static long PanelUnit(in StoredShape shape) =>
+        shape.Transposed ? Lcm(VulkanKernels.CoopBlock, shape.Format.Program(StoredExpandLanes, shape.K)!.BlockValues) : VulkanKernels.CoopBlock;
+
+    // The outputs of a panel: whole units, at least one, within the panels' bytes, the panel and its part of y each in one binding.
     private int PanelOutputs(in StoredShape shape)
     {
-        long unit = VulkanKernels.CoopBlock;
-        if (shape.Transposed)
-        {
-            unit = Lcm(unit, shape.Format.Program(StoredExpandLanes, shape.K)!.BlockValues);
-        }
-
-        long bytes = StoredPanelBytes ?? StorageHeapBytes / 256, most = Math.Max(1, bytes / (shape.Terms * (long)sizeof(float)) / unit) * unit;
+        long unit = PanelUnit(shape), across = Math.Max(shape.Terms, shape.M) * (long)sizeof(float);
+        long bytes = Math.Min(StoredPanelBytes ?? StorageHeapBytes / 256, MaxStorageBytes / across * shape.Terms * sizeof(float));
+        long most = Math.Max(1, bytes / (shape.Terms * (long)sizeof(float)) / unit) * unit;
         return (int)Math.Min(most, shape.Outputs);
     }
+
+    // Whether the smallest panel and its part of y can be bound.
+    private bool PanelsFit(in StoredShape shape) =>
+        Math.Min(PanelUnit(shape), shape.Outputs) * Math.Max(shape.Terms, shape.M) * sizeof(float) <= MaxStorageBytes;
 
     // The product over the weights expanded a panel of outputs at a time, each panel handed to the float32 kernel `product`.
     private void RunPanels(in StoredShape shape, int product, Storage x, Storage weight, Storage? scales, Storage? zeros, Storage y)
@@ -641,6 +645,11 @@ internal sealed partial class VulkanBackend
     private int FloatChoice(in StoredShape shape, Storage x, Storage weight, Storage? scales, Storage? zeros)
     {
         int m = shape.M, outputs = shape.Outputs, terms = shape.Terms, variant = shape.Transposed ? 1 : 0;
+        if ((long)terms * outputs * sizeof(float) > MaxStorageBytes)
+        {
+            return MatFormula(m, outputs, terms);                           // float32 weights no kernel here can bind: their product is the CPU's, in the same order
+        }
+
         if (MatMulKernel is int forced)
         {
             return MatValid(WithWidth(Width, forced), m, outputs) ? WithWidth(Width, forced) : MatFormula(m, outputs, terms);

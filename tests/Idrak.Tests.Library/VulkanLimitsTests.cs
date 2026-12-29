@@ -367,7 +367,7 @@ internal abstract partial class Tests
                 {
                     Console.WriteLine($"    vulkan:{ordinal}: subgroup size control {(first.SubgroupSizeControl ? $"on (sizes {facts.MinSubgroupSize}-{facts.MaxSubgroupSize}, candidates {string.Join(", ", first.SubgroupSizeCandidates(first.Width))}{(first.FullSubgroups ? ", full subgroups" : "")})" : "not reported")}");
                     measured = Run(first);
-                    chosen = first.ChosenSubgroupSize("sum");
+                    chosen = first.ChosenSubgroupSize("sum_partials");
                     if (first.SubgroupSizeControl && first.Limits.SubgroupReductions && VulkanBackend.Autotune)
                     {
                         Check(chosen is not null, "a size was chosen for the sum kernel");
@@ -389,7 +389,7 @@ internal abstract partial class Tests
                 try
                 {
                     var again = Run(second);
-                    Check(second.ChosenSubgroupSize("sum") == chosen, "the stored size is used");
+                    Check(second.ChosenSubgroupSize("sum_partials") == chosen, "the stored size is used");
                     Check(again.SequenceEqual(measured), "the same results with the stored choice");
                     Check(second.Measurements == 0 || !second.SubgroupSizeControl, $"{second.Measurements} choices measured again");
                 }
@@ -414,7 +414,7 @@ internal abstract partial class Tests
                 {
                     Check(!off.SubgroupSizeControl, "the override turns it off");
                     var plain = Run(off);
-                    Check(off.ChosenSubgroupSize("sum") is null, "no size chosen when off");
+                    Check(off.ChosenSubgroupSize("sum_partials") is null, "no size chosen when off");
                     if (facts.MinSubgroupSize == facts.MaxSubgroupSize)
                     {
                         Check(plain.SequenceEqual(measured), "identical bits with and without subgroup size control");

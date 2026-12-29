@@ -329,6 +329,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         DecodeAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.DecodeAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         TiledAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.TiledAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         SpanAttentionHeadDim = VulkanKernels.AttentionMaxDim,              // VulkanBackend.Spans.cs: larger heads take the host fallback
+        StridedInputs = new HashSet<Operation>(),                          // no kernel here reads strides (nor copies them): tensors are copies, not the CPU's views
         StoresAnyFormat = false,                                           // values kept as stored: every type with a decoder (StartStored)
         // Its own report: every kernel reads and writes float32 values (storage buffers of
         // float words) and sums in float32, the cooperative-matrix products too (bfloat16 or 16-bit float operands,

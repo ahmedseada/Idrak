@@ -15,6 +15,7 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] VulkanStoredGroup =
     [
         ("vulkan stored: every way of a stored product and of its transpose (an invocation an output, tiles, panels; every lane count, depth and width) gives the float32 product's bits, for odd blocks, large tables and sub-byte types, with no host fallback", VulkanStoredWays),
+        ("vulkan stored: a weight larger than a storage binding is read in windows of its rows (blocks of 34, 7 and 13 bytes): products both ways, lookups and panels as with one binding, with no host fallback", VulkanStoredWindows),
         ("vulkan stored: expanded and gathered values equal the CPU's bit for bit, subnormal values, scales and results included, with tables kept in the kernel and in storages", VulkanStoredValues),
         ("vulkan stored: attention over a cache kept in a type's blocks, tiled and decoding, with a window and a softcap, equals the float32 cache's", VulkanStoredAttention),
         ("vulkan stored: stored products, lookups and attention recorded in a graph replay with new inputs as they run directly", VulkanStoredGraph),
@@ -81,6 +82,7 @@ internal abstract partial class DesktopTests : Tests
         foreach (int width in widths)
         {
             ways.AddRange(new[] { 1, 8, 64 }.Select(lanes => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Direct, width, 1, 0, lanes)));
+            ways.AddRange(new[] { 2, 8 }.Select(rows => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Direct, width, rows, 0, 32)));
             ways.AddRange(new[] { 16, 64 }.Select(depth => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Tile, width, 1, depth)));
         }
 
@@ -94,7 +96,7 @@ internal abstract partial class DesktopTests : Tests
                 int n = 70, k = WholeBlocks(type, 150);
                 var (bytes, values) = RandomBlocks(type, n * k, random);
                 Storage weight = StoredOn(backend, type, bytes, n * k), full = FloatsOn(backend, Transposed(values, n, k));
-                foreach (int m in new[] { 1, 40 })
+                foreach (int m in new[] { 1, 5, 40 })                      // 5: rows left over after an invocation's last whole group
                 {
                     float[] xs = Floats(m * k), gs = Floats(m * n), start = Floats(m * k);
                     Storage x = FloatsOn(backend, xs), g = FloatsOn(backend, gs), y = backend.Allocate(m * n, zeroed: false), dx = FloatsOn(backend, start);
@@ -127,6 +129,68 @@ internal abstract partial class DesktopTests : Tests
         {
             VulkanBackend.StoredProduct = null;
             VulkanBackend.StoredPanelBytes = panel;
+        }
+
+        Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+
+    private static void VulkanStoredWindows(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend)
+        {
+            return;
+        }
+
+        var random = new Random(71);
+        float[] Floats(int count) => Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1).ToArray();
+        long host = backend.HostCalls, range = backend.LimitStorageRange(null);
+        try
+        {
+            foreach (var type in new[] { ElementTypes.Get("q8_0"), MadeUpTypes().Single(t => t.BlockSize == 3), HardTypes().First() })
+            {
+                const int M = 3, N = 2000;
+                int k = WholeBlocks(type, 500);
+                var (bytes, _) = RandomBlocks(type, N * k, random);
+                Storage weight = StoredOn(backend, type, bytes, N * k), x = FloatsOn(backend, Floats(M * k)), g = FloatsOn(backend, Floats(M * N));
+                Storage y = backend.Allocate(M * N, zeroed: false), dx = backend.Allocate(M * k, zeroed: false), rows = backend.Allocate(4 * k, zeroed: false);
+                using var ids = Tensor.Indices([N - 1, 0, 77, 101], device);
+                float[][] Run()
+                {
+                    backend.StoredMatMul(x, weight, null, null, y, M, N, k, default);
+                    backend.Fill(dx, M * k, 0f);
+                    backend.StoredMatMulTransposed(g, weight, null, null, dx, M, N, k, default);
+                    backend.StoredGather(weight, null, null, ids.Storage, rows, 4, k, N, default);
+                    return [Read(backend, y, M * N), Read(backend, dx, M * k), Read(backend, rows, 4 * k)];
+                }
+
+                foreach (var way in new VulkanBackend.StoredChoice?[] { new(VulkanBackend.StoredWay.Direct, backend.Width, 1, 0, 32), new(VulkanBackend.StoredWay.Tile, backend.Width, 1, 16), new(VulkanBackend.StoredWay.Panels, backend.Width) })
+                {
+                    VulkanBackend.StoredProduct = way;
+                    backend.LimitStorageRange(range);
+                    float[][] whole = Run();
+                    backend.LimitStorageRange(bytes.Length / 3);            // four windows or more, whose starts fall within a word
+                    float[][] windowed = Run();
+                    backend.LimitStorageRange(range);
+                    foreach (int o in new[] { 0, 2 })
+                    {
+                        Check(SameFloats(whole[o], windowed[o], out int at), $"{type} on {device}, {way}: output {o} differs at {at} in windows");
+                    }
+
+                    // The transposed product adds each window's sums to dx in turn: the same terms, rounded in another order.
+                    float most = whole[1].Max(MathF.Abs);
+                    Check(whole[1].Zip(windowed[1]).All(p => MathF.Abs(p.First - p.Second) <= 1e-5f * most), $"{type} on {device}, {way}: transposed product in windows");
+                }
+
+                foreach (var storage in new[] { weight, x, g, y, dx, rows })
+                {
+                    storage.Release();
+                }
+            }
+        }
+        finally
+        {
+            VulkanBackend.StoredProduct = null;
+            backend.LimitStorageRange(range);
         }
 
         Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");

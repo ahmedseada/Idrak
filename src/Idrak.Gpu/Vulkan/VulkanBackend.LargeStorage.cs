@@ -14,7 +14,10 @@ namespace Idrak.Gpu.Vulkan;
 //     dispatch writes its splits' partial sums, which gemv_reduce finishes in the products' one order (VulkanKernels.Order.cs);
 //   - the embedding gathers (float32, bfloat16): windows of table rows; each dispatch writes the outputs whose row its
 //     window holds;
-//   - the dequantizations: windows of rows of k of the packed weights and of the float32 output alike.
+//   - the dequantizations: windows of rows of k of the packed weights and of the float32 output alike;
+//   - weights kept as stored (VulkanBackend.Stored.cs, WindowFrom): windows of whole rows of the matrix, whose bytes need not
+//     be whole words, so the kernels are told how far into the window its first row starts; the outputs, the lookups or the
+//     sums of a transposed product come a window at a time.
 //
 // Other operations on a storage larger than a binding take the host fallback.
 internal sealed partial class VulkanBackend
