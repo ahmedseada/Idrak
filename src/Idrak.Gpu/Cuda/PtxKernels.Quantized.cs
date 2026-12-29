@@ -15,10 +15,11 @@ internal static partial class PtxKernels
         "bf16_gemv_r1_f32", "bf16_gemv_r2_f32", "bf16_gemv_r4_f32"];
 
     /// <summary>
-    /// Row counts the plain few-row products are also compiled for (<c>int8_gemv_r1_f32</c> …, by format int8, int4,
-    /// bfloat16 and then these counts in <see cref="QuantizedNames"/>): m rows take the first at least m, more than the last
-    /// the <see cref="GemvRows"/>-row kernel. Each gives the eight-row kernel's results bit for bit. A span over constant
-    /// data, not a static array: Source is built during static initialization, which may precede this file's fields.
+    /// Row counts the few-row products are also compiled for (<c>int8_gemv_r1_f32</c> …, by format int8, int4,
+    /// bfloat16 and then these counts in <see cref="QuantizedNames"/>; the fused forms' by <see cref="FewRowsSource"/>, when
+    /// first launched): m rows take the first at least m, more than the last the <see cref="GemvRows"/>-row kernel. Each
+    /// gives the eight-row kernel's results bit for bit. A span over constant data, not a static array: Source is built
+    /// during static initialization, which may precede this file's fields.
     /// </summary>
     public static ReadOnlySpan<int> GemvRowVariants => [1, 2, 4];
 
@@ -435,6 +436,50 @@ internal static partial class PtxKernels
         return sb.ToString();
     }
 
+    /// <summary>What a few-row product over packed weights does besides the product (Int8Gemv's forms).</summary>
+    internal enum FewRowsForm
+    {
+        /// <summary>y = x · W.</summary>
+        Plain,
+
+        /// <summary>The input is silu(gate) · up, made as it is read.</summary>
+        Silu,
+
+        /// <summary>The input is gelu(gate) · up (tanh), made as it is read.</summary>
+        Gelu,
+
+        /// <summary>Then sum = residual + y and its RMS normalization.</summary>
+        AddNorm,
+
+        /// <summary>Then y's RMS normalization, sum = residual + that, and the sum's normalization.</summary>
+        NormAddNorm,
+
+        /// <summary>Up to three products of one input.</summary>
+        Multi,
+
+        /// <summary>The gate and up products of one input, then act(gate) · up.</summary>
+        MultiAct,
+    }
+
+    // A few-row kernel's name: the format, the form and, when compiled for fewer than GemvRows rows, those (as HIP's names).
+    private static string GemvName(string format, string form, int rows) =>
+        rows == GemvRows ? $"{format}_gemv{form}_f32" : string.Create(CultureInfo.InvariantCulture, $"{format}_gemv{form}_r{rows}_f32");
+
+    /// <summary>
+    /// The kernel of <paramref name="form"/> over weights packed as <paramref name="format"/>, compiled for at most
+    /// <paramref name="rows"/> rows of x, as a module of its own: its one kernel's name and its text. Each output equals the
+    /// <see cref="GemvRows"/>-row kernel's bit for bit.
+    /// </summary>
+    internal static (string Name, string Text) FewRowsSource(PackedFormat format, FewRowsForm form, int rows)
+    {
+        var sb = new StringBuilder(".version 6.0\n.target sm_50\n.address_size 64\n\n");
+        Int8Gemv(sb, bf16: format == PackedFormat.BFloat16, int4: format == PackedFormat.Int4, multi: form is FewRowsForm.Multi or FewRowsForm.MultiAct,
+            gated: form switch { FewRowsForm.Silu => 1, FewRowsForm.Gelu => 2, _ => 0 }, addNorm: form is FewRowsForm.AddNorm or FewRowsForm.NormAddNorm,
+            gatedPair: form == FewRowsForm.MultiAct, normAdd: form == FewRowsForm.NormAddNorm, rows: rows);
+        string text = sb.ToString();
+        return (KernelNames(text)[0], text);
+    }
+
     // y[r, j] = scale[j] · Σ_k x[r, k] · q[k, j] for m ≤ 8 rows, reading each packed weight word once. Block: 32 lanes
     // (a word = 4 columns each, so a warp reads 128 contiguous bytes) × 16 slices of k, four k per slice in flight;
     // grid: x = ⌈words / 32⌉, y = k splits of `chunk` rows each (enough blocks to fill the GPU when the matrix is
@@ -469,30 +514,33 @@ internal static partial class PtxKernels
     // range (counted in counters[2·cstride + column block], reset afterwards) computes it for those columns. p_act and
     // p_hidden follow p_n2.
     //
-    // rows (…_gemv_r1_f32 / _r2 / _r4, the plain kernels only): compiled for at most that many rows of x instead of
-    // GemvRows. Each output takes the eight-row kernel's operations in its order (the same rows of k per slice, the same
-    // multiply-adds, the slices and splits added alike), so the results are equal bit for bit; only the accumulators
-    // and the predicated-off rows' loads and multiply-adds are gone. The eight-row kernel issued all eight rows'
-    // instructions for one row and kept 8 · cpw accumulators live (64 for int4), so a multiprocessor held one block of
-    // it: one row reached about half the memory bandwidth (int8) or less (int4) that bfloat16 did on the same card.
+    // rows (…_gemv_r1_f32 / _r2 / _r4, and every other form with its rows before _f32: …_gemv_multi_act_r1_f32): compiled
+    // for at most that many rows of x instead of GemvRows. The plain ones are in the main module; the others are compiled
+    // when first launched (FewRowsSource), so a process compiles only the forms its model runs. Each output takes the
+    // eight-row kernel's operations in its order (the same rows of k per slice, the same multiply-adds, the slices and
+    // splits added alike), so the results are equal bit for bit; only the accumulators and the predicated-off rows' loads
+    // and multiply-adds are gone. The eight-row kernel issued all eight rows' instructions for one row and kept 8 · cpw
+    // accumulators live (64 for int4), so a multiprocessor held one block of it: one row reached about half the memory
+    // bandwidth (int8) or less (int4) that bfloat16 did on the same card.
     // Deep (rows · cpw ≤ 8: int8 to 2 rows, int4 1 row, bf16 to 4 rows): a pass loads eight words per thread before
     // using any (int8 / bf16: rows kk, kk + 16, …, kk + 112; int4: two 64-row blocks, each with its group's scales), the
     // shorter passes after it, so twice the bytes are in flight; one row also loads each step's input into a register
-    // of its own (rule 80: all eight loads issue together).
+    // of its own (rule 80: all eight loads issue together). The fused forms ran the eight-row kernel after the plain ones
+    // had these: a gate and up projection in one launch took twice the time of the same two products one after another.
     private static void Int8Gemv(StringBuilder sb, bool bf16 = false, bool int4 = false, bool multi = false, int gated = 0, bool addNorm = false,
         bool gatedPair = false, bool normAdd = false, int rows = GemvRows)
     {
-        if (rows != GemvRows && (multi || gated != 0 || addNorm || !GemvRowVariants.Contains(rows)))
+        if (rows != GemvRows && !GemvRowVariants.Contains(rows))
         {
-            throw new ArgumentException($"The few-row kernels compiled for {rows} rows are the plain ones, for the counts of GemvRowVariants.", nameof(rows));
+            throw new ArgumentException($"The few-row kernels are compiled for {GemvRows} rows and for the counts of GemvRowVariants, not for {rows}.", nameof(rows));
         }
 
         int cpw = bf16 ? 2 : int4 ? 8 : 4, columns = 32 * cpw;
         bool deep = rows != GemvRows && rows * cpw <= 8, ownInputs = deep && rows == 1;
         int acc = rows * cpw, dec = Math.Max(32, acc), sc = dec + 9, red = dec + (deep && int4 ? 28 : 20);
         string part = bf16 ? "h_part" : int4 ? "i4_part" : "i8_part";
-        string name = (bf16 ? "bf16_gemv" : int4 ? "int4_gemv" : "int8_gemv") + (rows != GemvRows ? string.Create(CultureInfo.InvariantCulture, $"_r{rows}") : "")
-            + (multi ? (gatedPair ? "_multi_act_f32" : "_multi_f32") : gated == 1 ? "_silu_f32" : gated == 2 ? "_gelu_f32" : normAdd ? "_normaddnorm_f32" : addNorm ? "_addnorm_f32" : "_f32");
+        string name = GemvName(bf16 ? "bf16" : int4 ? "int4" : "int8",
+            multi ? (gatedPair ? "_multi_act" : "_multi") : gated == 1 ? "_silu" : gated == 2 ? "_gelu" : normAdd ? "_normaddnorm" : addNorm ? "_addnorm" : "", rows);
         string finished = addNorm ? "COLS_DONE" : gatedPair ? "PAIR" : "DONE";
         int gt = red + 9;
         bool scaled = !bf16 && !int4;
@@ -588,7 +636,7 @@ internal static partial class PtxKernels
             {
                 .reg .pred %p<24>;
                 .reg .f32 %f<{{red + (normAdd ? 26 : 12)}}>;
-                .reg .f32 %x<{{(ownInputs ? 8 : rows)}}>;{{(gated > 0 ? string.Create(CultureInfo.InvariantCulture, $"\n    .reg .f32 %u<{GemvRows}>;") : "")}}
+                .reg .f32 %x<{{(ownInputs ? 8 : rows)}}>;{{(gated > 0 ? string.Create(CultureInfo.InvariantCulture, $"\n    .reg .f32 %u<{(ownInputs ? 8 : rows)}>;") : "")}}
                 .reg .b32 %r<{{(deep ? 48 : 40)}}>;
                 .reg .b64 %rd<{{(deep ? 36 : 32)}}>;
                 .shared .align 4 .f32 {{part}}[{{16 * columns}}];
@@ -627,7 +675,7 @@ internal static partial class PtxKernels
         }
 
         // One k step: word %r{word} holds cpw columns; x[r, kk] is at %rd11 + {offset} + r·k·4. int4: the group's scales
-        // are %f{scales} … %f{scales + 7}; row r's input goes to %x{input + r}.
+        // are %f{scales} … %f{scales + 7}; row r's input goes to %x{input + r} (a gated kernel's up projection to %u{input + r}).
         string Step(string wordReg, string xOffset, int scales = -1, int input = 0)
         {
             scales = scales < 0 ? sc : scales;
@@ -665,7 +713,7 @@ internal static partial class PtxKernels
                 if (gated > 0)
                 {
                     t.AppendLine("add.u64 %rd28, %rd12, %rd29;");
-                    t.AppendLine(CultureInfo.InvariantCulture, $"@%p{r} ld.global.f32 %u{r}, [%rd28+{xOffset}];");
+                    t.AppendLine(CultureInfo.InvariantCulture, $"@%p{r} ld.global.f32 %u{input + r}, [%rd28+{xOffset}];");
                 }
 
                 t.AppendLine("add.u64 %rd12, %rd12, %rd7;");
@@ -678,16 +726,16 @@ internal static partial class PtxKernels
                     // x = act(gate) · up, with the forward formulas of gated_act_f32.
                     t.AppendLine(gated == 1
                         ? string.Create(CultureInfo.InvariantCulture, $"""
-                          mul.f32 %f{gt}, %x{r}, {F(-1.4426950408889634f)};
+                          mul.f32 %f{gt}, %x{input + r}, {F(-1.4426950408889634f)};
                           ex2.approx.ftz.f32 %f{gt}, %f{gt};
                           add.f32 %f{gt}, %f{gt}, {One};
                           rcp.rn.f32 %f{gt}, %f{gt};
-                          mul.f32 %x{r}, %x{r}, %f{gt};
+                          mul.f32 %x{input + r}, %x{input + r}, %f{gt};
                           """)
                         : string.Create(CultureInfo.InvariantCulture, $"""
-                          mul.f32 %f{gt}, %x{r}, %x{r};
-                          mul.f32 %f{gt}, %f{gt}, %x{r};
-                          fma.rn.f32 %f{gt}, %f{gt}, {F(0.044715f)}, %x{r};
+                          mul.f32 %f{gt}, %x{input + r}, %x{input + r};
+                          mul.f32 %f{gt}, %f{gt}, %x{input + r};
+                          fma.rn.f32 %f{gt}, %f{gt}, {F(0.044715f)}, %x{input + r};
                           mul.f32 %f{gt}, %f{gt}, {F(0.7978845608f)};
                           mul.f32 %f{gt}, %f{gt}, {F(2.8853900817779268f)};
                           ex2.approx.ftz.f32 %f{gt}, %f{gt};
@@ -695,10 +743,10 @@ internal static partial class PtxKernels
                           rcp.rn.f32 %f{gt}, %f{gt};
                           fma.rn.f32 %f{gt}, %f{gt}, {F(-2f)}, {One};
                           add.f32 %f{gt}, %f{gt}, {One};
-                          mul.f32 %f{gt}, %f{gt}, %x{r};
-                          mul.f32 %x{r}, %f{gt}, {F(0.5f)};
+                          mul.f32 %f{gt}, %f{gt}, %x{input + r};
+                          mul.f32 %x{input + r}, %f{gt}, {F(0.5f)};
                           """));
-                    t.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %x{r}, %x{r}, %u{r};");
+                    t.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %x{input + r}, %x{input + r}, %u{input + r};");
                 }
 
                 for (int c = 0; c < cpw; c++)

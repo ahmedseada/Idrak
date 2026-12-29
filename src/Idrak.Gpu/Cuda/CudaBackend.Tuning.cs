@@ -60,6 +60,12 @@ internal enum TuneOp : byte
 
     /// <summary>The terms of k a block of the 16 × 16 float32 product holds at a time (CudaBackend.SmallProduct).</summary>
     SmallProduct,
+
+    /// <summary>
+    /// Few-row products over packed weights that may share a launch with each other or with what follows them (0), or run one
+    /// after another (1); the variant is the format and the form (CudaBackend.FusedKey).
+    /// </summary>
+    FusedFewRows,
 }
 
 /// <summary>
@@ -115,6 +121,15 @@ internal sealed unsafe partial class CudaBackend
             _lent.Clear();
             _persisted = null;
             _tuningFile = null;
+        }
+    }
+
+    /// <summary>The choice measured (or read from the cache file and used) for <paramref name="key"/> so far, null when there is none (tests and diagnostics).</summary>
+    internal int? MeasuredChoice(TuneKey key)
+    {
+        lock (_tuned)
+        {
+            return _tuned.TryGetValue(key, out int choice) ? choice : null;
         }
     }
 
