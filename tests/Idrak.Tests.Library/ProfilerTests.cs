@@ -20,8 +20,15 @@ internal abstract partial class Tests
     // stages the telemetry reported in it, the report written with its notes; ended once, from another thread too.
     internal static void ProfilerWatch(Device device)
     {
+        // The product's own kernel choices are measured in the run wherever they are not known yet (a new machine, an empty
+        // tuning file): counted here apart, so the check holds whatever the tuning files hold.
+        var real = new TuningEvents();
         var watch = Profiler.Watch("a command", device);
-        ProfiledProduct(watch.Run);
+        using (Telemetry.Subscribe(real))
+        {
+            ProfiledProduct(watch.Run);
+        }
+
         Telemetry.Tuning(new TuningCompleted(device.Backend.Kind, "test product", 4, TimeSpan.FromMilliseconds(30), false));
         Telemetry.Tuning(new TuningCompleted(device.Backend.Kind, "test product", 2, TimeSpan.FromMilliseconds(10), true));
         Telemetry.Tuning(new TuningCompleted(device.Backend.Kind, "test convolution", 3, TimeSpan.FromMilliseconds(5), false));
@@ -47,9 +54,12 @@ internal abstract partial class Tests
               && report["cpu"] is { Source: "cpu" } && report["allocated"] is { Source: "heap" } && report["device peak"] is { Source: "memory" }
               && report["jit time"] is { Source: "jit", Unit: "ms", Value: >= 0 } && report["jit methods"] is { Source: "jit", Value: >= 0 } && report["jit IL"] is { Source: "jit", Unit: "KB" },
             $"the run's own values and the probes': {string.Join("; ", report.Summary.Select(s => $"{s.Name} {s.Value}"))}");
-        Check(report["tunings"]?.Value == 3 && report["tuning time"] is { Value: 35, Unit: "ms" } && report["tuned operations"]?.Value == 2
-              && report.Runs[0].Tables.Single(t => t.Name == "tuning") is { Rows: [[_, "test product", "2", "1", "6", "40", _], [_, "test convolution", "1", "0", "3", "5", _]] },
-            $"the kernel choices by operation, nested ones within the outer time: {report["tunings"]}, {report["tuning time"]}");
+        int operations = 2 + real.Events.Select(e => (e.Device, e.Operation)).Distinct().Count();
+        double ms = 35 + real.Events.Where(e => !e.Nested).Sum(e => e.Duration.TotalMilliseconds);
+        var tuned = report.Runs[0].Tables.Single(t => t.Name == "tuning").Rows;
+        Check(report["tunings"]?.Value == 3 + real.Events.Count && report["tuning time"] is { Unit: "ms", Value: { } took } && Math.Abs(took - ms) < 1e-6 && report["tuned operations"]?.Value == operations
+              && tuned.Count == operations && tuned.Where(r => r[1].StartsWith("test ", StringComparison.Ordinal)).ToList() is [[_, "test product", "2", "1", "6", "40", _], [_, "test convolution", "1", "0", "3", "5", _]],
+            $"the kernel choices by operation, nested ones within the outer time, beside the product's own {real.Events.Count} ({ms - 35:F3} ms): {report["tunings"]}, {report["tuning time"]}");
         Check(report["prefill events"]?.Value == 1 && report["prefill count"]?.Value == 24 && report["prefill pieces"]?.Value == 3
               && report["decode chunk events"]?.Value == 2 && report["decode chunk count"]?.Value == 16 && report["decode rate"] is { Unit: "tok/s" }
               && report.Runs[0].Tables.Single(t => t.Name == "inference stages").Rows.Single(r => r[0] == "prefill") is [_, "1", "24", "2", "3", "4", ..],
@@ -63,7 +73,7 @@ internal abstract partial class Tests
         report.Write(text);
         string written = text.ToString();
         Check(written.Contains("one run watched", StringComparison.Ordinal) && written.Contains("  not measured in a watched run", StringComparison.Ordinal)
-              && written.Contains("measured", StringComparison.Ordinal) && !written.Contains("median", StringComparison.Ordinal) && written.Contains("tuning (2 rows)", StringComparison.Ordinal),
+              && written.Contains("measured", StringComparison.Ordinal) && !written.Contains("median", StringComparison.Ordinal) && written.Contains($"tuning ({operations} rows)", StringComparison.Ordinal),
             $"the table of a watched run: {written}");
         var jsonText = new StringWriter();
         report.Write(jsonText, ProfileWriters.Json);
@@ -100,6 +110,22 @@ internal abstract partial class Tests
     }
 
     // A small product and softmax on the device, a stage of it timed, a value of the workload's own recorded.
+    // The kernel choices measured while it listens.
+    private sealed class TuningEvents : ITelemetryHook
+    {
+        public TelemetryLevel Levels => TelemetryLevel.Devices;
+
+        public List<TuningCompleted> Events { get; } = [];
+
+        public void OnTuning(in TuningCompleted e)
+        {
+            lock (Events)
+            {
+                Events.Add(e);
+            }
+        }
+    }
+
     internal static void ProfiledProduct(ProfileRun run)
     {
         using var scope = new TensorScope();

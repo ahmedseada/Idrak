@@ -30,7 +30,7 @@ internal abstract partial class DesktopTests : Tests
         ("cluster: the starting state: rank 0's values sent to every rank, or every rank's hash checked and a rank that differs named", ClusterStartingState),
         ("cluster: data parallel 2 ranks on sim matches the ddp fixture: each rank's losses, the step 1 gradients within 1e-4 of the largest, three SGD and AdamW (torch's own) steps' losses within 1e-5 and weights within 1e-5 (AdamW: the fixture's measured growth of the gradient gap)", ClusterDdpTrainer),
         ("cluster: bf16 wire within the fixture's tolerance: the step 1 gradients, three SGD steps' losses and weights against bf16/ within its measured gaps", ClusterDdpBFloat16),
-        ("cluster: int8 and fp8 wires with error feedback within their measured tolerance of float32: three SGD steps' losses against the ddp fixture and ten against Idrak's float32 run, int8 closer with error feedback than without, each step carrying exactly the error of the step before and the residual bounded, the gradients' bytes on the wire 4x fewer", ClusterDdpQuantized),
+        ("cluster: int8 and fp8 wires with error feedback within their measured tolerance of float32: three SGD steps' losses against the ddp fixture and ten against Idrak's float32 run, error feedback losing no more of the gradients than one step's error where the errors add up without it, each step carrying exactly the error of the step before and the residual bounded, the gradients' bytes on the wire 4x fewer", ClusterDdpQuantized),
         ("cluster: 2 ranks equal one process with the global batch (rule 71, Idrak against Idrak): the Trainer, the fine-tuner (accumulation 1 on 2 ranks as 2 in one) and the pretrainer", ClusterEqualsOneProcess),
         ("cluster: 3 ranks with unequal token counts give the token-weighted gradient: the pretrainer's losses and weights as one process's", ClusterUnequalRanks),
         ("cluster: rank 0 alone writes the checkpoint; a 2-rank run resumes as 3 ranks giving the 3-rank run's losses", ClusterResumeOtherWorld),
@@ -278,12 +278,16 @@ internal abstract partial class DesktopTests : Tests
     // float32 run). On the fixture made from generic text (2026-11-13): int8 5.15e-4 and 0.011 (0.0133 without error
     // feedback), fp8 6.19e-4 and 0.065 (0.040 without); on the earlier fixture: int8 5.17e-4 and 0.0090 (0.0297 without),
     // fp8 1.41e-3 and 0.0288 (0.0632 without). Each tolerance is about 1.2 times its largest measurement.
-    // Error feedback keeps int8 closer to float32 than without it on both fixtures: int8 sends 30 to 45% of the values as
-    // zero, a loss feedback returns. fp8 sends 0.1% as zero and rounds the rest to 3 mantissa bits, so its rounding loses
-    // nothing systematic, and which of the two runs ends closer over ten steps is decided by where each wanders (feedback
-    // closer on the earlier fixture, farther on this one): the claim is held for int8 alone. Both are held to error
-    // feedback working as defined: the residual carried into each step is the error of the step before, and it stays
-    // within twice the largest error a step makes without feedback.
+    // Which of two runs ends closer to float32 over ten steps, with error feedback or without, is not held: both gaps are
+    // where the runs wander, and rounding decides between them (int8 0.0107 against 0.0119 with one choice of kernels for the
+    // same products, 0.0113 against 0.0110 with another; fp8 the wrong way round on this fixture). What error feedback does
+    // is held instead, on the wire itself: the gradients so far less what was sent for them. With it that is the last step's
+    // error alone, for each step sends what the one before left; without it the steps' errors stay lost and add up, to
+    // the root of their squares' sum where they are independent (fp8), to more where they lean one way (int8 sends 30
+    // to 45% of the values as zero). Measured after ten steps, on the CPU and on a Vulkan GPU alike: int8 0.37 with it and
+    // 2.2 without (the root 1.94), fp8 0.30 and 1.4 (1.36). Both are held to error feedback working as defined too: the
+    // residual carried into each step is the error of the step before, and it stays within twice the largest error a step
+    // makes without feedback.
     private const float Int8FixtureGap = 0.001f;
     private const float Int8RunGap = 0.015f;
     private const float Float8FixtureGap = 0.002f;
@@ -335,7 +339,7 @@ internal abstract partial class DesktopTests : Tests
             // What each step carries on rank 0, with and without error feedback: the norm of what the rank meant to send (its
             // weighted gradient plus the residual it carried in), of the error its codes left, of the residual carried in, and
             // how many non-zero values its codes sent as zero.
-            var measured = new Dictionary<(string Name, bool Feedback), List<(int Rank, double Meant, double Error, double Carried, int Zeroed, int Values)>>();
+            var measured = new Dictionary<(string Name, bool Feedback), List<(int Rank, double Meant, double Error, double Carried, double Lost, int Zeroed, int Values)>>();
             foreach (string name in (string[])["int8", "fp8"])
             {
                 foreach (bool feedback in (bool[])[true, false])
@@ -357,21 +361,17 @@ internal abstract partial class DesktopTests : Tests
                     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                         $"    {name} {(feedback ? "with" : "without")} error feedback, rank 0 by step: meant {string.Join(" ", steps.Select(s => s.Meant.ToString("G3", CultureInfo.InvariantCulture)))}; "
                         + $"error {string.Join(" ", steps.Select(s => s.Error.ToString("G3", CultureInfo.InvariantCulture)))}; carried {string.Join(" ", steps.Select(s => s.Carried.ToString("G3", CultureInfo.InvariantCulture)))}; "
+                        + $"lost so far {string.Join(" ", steps.Select(s => s.Lost.ToString("G3", CultureInfo.InvariantCulture)))}; "
                         + $"sent as zero {string.Join(" ", steps.Select(s => s.Zeroed))} of {steps.FirstOrDefault().Values}"));
                 }
             }
 
             foreach (var (name, fixtureTolerance, runTolerance, with, without) in runs)
             {
-                float againstFixture = Gap(fixture, with.Losses[..fixture.Length]), againstFull = Gap(full.Losses, with.Losses), plainGap = Gap(full.Losses, without.Losses);
+                float againstFixture = Gap(fixture, with.Losses[..fixture.Length]), againstFull = Gap(full.Losses, with.Losses);
                 long fullBytes = full.Reduced - with.Reduced, runBytes = with.Exchanged + with.Gathered - full.Gathered - full.Exchanged;
                 Check(againstFixture <= fixtureTolerance, $"{name}: three steps' losses within {fixtureTolerance} of the ddp fixture's float32: {againstFixture:G3}");
                 Check(againstFull <= runTolerance, $"{name}: {Steps} steps' losses within {runTolerance} of Idrak's float32 run: {againstFull:G3}");
-                if (name == "int8")
-                {
-                    Check(againstFull < plainGap, $"{name}: error feedback keeps the losses closer to float32 than without it: {againstFull:G3} against {plainGap:G3}");
-                }
-
                 // Error feedback as defined: what each step carries in is exactly what the step before left, and it stays
                 // within twice the largest error of a step without feedback.
                 var withSteps = measured[(name, true)];
@@ -380,6 +380,11 @@ internal abstract partial class DesktopTests : Tests
                       && Enumerable.Range(1, Steps - 1).All(t => Math.Abs(withSteps[t].Carried - withSteps[t - 1].Error) <= 1e-5 * withSteps[t - 1].Error),
                     $"{name}: the residual carried into each step is the error of the step before: carried {string.Join(" ", withSteps.Select(x => x.Carried.ToString("G3", CultureInfo.InvariantCulture)))}, "
                     + $"errors {string.Join(" ", withSteps.Select(x => x.Error.ToString("G3", CultureInfo.InvariantCulture)))}");
+                Check(withSteps.All(x => Math.Abs(x.Lost - x.Error) <= 1e-3 * x.Error),
+                    $"{name}: with error feedback the gradients lost so far are the last step's error: {string.Join(" ", withSteps.Select(x => x.Lost.ToString("G3", CultureInfo.InvariantCulture)))}");
+                double apart = Math.Sqrt(withoutSteps.Sum(x => x.Error * x.Error)), lost = withoutSteps[^1].Lost;
+                Check(lost >= 0.9 * apart && lost > 2 * withSteps[^1].Lost,
+                    $"{name}: without error feedback the steps' errors add up: {lost:G3} lost, {apart:G3} were they independent, {withSteps[^1].Lost:G3} with it");
                 Check(withSteps.Max(x => x.Carried) <= 2 * withoutSteps.Max(x => x.Error),
                     $"{name}: the residual stays within twice the largest error without feedback: {withSteps.Max(x => x.Carried):G3} against {withoutSteps.Max(x => x.Error):G3}");
                 Check(runBytes > 0 && fullBytes >= 3.99 * runBytes, $"{name}: the gradients' bytes on the wire 4x fewer than float32: {runBytes:N0} against {fullBytes:N0}");
@@ -400,14 +405,17 @@ internal abstract partial class DesktopTests : Tests
 
         public string Summary => $"the library's {format}, measured";
 
-        public System.Collections.Concurrent.ConcurrentQueue<(int Rank, double Meant, double Error, double Carried, int Zeroed, int Values)> Steps { get; } = new();
+        public System.Collections.Concurrent.ConcurrentQueue<(int Rank, double Meant, double Error, double Carried, double Lost, int Zeroed, int Values)> Steps { get; } = new();
 
         public Idrak.Networking.Abstractions.IGradientCompressor Create(ICollectives collectives, IReadOnlyList<Tensor> parameters, ClusterOptions options) =>
             new Probe(Idrak.Networking.Abstractions.GradientCompressions.Default(format)!.Create(collectives, parameters, options), format, collectives.Rank, Steps);
 
         private sealed class Probe(Idrak.Networking.Abstractions.IGradientCompressor inner, string format, int rank,
-            System.Collections.Concurrent.ConcurrentQueue<(int, double, double, double, int, int)> steps) : Idrak.Networking.Abstractions.IGradientCompressor
+            System.Collections.Concurrent.ConcurrentQueue<(int, double, double, double, double, int, int)> steps) : Idrak.Networking.Abstractions.IGradientCompressor
         {
+            // The gradients so far less what was sent for them, by value.
+            private double[] _lost = [];
+
             public string Name => inner.Name;
 
             public void Reduce(Span<float> values, float weight, ReadOnlySpan<Idrak.Networking.Abstractions.GradientPiece> pieces)
@@ -457,7 +465,13 @@ internal abstract partial class DesktopTests : Tests
                     zeroed += meant[i] != 0f && (codes[i] == 0 || codes[i] == 0x80) ? 1 : 0;
                 }
 
-                steps.Enqueue((rank, Norm(meant), Norm(error), Norm(carried), zeroed, meant.Length));
+                Array.Resize(ref _lost, meant.Length);
+                for (int i = 0; i < _lost.Length; i++)
+                {
+                    _lost[i] += (double)error[i] - carried[i];              // gradient - sent = (meant - carried) - (meant - error)
+                }
+
+                steps.Enqueue((rank, Norm(meant), Norm(error), Norm(carried), Math.Sqrt(_lost.Sum(x => x * x)), zeroed, meant.Length));
                 inner.Reduce(values, weight, pieces);
             }
 

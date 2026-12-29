@@ -386,14 +386,36 @@ internal abstract partial class Tests
         var x = Enumerable.Range(0, 48 * 12).Select(_ => r.NextSingle() * 2 - 1).ToArray();
         var t = Enumerable.Range(0, 48 * 5).Select(i => i % 5 == i / 5 % 5 ? 1f : 0f).ToArray();
 
-        // Losses of 8 steps on a device; fallbacks (by operation) counted over the training steps on Vulkan.
-        (float[] Losses, float[][] Weights) Train(Device d, bool eightBit, ConcurrentDictionary<string, long>? fallbacks)
+        Sequential Model(Device d)
         {
-            using var model = new Sequential(
+            var model = new Sequential(
                 new Linear(12, 40, device: d, random: new Random(5)), new GELU(), new LayerNorm(40, device: d),
                 new Linear(40, 24, device: d, random: new Random(6)), new BatchNorm(24, device: d), new ReLU(),
                 new Linear(24, 5, device: d, random: new Random(7)));
             model.Train();
+            return model;
+        }
+
+        // The loss at the starting weights, with `shift` added to parameter `shifted`, and the largest gradient of each parameter.
+        (float Loss, float[] Gradients) Start(Device d, int shifted = -1, float[]? shift = null)
+        {
+            using var model = Model(d);
+            using var scope = new TensorScope();
+            var parameters = model.Parameters().ToList();
+            if (shifted >= 0)
+            {
+                parameters[shifted].Backend.Upload([.. parameters[shifted].ToArray().Zip(shift!, (p, s) => p + s)], parameters[shifted].Storage);
+            }
+
+            var loss = Losses.CrossEntropy(model.Forward(Tensor.From(x, [48, 12], d)), Tensor.From(t, [48, 5], d));
+            loss.Backward();
+            return (loss.ToArray()[0], [.. parameters.Select(p => p.Grad!.ToArray().Max(MathF.Abs))]);
+        }
+
+        // Losses of 8 steps on a device; fallbacks (by operation) counted over the training steps on Vulkan.
+        (float[] Losses, float[][] Weights) Train(Device d, bool eightBit, ConcurrentDictionary<string, long>? fallbacks)
+        {
+            using var model = Model(d);
             using Optimizer optimizer = eightBit ? new AdamW8Bit(model.Parameters(), 1e-2f, minimumSize: 256) : new AdamW(model.Parameters(), 1e-2f, weightDecay: 0.05f);
             var losses = new List<float>();
             for (int step = 0; step < 8; step++)
@@ -435,6 +457,26 @@ internal abstract partial class Tests
             return ([.. losses], [.. model.Parameters().Select(p => p.ToArray())]);
         }
 
+        // The layer norm's shift (3) and the bias of the product after it (5) add the same to every row, and the batch norm
+        // after them takes each column's mean away: the loss does not depend on them, their gradient is zero, and what is
+        // computed for it is rounding. Adam divides that by its own size, so they move by up to the learning rate a step in
+        // a direction no two devices share; every other parameter must agree. Shown, not assumed: their gradients are nothing
+        // beside the others', and moving them moves the loss no more than rounding does, where moving another one does.
+        int[] free = [3, 5];
+        foreach (var d in new[] { Device.Cpu, device })
+        {
+            var (loss, gradients) = Start(d);
+            float largest = gradients.Max();
+            Check(Enumerable.Range(0, gradients.Length).Where(i => gradients[i] <= 1e-5f * largest).SequenceEqual(free),
+                $"{d}: the parameters without a gradient: largest gradients {string.Join(" ", gradients.Select(g => g.ToString("G3", System.Globalization.CultureInfo.InvariantCulture)))}");
+            foreach (int i in free)
+            {
+                float[] Shift(int count) => [.. Enumerable.Range(0, count).Select(_ => r.NextSingle() - 0.5f)];
+                float moved = MathF.Abs(Start(d, i, Shift(i == 3 ? 40 : 24)).Loss - loss), other = MathF.Abs(Start(d, i - 1, Shift(i == 3 ? 40 : 40 * 24)).Loss - loss);
+                Check(moved <= 1e-5f && other > 100 * moved, $"{d}: parameter {i} moved: the loss changes by {moved:G3}; parameter {i - 1}, by {other:G3}");
+            }
+        }
+
         foreach (bool eightBit in new[] { false, true })
         {
             string name = eightBit ? "8-bit AdamW" : "AdamW";
@@ -444,7 +486,7 @@ internal abstract partial class Tests
             Check(counts.IsEmpty, $"{name}: host fallbacks in the training steps: {string.Join(", ", counts.OrderBy(c => c.Key).Select(c => $"{c.Key} ×{c.Value}"))}");
             AssertClose(expected.Losses, actual.Losses, 2e-3f, $"{name}: losses");
             Check(actual.Losses[^1] < actual.Losses[0], $"{name}: the loss falls ({actual.Losses[0]} to {actual.Losses[^1]})");
-            for (int i = 0; i < expected.Weights.Length; i++)
+            foreach (int i in Enumerable.Range(0, expected.Weights.Length).Except(free))
             {
                 AssertClose(expected.Weights[i], actual.Weights[i], 5e-3f, $"{name}: parameter {i} after training");
             }
