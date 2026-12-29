@@ -122,7 +122,7 @@ internal abstract partial class DesktopTests : Tests
             (code, _, error) = TrainCli("data", "tokenizer", PretrainData("corpus.txt"), "--trainer", "nope", "-o", tokenizer);
             Check(code == 1 && error.Contains("is not registered", StringComparison.Ordinal) && error.Contains("-P", StringComparison.Ordinal), $"an unregistered trainer: {error}");
 
-            // Plan 24, T4: --model picks a built-in trainer; unigram writes tokenizer.model beside tokenizer.json.
+            // --model picks a built-in trainer; unigram writes tokenizer.model beside tokenizer.json.
             string unigramJson = Path.Combine(folder, "unigram", "tokenizer.json");
             var unigram = TrainCliJson("data", "tokenizer", PretrainData("corpus.txt"), "--model", "unigram", "--vocab", "400", "--byte-fallback", "--no-special", "-o", unigramJson);
             string unigramModel = Path.Combine(folder, "unigram", "tokenizer.model");

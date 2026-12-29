@@ -18,7 +18,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-// Inputs that can be hostile (G-1 3a): image URLs that reach the server's own network, GGUF headers that size
+// Inputs that can be hostile: image URLs that reach the server's own network, GGUF headers that size
 // allocations from untrusted counts, cached HIP code objects changed on disk, and a MatMulBias weight of the wrong rank.
 internal abstract partial class DesktopTests : Tests
 {

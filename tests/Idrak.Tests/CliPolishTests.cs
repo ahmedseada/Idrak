@@ -55,7 +55,7 @@ internal abstract partial class DesktopTests : Tests
         foreach (var (title, commands) in CommandTable.Groups)
         {
             int at = overview.IndexOf($"\n{title}:\n", StringComparison.Ordinal);
-            Check(at > last, $"idrak help: the group '{title}' is missing or out of the plan's order");
+            Check(at > last, $"idrak help: the group '{title}' is missing or out of order");
             last = at;
             foreach (var command in commands)
             {

@@ -71,7 +71,7 @@ internal abstract partial class DesktopTests : Tests
             warm.Add([1f, 2f], 0, 0f, [3f, 4f], false);                      // the first call compiled before allocations are counted
         }
 
-        // A large buffer allocates its transitions' size and a constant (the five arrays' headers), not a pool's power of two (R8).
+        // A large buffer allocates its transitions' size and a constant (the five arrays' headers), not a pool's power of two.
         long start = GC.GetAllocatedBytesForCurrentThread();
         using (var large = new ReplayBuffer(100_000, 4))
         {

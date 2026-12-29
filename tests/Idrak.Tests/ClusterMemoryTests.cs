@@ -83,7 +83,7 @@ internal abstract partial class DesktopTests : Tests
                     $"Trainer, shard {shard}: stopped after {steps} steps and resumed, the weights after 4 epochs are the uninterrupted run's (largest gap {Gap(resumed[0], straight[0]):G3})");
             }
 
-            // The command line takes them under the dashboard now (C8a refused a steered tune and train: no checkpoint on a stop).
+            // The command line takes them under the dashboard now (it once refused a steered tune and train: no checkpoint on a stop).
             Idrak.Cli.Commands.Cluster.ClusterSimCommand.CheckTrainer(["tune", "train", "tiny", "data.jsonl", "-o", "adapters"]);
             Idrak.Cli.Commands.Cluster.ClusterSimCommand.CheckTrainer(["train", "data.csv", "--run", "run"]);
 
@@ -217,7 +217,7 @@ internal abstract partial class DesktopTests : Tests
         try
         {
             string corpus = PretrainData("tokens.bin");
-            // A pipeline of 2 stages, its checkpoint streamed and joined (C7's path).
+            // A pipeline of 2 stages, its checkpoint streamed and joined.
             string Pipelined(bool streamed)
             {
                 var options = PipeOptions(microBatches: 2) with { StreamedSave = streamed };
@@ -237,7 +237,7 @@ internal abstract partial class DesktopTests : Tests
                     $"the pipeline's streamed {file} is the joined one, byte for byte");
             }
 
-            // A parameters shard, its checkpoint streamed and joined (C6's path).
+            // A parameters shard, its checkpoint streamed and joined.
             var shard = DpOptions() with { Collective = "ring", Shard = ShardMode.Parameters };
             var streamedShard = ShardedPretrain(device, deferred: true, shard, Path.Combine(folder, "shard-streamed"));
             var joinedShard = ShardedPretrain(device, deferred: true, shard with { StreamedSave = false }, Path.Combine(folder, "shard-joined"));

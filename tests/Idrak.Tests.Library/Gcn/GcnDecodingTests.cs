@@ -9,7 +9,7 @@ using Idrak.Tests.Gcn;
 using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 using Variant = Idrak.Gpu.Hip.GcnKernels.PackedGemvVariant;
 
-// HIP's decoding kernels in GCN (GcnKernels.Decoding, and the element-wise kernels G5a added to GcnKernels.Pointwise),
+// HIP's decoding kernels in GCN (GcnKernels.Decoding, and the element-wise kernels decoding needs in GcnKernels.Pointwise),
 // each run by the GCN interpreter and proven against the CPU (its rest: the sampler, the heads' norm and
 // rotation, gemv_multi_f32). Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 (its printed text
 // reading back to its bytes; with IDRAK_GCN_PRINTED naming a folder, written there for the development check against
@@ -22,7 +22,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnDecodingGroup =
     [
-        ("gcn kernels: decoding: every decoding kernel and every element-wise kernel G5a added assembles for gfx90c, gfx906, gfx1030 and gfx1100 with its arguments and its declared block, within its register budget, its printed text reading back to its bytes; GcnKernels.All lists each once", GcnDecodingAssembled),
+        ("gcn kernels: decoding: every decoding kernel and every element-wise kernel decoding needs assembles for gfx90c, gfx906, gfx1030 and gfx1100 with its arguments and its declared block, within its register budget, its printed text reading back to its bytes; GcnKernels.All lists each once", GcnDecodingAssembled),
         ("gcn kernels: decoding: the gated products {int8,int4,bf16}_gemv_{silu,gelu}[_rR]_f32 equal the CPU's gated activation then packed product for 1, 3 and 8 rows, in one split and in several (added by int8_gemv_finish_f32, or by each column range's last split block: the same bits in any order of the blocks, the counters left at zero); the same bits on a second run", GcnDecodingGated),
         ("gcn kernels: decoding: the multi-output products {int8,int4,bf16}_gemv_multi[_rR]_f32 equal the CPU's products (with a bias) for one and three products of different widths, 1 and 5 rows, one split (written whole) and several, and a gate/up pair with act(gate) · up for SiLU, GELU and ReLU, finished by gemv_multi_finish_f32 or by the launch's last blocks (the same bits, the counters left at zero); the same bits on a second run", GcnDecodingMulti),
         ("gcn kernels: decoding: a packed product finished by gemv_addnorm_f32, and {int8,int4,bf16}_gemv_addnorm[_rR]_f32 finished by its last block, equal the CPU's product, the residual addition and RMS norm, with y's own norm first (the sandwich block) and without, in one split and in several; the one launch the two launches' bit for bit in any order of the blocks; the same bits on a second run", GcnDecodingAddNorm),
@@ -33,12 +33,12 @@ internal abstract partial class Tests
         ("gcn kernels: decoding: rms_norm_rope2_f32 (queries and keys, interleaved or not, every dimension rotated or some) and norm_rope_heads_f32 (norms or none, rotation or none, values copied; no cache, a float32 cache with padded rows and a bfloat16 cache at a position) equal the CPU's composed operations; the same bits on two grids", GcnDecodingNormRope),
         ("gcn kernels: decoding: gemv_multi_f32 equals the CPU's float32 products of one input (MatMulMany: biases on some) for one and three products of different widths and 1 and 5 rows; the same bits on a second run", GcnDecodingFloatMulti),
         ("gcn kernels: decoding: the sampler (sample_rows_f32; topk_candidates_f32 then sample_candidates_f32; topk_greedy_f32 then sample_candidates_greedy_f32, or topk_greedy_f32 alone, its last block of a row sampling it) draws the CPU's tokens from its seeded stream over two steps (temperature, top-k, top-p, min-p; tied scores, +∞, NaN and all -∞ rows; ties overflowing a candidate block): the same tokens and alternatives, probabilities and entropy within the tolerance; the same bits on two grids; the one launch's the two launches' bit for bit", GcnDecodingSampler),
-        ("gcn kernels: decoding: counts: the launches and the interpreter's instructions, memory instructions, waits and barriers per element of each fused decoding kernel finished by its last block against its second launch (a split product, the residual and norm, a gate/up pair, a split attention, a greedy sampler), printed as G6b's evidence", GcnDecodingCounts),
+        ("gcn kernels: decoding: counts: the launches and the interpreter's instructions, memory instructions, waits and barriers per element of each fused decoding kernel finished by its last block against its second launch (a split product, the residual and norm, a gate/up pair, a split attention, a greedy sampler), printed", GcnDecodingCounts),
     ];
 
     private static readonly Dictionary<(string, GcnIsaVersion), (GcnKernelCode Code, GcnKernelImage Image)> decodingKernels = [];
 
-    // The element-wise kernels G5a added (GcnKernels.Pointwise), tested with the decoding ones.
+    // The element-wise kernels decoding needs (GcnKernels.Pointwise), tested with the decoding ones.
     private static readonly string[] DecodingPointwiseNames =
         ["pow_f32", "clamp_f32", "leaky_relu_f32", "where_f32", "inv_sqrt_f32", "bias_gelu_f32", "add_scalar_f32", .. GcnKernels.GatedKinds];
 

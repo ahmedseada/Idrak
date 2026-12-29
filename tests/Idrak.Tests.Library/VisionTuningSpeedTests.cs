@@ -702,7 +702,7 @@ internal abstract partial class Tests
             }
 
             Console.WriteLine($"    feature cache precision: {bfloat16Tower} for the bfloat16 tower, float32 for the float32 checkpoint");
-            Console.WriteLine($"    trained projector over a bfloat16 tower: {after} bytes of weights (phase 2 built the whole encoder in float32: {wholeFloat32} bytes; "
+            Console.WriteLine($"    trained projector over a bfloat16 tower: {after} bytes of weights (the whole encoder was once built in float32: {wholeFloat32} bytes; "
                               + $"the tower's share {WeightBytes(half.Encoder)} against {WeightBytes(full.Encoder)} in float32)");
         }
         finally

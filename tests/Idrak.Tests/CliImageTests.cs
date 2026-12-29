@@ -14,8 +14,8 @@ using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Generation;
 
-// Images on the command line: run --image and chat --image / /image with the tiny Gemma 3 of phase 0
-// give transformers' greedy tokens through the CLI's own path (the real encoder, and phase 0's features fed in);
+// Images on the command line: run --image and chat --image / /image with the tiny Gemma 3 of the reference
+// give transformers' greedy tokens through the CLI's own path (the real encoder, and the reference's features fed in);
 // --grayscale reads the pixels Pillow's convert("L") gives; EXIF orientations turn images as exif_transpose does; the
 // chat template's image parts expand to the processor's ids; a text-only model refuses images.
 internal abstract partial class DesktopTests : Tests
@@ -220,7 +220,7 @@ internal abstract partial class DesktopTests : Tests
         string png = TestData("vlm/image.png");
         string[] greedy = ["-s", "Read the scan.", "--temperature", "0", "--max-tokens", "20"];
 
-        // The real encoder (SigLIP and the projector of phase 3b) through the CLI; the tokens seen by a sampler that records them.
+        // The real encoder (SigLIP and the projector of the reference) through the CLI; the tokens seen by a sampler that records them.
         var sampled = new List<int>();
         var library = TokenSamplers.Default(TokenSamplers.DefaultName)!;
         TokenSamplers.Register(TestKinds.Sampler(TokenSamplers.DefaultName, request => new RecordingSampler(library.Create(request), sampled)));
@@ -255,10 +255,10 @@ internal abstract partial class DesktopTests : Tests
         try
         {
             (code, text, _) = RunIdrakOn(device, null, ["run", VlmModel, "--image", png, "What is in this image?", .. greedy, "-j"]);
-            Check(code == 0 && (string?)JsonOf(text, "run, reference features")["text"] == answer, $"run with phase 0's features: {text}");
+            Check(code == 0 && (string?)JsonOf(text, "run, reference features")["text"] == answer, $"run with the reference's features: {text}");
             AssertClose(ReadNpyFloat32(TestData("vlm/reference/pixel_values-png.npy")), pixels[^1], 1e-5f, "the pixels read");
 
-            // --grayscale: Pillow's convert("L"), as phase 0 wrote it; then the same as an alias setting.
+            // --grayscale: Pillow's convert("L"), as the reference wrote it; then the same as an alias setting.
             (code, text, _) = RunIdrakOn(device, null, ["run", VlmModel, "--image", png, "--grayscale", "What is in this image?", .. greedy, "-j"]);
             Check(code == 0 && (bool)JsonOf(text, "run --grayscale")["grayscale"]!, $"run --grayscale: {text}");
             float[] grey = ReadNpyFloat32(TestData("vlm/reference/pixel_values-png-gray.npy"));
@@ -307,7 +307,7 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    // Phase 0's features for every image, recording the pixels each image is read with (the family's preprocessing).
+    // The reference's features for every image, recording the pixels each image is read with (the family's preprocessing).
     private sealed class ReferenceEncoder(ImagePreprocessor preprocessor, float[] features, Device device, Func<IReadOnlyList<ImageData>, IReadOnlyList<ImageData>> seen,
         List<float[]> pixels) : IVisionEncoder
     {
@@ -333,7 +333,7 @@ internal abstract partial class DesktopTests : Tests
     private static void CliImageCompare(Device device)
     {
         RegisterGemma3Vision();
-        // color and gray: phase 7's folders; pan-scan: a tall page with pan and scan (compare_real.py --pan-and-scan), its
+        // color and gray: the comparison's folders; pan-scan: a tall page with pan and scan (compare_real.py --pan-and-scan), its
         // manifest's "vision_options" given to the encoder: 4 blocks of pixels and features, a 120-token prompt.
         // transformed: compare_real.py --image-transform grayscale,max_width=64,contrast=1.5 (Pillow), run by vlm check through
         // the library's transforms from the manifest's "image_transforms": the same pixels.

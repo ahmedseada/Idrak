@@ -369,7 +369,7 @@ internal abstract partial class DesktopTests : Tests
         Check(ServeCli("ping", url).Code == 1, "ping fails once the server is gone");
     }
 
-    // The doors of idrak serve (G-1 1b): an empty key, a public bind without a key, browser pages calling the
+    // The doors of idrak serve: an empty key, a public bind without a key, browser pages calling the
     // control endpoints, bodies not declared JSON, and request fields the OpenAI-style API does not implement.
     private static void CliServeDoors()
     {

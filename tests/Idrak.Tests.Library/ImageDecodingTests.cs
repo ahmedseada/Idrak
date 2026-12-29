@@ -16,7 +16,7 @@ internal abstract partial class Tests
         ("jpeg: 12-bit, arithmetic, lossless and hierarchical files are refused by name; damaged and cut files", JpegRefusals),
         ("image preprocessing: every colour format of the codecs to RGB, Pillow's resize (bilinear, bicubic, Lanczos; up and down), rescale and normalize as transformers, to 1e-5", PreprocessingMatchesTransformers),
         ("image preprocessing: preprocessor_config.json keys, a family's own keys left, grey to three channels, tensors, the pixel values into a caller's buffer", PreprocessingConfig),
-        ("image preprocessing: phase 0's reference (tests/data/vlm): JPEGs decode as Pillow, pixel_values as transformers (PNG, JPEG, RGBA, palette, grey)", PreprocessingMatchesVlmReference),
+        ("image preprocessing: the reference (tests/data/vlm): JPEGs decode as Pillow, pixel_values as transformers (PNG, JPEG, RGBA, palette, grey)", PreprocessingMatchesVlmReference),
         ("image data: 8-bit images (the JPEG and PNG decoders', the card's transforms', pan and scan's crops) keep their planes until their floats are read; the floats are the planes through their table and the results equal those from floats", EightBitImages),
     ];
 

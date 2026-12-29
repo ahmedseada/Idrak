@@ -16,7 +16,7 @@ using Idrak.Text.Generation;
 using Idrak.Text.Reinforcement;
 
 // The language-model policy in Idrak.Text, on tiny decoders made by the tests (no download). Idrak.Text does
-// not reference Idrak.Reinforcement; since R4 the policy is trained here by R2's trainer, estimators and losses (grpo,
+// not reference Idrak.Reinforcement; the policy is trained here by the reinforcement trainer, estimators and losses (grpo,
 // ppo) through Idrak.Abstraction's registries, with a test-only wrapper of a library loss that records what it was given.
 internal abstract partial class Tests
 {
@@ -28,10 +28,10 @@ internal abstract partial class Tests
         ("reinforcement text: multi-turn: a prefix-stable episode trains as one sequence, its replies alone trained; a template that drops earlier reasoning gives a sequence per turn; auto picks on the ids, episode is refused on unstable ids, and a two-turn run of the policy lays out what its ids say", MultiTurnLayouts),
         ("reinforcement text: a reply ends where its context window does (no slide, its ids following its prompt as fed) and ends its episode, truncated, alone and in a batch (a float32 and a bfloat16 cache), with room for a token or with the prompt cut to its most recent part; the episode trains", ContextWindowEndsEpisode),
         ("reinforcement text: a policy loss through FineTuningLosses.Policy gets the token values, behaviour and reference log-probabilities a step's sequences carry (the reference only when the loss reads it: IPolicyLoss.NeedsReference), and the input gives them all or none", PolicyLossAdapter),
-        ("reinforcement text: R2's trainer with grpo (group advantages, a k3 KL to the reference, two epochs a rollout) drives the policy on a prompts task (reward metric, exact) and raises its pass rate on a tiny decoder; the first update's ratios are exactly 1; trained ids are the sampled ids; held device memory does not grow over 40 iterations", PolicyRaisesPassRate),
-        ("reinforcement text: R2's trainer with ppo (returns less their mean, mini-batches, no KL so no reference pass) drives the policy on the prompts task and raises its pass rate", PolicyPpoRaisesPassRate),
+        ("reinforcement text: the reinforcement trainer with grpo (group advantages, a k3 KL to the reference, two epochs a rollout) drives the policy on a prompts task (reward metric, exact) and raises its pass rate on a tiny decoder; the first update's ratios are exactly 1; trained ids are the sampled ids; held device memory does not grow over 40 iterations", PolicyRaisesPassRate),
+        ("reinforcement text: the reinforcement trainer with ppo (returns less their mean, mini-batches, no KL so no reference pass) drives the policy on the prompts task and raises its pass rate", PolicyPpoRaisesPassRate),
         ("reinforcement text: on-policy distillation: forward, reverse and jsd match a direct computation on fixed logits (values and gradients through the chunked head); the library's forward by name is the distillation's bit for bit; the registry", DivergenceKinds),
-        ("reinforcement text: on-policy distillation: a teacher equal to the student gives divergences of 0 and leaves the weights; a stronger teacher's reverse KL on the student's samples falls alone, with a mix of data answers and as a teacher term beside grpo under R2's trainer; a teacher file and another vocabulary are refused", OnPolicyDistillationLearns),
+        ("reinforcement text: on-policy distillation: a teacher equal to the student gives divergences of 0 and leaves the weights; a stronger teacher's reverse KL on the student's samples falls alone, with a mix of data answers and as a teacher term beside grpo under the reinforcement trainer; a teacher file and another vocabulary are refused", OnPolicyDistillationLearns),
         ("reinforcement text: the prompts environment passes the environment suite and reads a transcript file; the text rewards (metric, regex, json, length, judge, sum) pass the reward suite and are the library's in RewardFunctions", PromptsAndRewards),
     ];
 
@@ -580,11 +580,11 @@ internal abstract partial class Tests
 
     internal static void PolicyPpoRaisesPassRate(Device device) => TrainerRaisesPassRate(device, "ppo", seed: 9, iterations: 24);
 
-    // R2's trainer driving the policy on a one-prompt task (exact match with "yes"), the loss a library one under a test
+    // The reinforcement trainer driving the policy on a one-prompt task (exact match with "yes"), the loss a library one under a test
     // name (so what it is given is recorded): grpo with group advantages, a k3 KL of 0.01 to the reference and two epochs a
     // rollout; ppo with returns less their mean, two epochs of two mini-batches, and no KL (so no reference pass). The
     // pass rate sampled from 16 episodes is noisy, so it is averaged over 5 iterations. Measured on the CPU over seeds 1 to
-    // 8 (R4): grpo in 40 iterations from 0.35-0.45 to 0.57-0.69, ppo in 24 from 0.31-0.42 to 0.54-0.69; the bar, a rise
+    // 8: grpo in 40 iterations from 0.35-0.45 to 0.57-0.69, ppo in 24 from 0.31-0.42 to 0.54-0.69; the bar, a rise
     // of more than 0.1 to at least 0.5, held on all 16. (The probability of the exact string "yes" is no measure: one ppo
     // run passing half its episodes had moved to another spelling the metric's normalization accepts.)
     internal static void TrainerRaisesPassRate(Device device, string algorithm, int seed, int iterations)
@@ -877,7 +877,7 @@ internal abstract partial class Tests
                 Check(mix == 0f ? fromData == 0 : fromData > 0 && sampled > 0, $"{what}: {sampled} sampled, {fromData} from the data");
             }
 
-            // Beside a reward: R2's grpo and a teacher term, under R2's trainer.
+            // Beside a reward: grpo and a teacher term, under the reinforcement trainer.
             using (var studentModel = PretrainedModel.Load(folder, new PretrainedOptions { Device = device }))
             {
                 var session = new FineTuningSession(studentModel, SessionOptions(1e-2f) with { Teacher = teacher2 }, totalSteps: 30);

@@ -12,7 +12,7 @@ using Idrak.Text;
 using Idrak.Text.Reinforcement;
 
 // Rollouts on a cluster. The language-model policy on a fine-tuning session opened with a cluster spreads a
-// rollout's episodes over the ranks (R2's collector cuts it into shards, each rank plays its shards' episodes and the policy
+// rollout's episodes over the ranks (the rollout collector cuts it into shards, each rank plays its shards' episodes and the policy
 // gathers every rank's in rank order), so a seeded run replays on 1, 2 and 4 ranks. Every cluster here is an in-process one
 // (Idrak.Cluster, a thread per rank on devices carved from the device under test, the "sim" transport): no child process.
 internal abstract partial class Tests
@@ -20,7 +20,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] ReinforcementClusterGroup =
     [
         ("reinforcement cluster: the split: shards from the episodes' numbers (blocks and interleaved, sizes within one, duplicates refused), shards to ranks in runs; the settings and their variables; the exchange gives every rank each rank's bytes and values as sent, and text episodes round trip (messages and tool lists shared as they were, images refused)", ClusterSpreadRules),
-        ("reinforcement cluster: a seeded grpo run under R2's trainer on the prompts environment gives the same episodes, rewards and advantages on 1, 2 and 4 ranks (4 shards, blocks and interleaved) and adapters within the documented tolerance; every rank plays its share; the first ratios are exactly 1 on every rank; spreading the passes changes no bit; rank 0 alone writes the checkpoint and the log; held device memory does not grow", ClusterRolloutsReplay),
+        ("reinforcement cluster: a seeded grpo run under the reinforcement trainer on the prompts environment gives the same episodes, rewards and advantages on 1, 2 and 4 ranks (4 shards, blocks and interleaved) and adapters within the documented tolerance; every rank plays its share; the first ratios are exactly 1 on every rank; spreading the passes changes no bit; rank 0 alone writes the checkpoint and the log; held device memory does not grow", ClusterRolloutsReplay),
         ("reinforcement cluster: the behaviour and reference passes shared out by their batches (2 and 3 parts, as ranks take them) give each sequence the whole pass's values bit for bit, and a part only its own batches' sequences", SharedPassesMatchWhole),
     ];
 

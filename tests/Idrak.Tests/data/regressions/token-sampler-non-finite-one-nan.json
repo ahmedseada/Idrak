@@ -2,7 +2,7 @@
   "format": "idrak-regression-case",
   "version": 1,
   "kind": "token-sampler",
-  "name": "non-finite logits, one NaN: the step that made samples/Idrak.Samples.Override write its own sampler (W4.1)",
+  "name": "non-finite logits, one NaN: the step that made samples/Idrak.Samples.Override write its own sampler",
   "data": {
     "rows": 1,
     "vocabulary": 5,

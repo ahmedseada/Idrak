@@ -9,7 +9,7 @@ using Idrak.Gpu.Hip;
 // GcnKernels.Convolution.cs, .Ctc.cs and .Recurrent.cs (HipBackend.Cost), the section ending with the host fallbacks it
 // took (none expected). Sizes follow the large buffer (from the memory the device reports), never a card's: a batch of
 // 64-channel images whose activations take about a quarter of it, a CTC batch of 64 lines of 200 steps, recurrent steps
-// of 64 rows of 512 units. G6c adds the implicit convolution products (beside the composed path), the count-only maximum
+// of 64 rows of 512 units; also the implicit convolution products (beside the composed path), the count-only maximum
 // pool gradient, and the recurrent sequences in one launch.
 internal abstract partial class DesktopTests
 {
@@ -49,7 +49,7 @@ internal abstract partial class DesktopTests
                 }
             }
 
-            // G6c: the implicit products (no unfolded patches), each pass, against the composed row above.
+            // The implicit products (no unfolded patches), each pass, against the composed row above.
             Storage cw = on.Random(Channels * Channels * 9, -0.05f, 0.05f), cbias = on.Random(Channels), cwGrad = on.Random(Channels * Channels * 9);
             HipBackend.ConvolutionPath = 1;
             try
@@ -97,7 +97,7 @@ internal abstract partial class DesktopTests
             const int Gradients = 16384;
             var picks = new Random(13);
             Storage positions = on.Of([.. Enumerable.Range(0, Gradients).Select(_ => BitConverter.Int32BitsToSingle(picks.Next(input)))]);
-            BenchOperation(b, $"max pooling gradient without the windows (chained and walked, G6c), {Gradients} gradients", Gradients, HipBackend.Cost("maxpool_bwd_walk_f32"),
+            BenchOperation(b, $"max pooling gradient without the windows (chained and walked), {Gradients} gradients", Gradients, HipBackend.Cost("maxpool_bwd_walk_f32"),
                 () => hip.MaxPoolBackward(py, positions, dx, Gradients));
             BenchOperation(b, $"2x2 average pooling, {shape}", (long)pooled * 4, HipBackend.Cost("avgpool_f32"), () => hip.AvgPool(x, py, pool, true, 0, 0));
             BenchOperation(b, $"2x2 average pooling gradient, {shape}", (long)input * 4, HipBackend.Cost("avgpool_bwd_f32"), () => hip.AvgPoolBackward(py, dx, pool, true, 0, 0));
@@ -133,7 +133,7 @@ internal abstract partial class DesktopTests
             BenchOperation(b, $"LSTM step gradient, {Rows} rows of {Units} units (the product inside)", (long)Rows * Units, HipBackend.RecurrentCost("lstm_step_bwd_f32", Units),
                 () => hip.LstmStepBackward(gates, cells, output, weights, dCell, dGates, 1, 2, 0, Time, Rows, Units));
 
-            // G6c: every step of the sequence in one launch (a grid barrier between steps), against the step rows above.
+            // Every step of the sequence in one launch (a grid barrier between steps), against the step rows above.
             Storage gruProjected = on.Random(Rows * Time * 3 * Units), gruWeights = on.Random(Units * 3 * Units, -0.05f, 0.05f), hBias = on.Random(Units);
             Storage dHidden = on.Random(Rows * Units), dRecurrent = on.Random(Rows * Time * 3 * Units), gruGates = on.Random(Rows * Time * 4 * Units, 0.05f, 0.95f);
             Storage gruDGates = on.Random(Rows * Time * 3 * Units);

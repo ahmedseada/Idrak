@@ -9,7 +9,7 @@ scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.
 
 ## Summary
 
-| Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced (decision 10) |
+| Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced |
 |---|---|---|---|---|---|
 | `Idrak.Abstraction` | 199 | 19 | 70 | 288 | 0 |
 | `Idrak` | 59 | 5 | 23 | 87 | 0 |
@@ -38,7 +38,7 @@ An abstract class that also declares `Register` counts once under abstract class
 types in the library packages (the default is among them). *Registered*: a registry's built-in names. *Users*: the
 library assemblies that use it (without the `Idrak.` prefix): another assembly uses it when its metadata names it; the
 defining one when another of its types does. In Abstraction that need counts through the referring type, which
-passes on its own users (they move together), or Abstraction when it has several. *Belongs in*: where decision 10
+passes on its own users (they move together), or Abstraction when it has several. *Belongs in*: where the rule
 puts it (Abstraction when Abstraction or several packages use it, else the one package that does).
 
 ### Idrak.Abstraction
@@ -832,7 +832,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 ## Internals of `Idrak` other assemblies use
 
 What each assembly `Idrak` names in `InternalsVisibleTo` (the tests aside) references among its non-public types
-and members, read from that assembly's metadata. Phases 2 and 4 make each one public contract, or justify it line by line.
+and members, read from that assembly's metadata. Each one becomes public contract or is justified line by line.
 
 ### Idrak.Text
 
@@ -847,7 +847,7 @@ and members, read from that assembly's metadata. Phases 2 and 4 make each one pu
 ## Internals of `Idrak.Gpu` other assemblies use
 
 What each assembly `Idrak.Gpu` names in `InternalsVisibleTo` (the tests aside) references among its non-public types
-and members, read from that assembly's metadata. Phases 2 and 4 make each one public contract, or justify it line by line.
+and members, read from that assembly's metadata. Each one becomes public contract or is justified line by line.
 
 ### Idrak.Cli.Commands
 

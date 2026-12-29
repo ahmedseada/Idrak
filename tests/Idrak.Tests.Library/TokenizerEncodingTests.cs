@@ -56,7 +56,7 @@ internal abstract partial class Tests
             foreach (var entry in lines!.AsArray())
             {
                 // A tokenizer without an unknown token: tokenizers drops a character its vocabulary lacks, Idrak refuses it
-                // (by design, as Encode does since before); such lines are counted, not compared.
+                // (by design, as Encode does); such lines are counted, not compared.
                 TokenizerEncoding encoding;
                 try
                 {

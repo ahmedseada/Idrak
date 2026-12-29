@@ -17,8 +17,8 @@ using Idrak.Training;
 using Idrak.Training.Abstractions;
 
 // Sharding (ZeRO-style: the optimizer's state, the gradients, the weights), and the items handed to it:
-// background staging of a finished bucket (C4's open item), receive flow control on the real transports and device
-// collectives over transports that move device memory (C5's), and the shared-memory doorbell (the owner's measurements).
+// background staging of a finished bucket, receive flow control on the real transports and device
+// collectives over transports that move device memory, and the shared-memory doorbell (the owner's measurements).
 // Every run is an in-process cluster of devices carved from the device under test, or real transports in one process, or
 // child processes of this program.
 internal abstract partial class DesktopTests : Tests

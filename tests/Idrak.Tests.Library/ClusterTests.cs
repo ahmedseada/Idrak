@@ -109,29 +109,29 @@ internal abstract partial class Tests
             ["IDRAK_CLUSTER_SUGGEST_SHARE"] = "0.3", ["IDRAK_CLUSTER_SUGGEST_BF16_TOLERANCE"] = "0.002", ["IDRAK_CLUSTER_PROFILES_FILE"] = "profiles.txt",
             ["IDRAK_CLUSTER_SEED"] = "7", ["IDRAK_CLUSTER_MODE"] = "localhost", ["IDRAK_CLUSTER_THROTTLE"] = "off", ["IDRAK_CLUSTER_FAILURES"] = "mixed",
             ["IDRAK_CLUSTER_REPLAY_STEP"] = "12", ["IDRAK_CLUSTER_CLOCK"] = "simulated",
-            // C3: the carving device, the event log's file and whether it records transfers.
+            // The carving device, the event log's file and whether it records transfers.
             ["IDRAK_CLUSTER_CARVE_FROM"] = "cpu", ["IDRAK_CLUSTER_EVENT_LOG"] = "run.events", ["IDRAK_CLUSTER_LOG_TRANSFERS"] = "0",
-            // C9: the control file a launcher steers its processes through, and how often it is read while paused.
+            // The control file a launcher steers its processes through, and how often it is read while paused.
             ["IDRAK_CLUSTER_CONTROL"] = "run.control", ["IDRAK_CLUSTER_CONTROL_POLL"] = "0.5",
-            // C4: overlap of the gradient buckets with the backward pass, and the buckets' compression by name.
+            // Overlap of the gradient buckets with the backward pass, and the buckets' compression by name.
             ["IDRAK_CLUSTER_OVERLAP"] = "0", ["IDRAK_CLUSTER_COMPRESSION"] = "top-k", ["IDRAK_CLUSTER_MESSAGE_COST"] = "0.00005",
-            // C5: the rank's device, the run's name, the launcher, the rendezvous's retry wait, the shared-memory rings.
+            // The rank's device, the run's name, the launcher, the rendezvous's retry wait, the shared-memory rings.
             ["IDRAK_CLUSTER_DEVICE"] = "cuda:1", ["IDRAK_CLUSTER_RUN"] = "run-7", ["IDRAK_CLUSTER_PARENT"] = "4242", ["IDRAK_CLUSTER_RETRY_DELAY"] = "0.25",
             ["IDRAK_CLUSTER_SHM_BYTES"] = "1MB", ["IDRAK_CLUSTER_SHM_FOLDER"] = "rings",
-            // C6: receive credit in bytes, background staging, device collectives, a sharded layer's gather size, the shared-memory doorbell.
+            // Receive credit in bytes, background staging, device collectives, a sharded layer's gather size, the shared-memory doorbell.
             ["IDRAK_CLUSTER_RECEIVE_BYTES"] = "1MB", ["IDRAK_CLUSTER_ASYNC_STAGING"] = "0", ["IDRAK_CLUSTER_DEVICE_COLLECTIVES"] = "0", ["IDRAK_CLUSTER_DEVICE_ACTIVATIONS"] = "0", ["IDRAK_CLUSTER_DIRECT_WAKE"] = "0", ["IDRAK_CLUSTER_OWN_TENSORS"] = "0", ["IDRAK_CLUSTER_STREAMED_SAVE"] = "0",
             ["IDRAK_CLUSTER_GATHER_BYTES"] = "64MB", ["IDRAK_CLUSTER_SHM_SPIN"] = "0.0001", ["IDRAK_CLUSTER_SHM_CHECK"] = "2",
-            // C7: a pipeline's stages and how they are cut.
+            // A pipeline's stages and how they are cut.
             ["IDRAK_CLUSTER_STAGES"] = "2", ["IDRAK_CLUSTER_PIPELINE_BALANCE"] = "memory", ["IDRAK_CLUSTER_PIPELINE_CUTS"] = "3,6",
             // How far apart the measured memory may be and still cut equal bytes; each stage's layers set by the user.
             ["IDRAK_CLUSTER_PIPELINE_MEMORY_TOLERANCE"] = "0.25", ["IDRAK_CLUSTER_STAGE_LAYERS"] = "3, 5,2",
-            // C8: the chunk measurement's probe, the measured sizes' file, the event log's flush interval.
+            // The chunk measurement's probe, the measured sizes' file, the event log's flush interval.
             ["IDRAK_CLUSTER_CHUNK_PROBE"] = "1MB", ["IDRAK_CLUSTER_TUNING_FILE"] = "sizes.txt", ["IDRAK_CLUSTER_EVENT_LOG_FLUSH"] = "4",
-            // C8c: the cluster advisor's measurement on or off, the warm steps it measures and its bf16 slice.
+            // The cluster advisor's measurement on or off, the warm steps it measures and its bf16 slice.
             ["IDRAK_CLUSTER_SUGGEST"] = "0", ["IDRAK_CLUSTER_SUGGEST_STEPS"] = "5", ["IDRAK_CLUSTER_SUGGEST_SLICE"] = "1024",
             // How the ranks agree on a stop, how often the boundary's own exchange runs, how long an asker waits.
             ["IDRAK_CLUSTER_STOP"] = "all-reduce", ["IDRAK_CLUSTER_STOP_EVERY"] = "4", ["IDRAK_CLUSTER_STOP_WAIT"] = "30",
-            // Phase 3: whether the ranks run rank 0's measured kernel choices.
+            // Whether the ranks run rank 0's measured kernel choices.
             ["IDRAK_CLUSTER_SHARE_TUNING"] = "0",
             // Whether an in-process run gives its carved devices back when it ends.
             ["IDRAK_CLUSTER_RELEASE_DEVICES"] = "0",
@@ -152,16 +152,16 @@ internal abstract partial class Tests
               && new ClusterOptions { Wire = WireType.BFloat16 }.CompressionName == "bf16" && new ClusterOptions { TopK = 0.1 }.CompressionName == "top-k",
             "unset, the synchronisation follows IDRAK_CLUSTER_LOCAL_SGD and the compression IDRAK_CLUSTER_TOPK and IDRAK_CLUSTER_WIRE");
         Check(all is { Device: "cuda:1", RunId: "run-7", Parent: 4242, SharedMemoryBytes: 1L << 20, SharedMemoryFolder: "rings" } && all.RetryDelay == TimeSpan.FromSeconds(0.25),
-            $"the C5 settings parsed: {all}");
+            $"the transport settings parsed: {all}");
         Check(all is { ReceiveBytes: 1L << 20, AsyncStaging: false, DeviceCollectives: false, DeviceActivations: false, DirectWake: false, OwnTensorsOnly: false, StreamedSave: false, GatherBytes: 64L << 20, SharedMemorySpin: { } spin } && spin == TimeSpan.FromSeconds(0.0001)
               && all.SharedMemoryCheck == TimeSpan.FromSeconds(2) && new ClusterOptions { Shard = ShardMode.Optimizer }.GradientSyncName == "sharded",
-            $"the C6 settings parsed, and a shard picks the sharded synchronisation: {all}");
+            $"the sharding settings parsed, and a shard picks the sharded synchronisation: {all}");
         Check(all is { Rank: 2, WorldSize: 4, Wire: WireType.BFloat16, Shard: ShardMode.Parameters, ChunkBytes: 4L << 20, SocketBufferBytes: 512L << 10, BucketBytes: 25L << 20,
                   TopK: 0.01, ErrorFeedback: false, LocalSgdEvery: 4, Simulation: { Seed: 7, Mode: SimulationMode.Localhost, Throttle: false, Failures: "mixed", ReplayStep: 12, Clock: ThroughputClock.Simulated,
                       CarveFrom: "cpu", EventLog: "run.events", LogTransfers: false, ReleaseDevices: false } }
               && all.Timeout == TimeSpan.FromSeconds(2.5) && all.Key is not null,
             $"every value parsed: {all}");
-        Check(all is { ChunkProbeBytes: 1L << 20, TuningFile: "sizes.txt", Simulation.EventLogFlushSteps: 4 }, $"the C8 settings parsed: {all}");
+        Check(all is { ChunkProbeBytes: 1L << 20, TuningFile: "sizes.txt", Simulation.EventLogFlushSteps: 4 }, $"the measurement settings parsed: {all}");
         Check(all.PipelineStageLayers is [3, 5, 2] && all.PipelineMemoryTolerance == 0.25 && defaults is { PipelineStageLayers: null, PipelineMemoryTolerance: 0.1 },
             $"the N2 settings parsed (each stage's layers, the measured memory's tolerance): [{string.Join(", ", all.PipelineStageLayers ?? [])}], {all.PipelineMemoryTolerance}");
         Check(defaults.ShareTuning && !all.ShareTuning, $"the ranks run rank 0's measured choices unless IDRAK_CLUSTER_SHARE_TUNING=0: {all.ShareTuning}");

@@ -13,7 +13,7 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Reinforcement;
 
-// Craft's plan, phase R0: preference learning from episodes. Pairs from a rollout or recorded episodes
+// Preference learning from episodes. Pairs from a rollout or recorded episodes
 // (IPreferencePairSource in PreferencePairSources: "group" and "verdict"), the preference losses by name
 // (PreferenceLosses over FineTuningLosses), iterative preference training (ReinforcementTrainer with
 // ReinforcementOptions.Pairs over an IPreferencePolicy: Idrak.Text's language-model policy), idrak reinforce --pairs,

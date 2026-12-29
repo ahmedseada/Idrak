@@ -133,7 +133,7 @@ internal abstract partial class Tests
                 Check(located.Select(p => p.Position).SequenceEqual(blocks.Select(b => (int)b!["position"]!)), $"{what}: image blocks at {string.Join(", ", located.Select(p => p.Position))}");
                 features.ForEach(f => f.Dispose());
 
-                // The encoder's own sequence with the family's vision side (phase 2): the same ids and trained mask, the images
+                // The encoder's own sequence with the family's vision side: the same ids and trained mask, the images
                 // where the prefill finds them; without a vision side, a transcript with images is refused.
                 var sequence = imageEncoder.Encode(transcript, 4096)!;
                 Check(sequence.Tokens.SequenceEqual(expectedIds) && sequence.Trained.SequenceEqual(expectedTrained), $"{what}: the encoder's ids or trained mask differ");

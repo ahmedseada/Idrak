@@ -8,7 +8,7 @@ using Idrak.Layers.Abstractions;
 using Idrak.Onnx;
 using Idrak.Abstraction.Generation;
 
-// Plan 13, steps 3 and 2 (the parts a text-line recognizer uses): CTC loss and decoding, convolutions with rectangular
+// The parts a text-line recognizer uses: CTC loss and decoding, convolutions with rectangular
 // kernels, strides, padding, dilation and groups, rectangular pooling, bidirectional and stacked recurrent layers. Checked
 // against PyTorch (tests/Idrak.Tests/data/vision-sequence, written by tools/pytorch/vision_sequence_reference.py), plain
 // loops and finite differences.

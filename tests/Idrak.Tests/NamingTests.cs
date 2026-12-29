@@ -11,7 +11,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("naming: no file in the repository (what git tracks) uses the library's former name or its tool names", FormerNamesGone),
         ("naming: no public type, member or parameter of an Idrak assembly is named after a provider", NoProviderNamesInPublicApi),
-        ("naming: no code, project, build file, API dump or test list names a renamed package (Idrak.Text's former name); the plans and the changelog keep their history", RenamedPackagesGone),
+        ("naming: no code, project, build file, API dump or test list names a renamed package (Idrak.Text's former name); the changelog keeps its history", RenamedPackagesGone),
     ];
 
     // Names of model servers and model providers; public names describe what an API does, not whose it resembles.
@@ -110,13 +110,13 @@ internal abstract partial class DesktopTests : Tests
         Check(found.Count == 0, $"former names left: {string.Join(", ", found.Take(10))}");
     }
 
-    // Packages renamed: their old names stay only in history (the plans, the changelog and other Markdown).
+    // Packages renamed: their old names stay only in history (the changelog and other Markdown).
     private static void RenamedPackagesGone(Device device)
     {
         _ = device;
         string root = RepositoryRoot();
         string[] renamed = ["Idrak." + "Nlp"];                                  // split so this file does not match
-        string[] skipped = ["bin", "obj", ".git", ".vs", ".idea", "__pycache__", "plans"];
+        string[] skipped = ["bin", "obj", ".git", ".vs", ".idea", "__pycache__"];
         string[] checkedKinds = [".cs", ".csproj", ".props", ".targets", ".slnx", ".sln", ".json", ".txt", ".py", ".ps1", ".sh", ".yml", ".yaml", ".jinja"];
         var found = new List<string>();
         int files = 0;

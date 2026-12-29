@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-  Plan 19, B6: a vision-language model of your own, from scratch, taught to read in three stages (single words, two or
+  A vision-language model of your own, from scratch, taught to read in three stages (single words, two or
   three words, full lines).
 
 .DESCRIPTION
   Builds the CLI (it registers the vision plug-ins package, IdrakVision among them, at startup), then makes whatever the work folder is missing, in order:
     1. the text corpus, its tokenizer and token file (idrak data text, data tokenizer, data tokens);
-    2. the text model (A5: idrak create, then pretrain);
+    2. the text model (idrak create, then pretrain);
     3. the vision model on it (create init --vision at -ImageSize pixels, create --decoder);
     4. the fonts (Arial and Times New Roman from Windows, or -Fonts);
     5. the reading data: clean pages cut to their ink (data synth --page crop=1), training and held-out sets;
@@ -98,7 +98,7 @@ try {
     if (-not (Test-Path (W "tokenizer.json"))) { Idrak data tokenizer (W "corpus.txt") --vocab $Vocab -o (W "tokenizer.json") }
     if (-not (Test-Path (W "tokens.bin"))) { Idrak data tokens (W "corpus.txt") --tokenizer (W "tokenizer.json") -o (W "tokens.bin") }
 
-    Step "2. The text model (A5)"
+    Step "2. The text model"
     if (-not (Test-Path (W "spec.json"))) { Idrak create init -o (W "spec.json") }
     if (-not (Test-Path (W "model/config.json"))) { Idrak create (W "spec.json") -o (W "model") }
     Train (W "model") (W "run") $TextSteps @("--tokens", (W "tokens.bin"), "--lr", "6e-4")

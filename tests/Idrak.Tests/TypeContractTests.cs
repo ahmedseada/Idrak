@@ -10,7 +10,7 @@ using Idrak.Abstraction.Operations;
 // sum type chosen per device, checked typed reads, and tensors made in a chosen type.
 internal abstract partial class DesktopTests : Tests
 {
-    // The dispatcher's value conversions (decision 8): a value storage of a type the device's kernel does not take is
+    // The dispatcher's value conversions: a value storage of a type the device's kernel does not take is
     // converted once for the call, counted, and converted back only when the kernel changed it.
     private static void ValueConversionsOfCalls(Device device)
     {

@@ -526,6 +526,6 @@ internal abstract partial class Tests
             "Idrak.Reinforcement names its ILibraryRegistrations with the LibraryRegistrations attribute, which LibraryDefaults reads");
         Check(Idrak.Reinforcement.Plugins.ReinforcementPlugins.Package.Name == "Idrak.Reinforcement.Plugins"
               && Idrak.Reinforcement.Plugins.ReinforcementPlugins.All.Select(p => p.Name).SequenceEqual(["coding", "csharp-coding", "classic"]),
-            "the plug-in package's families: coding (R4), csharp-coding (R4b), classic (R6)");
+            "the plug-in package's families: coding, csharp-coding, classic");
     }
 }

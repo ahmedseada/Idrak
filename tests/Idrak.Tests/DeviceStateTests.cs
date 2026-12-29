@@ -5,7 +5,7 @@ using Idrak.Abstraction;
 using Idrak.Abstraction.Devices;
 using Idrak.Gpu.Cuda;
 
-// Device and scope state (G-1 2a): a TensorScope disposed out of order stays live; CUDA's per-thread launch
+// Device and scope state: a TensorScope disposed out of order stays live; CUDA's per-thread launch
 // settings never leak past a refused launch; its tensor-core modules load once whichever threads reach them first.
 // The CUDA tests run on a CUDA device only and report SKIP elsewhere.
 internal abstract partial class DesktopTests : Tests

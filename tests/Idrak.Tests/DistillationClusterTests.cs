@@ -13,15 +13,15 @@ using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 using Idrak.Text.Reinforcement;
 
-// On-policy distillation on a cluster. The distiller cuts each step's prompts into R3b's shards, each rank
+// On-policy distillation on a cluster. The distiller cuts each step's prompts into shards, each rank
 // samples (and encodes the data's answers of) its shards' prompts, the sequences are exchanged and sorted by prompt number,
-// and the step is the session's data-parallel step; a stop is agreed at one step (R7). Every cluster here is an in-process
+// and the step is the session's data-parallel step; a stop is agreed at one step. Every cluster here is an in-process
 // one (a thread per rank on devices carved from the device under test, the "sim" transport); the CLI runs in this process.
 internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] DistillationClusterGroup =
     [
-        ("distillation cluster: the numbered sequences' exchange round trips ids and trained flags (empty, odd lengths) and refuses other parts; one process with its default shard samples and trains exactly as R3's loop did (the old loop in the test, bit for bit); on 1, 2 and 4 ranks with 4 shards (blocks, and interleaved on 1 and 4) the same samples and data answers every step, the divergences within float rounding, the adapters the same bits on every rank and within R3b's tolerance of one process; every rank samples its shards' share; held device memory does not grow", DistillationClusterReplay),
+        ("distillation cluster: the numbered sequences' exchange round trips ids and trained flags (empty, odd lengths) and refuses other parts; one process with its default shard samples and trains exactly as the first loop did (the old loop in the test, bit for bit); on 1, 2 and 4 ranks with 4 shards (blocks, and interleaved on 1 and 4) the same samples and data answers every step, the divergences within float rounding, the adapters the same bits on every rank and within the shards' tolerance of one process; every rank samples its shards' share; held device memory does not grow", DistillationClusterReplay),
         ("distillation cluster: a stop asked on one rank of 2 (rank 1's token cancelled after step 2, both agreements) ends every rank before the same step with an agreed stop, the sessions at the same step, and SaveOnce writes one adapter from rank 0; one process cancelled throws a plain cancellation as before", DistillationClusterStop),
         ("distillation cluster: cli: cluster sim -- distill --on-policy on 2 ranks (--shards 4) against one process with --shards 4: both exit 0, rank 0 alone prints, the output holds what one process's holds (one adapter and its manifest, no event log), the first divergence equal and the adapters within 1e-4; reinforce --algorithm distill runs on the cluster; cluster sim -- distill without --on-policy is refused naming why; a bad --spread and --shards are usage errors", DistillationClusterCli),
     ];
@@ -104,7 +104,7 @@ internal abstract partial class DesktopTests : Tests
                 return record;
             }
 
-            // Rule 71: one process with its default shard (one) samples and trains as R3's loop did. The old loop, written out
+            // Rule 71: one process with its default shard (one) samples and trains as the first loop did. The old loop, written out
             // here on the session's public members, against the distiller on another session of the same models.
             DistillRecord Old()
             {
@@ -165,7 +165,7 @@ internal abstract partial class DesktopTests : Tests
             var old = Old();
             var alone = Run(device, null, 0, RolloutSpread.Blocks);
             Check(alone.Steps.Count == Steps && alone.Steps.Zip(old.Steps).All(p => p.First.SequenceEqual(p.Second)) && SameBits([.. alone.Losses], [.. old.Losses])
-                  && SameBits(alone.Adapters, old.Adapters), $"one process, its default shard: the same samples, losses and adapters as R3's loop, bit for bit (losses {string.Join(", ", alone.Losses)} | {string.Join(", ", old.Losses)})");
+                  && SameBits(alone.Adapters, old.Adapters), $"one process, its default shard: the same samples, losses and adapters as the first loop, bit for bit (losses {string.Join(", ", alone.Losses)} | {string.Join(", ", old.Losses)})");
             Check(alone.SampledHere.SequenceEqual(alone.Sampled), "one process samples every sampled prompt itself");
 
             var one = Run(device, null, 4, RolloutSpread.Blocks);

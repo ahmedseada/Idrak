@@ -18,7 +18,7 @@ offsets and tokenizers' code-point offsets (a character outside the BMP counts t
 | `wordpiece-uncased/`, `wordpiece-cased/` | WordPiece, 1,862 and 2,474 pieces (see below), as `BertTokenizerFast` writes them |
 | `known-differences.json` | the corpus lines where sentencepiece and tokenizers disagree on the same model (below) |
 | `real/` | written only by `--real` (the owner's run, below): the real models' references |
-| `bpe-baseline.json` | not from the script: phase L0's proof that BPE did not change. What `BpeTokenizer.Load` gave at e53acb8, before the tokenizer model registry, on every `tokenizer.json` under `tests/Idrak.Tests/data` (SHA-256 of the ids, refusals and decoded texts of 888 texts); the test `tokenizers: every BPE fixture loads …` checks it. Recomputed with the same hashing and `BpeTokenizer.Load` when `../pretrain/corpus.txt` and its tokenizers were regenerated from generic text (the tool first reproduced the earlier hashes byte for byte from the earlier inputs) |
+| `bpe-baseline.json` | not from the script: the proof that BPE did not change. What `BpeTokenizer.Load` gave at e53acb8, before the tokenizer model registry, on every `tokenizer.json` under `tests/Idrak.Tests/data` (SHA-256 of the ids, refusals and decoded texts of 888 texts); the test `tokenizers: every BPE fixture loads …` checks it. Recomputed with the same hashing and `BpeTokenizer.Load` when `../pretrain/corpus.txt` and its tokenizers were regenerated from generic text (the tool first reproduced the earlier hashes byte for byte from the earlier inputs) |
 
 Each SentencePiece folder holds:
 
@@ -66,7 +66,7 @@ come first. The tokenizer and its references are still tokenizers' own.
   every trainer and normalizer field, the charsmap's size and SHA-256); truncated and corrupt copies fail naming the byte.
 - `"tokenizers: trie"`: each charsmap's trie reads to `model.json`'s `charsmap` (entry count and listing SHA-256), and its
   common-prefix search at every byte of every corpus line equals a scan of the decoded entries.
-- Later phases: Precompiled against `normalized.json`, Unigram and SentencePiece BPE against `expected-spm.json` (from
+- Also: Precompiled against `normalized.json`, Unigram and SentencePiece BPE against `expected-spm.json` (from
   `tokenizer.model`) and `expected-hf.json` (from `tokenizer.json`), WordPiece against `expected-hf.json` (from
   `tokenizer.json` and from `vocab.txt`).
 

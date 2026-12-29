@@ -43,7 +43,7 @@ its gradients are only good to about 2⁻⁹ of their size; these numbers are th
 
 - `"cluster: ddp fixture agrees with single"`: reads both folders' files and re-checks what the script asserts: the
   `ddp.json` mean losses against `single.json`'s within 1e-5, and every gradient, weight and moment within 1e-5.
-- `"cluster: data parallel 2 ranks on sim matches the ddp fixture"` (later, C1 onward): Idrak's `Trainer` with two
+- `"cluster: data parallel 2 ranks on sim matches the ddp fixture"`: Idrak's `Trainer` with two
   ranks on the `sim` transport, the same windows per rank, matches `ddp/`: every gradient at step 1 within 1e-4 of the
   largest, the losses (per rank and their mean) and the weights after three steps within 1e-5; AdamW is held to
   `ddp/adamw/` (torch's own update, which Idrak's AdamW computes). A run with a bf16 wire is held to

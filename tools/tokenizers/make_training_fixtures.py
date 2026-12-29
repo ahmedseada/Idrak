@@ -65,7 +65,7 @@ UNIGRAM = {
     "unigram": dict(vocab_size=1000),
     "unigram-bytes": dict(vocab_size=1000, byte_fallback=True, split_digits=True),
     "unigram-arabic": dict(vocab_size=800, arabic=True, max_sentencepiece_length=8, shrinking_factor=0.8, num_sub_iterations=3),
-    # SentencePiece's switches, each against its default (what is left, item 3); the whitespace and script
+    # SentencePiece's switches, each against its default; the whitespace and script
     # switches at 2000, where they change the pieces of this text (at 800 they barely do; split_by_number changes none).
     "unigram-no-whitespace-split": dict(vocab_size=2000, split_by_whitespace=False),
     "unigram-no-script-split": dict(vocab_size=2000, split_by_unicode_script=False),

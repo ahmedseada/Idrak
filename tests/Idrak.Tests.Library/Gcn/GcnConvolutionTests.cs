@@ -48,7 +48,7 @@ internal abstract partial class Tests
         _ = device;
         var names = G5cKernels.Select(k => k.Name).ToArray();
         Check(GcnKernels.Convolution.Count == 23 && GcnKernels.Ctc.Count == 4 && GcnKernels.Recurrent.Count == 12 && GcnKernels.Parity.Count == 2 && names.Distinct().Count() == names.Length,
-            $"23 convolution (G6c's implicit products and split reduce, HIP parity's blocked products among them), 4 CTC, 12 recurrent (G6c's sequences among them) and 2 parity kernels, each once ({string.Join(", ", names)})");
+            $"23 convolution (the implicit products and split reduce, the blocked products among them), 4 CTC, 12 recurrent (the sequences among them) and 2 parity kernels, each once ({string.Join(", ", names)})");
         foreach (string name in names)
         {
             Check(GcnKernels.All.Count(k => k.Name == name) == 1, $"GcnKernels.All lists {name} once");

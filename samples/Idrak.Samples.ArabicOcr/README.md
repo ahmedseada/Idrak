@@ -59,8 +59,8 @@ $zip = "$data\downloaded_images.zip"
 
 (The data's own prompt goes to the model with each page; `--prompt` replaces it. `--limit 20` scores the first 20 pages.)
 
-**2. Fine-tune it on `train.json` (optional).** That is the library's `idrak tune` (its phase 5 has the commands
-for this model). This prints them for your folders:
+**2. Fine-tune it on `train.json` (optional).** That is the library's `idrak tune`. This prints the
+commands for this model and your folders:
 
 ```powershell
 & $ocr tune-vlm --model $model --data "$data\train.json" --eval "$data\val.json" --images $zip --grayscale -o D:\Models\arabic-legal-lora

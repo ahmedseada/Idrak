@@ -8,7 +8,7 @@ using Idrak.Abstraction.Operations;
 using Idrak.Cluster;
 using Idrak.Gpu.Vulkan;
 
-// Phase 3: the ranks of a cluster run rank 0's measured kernel choices (ClusterOptions.ShareTuning, IDRAK_CLUSTER_SHARE_TUNING),
+// The ranks of a cluster run rank 0's measured kernel choices (ClusterOptions.ShareTuning, IDRAK_CLUSTER_SHARE_TUNING),
 // through the backends' IMeasuredChoicesProvider (MeasuredChoiceProviders): in one process each rank's backend follows rank
 // 0's before the ranks' threads start; between processes rank 0 sends what it knows as the ranks join. A rank on another
 // device or driver keeps its own and says so. Every cluster here is an in-process one of devices carved from one device.

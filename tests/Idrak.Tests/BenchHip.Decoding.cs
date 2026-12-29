@@ -153,7 +153,7 @@ internal abstract partial class DesktopTests
             BenchOperation(b, $"RMS norm and rotary embedding, {ropeShape}", (long)ropeRows * Dim, HipBackend.Cost("rms_norm_rope_f32"),
                 () => hip.RmsNormRope(heads, headGain, cos, sin, positions, rotated, ropeRows, Dim, 1e-6f, 0f, ropeHeads, 8, half, false));
 
-            // G5a's rest: queries and keys normalized and rotated in one launch, the attention heads into a bfloat16 cache.
+            // Queries and keys normalized and rotated in one launch, the attention heads into a bfloat16 cache.
             const int KvHeads = 8;
             int keyRows = 8 * KvHeads;
             Storage keyHeads = on.Random(keyRows * Dim), keyRotated = on.Random(keyRows * Dim), values8 = on.Random(keyRows * Dim);

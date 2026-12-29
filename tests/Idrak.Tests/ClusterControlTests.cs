@@ -25,14 +25,14 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] ClusterControlGroup =
     [
         ("cluster control: reinforce: the run steerings (in-process from Idrak.Cluster, then control-file from Idrak.Network) and the pass rate's setting; nothing steers a run without a control; one steering per rank's collectives, whose step gate then lets every step through while the steering holds the rank; in one process the control file pauses, goes on and stops at a boundary (read at most every poll, a cancellation ending a pause), rank 0's state file saying so", ControlRegistry),
-        ("cluster control: reinforce on 2 in-process ranks, steered by the run's control (the dashboard's in-process run) and by a control file (the all-reduce agreement): started paused and paused again at an iteration boundary with every rank there, then resumed, the run ends with the uninterrupted run's adapters bit for bit; stopped, every rank ends at the same iteration, rank 0 writes one checkpoint, the iterations before the stop are the uninterrupted run's bit for bit and the run resumed from it ends within R3b's 1e-4 of its adapters", ControlReinforceRanks),
+        ("cluster control: reinforce on 2 in-process ranks, steered by the run's control (the dashboard's in-process run) and by a control file (the all-reduce agreement): started paused and paused again at an iteration boundary with every rank there, then resumed, the run ends with the uninterrupted run's adapters bit for bit; stopped, every rank ends at the same iteration, rank 0 writes one checkpoint, the iterations before the stop are the uninterrupted run's bit for bit and the run resumed from it ends within 1e-4 of its adapters", ControlReinforceRanks),
         ("cluster control: reinforce in one process through a control file: the language model's run, the numeric path's (ppo on cartpole) and dqn's (cartpole, at a round) pause and go on bit for bit and stop with one checkpoint; resumed, ppo and dqn end with the uninterrupted run's weights bit for bit, the language model within 1e-4; idrak reinforce honours IDRAK_CLUSTER_CONTROL on both paths and writes its log to DIR/log.jsonl", ControlReinforceOneProcess),
         ("cluster control: reinforce started from the dashboard on 2 in-process ranks: the run listing shows its iterations, reward and pass rate from its JSON log and the events stream them; paused before iteration 0 and at a later iteration, resumed and stopped from the API: one checkpoint and the adapter so far, its log the uninterrupted run's line for line, and cluster sim --resume goes on to within 1e-4 of the uninterrupted run's adapter", ControlReinforceDashboard),
     ];
 
     // A resumed language-model run against the uninterrupted one: the session's packing order (FineTuner's tie order and bin
     // shuffle, drawn from the session's own Random) is not in a reinforcement checkpoint, so a resumed run packs its later steps
-    // in another order: the same values within R3b's tolerance, not bit for bit (a finding of R11, beside its steering).
+    // in another order: the same values within the documented tolerance, not bit for bit (found while testing the steering).
     private const float ResumeTolerance = 1e-4f;
 
     private static float[] ControlAdapter(string folder)

@@ -14,7 +14,7 @@ using Idrak.Text.Plugins.Gemma;
 using Idrak.Text.Plugins.Mistral;
 using Idrak.Text.Plugins.Qwen;
 
-// Craft's plan, phase A0: fill-in-the-middle as a contract (IFillInMiddleFormat in FillInMiddleFormats, the library's two
+// Fill-in-the-middle as a contract (IFillInMiddleFormat in FillInMiddleFormats, the library's two
 // layouts, no family of its own), the families' formats in Idrak.Text.Plugins, and the editor's pattern measured: one
 // request per pause, each cancelled by the next, the prefix growing a few characters at a time (FillInMiddleBench; its
 // numbers with --bench-fim).

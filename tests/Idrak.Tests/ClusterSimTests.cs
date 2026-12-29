@@ -60,10 +60,10 @@ internal abstract partial class DesktopTests : Tests
 
         Check(DeviceProviders.Find("sim") is not null && Transports.Find("sim") is not null && FailureModels.Find("none") is not null, "sim devices, the sim transport and the none model");
         Check(Collectives.Find("naive") is not null && Collectives.Find("ring") is not null && TransportSelectors.Find("fastest") is not null, "naive, ring and fastest");
-        // C3 adds hierarchical beside naive and ring, and the six seeded failure models beside none.
-        Check(Collectives.Find("hierarchical") is not null && Collectives.Origin("hierarchical") == Overrides.Library, "C3 registers the hierarchical collective as a library default");
+        // Hierarchical beside naive and ring, and the six seeded failure models beside none.
+        Check(Collectives.Find("hierarchical") is not null && Collectives.Origin("hierarchical") == Overrides.Library, "Idrak.Cluster registers the hierarchical collective as a library default");
         Check(BuiltInFailures.Names.All(n => FailureModels.Find(n) is not null && FailureModels.Origin(n) == Overrides.Library),
-            $"C3 registers the built-in failure models ({string.Join(", ", BuiltInFailures.Names)}); registered: {string.Join(", ", FailureModels.Names)}");
+            $"Idrak.Cluster registers the built-in failure models ({string.Join(", ", BuiltInFailures.Names)}); registered: {string.Join(", ", FailureModels.Names)}");
         Check(ProfileProbes.Names.Contains("network") && ProfileProbes.Names.Contains("cluster"), $"the probes: {string.Join(", ", ProfileProbes.Names)}");
         foreach (var assembly in new[] { typeof(SimulatedDevices).Assembly, Collectives.Get("ring").GetType().Assembly })
         {

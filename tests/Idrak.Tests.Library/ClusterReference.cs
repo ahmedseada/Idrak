@@ -7,7 +7,7 @@ using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Devices;
 
 // A reference transport and reference collectives the kit's suites are checked against before the
-// library's own exist (Idrak.Cluster's "sim" and Idrak.Network's algorithms come in C1). Each has a broken twin the
+// library's own (Idrak.Cluster's "sim" and Idrak.Network's algorithms). Each has a broken twin the
 // suites must fail. Test-only: nothing here is shipped.
 internal sealed class MemoryTransport : ITransport
 {

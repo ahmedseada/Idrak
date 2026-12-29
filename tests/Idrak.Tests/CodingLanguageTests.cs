@@ -105,7 +105,7 @@ internal abstract partial class DesktopTests : Tests
 
     private static void CodingLanguagesUnchanged()
     {
-        // The library's defaults before R4b, kept here only (the library has no copy of them).
+        // The library's first defaults, kept here only (the library has no copy of them).
         const string OldPrompt = """
             You are a coding agent working in a software project on the user's machine. You have tools to list, read and
             search the project's files, edit and write files, and run commands such as builds and tests.
@@ -124,7 +124,7 @@ internal abstract partial class DesktopTests : Tests
             - Do only what was asked; mention anything else worth doing instead of doing it.
             - When the task is done, answer without a tool call: say briefly what you changed and how you checked it.
             """;
-        string[] oldCommands = ["dotnet", "npm", "tsc", "git"];          // G-1 1a: the build and test runners only (npx, ng and node were here)
+        string[] oldCommands = ["dotnet", "npm", "tsc", "git"];          // the build and test runners only (npx, ng and node were here)
         string[] oldIgnored = [".git", "bin", "obj", "node_modules", "dist", ".angular", ".vs", ".idea", "coverage", "out"];
         var oldVariables = new Dictionary<string, string>
         {

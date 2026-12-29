@@ -8,8 +8,8 @@ using System.Text.Json.Nodes;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// The SentencePiece model reader, the protobuf reader under it, the double-array trie (wave 1); the
-// "sentencepiece" tokenizer file reader, the Precompiled normalizer and GGUF's typed arrays (wave 2), against the fixtures
+// The SentencePiece model reader, the protobuf reader under it, the double-array trie; the
+// "sentencepiece" tokenizer file reader, the Precompiled normalizer and GGUF's typed arrays, against the fixtures
 // tools/tokenizers/make_fixtures.py writes (data/tokenizers/README.md).
 internal abstract partial class Tests
 {

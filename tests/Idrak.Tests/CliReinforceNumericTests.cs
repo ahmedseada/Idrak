@@ -7,7 +7,7 @@ using Idrak.Abstraction.Reinforcement;
 using Idrak.Reinforcement.Abstractions;
 
 // idrak reinforce in an environment of numbers (the classic plug-in's kinds), with no model: PPO on a module
-// policy built from options (R2's trainer) and DQN on a Q-network built the same way (R6's off-policy trainer), run in-process.
+// policy built from options (the reinforcement trainer) and DQN on a Q-network built the same way (the off-policy trainer), run in-process.
 internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] CliReinforceNumericGroup =

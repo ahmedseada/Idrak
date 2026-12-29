@@ -107,8 +107,8 @@ internal abstract partial class DesktopTests : Tests
         return (code, output.ToString(), error.ToString());
     }
 
-    // Standard error holds the load's report and nothing else: the element type each device computes in (
-    // always shown, whichever type the run asked) and the weights kept packed or expanded (Q0).
+    // Standard error holds the load's report and nothing else: the element type each device computes in
+    // (always shown, whichever type the run asked) and the weights kept packed or expanded.
     private static bool OnlyLoadReport(string error) => error.Split('\n').All(line => line.Trim().Length == 0
         || line.StartsWith("element type: ", StringComparison.Ordinal) || line.StartsWith("weights kept packed: ", StringComparison.Ordinal)
         || line.StartsWith("weights expanded: ", StringComparison.Ordinal));

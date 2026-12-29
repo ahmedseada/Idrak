@@ -7,14 +7,14 @@ using Idrak.Vision.Plugins.Gemma;
 using Idrak.Layers;
 using Idrak.Models;
 
-// Image tokens in Gemma 3's decoder: phase 0's projected image features put into the prompt give
+// Image tokens in Gemma 3's decoder: the reference's projected image features put into the prompt give
 // transformers' logits and greedy tokens, with and without the KV cache; several images, batches and rows of different
 // lengths agree with single runs.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] ImagePrefillGroup =
     [
-        ("image prefill: the tiny Gemma 3 with phase 0's image features gives transformers' prompt logits and 20 greedy tokens (cached and not, every layout); without the image-block mask the logits change from the first image token on", ImagePrefillMatchesReference),
+        ("image prefill: the tiny Gemma 3 with the reference's image features gives transformers' prompt logits and 20 greedy tokens (cached and not, every layout); without the image-block mask the logits change from the first image token on", ImagePrefillMatchesReference),
         ("image prefill: two images in one prompt, a continued prefill, a batch and rows of different lengths agree with single runs; other cache formats (bfloat16 and int8 expanded only up to the step's last position, whatever the window); text prompts unchanged", ImagePrefillConsistency),
     ];
 
@@ -233,7 +233,7 @@ internal abstract partial class Tests
             }
 
             Check(format == KeyValueFormat.Float32 ? difference < 2e-5f : difference < (format == KeyValueFormat.Int8 ? 0.5f : 0.1f),
-                $"{format} cache: {difference:G3} from float32 with images (phase 5: int8 0.255, bfloat16 0.036)");
+                $"{format} cache: {difference:G3} from float32 with images (measured: int8 0.255, bfloat16 0.036)");
 
             // The prefix itself: [rows, positions, headDim], the full expansion's first slots exactly; float32 in place.
             var cache = narrow[decoder.Descendants().OfType<CausalSelfAttention>().First()]!;

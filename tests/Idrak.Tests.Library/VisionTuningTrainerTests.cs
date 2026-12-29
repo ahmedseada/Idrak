@@ -10,7 +10,7 @@ using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
-// Images through the tuner. The fixtures of phase 0 (tests/Idrak.Tests/data/vlm-tuning) run through
+// Images through the tuner. The fixtures (tests/Idrak.Tests/data/vlm-tuning) run through
 // FineTuner.Train with the family's vision side (TuningVision): the losses, adapters and projector of transformers' runs,
 // the feature cache, checkpointed blocks with images, the saved adapter folder, and the refusals.
 internal abstract partial class Tests

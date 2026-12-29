@@ -7,7 +7,7 @@ using Idrak.Data;
 using Idrak.Data.Abstractions;
 
 // The code dataset tool's contracts in Idrak.Data.Abstractions (task families, repository histories, row
-// filters, their registries) and CodeExtractorOptions with its IDRAK_CODE_* variables. No extraction yet (G1).
+// filters, their registries) and CodeExtractorOptions with its IDRAK_CODE_* variables. No extraction here.
 internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] DataCodeContractsGroup =

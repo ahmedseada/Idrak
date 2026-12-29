@@ -14,7 +14,7 @@ using Idrak.Reinforcement.Plugins;
 using Idrak.Text.Plugins;
 using Idrak.Vision.Plugins;
 
-// The plug-in packages (Idrak.Text.Plugins, Idrak.Vision.Plugins, Idrak.Audio.Plugins, and plan 27's
+// The plug-in packages (Idrak.Text.Plugins, Idrak.Vision.Plugins, Idrak.Audio.Plugins, and
 // Idrak.Reinforcement.Plugins), the plug-in contract they register through (IIdrakPlugin, IdrakPlugin, IdrakPlugins), the
 // tool registering them at startup and loading them with -P, their lack of internals, and the "not registered" messages
 // naming them. Each family the later phases move in gets its own group (plugins: <family>).

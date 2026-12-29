@@ -11,6 +11,6 @@ same bytes. Checked by `IDRAK_FILTER="image transforms"`.
 | `out-NNN.png` | Pillow's result of transform case NNN (lossless), for reporting the largest difference |
 | `pillow-NNN.jpg` | Pillow's `save(quality=Q, optimize=True)` file of JPEG case NNN |
 
-The inputs are also the fixtures of phase 0 (`../vlm/image.png`, `image-gray.jpg`, `image-rgba.png`) and of the JPEG
+The inputs are also the fixtures of the vision-language reference (`../vlm/image.png`, `image-gray.jpg`, `image-rgba.png`) and of the JPEG
 decoder (`../jpeg/baseline-420-odd.jpg`, `grey-progressive-odd.jpg`, `exif-comment.jpg`), each first brought to what
 Idrak decodes (EXIF upright, grey or RGB, alpha dropped; `image_transforms.as_decoded`).

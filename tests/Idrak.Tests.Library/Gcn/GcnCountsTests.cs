@@ -279,12 +279,12 @@ internal abstract partial class Tests
         CountsLine($"topk_greedy_f32, its last block of a row samples it, {Rows} rows of {Vocabulary} ({isa}; per score)", Rows * Vocabulary, one);
     }
 
-    // The outputs' hashes (SHA-256, first 8 bytes) on the inputs above. The column sums' are the kernels' before G6b (main
-    // 52bf7e3, gfx90c). The attention passes' were too (the tiled dq and dk re-pinned when Δ took CUDA's order) until plan
-    // 36's C14 fix: their forward inputs came from the CPU backend (the C runtime's expf and logf, the machine's vector
+    // The outputs' hashes (SHA-256, first 8 bytes) on the inputs above. The column sums' are the kernels' before they were made faster (main
+    // 52bf7e3, gfx90c). The attention passes' were too (the tiled dq and dk re-pinned when Δ took CUDA's order) until
+    // the CPU backend had math of its own: their forward inputs came from it (the C runtime's expf and logf, the machine's vector
     // width) and the interpreter's 2^x and log2 from the C runtime's pow and log2, so the bits were Windows' and differed
     // on Linux; with CausalForward and GcnFloat's own series the inputs and outputs are the same on every machine, and
-    // these are the G6b kernels' outputs on them (Linux x64, 2026-11-04).
+    // these are the faster kernels' outputs on them (Linux x64, 2026-11-04).
     private const string TiledDqBefore = "E97002280B93A02C", TiledDkBefore = "B743179460E67D11", TiledDvBefore = "EA63DCB6D1585684", SpansDkBefore = "591C1DFC63CD8E1D",
         SpansDvBefore = "EA63DCB6D1585684", SumRowsBefore = "97D0E68B9FD831CB", SumColsBefore = "97D0E68B9FD831CB";
 }

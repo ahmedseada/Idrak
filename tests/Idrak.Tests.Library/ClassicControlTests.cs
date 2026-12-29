@@ -12,8 +12,8 @@ using Idrak.Reinforcement.Plugins;
 using Idrak.Reinforcement.Plugins.Classic;
 
 // Idrak.Reinforcement.Plugins.Classic, the classic control environments: registration, Gymnasium's
-// trajectories (tests/Idrak.Tests/data/reinforcement, written by tools/reinforcement/make_fixtures.py), R1's environment
-// suite, the reset distributions and the bandit's statistics, then PPO (R2's trainer) and DQN (the off-policy trainer)
+// trajectories (tests/Idrak.Tests/data/reinforcement, written by tools/reinforcement/make_fixtures.py), the environment
+// suite, the reset distributions and the bandit's statistics, then PPO (the reinforcement trainer) and DQN (the off-policy trainer)
 // solving them within seeded budgets.
 internal abstract partial class Tests
 {
@@ -22,7 +22,7 @@ internal abstract partial class Tests
         ("plugins: classic: ClassicControlPlugin is the plug-in \"classic\" of ReinforcementPlugins.All; Register twice registers bandit, cartpole, pendulum and mountain-car once, from Idrak.Reinforcement.Plugins; Unregister leaves EnvironmentKinds as found; options are refused naming the keys", d => { CpuOnly(d); ClassicPluginRegisters(); }),
         ("plugins: classic: CartPole, Pendulum and MountainCar match Gymnasium's trajectories from the same start states and actions (observations and rewards within 1e-5, terminated and truncated exactly; the fixtures' hashes are the manifest's)", d => { CpuOnly(d); ClassicMatchesGymnasium(); }),
         ("plugins: classic: the four kinds pass the environment suite (with options too), start from Gymnasium's reset distributions drawn from the episode's seed, and the bandit pays its arms' means and spreads", d => { CpuOnly(d); ClassicSuitesAndDraws(); }),
-        ("plugins: classic: PPO (R2's trainer) solves CartPole: 32 greedy evaluation episodes average at least 490 within 150 iterations, then 100 new greedy episodes average at least 475, the rest cut at Gymnasium's 500 steps", ClassicPpoSolvesCartPole),
+        ("plugins: classic: PPO (the reinforcement trainer) solves CartPole: 32 greedy evaluation episodes average at least 490 within 150 iterations, then 100 new greedy episodes average at least 475, the rest cut at Gymnasium's 500 steps", ClassicPpoSolvesCartPole),
         ("plugins: classic: DQN (the off-policy trainer) solves the bandit (its greedy arm the best one, with and without double Q-learning) and CartPole (16 greedy evaluation episodes average at least 490 within 60,000 steps, then 100 new greedy episodes at least 475)", ClassicDqnSolves),
     ];
 
@@ -171,7 +171,7 @@ internal abstract partial class Tests
 
     internal static void ClassicSuitesAndDraws()
     {
-        // R1's environment suite, with the defaults and with options.
+        // The environment suite, with the defaults and with options.
         Conformance.CheckEnvironmentKind<float[], int>(ClassicControlPlugin.CartPoleKind, (r, _) => r.Next(2), maxSteps: 600).ThrowIfFailed();
         Conformance.CheckEnvironmentKind<float[], int>(ClassicControlPlugin.CartPoleKind, (r, _) => r.Next(2),
             new Dictionary<string, string> { ["max-steps"] = "20", ["sutton-barto"] = "true", ["reset-low"] = "-0.1", ["reset-high"] = "0.1" }).ThrowIfFailed();

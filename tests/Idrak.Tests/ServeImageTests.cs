@@ -27,7 +27,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-// Images in chat over HTTP with the tiny Gemma 3 of phase 0, in-process on a loopback port: the
+// Images in chat over HTTP with the tiny Gemma 3 of the reference, in-process on a loopback port: the
 // engine hosting a vision-language chat model (GenerativeModelBuilder.Images), /v1/chat/completions with image_url data
 // URLs (and http URLs when allowed), the multipart /v1/chat/upload, /api/chat's image parts, streamed and not, the
 // greedy answer equal to transformers' 20 tokens; and `idrak serve` with the same answers as `idrak run --image`,
@@ -45,7 +45,7 @@ internal abstract partial class DesktopTests : Tests
         return (tokens, BpeTokenizer.Load(VlmModel).Decode(tokens).Trim());
     }
 
-    // The greedy request of phase 0's reference: a system message, then the image and the question.
+    // The greedy request of the reference: a system message, then the image and the question.
     private static string VlmChatBody(string imagePart, bool stream, string? model = null, string extra = "") =>
         $$"""{{{(model is null ? "" : $"\"model\":\"{model}\",")}}"messages":[{"role":"system","content":"Read the scan."},{"role":"user","content":[{{imagePart}},{"type":"text","text":"What is in this image?"}]}],"temperature":0,"max_tokens":20,"stream":{{(stream ? "true" : "false")}}{{extra}}}""";
 

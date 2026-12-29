@@ -731,7 +731,7 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    // ---------------------------------------------------------------- leftover round L1: steps, beams on the device, the tied head
+    // ---------------------------------------------------------------- steps, beams on the device, the tied head
 
     // A step's bias (one query, nothing training) is a slice of the values by distance on the device; it equals the row
     // of the whole sequence's bias (looked up through an index) bit for bit, for starts past the max distance and across

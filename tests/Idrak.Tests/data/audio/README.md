@@ -23,15 +23,15 @@ versions may differ in the last bits of the torch outputs (the WAV files and the
 
 ## How the C# tests read it
 
-- `"audio codecs:"` (S1): every `wav/` file decodes to its `.npy` (PCM exact, float within 1e-6); the header from the
+- `"audio codecs:"`: every `wav/` file decodes to its `.npy` (PCM exact, float within 1e-6); the header from the
   first bytes; `oversized16` decodes what the file holds; the two bad files are refused naming the file.
 - `"audio codecs: mp3 encode:"`: the encoder writes every `mp3enc/` file again byte for byte (if a change is meant,
   regenerate with `dotnet run tools/audio/make_mp3_encoder_fixture.cs -c Release --no-cache`, which needs ffmpeg), and
   the plug-in decodes each to ffmpeg's length, its SNR within 0.01 dB and its block RMS within 1e-4.
-- `"audio features:"` (S2): resampled samples within 1e-5; STFT magnitudes and log-mel within 1e-4 of the largest value.
-- `"audio asr:"` (S4): the encoder output and the step-1 logits within 1e-4; the greedy, beam and timestamp ids exact.
-- `"audio train:"` (S6): `CtcAlignment.Viterbi` on `logp-step1.npy` gives `alignment.json` exactly (its log-probability within 1e-4); the plug-in's step-1 loss within 1e-4 and every tensor's gradient within 1e-4 of that tensor's largest, for both models; the three SGD steps' losses within 1e-4.
-- `"audio tts:"` (S5): the waveform within 1e-4.
+- `"audio features:"`: resampled samples within 1e-5; STFT magnitudes and log-mel within 1e-4 of the largest value.
+- `"audio asr:"`: the encoder output and the step-1 logits within 1e-4; the greedy, beam and timestamp ids exact.
+- `"audio train:"`: `CtcAlignment.Viterbi` on `logp-step1.npy` gives `alignment.json` exactly (its log-probability within 1e-4); the plug-in's step-1 loss within 1e-4 and every tensor's gradient within 1e-4 of that tensor's largest, for both models; the three SGD steps' losses within 1e-4.
+- `"audio tts:"`: the waveform within 1e-4.
 - `"audio processing: filters:"`: `filters/`, written by `tools/audio/make_audio_filters.py` (numpy, scipy):
   each filter's output (scipy's `sosfilt` started settled on the first sample, RBJ's formulas, iirnotch, torchaudio's
   windowed-sinc resampler in float64) within 1e-5, chains rounded to float32 between steps as Idrak does.

@@ -379,7 +379,7 @@ internal abstract partial class Tests
             Check(!refusing.MatMulBias(x, x, x, c, 1, 1, 1), "a refused kernel of an operation with no fallback returns its none");
             Check(refusing.FellBackTo.Contains("MatMulBias|matmul_bias|the caller's path"), "and is listed as the caller's path");
 
-            // Any other device error still reaches the caller (RetryOnHost off:).
+            // Any other device error still reaches the caller (RetryOnHost off).
             DeviceException? thrown = null;
             try
             {

@@ -25,7 +25,7 @@ internal abstract partial class Tests
         ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
         ("hip kernels: GcnKernels.All (fill_f32, the element-wise, row, product, attention, shape, decoding, training, convolution, CTC, recurrent, parity and routing kernels) assembles into one code object for gfx900, gfx906, gfx908 and gfx90c (formats 5 and 4), whose metadata, read back by the library, declares every kernel once with the arguments, kernel argument bytes and block it was written with; malformed objects are refused", HipKernelSet),
         ("hip kernels: IDRAK_HIP_KERNELS=0 turns the kernels off with that reason; a target Idrak does not read or no family handles gives a reason naming it (not registered); every kernel has its profile cost; IDRAK_HIP_ATTENTION_SPLIT and attention's splits; IDRAK_HIP_GEMV_SPLITS and the k splits of the packed few-row products; the element-wise grid's blocks per compute unit come from IDRAK_HIP_POINTWISE_BLOCKS; IDRAK_HIP_FINISH chooses the last block's finish or a second launch; IDRAK_HIP_ATTENTION_ROWS and the device's LDS the tiled attention's rows a block", HipKernelSettings),
-        ("hip measured choices (G7a): the packed few-row products' candidates (each depth with each k split count and the formula's; a setting leaves only its value); a made-up timer's clear winner is kept and a gain within the margin keeps the default; choices kept per device, driver and build in tuning/hip/, read back only for that identity and only when still a candidate; rank 0's choices taken but never written; HipMeasuredChoices registered for HIP backends alone", HipMeasuredChoicesWithoutDevice),
+        ("hip measured choices: the packed few-row products' candidates (each depth with each k split count and the formula's; a setting leaves only its value); a made-up timer's clear winner is kept and a gain within the margin keeps the default; choices kept per device, driver and build in tuning/hip/, read back only for that identity and only when still a candidate; rank 0's choices taken but never written; HipMeasuredChoices registered for HIP backends alone", HipMeasuredChoicesWithoutDevice),
         ("hip telemetry: KernelsLoaded (a device's kernel set, from the cache or assembled, its time, kernels and bytes) reaches the hooks at the Devices level, the console logger's line and the JSON lines' kernels_loaded", HipKernelsLoadedEvent),
         ("hip: no vendor ids or card names in the code of src/Idrak.Gpu/Hip, and GPU targets (gfx names) only in its instruction-set tables, GcnTargets*.cs (comments may name them)", HipNoVendorNames),
         ("hip profiler and telemetry: HipBackend times its kernels (IKernelProfiler) as CUDA does; a runtime without the event functions times nothing and says why; on HIP devices fill_f32's launches are timed under its name or a label with its floating-point operations, a refused code object reaches the telemetry, and a host fallback carries why the kernels are unavailable", HipProfilerAndTelemetry),
@@ -33,7 +33,7 @@ internal abstract partial class Tests
         ("hip device: parity with CUDA: UploadRange, the pinned host staging (at a slot's start and anywhere in it), the packed product's epilogue (bias, residual, GELU), the token cross-entropy rows, the packed gated activation, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept, no quantized operand to reuse; none of it through the host fallback (on HIP devices)", HipDeviceParity),
     ];
 
-    // G7a's logic without a device: the candidates, the choice by CUDA's comparison under a made-up timer, the table and its
+    // The measured choices' logic without a device: the candidates, the choice by CUDA's comparison under a made-up timer, the table and its
     // cache file, the sharing between ranks and the provider's registration.
     internal static void HipMeasuredChoicesWithoutDevice(Device device)
     {
@@ -426,7 +426,7 @@ internal abstract partial class Tests
             "IDRAK_HIP_FINISH: the last block finishes split sums and the fused kernels' tails (one launch) unless it is launch");
         Check(HipBackend.GemvDepthSetting(null) == 4 && HipBackend.GemvDepthSetting("8") == 8 && HipBackend.GemvDepthSetting("4") == 4
               && HipBackend.GemvDepthSetting("16") == 4 && HipBackend.GemvDepthSetting("x") == 4 && GcnKernels.PackedGemvDepths.SequenceEqual([4, 8]),
-            "IDRAK_HIP_GEMV_DEPTH: the packed few-row products take 4 rows of k a step (G4a's kernels) unless it says 8 (G6a's _k8 variants)");
+            "IDRAK_HIP_GEMV_DEPTH: the packed few-row products take 4 rows of k a step (the default) unless it says 8 (the _k8 variants)");
         Check(HipBackend.AttentionRowsSetting(null) is null && HipBackend.AttentionRowsSetting("4") == 4 && HipBackend.AttentionRowsSetting("x") is null
               && HipBackend.AttentionTiledRowsFor(512, 65536, null) == 8 && HipBackend.AttentionTiledRowsFor(512, 65536, 5) == 4
               && HipBackend.AttentionTiledRowsFor(3, 65536, null) == 2 && HipBackend.AttentionTiledRowsFor(1, 65536, null) == 1
@@ -837,7 +837,7 @@ internal abstract partial class Tests
             Both("permute, adding", [Values(2 * 3 * 4 * 5)], [120], (k, s) => k.Permute(s[0], s[1], [2, 4, 5, 3], [60, 5, 1, 20], accumulate: true), wired: true);
             Both("strided copy, adding", [Values(200)], [200], (k, s) => k.Copy2D(s[0], 5, 13, s[1], 3, 20, 6, 9, accumulate: true), wired: true);
 
-            // G5a: the element-wise operations with parameters, the rows of decoding and the decoding contracts.
+            // The element-wise operations with parameters, the rows of decoding and the decoding contracts.
             float[] mixed = Values(1000, -3f, 3f), condition = [.. Values(1000).Select((v, i) => i % 3 == 0 ? 0f : v)];
             Both("power", [Values(1000, 0.1f, 3f)], [1000], (k, s) => k.Pow(s[0], s[1], 1000, 1.5f), 1e-3f, wired: true);
             Both("cube of negative bases", [mixed], [1000], (k, s) => k.Pow(s[0], s[1], 1000, 3f), 1e-3f, wired: true);
@@ -1066,7 +1066,7 @@ internal abstract partial class Tests
                 (k, s) => k.AttentionSpansBackward(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], heads, kvHeads, heads / 2, rowsA, keyRows, dimA, 0.125f),
                 1e-3f, wired: true);
 
-            // G5a's rest: the float32 products of one input, the norm and rotation of queries and keys and of the attention
+            // The float32 products of one input, the norm and rotation of queries and keys and of the attention
             // heads (NormRopeHeads true with the kernels, as on CUDA), and the sampler on each of its paths.
             Both("three float32 products of one input, two with a bias", [Values(3 * 70), Values(70 * 130), Values(70 * 67), Values(70 * 200), Values(130), Values(200)],
                 [3 * 130, 3 * 67, 3 * 200], (k, s) => k.MatMulMany(s[0], 3, 70, [(s[1], s[4], s[6], 130), (s[2], null, s[7], 67), (s[3], s[5], s[8], 200)]), 1e-3f, wired: true);

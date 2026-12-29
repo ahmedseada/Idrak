@@ -82,10 +82,10 @@ internal abstract partial class Tests
     }
 
     // From TextFamilyPluginTests.cs.
-    // P7's plug-ins, in TextPlugins.All's order (re-registered in it, so the tool-call formats keep the order they are asked in).
+    // The text families' plug-ins, in TextPlugins.All's order (re-registered in it, so the tool-call formats keep the order they are asked in).
     internal static readonly IIdrakPlugin[] TextFamilyPlugins = [LlamaPlugin.Plugin, QwenPlugin.Plugin, MistralPlugin.Plugin, HarmonyPlugin.Plugin, DeepSeekPlugin.Plugin];
 
-    // Runs `body` with P7's families taken away, then registers again, in TextPlugins.All's order, those that were.
+    // Runs `body` with the text families taken away, then registers again, in TextPlugins.All's order, those that were.
     internal static void WithoutTextFamilies(Action body)
     {
         var was = TextFamilyPlugins.Where(p => p.IsRegistered).ToList();
@@ -96,7 +96,7 @@ internal abstract partial class Tests
                 IdrakPlugins.Unregister(plugin);
             }
 
-            Check(TextFamilyPlugins.All(p => !p.IsRegistered && IdrakPlugins.Find(p.Name) is null), "P7's families taken away");
+            Check(TextFamilyPlugins.All(p => !p.IsRegistered && IdrakPlugins.Find(p.Name) is null), "the text families taken away");
             body();
         }
         finally

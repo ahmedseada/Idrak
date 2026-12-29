@@ -10,7 +10,7 @@ using Idrak.Models;
 using Idrak.Models.Abstractions;
 
 // What crosses the bus per token (OffloadTraffic, printed by idrak run), and a decoder split between the
-// device and the CPU (WeightPlacements), whose results are the all-device run's. W3: a split's CPU layers and lazily built
+// device and the CPU (WeightPlacements), whose results are the all-device run's. A split's CPU layers and lazily built
 // layers read their weights in place from the checkpoint's file mapping (WeightMappings, MappedWeights).
 internal abstract partial class DesktopTests : Tests
 {
@@ -24,8 +24,8 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] LazyLoadGroup =
     [
         ("lazy load: a lazy load builds no decoder layer and reads none of their weights until its first use (counted), then each on first use; the logits of a pass, a prompt and cached steps equal an eager load's bit for bit; disposed, it closes its checkpoint", LazyLoadMatchesEager),
-        ("lazy load: on the CPU a lazy load's layers read their float32 weights in place from the checkpoint's file mapping (W3): every projection mapped, none copied, the logits of the copied weights bit for bit, the CPU's own memory lower by at least the mapped bytes (its counters); IDRAK_WEIGHT_MAPPING=copy copies them; disposed, the mapping is closed; on another device nothing is mapped", LazyLayersReadTheMapping),
-        ("lazy load: a lazily loaded Q8_0 GGUF model's matrices are read in place from the file as kept (W3), each block matrix mapped or its copy counted with why, the loss of the eager load bit for bit", LazyGgufReadsTheMapping),
+        ("lazy load: on the CPU a lazy load's layers read their float32 weights in place from the checkpoint's file mapping: every projection mapped, none copied, the logits of the copied weights bit for bit, the CPU's own memory lower by at least the mapped bytes (its counters); IDRAK_WEIGHT_MAPPING=copy copies them; disposed, the mapping is closed; on another device nothing is mapped", LazyLayersReadTheMapping),
+        ("lazy load: a lazily loaded Q8_0 GGUF model's matrices are read in place from the file as kept, each block matrix mapped or its copy counted with why, the loss of the eager load bit for bit", LazyGgufReadsTheMapping),
     ];
 
     private static readonly (string Name, Action<Device> Run)[] WeightPlacementGroup =
@@ -172,7 +172,7 @@ internal abstract partial class DesktopTests : Tests
               && blocks[0].Parameters().All(p => p.Device == device) && blocks[1].Parameters().All(p => p.Device == Device.Cpu)
               && split.Notes.Any(n => n.StartsWith("placement split: 1 of 2 layers on", StringComparison.Ordinal)),
             $"layer 0 on {device}, layer 1 on the CPU ({split.Placement})");
-        // W3: the CPU layer's projections read in place from the file's mapping, the device layer's in its memory.
+        // The CPU layer's projections read in place from the file's mapping, the device layer's in its memory.
         var cpuLinears = blocks[1].Descendants().OfType<Linear>().ToList();
         Check(cpuLinears.Count > 0 && cpuLinears.All(l => l.PackedWeight is StoredWeight { Mapping: not null })
               && blocks[0].Descendants().OfType<Linear>().All(l => l.PackedWeight is null)
@@ -226,7 +226,7 @@ internal abstract partial class DesktopTests : Tests
                 Check(got[i].Select(BitConverter.SingleToInt32Bits).SequenceEqual(expected[i].Select(BitConverter.SingleToInt32Bits)), $"pass {i}: the eager logits bit for bit");
             }
 
-            // A projection whose weights are read in place from the file (W3: lazy layers on the CPU) holds them as buffers.
+            // A projection whose weights are read in place from the file (lazy layers on the CPU) holds them as buffers.
             int inPlace = lazy.Network.Descendants().OfType<Linear>().Count(l => l.PackedWeight is StoredWeight { Mapping: not null });
             Check(lazy.Network.Parameters().Count() + inPlace == eager.Network.Parameters().Count(),
                 $"the same weights once built ({lazy.Network.Parameters().Count()} parameters, {inPlace} read in place from the file; {eager.Network.Parameters().Count()} eager)");

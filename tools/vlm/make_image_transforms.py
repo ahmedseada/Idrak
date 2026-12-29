@@ -2,7 +2,7 @@
 
 Run: python tools/vlm/make_image_transforms.py   (Pillow 12.3.0 with libjpeg-turbo 3.1; numpy). Reruns write the same bytes.
 
-Inputs: the fixtures of phase 0 (tests/Idrak.Tests/data/vlm) and of the JPEG decoder (tests/Idrak.Tests/data/jpeg),
+Inputs: the fixtures of the vision-language reference (tests/Idrak.Tests/data/vlm) and of the JPEG decoder (tests/Idrak.Tests/data/jpeg),
 plus three made here: `scan.jpg`, a scan-like page (1,654 x 2,339, an A4 at 200 dpi: off-white paper with grain, a
 grey cast, lines of dark "text" strokes, a stamp, quality 80), `odd.png` (37 x 23, saturated colours: odd sizes at
 every MCU edge) and `tall.png` (61 x 203). Every input is first brought to what Idrak decodes (`image_transforms.

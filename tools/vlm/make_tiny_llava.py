@@ -7,7 +7,7 @@ The second vision-language family of Idrak's tests, written to prove the vision 
 (a class token, a bias-free patch convolution, pre_layrnorm, quick-GELU layers), the hidden states of
 vision_feature_layer with vision_feature_select_strategy, a two-layer MLP projector (exact GELU), a Llama text decoder,
 and plain causal attention over the image tokens. Nothing is downloaded: the configs, weights and tokenizer are made
-here, and the test image is phase 0's (tests/Idrak.Tests/data/vlm/image.png, 100 x 75), resized by its shortest edge
+here, and the test image is the Gemma 3 reference's (tests/Idrak.Tests/data/vlm/image.png, 100 x 75), resized by its shortest edge
 (bicubic) and center-cropped as LlavaImageProcessor does. Two models share the text decoder's sizes:
 
     tiny-llava        vision_feature_layer -2, strategy "default" (the class token dropped): 16 image tokens
@@ -28,7 +28,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import make_tiny  # noqa: E402  (phase 0's helpers: the tokenizer's merges, JSON and .npy writing)
+import make_tiny  # noqa: E402  (its helpers: the tokenizer's merges, JSON and .npy writing)
 
 SPECIALS = ["<unk>", "<s>", "</s>", "<pad>"]
 IMAGE_TOKEN = "<image>"

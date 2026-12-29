@@ -51,7 +51,7 @@ internal abstract partial class Tests
           s_endpgm
         """;
 
-    // The processors the plug-in kernels are assembled for: every gfx9 processor the plan names.
+    // The processors the plug-in kernels are assembled for: every gfx9 processor listed here.
     private static readonly string[] PluginIsas = ["gfx900", "gfx906", "gfx908", "gfx90c"];
 
     // The kernels checked here: the example and the outside plug-in's two.

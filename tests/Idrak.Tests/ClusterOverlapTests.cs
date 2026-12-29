@@ -18,7 +18,7 @@ using Idrak.Training;
 
 // Gradient buckets reduced while the backward pass continues (a hook per parameter), the bucket size
 // measured on the first step, compression by name (bf16, top-k with error feedback), local SGD beside all-reduce; and the
-// open item of C2 and C3: the trainers' step loop takes part in ClusterRank.BeginStep, so a simulated training run gets
+// trainers' step loop: it takes part in ClusterRank.BeginStep, so a simulated training run gets
 // its faults (a slow worker, a late joiner, a replay's end) with the right group and token weighting.
 internal abstract partial class DesktopTests : Tests
 {
@@ -1016,7 +1016,7 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    // Found in C9: a rank with no rows ran no backward pass, so it never opened the overlap and sent the header before its
+    // A rank with no rows ran no backward pass, so it never opened the overlap and sent the header before its
     // buckets while the others sent their buckets first; every collective then met a mismatched one. Every rank now opens
     // the overlap each step, rows or not.
     private static void ClusterBucketsRankWithoutRows(Device device)

@@ -340,7 +340,7 @@ internal abstract partial class Tests
         var pieces = new[] { "Hello", ",", "world", "!" }.SelectMany(p => BpeTokenizer.FromJson(json).Encode(p)).ToArray();
         Check(ids.SequenceEqual(pieces), "Strip, WhitespaceSplit and Punctuation run in a BPE tokenizer");
 
-        // The post-processor table: the built-in types (T2), an app's type registered, guarded and removed.
+        // The post-processor table: the built-in types, an app's type registered, guarded and removed.
         Check(new[] { "TemplateProcessing", "BertProcessing", "RobertaProcessing", "ByteLevel", "Sequence" }.All(TokenizerComponents.PostProcessorTypes.Contains),
             $"the built-in post-processors (registered: {string.Join(", ", TokenizerComponents.PostProcessorTypes)})");
         TokenizerComponents.RegisterPostProcessor(TestKinds.PostProcessor("TestWrap", spec => new WrapPostProcessor((int)spec["id"]!)));

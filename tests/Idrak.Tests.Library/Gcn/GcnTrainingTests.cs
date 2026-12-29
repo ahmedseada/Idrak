@@ -37,7 +37,7 @@ internal abstract partial class Tests
         ("gcn kernels: training: norm_stats_f32 and group_reduce_f32 (one block a group), and norm_stats_part_f32 + norm_stats_final_f32 and group_reduce_part_f32 + group_reduce_final_f32 (groups of three chunks merged in chunk order) equal the CPU's statistics, the same bits on two grids and wave orders", GcnTrainingGroupStats),
         ("gcn kernels: training: attn_bwd_d_f32, attn_bwd_kv_f32 and attn_bwd_q_f32 equal the CPU's gradients of tiled attention over a cache (heads of 37, 64 and 300; plain, a window, a soft-cap, both), dk and dv summed without atomics, the same bits on two grids and wave orders", GcnTrainingAttentionTiled),
         ("gcn kernels: training: attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32 equal the CPU's gradients of attention over key ranges (grouped heads, two tables, an empty range, a soft-cap), the same bits on two grids and wave orders", GcnTrainingAttentionSpans),
-        ("gcn kernels: training: counts: the interpreter's instructions, memory instructions, waits and barriers per element of the attention backward passes (a causal cache and causal ranges) and the column sums, printed as G6b's evidence", GcnTrainingCounts),
+        ("gcn kernels: training: counts: the interpreter's instructions, memory instructions, waits and barriers per element of the attention backward passes (a causal cache and causal ranges) and the column sums, printed", GcnTrainingCounts),
     ];
 
     private static readonly GcnIsaVersion[] TrainingIsas = [GcnIsaVersion.Parse("gfx90c"), GcnIsaVersion.Parse("gfx906"), GcnIsaVersion.Parse("gfx1030"), GcnIsaVersion.Parse("gfx1100")];
@@ -154,7 +154,7 @@ internal abstract partial class Tests
         _ = device;
         var names = GcnKernels.Training.Select(k => k.Name).ToArray();
         Check(names.Length == 58 && names.Distinct().Count() == names.Length,
-            $"58 training kernels (G5c's gated_act_bwd_bf16_f32 and G6c's maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32 among them), each once ({names.Length}): {string.Join(", ", names)}");
+            $"58 training kernels (gated_act_bwd_bf16_f32 and maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32 among them), each once ({names.Length}): {string.Join(", ", names)}");
         foreach (string name in names)
         {
             Check(GcnKernels.All.Count(k => k.Name == name) == 1, $"GcnKernels.All lists {name} once");

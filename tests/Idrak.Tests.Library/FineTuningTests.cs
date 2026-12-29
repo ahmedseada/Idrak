@@ -746,7 +746,7 @@ internal abstract partial class Tests
         Check(ActivationRung.FromJson(null) is null, "a stop state from before rungs were kept holds none");
     }
 
-    // A model tuned in place, as an app that shares one copy between its users does (Craft's learning plug-in, B7): the
+    // A model tuned in place, as an app that shares one copy between its users does (Craft's learning plug-in): the
     // adapter it goes on from loads with the base frozen, the round's adapters are removed with their memory, and the batch
     // is sized to the room the device reports.
     internal static void AdaptersInPlace(Device device)

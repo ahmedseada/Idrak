@@ -14,7 +14,7 @@ using Idrak;
 // The inventory of every abstraction in the library packages (interfaces, abstract classes,
 // registries, the device contract and the internals other assemblies reach), generated from the built assemblies so it
 // cannot drift; the rule that every abstraction is declared under Idrak.Abstraction.* or a package's own *.Abstractions
-// namespace (its allow list is empty and may only shrink); and, from phase 8c, decision 10: a contract lives in
+// namespace (its allow list is empty and may only shrink); and the placement rule: a contract lives in
 // Idrak.Abstraction when Abstraction itself or several library packages use it, else in the one package that does.
 internal abstract partial class DesktopTests : Tests
 {
@@ -22,7 +22,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("abstraction inventory: docs/abstraction-inventory.md matches the library (IDRAK_UPDATE_INVENTORY=1 rewrites it)", InventoryCurrent),
         ("abstraction inventory: every interface, abstract class and registry outside Idrak.Abstraction.* and the packages' own *.Abstractions is on the allow list, and the list names nothing that moved or is gone", AbstractionNamespaces),
-        ("abstraction inventory: every contract lives with its users (decision 10): in Idrak.Abstraction when Abstraction or several library packages use it, else in the one package that does", ContractsWithTheirUsers),
+        ("abstraction inventory: every contract lives with its users: in Idrak.Abstraction when Abstraction or several library packages use it, else in the one package that does", ContractsWithTheirUsers),
         ("abstraction inventory: Idrak.Abstraction grants its internals to the tests only; every internal of Idrak or Idrak.Gpu another assembly uses is justified in the list, and the list names nothing no longer used", InternalsJustified),
     ];
 
@@ -34,7 +34,7 @@ internal abstract partial class DesktopTests : Tests
             "Idrak.Reinforcement", "Idrak.Text.Plugins", "Idrak.Vision.Plugins", "Idrak.Audio.Plugins", "Idrak.Reinforcement.Plugins"];
 
     // Each assembly whose internals others see, with those others (the tests aside): what must turn into public contract
-    // or be justified. Idrak.Abstraction is not one since phase 4: it grants no library assembly its internals.
+    // or be justified. Idrak.Abstraction is not one: it grants no library assembly its internals.
     private static readonly (string Target, string[] Users)[] FriendAssemblies =
     [
         ("Idrak", ["Idrak.Text"]),
@@ -109,8 +109,7 @@ internal abstract partial class DesktopTests : Tests
         Check(gone.Count == 0, $"{AllowListPath} names abstractions that moved or are gone; remove them: {string.Join(", ", gone)}");
     }
 
-    // Every internal another library assembly uses is listed with why (Idrak's use of
-    // Idrak.Abstraction is phase 4's); the list only shrinks.
+    // Every internal another library assembly uses is listed with why; the list only shrinks.
     private static void InternalsJustified(Device device)
     {
         _ = device;
@@ -147,7 +146,7 @@ internal abstract partial class DesktopTests : Tests
         Check(stale.Count == 0, $"{JustifiedPath} lists internals no longer used; remove: {string.Join("; ", stale)}");
     }
 
-    // Decision 10: a contract in Idrak.Abstraction that one library package alone uses moves to that package; one in a
+    // The placement rule: a contract in Idrak.Abstraction that one library package alone uses moves to that package; one in a
     // package that several use (or another package alone) moves to Abstraction (or to that package). Users are measured
     // from the assemblies' metadata, see ContractUsers.
     private static void ContractsWithTheirUsers(Device device)
@@ -159,9 +158,9 @@ internal abstract partial class DesktopTests : Tests
         }
 
         var misplaced = Abstractions().Select(a => Misplaced(a.Type)).OfType<string>().ToList();
-        Check(misplaced.Count == 0, $"contracts that do not live with their users (decision 10): {string.Join("; ", misplaced)}");
+        Check(misplaced.Count == 0, $"contracts that do not live with their users: {string.Join("; ", misplaced)}");
         var stale = Shared.Value.Keys.Where(t => PlacingUsers(t).Count > 1).Select(Display).Order(StringComparer.Ordinal).ToList();
-        Check(stale.Count == 0, $"{SharedContractsPath}: several packages use these now (decision 10 keeps them in Abstraction); remove their lines: {string.Join(", ", stale)}");
+        Check(stale.Count == 0, $"{SharedContractsPath}: several packages use these now (the placement rule keeps them in Abstraction); remove their lines: {string.Join(", ", stale)}");
     }
 
     private const string AbstractionAssembly = "Idrak.Abstraction";
@@ -182,7 +181,7 @@ internal abstract partial class DesktopTests : Tests
                && type.Assembly.GetTypes().Any(t => t.Namespace == ns[..^".Abstractions".Length]);
     }
 
-    // The assembly a contract belongs in by decision 10: Abstraction when Abstraction or more than one library package
+    // The assembly a contract belongs in by the placement rule: Abstraction when Abstraction or more than one library package
     // uses it; the one package that uses it otherwise; where it is when no library assembly does.
     private static string BelongsIn(Type type)
     {
@@ -213,7 +212,7 @@ internal abstract partial class DesktopTests : Tests
         return [.. ContractUsers().Users[type].Where(u => u == own || !PluginPackageNames.Contains(u, StringComparer.Ordinal))];
     }
 
-    // Why a contract is in the wrong assembly, with where it goes; null when it is where decision 10 puts it.
+    // Why a contract is in the wrong assembly, with where it goes; null when it is where the placement rule puts it.
     private static string? Misplaced(Type type)
     {
         string assembly = type.Assembly.GetName().Name!, target = BelongsIn(type);
@@ -365,7 +364,7 @@ internal abstract partial class DesktopTests : Tests
 
     // tests/Idrak.Tests/data/shared-contracts.txt: "contract | why", contracts kept in Idrak.Abstraction because any package
     // can use them (CLAUDE.md), though one package uses them today. A line whose contract several packages use now is
-    // stale (decision 10 keeps it in Abstraction on its own), so the list only shrinks.
+    // stale (the placement rule keeps it in Abstraction on its own), so the list only shrinks.
     private static readonly Lazy<Dictionary<Type, string>> Shared = new(SharedContracts);
 
     private static Dictionary<Type, string> SharedContracts()
@@ -825,7 +824,7 @@ internal abstract partial class DesktopTests : Tests
 
         Line("## Summary");
         Line();
-        Line("| Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced (decision 10) |");
+        Line("| Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced |");
         Line("|---|---|---|---|---|---|");
         foreach (var assembly in assemblies)
         {
@@ -844,7 +843,7 @@ internal abstract partial class DesktopTests : Tests
         Line("types in the library packages (the default is among them). *Registered*: a registry's built-in names. *Users*: the");
         Line("library assemblies that use it (without the `Idrak.` prefix): another assembly uses it when its metadata names it; the");
         Line("defining one when another of its types does. In Abstraction that need counts through the referring type, which");
-        Line("passes on its own users (they move together), or Abstraction when it has several. *Belongs in*: where decision 10");
+        Line("passes on its own users (they move together), or Abstraction when it has several. *Belongs in*: where the rule");
         Line("puts it (Abstraction when Abstraction or several packages use it, else the one package that does).");
         foreach (var group in abstractions.GroupBy(a => a.Type.Assembly.GetName().Name!).OrderBy(g => Array.IndexOf(LibraryAssemblyNames, g.Key)))
         {
@@ -873,7 +872,7 @@ internal abstract partial class DesktopTests : Tests
             Line($"## Internals of `{target}` other assemblies use");
             Line();
             Line($"What each assembly `{target}` names in `InternalsVisibleTo` (the tests aside) references among its non-public types");
-            Line("and members, read from that assembly's metadata. Phases 2 and 4 make each one public contract, or justify it line by line.");
+            Line("and members, read from that assembly's metadata. Each one becomes public contract or is justified line by line.");
             foreach (string user in users)
             {
                 Line();

@@ -530,7 +530,7 @@ internal abstract partial class Tests
                 (m, a, grid, seed) => AttentionDispatch("convert_i32_f32", isa, m, (grid.X, 1), seed, a[0], a[1], (ulong)Converted));
         }
 
-        // Float32 to and from bfloat16 and float16 (no fixed type), against the CPU's conversions
+        // Float32 to and from bfloat16 and float16, against the CPU's conversions
         // (ElementConversions) bit for bit: the float32 patterns of SixteenBitPatterns narrowed (an odd count: the last
         // word's high half 0), and 16-bit codes widened (every exponent with mantissas at the edges, both signs, an odd count).
         uint[] patterns = SixteenBitPatterns(random, 300);

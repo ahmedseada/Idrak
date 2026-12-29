@@ -9,7 +9,7 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Plugins.Gemma;
 
-// Language models made from scratch (phase A1: a model from a spec, saved as a folder; A3: the pretraining loop).
+// Language models made from scratch (a model from a spec, saved as a folder; the pretraining loop).
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] PretrainGroup =

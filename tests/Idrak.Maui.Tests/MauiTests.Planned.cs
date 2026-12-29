@@ -14,7 +14,7 @@ namespace Idrak.Maui.Tests;
 // placeholder page, replaced by a ready feature in the same place, and the "planned" mark in both themes.
 internal static partial class MauiTests
 {
-    // The library's planned labs in the plan's menu order (after Devices and Models).
+    // The library's planned labs in menu order (after Devices and Models).
     private static readonly (string Name, string Title, int Order, PhoneNeeds Needs)[] PlannedLabs =
     [
         (MobileFeatures.Search, "Search", 80, PhoneNeeds.Model | PhoneNeeds.Network),

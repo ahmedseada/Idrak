@@ -50,7 +50,7 @@ internal abstract partial class DesktopTests : Tests
             Check(text.Contains("training: 3 conversations (sharegpt)", StringComparison.Ordinal) && text.Contains("4 images", StringComparison.Ordinal),
                 $"the records and images read: {text}");
             Check(text.Contains("training images: 4 in 3 of 3 sequences (2 distinct), blocks per image 1", StringComparison.Ordinal)
-                  && text.Contains("image tokens", StringComparison.Ordinal), $"the plan's images: {text}");
+                  && text.Contains("image tokens", StringComparison.Ordinal), $"the run plan's images: {text}");
             Check(text.Contains("before training: cer ", StringComparison.Ordinal) && text.Contains("step 1: cer ", StringComparison.Ordinal)
                   && text.Contains("step 3: cer ", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(text, @"trained in [^\n]*, cer [0-9.]+ on 2 answers"),
                 $"cer before, at every step and in the summary: {text}");
@@ -219,7 +219,7 @@ internal abstract partial class DesktopTests : Tests
             var plain = TrainCli("tune", "init", "-b", VlmModel, "-o", Path.Combine(folder, "text.json"));
             Check(plain.Code == 0 && !File.ReadAllText(Path.Combine(folder, "text.json")).Contains("\"metric\"", StringComparison.Ordinal), "without -P: the text example");
 
-            // A tune.json with the image keys as the plan writes them (underscores, "format" naming the data's, "vision" an
+            // A tune.json with the image keys as documented (underscores, "format" naming the data's, "vision" an
             // object, "parts" a list) and the disk feature cache under --cache.
             var (images, _) = WriteTuningImages(folder);
             string train = WriteShareGpt(folder, "gemma3", "train.json");

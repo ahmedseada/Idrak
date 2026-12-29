@@ -141,7 +141,7 @@ internal abstract partial class Tests
             Check(GcnTargets.For(handled).Family == family, $"{handled} is {family}'s, not {GcnTargets.For(handled).Family}'s");
         }
 
-        // 9.0.10 and 9.4.x (one file of vector and accumulation registers) and 12.x (split wait counters, G8b) are
+        // 9.0.10 and 9.4.x (one file of vector and accumulation registers) and 12.x (split wait counters) are
         // families the library does not have yet.
         foreach (string other in (string[])["gfx90a:xnack-", "gfx942:sramecc+:xnack-", "gfx1200", "gfx1201"])
         {
@@ -1234,7 +1234,7 @@ internal abstract partial class Tests
         }
     }
 
-    // ---- The register allocator, waits and hazards (G2a) --------------------------------------------------------
+    // ---- The register allocator, waits and hazards --------------------------------------------------------
 
     private static readonly GcnIsaVersion KernelIsa = GcnIsaVersion.Parse("gfx90c");
 

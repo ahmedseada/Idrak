@@ -5,7 +5,7 @@
 
 The reference the Qwen-VL plug-in (src/Idrak.Vision.Plugins/Qwen) and the library's multi-axis rotary positions
 are checked against. Nothing is downloaded: configs, weights and a byte-level BPE tokenizer (Qwen's pre-tokenizer
-regex, its special tokens) are made here; the pages are phase 0's test image (tests/Idrak.Tests/data/vlm/image.png,
+regex, its special tokens) are made here; the pages are the Gemma 3 reference's test image (tests/Idrak.Tests/data/vlm/image.png,
 100 x 75) and two cut from it, written as PNG files:
 
     page.png        the test image (shrunk by the pixel budget: 32 x 48, an 8 x 12 patch grid, 4 x 6 tokens)
@@ -44,7 +44,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import make_tiny  # noqa: E402  (phase 0's helpers: JSON and .npy writing)
+import make_tiny  # noqa: E402  (its helpers: JSON and .npy writing)
 
 GENERATED = 20
 PATCH, MERGE, TEMPORAL = 4, 2, 2

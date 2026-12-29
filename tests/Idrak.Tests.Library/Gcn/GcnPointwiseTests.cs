@@ -73,7 +73,7 @@ internal abstract partial class Tests
         ];
     }
 
-    // The processors the kernels run on in the interpreter: the one this plan is checked against and another of the family.
+    // The processors the kernels run on in the interpreter: the one the kernels are checked against and another of the family.
     private static readonly string[] PointwiseIsas = ["gfx90c", "gfx906", "gfx1030", "gfx1100"];
 
     // Special values: NaN, ±∞, ±0, denormals, the smallest normal, large magnitudes, and the functions' edges (e^x's
@@ -91,7 +91,7 @@ internal abstract partial class Tests
         var all = GcnKernels.All;
         Check(all.Select(k => k.Name).Distinct().Count() == all.Count, $"kernel names are unique: {string.Join(", ", all.Select(k => k.Name))}");
         Check(GcnKernels.Pointwise.Count == 34 && all.Skip(1).Take(GcnKernels.Pointwise.Count).SequenceEqual(GcnKernels.Pointwise),
-            $"the 34 element-wise kernels (G3a's 23, G5a's 11) follow fill_f32: {string.Join(", ", GcnKernels.Pointwise.Select(k => k.Name))}");
+            $"the 34 element-wise kernels follow fill_f32: {string.Join(", ", GcnKernels.Pointwise.Select(k => k.Name))}");
         foreach (string processor in new[] { "gfx900", "gfx906", "gfx908", "gfx90c" })
         {
             var isa = GcnIsaVersion.Parse(processor);

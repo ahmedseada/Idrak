@@ -1,5 +1,5 @@
 # Contracts kept in Idrak.Abstraction because any package can use them (CLAUDE.md: a contract any package can use, now
-# or later, lives in Idrak.Abstraction), though one package uses them today. Decision 10
+# or later, lives in Idrak.Abstraction), though one package uses them today. The placement rule
 # (tests/Idrak.Tests/InventoryTests.cs) keeps them there; once several packages use one, its line is refused as stale,
 # so the list only shrinks.
 # contract | why

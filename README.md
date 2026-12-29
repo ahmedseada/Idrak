@@ -74,13 +74,13 @@ dependency.
 
 | Package | Reserved for |
 |---|---|
-| `Idrak.Diffusion` | Image and audio generation by denoising: denoisers, schedules and samplers, latent codecs, conditioning ([plan 20]). |
+| `Idrak.Diffusion` | Image and audio generation by denoising: denoisers, schedules and samplers, latent codecs, conditioning. |
 | `Idrak.Diffusion.Plugins` | The diffusion model families as plug-ins. |
 | `Idrak.Video` | Video in and out: frame decoding and encoding, frame sampling, video datasets. |
 | `Idrak.Video.Plugins` | The video model families as plug-ins. |
-| `Idrak.Data.Plugins` | Document formats as plug-ins on `Idrak.Data`, Office first ([plan 28]). |
-| `Idrak.HarfBuzz` | HarfBuzz as a second text shaper ([plug-in plan 1]). |
-| `Idrak.CoreML` | Apple's Neural Engine through Core ML ([Apple plan], step 5). |
+| `Idrak.Data.Plugins` | Document formats as plug-ins on `Idrak.Data`, Office first. |
+| `Idrak.HarfBuzz` | HarfBuzz as a second text shaper. |
+| `Idrak.CoreML` | Apple's Neural Engine through Core ML. |
 | `Idrak.Extensions` | Extensions and helpers over the library's contracts that apps share. |
 
 ---

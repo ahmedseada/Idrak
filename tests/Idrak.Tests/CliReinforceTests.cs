@@ -12,8 +12,8 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 
 // idrak reinforce (the library's trainer over Idrak.Text's language-model policy, in the prompts environment
-// and the coding plug-in's) and idrak distill --on-policy (R3's OnPolicyDistiller), run in-process on the tests' tiny
-// decoders; no download. R3c: idrak reinforce under idrak cluster sim (an in-process cluster: a thread per rank, no child
+// and the coding plug-in's) and idrak distill --on-policy (OnPolicyDistiller), run in-process on the tests' tiny
+// decoders; no download. Also idrak reinforce under idrak cluster sim (an in-process cluster: a thread per rank, no child
 // process).
 internal abstract partial class DesktopTests : Tests
 {
@@ -22,8 +22,8 @@ internal abstract partial class DesktopTests : Tests
         ("cli reinforce: --list names every registry's entries (environments, rewards, algorithms and distill, estimators, sandboxes, divergences) in text and JSON; usage errors (no model, no --out, an unregistered environment, algorithm or estimator, episodes that do not fill the groups, a coding run without a suite, nothing to resume, a teacher weight without a teacher, distill without a teacher or outside prompts) exit with 2 before a model loads", d => { CpuOnly(d); CliReinforceListAndUsage(); }),
         ("cli reinforce: a seeded grpo iteration on the prompts environment of a tiny model (the command line over the IDRAK_RL_* variables): its adapter, checkpoint and JSON log line are written, the same seed gives the same returns, and --resume goes on from the checkpoint", CliReinforcePrompts),
         ("cli reinforce: grpo on a coding suite (the coding plug-in's environment, verified by git grep in the process sandbox) with the tiny model: every episode verified and rewarded, the adapter written", CliReinforceCoding),
-        ("cli reinforce: cluster sim runs a seeded grpo on 2 ranks of the prompts environment (4 shards from --shards, against one process with IDRAK_RL_SHARDS=4): every rank ends, rank 0 alone prints and writes (the output folder holds what one process's holds: one adapter, its manifest, the checkpoints; the log a line per iteration; the session's SaveOnce writes nothing on rank 1), the first rollout's rewards are one process's and the adapters within R3b's 1e-4, and --resume goes on on the cluster as in one process; distill without --on-policy refused on a cluster with the reason (on-policy distillation runs there since R10: distillation cluster:)", CliReinforceCluster),
-        ("cli distill: --on-policy: the student answers the prompts itself and learns the teacher's distributions on its samples (R3's OnPolicyDistiller), with a mix of data answers; the adapter is written; reinforce --algorithm distill runs the same training; its usage errors exit with 2", CliDistillOnPolicy),
+        ("cli reinforce: cluster sim runs a seeded grpo on 2 ranks of the prompts environment (4 shards from --shards, against one process with IDRAK_RL_SHARDS=4): every rank ends, rank 0 alone prints and writes (the output folder holds what one process's holds: one adapter, its manifest, the checkpoints; the log a line per iteration; the session's SaveOnce writes nothing on rank 1), the first rollout's rewards are one process's and the adapters within 1e-4, and --resume goes on on the cluster as in one process; distill without --on-policy refused on a cluster with the reason (on-policy distillation runs there since R10: distillation cluster:)", CliReinforceCluster),
+        ("cli distill: --on-policy: the student answers the prompts itself and learns the teacher's distributions on its samples (OnPolicyDistiller), with a mix of data answers; the adapter is written; reinforce --algorithm distill runs the same training; its usage errors exit with 2", CliDistillOnPolicy),
     ];
 
     private static void CliReinforceListAndUsage()
@@ -206,7 +206,7 @@ internal abstract partial class DesktopTests : Tests
             Check(Rewards(ranksLines[0]) == Rewards(aloneLines[0]), $"the first rollout's rewards are one process's: {Rewards(ranksLines[0])} | {Rewards(aloneLines[0])}");
             Check((double)aloneLines[0]["reward_spread"]! > 0, $"the rewards differ, so the updates move the adapters: {aloneLines[0]}");
 
-            // The adapters: within R3b's tolerance of one process's (a step's gradients are summed per rank, then across the ranks).
+            // The adapters: within the documented tolerance of one process's (a step's gradients are summed per rank, then across the ranks).
             static (string[] Names, float[] Values) Adapter(string path)
             {
                 using var reader = SafeTensorsReader.Open(Path.Combine(path, "adapter_model.safetensors"));
@@ -268,7 +268,7 @@ internal abstract partial class DesktopTests : Tests
             Check(wrote.SequenceEqual([true, false]) && File.Exists(Path.Combine(targets[0], "adapter_model.safetensors")) && !Directory.Exists(targets[1]),
                 $"SaveOnce: rank 0 wrote, rank 1 wrote nothing: {string.Join(", ", wrote)}");
 
-            // Usage errors: no output folder, distill's offline ways on a cluster (R10: --on-policy and reinforce --algorithm distill run there), a bad split.
+            // Usage errors: no output folder, distill's offline ways on a cluster (--on-policy and reinforce --algorithm distill run there), a bad split.
             var noOut = ClusterCli("cluster", "sim", "--topology", topology, "--", "reinforce", model, "--data", data);
             Check(noOut.Code == ExitCodes.Usage && noOut.Error.Contains("-o DIR", StringComparison.Ordinal), $"reinforce without -o names it: {noOut.Error}");
             var distill = ClusterCli("cluster", "sim", "--topology", topology, "--", "distill", "--teacher", model, "--student", model, "--data", data, "-o", alone);

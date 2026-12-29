@@ -58,7 +58,7 @@ internal abstract partial class DesktopTests : Tests
         return [.. connecting.Select((t, r) => collectives.Create(t.Result, SimulatedDevices.Carve(device, null, r), new ClusterContext(topology, r, options)))];
     }
 
-    // The file the plan's test builds: two machines of four fake devices, nvlink inside (a rate given: built-in links carry
+    // The file this test builds: two machines of four fake devices, nvlink inside (a rate given: built-in links carry
     // none until named), ethernet-1g between. The devices are names only; the run carves every one from the test's device.
     private const string TwoMachinesJson = """
         {

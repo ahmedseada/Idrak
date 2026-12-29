@@ -9,7 +9,7 @@ using Idrak.Gpu.Cuda;
 using Idrak.Gpu.Hip;
 using Idrak.Gpu.Vulkan;
 
-// A second backward pass, the optimizer's step count and the tuning caches' settings (G-1 3b).
+// A second backward pass, the optimizer's step count and the tuning caches' settings.
 internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] AutogradStateGroup =

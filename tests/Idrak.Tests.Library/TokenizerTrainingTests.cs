@@ -31,7 +31,7 @@ internal abstract partial class Tests
         ("tokenizer training: sentencepiece's own models with the nmt_nfkc rule and with whitespace as a suffix, rebuilt from their pieces with the library's charsmap, encode the corpus to sentencepiece's ids", TokenizerTrainingSentencePieceEncodings),
     ];
 
-    // Measured 2026-10-19 (T4 as built): the share of SentencePiece's learned pieces the unigram
+    // Measured 2026-10-19: the share of SentencePiece's learned pieces the unigram
     // trainer learns, and of Hugging Face's WordPiece run the frequency trainer learns, each with some room below.
     internal const double UnigramOverlapFloor = 0.98;
     internal const double WordPieceOverlapFloor = 0.95;
@@ -384,7 +384,7 @@ internal abstract partial class Tests
 
                 string text = System.Text.RegularExpressions.Regex.Replace(line, " {2,}", " ").Trim(' ');
                 // Not held: the unknown piece decodes as " ⁇ " (as sentencepiece writes it), and text glued to a special token
-                // after it is a segment of its own, so it decodes with the dummy prefix's space (T1's added tokens).
+                // after it is a segment of its own, so it decodes with the dummy prefix's space.
                 bool special = line.Contains("<unk>", StringComparison.Ordinal) || System.Text.RegularExpressions.Regex.IsMatch(line, @"(?:<s>|</s>|<\|im_end\|>)(?=\S)");
                 if (!special && trained.Decode(ids) != text)
                 {
@@ -815,7 +815,7 @@ internal abstract partial class Tests
             int compared = 0;
             for (int i = 0; i < lines.Count; i++)
             {
-                // Control pieces written in the text are special tokens here and text for sentencepiece (T1's known difference).
+                // Control pieces written in the text are special tokens here and text for sentencepiece (a known difference).
                 if (lines[i].Contains("<s>", StringComparison.Ordinal) || lines[i].Contains("</s>", StringComparison.Ordinal) || lines[i].Contains("<unk>", StringComparison.Ordinal))
                 {
                     continue;
@@ -830,7 +830,7 @@ internal abstract partial class Tests
                 }
 
                 // A tie: both segmentations score the same (to float rounding), and sentencepiece sums from the
-                // line's start while the tokenizer sums from each word's, so float rounding may pick the other (T1's known
+                // line's start while the tokenizer sums from each word's, so float rounding may pick the other (a known
                 // difference). Anything else is a failure.
                 float Total(int[] path) => path.Aggregate(0f, (sum, id) => sum + scores[id]);
                 string line = $"line {i} '{lines[i]}': [{string.Join(", ", ids)}], sentencepiece [{string.Join(", ", expected)}]";

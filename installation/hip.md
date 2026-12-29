@@ -32,7 +32,7 @@ assembly apart from the warm load.
 
 The kernels are unavailable, and every operation takes the host fallback, when `IDRAK_HIP_KERNELS=0` turns them off,
 when the GPU reports a target no registered GCN family handles (the reason names it: "not registered"; gfx9 is built
-in, later families come later), or when the runtime refuses the code object in every format. The
+in, other families are not built yet), or when the runtime refuses the code object in every format. The
 reason shows in `idrak kernels -d hip:0`, `idrak devices`, the host fallbacks' `--verbose` lines and the HIP device test.
 
 What the backend needs at run time (nothing at build time):

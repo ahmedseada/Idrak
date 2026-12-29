@@ -16,7 +16,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-// Image URLs through a proxy (after G-1): the download is held to the address checked by a tunnel the server opens.
+// Image URLs through a proxy: the download is held to the address checked by a tunnel the server opens.
 internal abstract partial class DesktopTests : Tests
 {
     // A proxy in this process: records each request's first line (the CONNECT target) and answers with `Answer`, then closes.

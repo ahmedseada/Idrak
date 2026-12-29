@@ -21,8 +21,8 @@ using Idrak.Text.Reinforcement;
 
 // The command sandboxes (process, Idrak.Text's; container, the coding plug-in's) and the coding plug-in of
 // Idrak.Reinforcement.Plugins: its environment on task suites written here (a tiny C# project with a hidden test built by
-// the real dotnet, and a quick suite checked by git grep), its rewards, its episodes in parallel, and R3's policy with a
-// teacher term trained on it by R2's trainer. The chat model is a script (or the tests' tiny decoder): no download.
+// the real dotnet, and a quick suite checked by git grep), its rewards, its episodes in parallel, and the language-model policy with a
+// teacher term trained on it by the reinforcement trainer. The chat model is a script (or the tests' tiny decoder): no download.
 internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] CodingPluginGroup =
@@ -33,9 +33,9 @@ internal abstract partial class DesktopTests : Tests
         ("command sandboxes: container refuses when no program is found or no image is set (naming IDRAK_SANDBOX_PROGRAM and IDRAK_SANDBOX_IMAGE), and builds its command line: the workspace mounted, the network off unless allowed, the memory, CPU and process limits, the user, the variables, the image, then the command", d => { if (d == Device.Cpu) ContainerSandboxCommandLine(); }),
         ("plugins: coding: CodingPlugin is the plug-in \"coding\" of ReinforcementPlugins.All; Register twice registers the coding environment, its four rewards and the container sandbox once, from Idrak.Reinforcement.Plugins; Unregister leaves the registries as found; the rewards pass the reward suite", d => { if (d == Device.Cpu) CodingPluginRegisters(); }),
         ("plugins: coding: on a C# suite (a project, a hidden test, a restore) and a scripted model: a seeded episode replays the same; the reward follows verification (solved, not solved, out of rounds); setup runs once per task and is reused; a broken setup is left out and reported; a test edit is overwritten by the hidden tests and reported, and refused when asked", d => { if (d == Device.Cpu) CodingEpisodes(); }),
-        ("plugins: coding: the coding environment passes the environment suite; episodes stepped in parallel (R2's collector) give the rewards, info and conversations of one at a time, measured both ways", d => { if (d == Device.Cpu) CodingSuiteAndParallel(); }),
+        ("plugins: coding: the coding environment passes the environment suite; episodes stepped in parallel (the rollout collector) give the rewards, info and conversations of one at a time, measured both ways", d => { if (d == Device.Cpu) CodingSuiteAndParallel(); }),
         ("plugins: coding: verification and tool commands are limited by the task's own verification measured once when it is prepared (timeout-scale times it, at least timeout-least, at most 600 and 300 s), so a program that never ends costs seconds; verify-timeout and command-timeout given are used as they are", d => { if (d == Device.Cpu) CodingMeasuredLimits(); }),
-        ("plugins: coding: R3's on-policy distillation on the coding environment under R2's trainer (grpo and a teacher term; no coding code of its own): only the assistant's tokens train, the prompts and the tools' results never, in one-turn and multi-turn episodes", CodingDistillation),
+        ("plugins: coding: on-policy distillation on the coding environment under the reinforcement trainer (grpo and a teacher term; no coding code of its own): only the assistant's tokens train, the prompts and the tools' results never, in one-turn and multi-turn episodes", CodingDistillation),
     ];
 
     // The scripted replies: each is made once, so a replay offers the very same messages (their tool-call lists compare by reference).
@@ -179,7 +179,7 @@ internal abstract partial class DesktopTests : Tests
             Check(call.Limits is { Time.TotalSeconds: 5, MaxMemoryBytes: 1L << 20, Network: true } && call.Limits.Programs!.SequenceEqual(["dotnet"]) && call.Limits.Root == tools.Workspace
                   && call.Limits.Environment!["CODING_TEST"] == "1" && call.Limits.Environment["CI"] == "1", "the limits: the call's time, the memory, the programs, the root, the variables");
             Check(text.Contains("stopped: it used more than the memory limit (1 MB)", StringComparison.Ordinal), $"run_command says a command was stopped for its memory: {text}");
-            // The programs allowed are checked in one place, the sandbox (G-1 1a, L6): the tools keep no copy of the check.
+            // The programs allowed are checked in one place, the sandbox: the tools keep no copy of the check.
             tools.RunCommandAsync("python x.py").GetAwaiter().GetResult();
             Check(recorder.Calls.Count == 2 && recorder.Calls[1].Command[0] == "python" && recorder.Calls[1].Limits.Programs!.SequenceEqual(["dotnet"]),
                 $"a program not allowed goes to the sandbox with the programs allowed: the tools do not check it themselves ({recorder.Calls.Count} calls)");
@@ -801,7 +801,7 @@ internal abstract partial class DesktopTests : Tests
             using var policy = new LanguageModelPolicy(session, new LanguageModelPolicyOptions { MaxNewTokens = 6, TeacherWeight = 1f, ToolsInPrompt = false });   // the tiny model's 256 positions hold no tool descriptions
             var environmentOptions = new Dictionary<string, string> { ["suite"] = quick, ["system"] = "Fix it.", ["rounds"] = "2" };
 
-            // The student's own episodes in the coding environment, R2's trainer with grpo and the teacher term.
+            // The student's own episodes in the coding environment, the reinforcement trainer with grpo and the teacher term.
             int checkedEpisodes = 0;
             var trainer = new ReinforcementTrainer<ChatObservation, ChatMessage>(EnvironmentKinds.Get("coding"), policy, new ReinforcementOptions
             {

@@ -110,7 +110,7 @@ internal abstract partial class DesktopTests : Tests
                 }
 
                 case "shm-speed":
-                    return SharedMemorySpeedChild(folder);       // phase C6: the doorbell's latency and a ring's rate
+                    return SharedMemorySpeedChild(folder);       // the doorbell's latency and a ring's rate
 
                 default:
                     Console.Error.WriteLine($"no cluster child scenario '{scenario}'");

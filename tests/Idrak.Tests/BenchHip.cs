@@ -30,7 +30,7 @@ using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 //            products (int8, int4, bfloat16, float16; 1, 4 and 8 rows; the leftover-8.10 shapes int8 1 x 3072 -> 1024 and
 //            int4 1 x 1024 -> 32000), more int8 rows, the expansions and bfloat16 packing: the first call apart from the
 //            warm ones, GB/s and GFLOP/s from GcnKernels.Products.cs's table (HipBackend.ProductCost, Cost), the k splits
-//            each packed product took (IDRAK_HIP_GEMV_SPLITS forces them), then each packed shape's variants (G6a): 4 and 8
+//            each packed product took (IDRAK_HIP_GEMV_SPLITS forces them), then each packed shape's variants: 4 and 8
 //            rows of k a step (IDRAK_HIP_GEMV_DEPTH) with every k split count, the fastest named against the default; none
 //            through the host fallback
 //   attention decoding over float32, bfloat16 and int8 caches (one row a head, the cache's positions split), the tiled
@@ -578,7 +578,7 @@ internal abstract partial class DesktopTests
                 (GcnWeights.Int8, 3072, 1024), (GcnWeights.Int8, k, n), (GcnWeights.Int4, 1024, 32000), (GcnWeights.Int4, k, n), (GcnWeights.BFloat16, k, n), (GcnWeights.Float16, k, n),
             ];
             // Each packed shape on the kernel the settings pick (IDRAK_HIP_GEMV_DEPTH, IDRAK_HIP_GEMV_SPLITS: the row the
-            // run takes), then G6a's variants: each depth of k a step (4, G4a's; 8, the _k8 kernels) with each k split
+            // run takes), then the variants: each depth of k a step (4; 8, the _k8 kernels) with each k split
             // count from 1 to min(64, k / 64), the fastest named against the default (depth 4, the formula's splits). All
             // give the same bits for a split count (GcnProductsDepths); the owner sets the faster one.
             var (keptDepth, keptSplits) = (HipBackend.ForcedGemvDepth, HipBackend.ForcedGemvSplits);
@@ -604,7 +604,7 @@ internal abstract partial class DesktopTests
                         (HipBackend.ForcedGemvDepth, HipBackend.ForcedGemvSplits) = (keptDepth, keptSplits);
                         string kernel = GcnKernels.PackedGemvKernel(format, m, keptDepth ?? GcnKernels.PackedGemvDefaultDepth);
                         int splits = HipBackend.GemvSplitCount(hip.DeviceLimits.ComputeUnits, (int)((words + 63) / 64), kk, keptSplits);
-                        BenchProduct(b, string.Create(CultureInfo.InvariantCulture, $"{kernel} {m}x{kk}->{nn} ({(keptDepth is null && keptSplits is null ? "as measured (G7a; the first call measures)" : $"about {splits} splits")})"),
+                        BenchProduct(b, string.Create(CultureInfo.InvariantCulture, $"{kernel} {m}x{kk}->{nn} ({(keptDepth is null && keptSplits is null ? "as measured (the first call measures)" : $"about {splits} splits")})"),
                             HipBackend.ProductCost(kernel, m, nn, kk, splits), run);
 
                         int standard = Formula(words, kk), most = Math.Max(1, Math.Min(64, kk / 64));
@@ -672,7 +672,7 @@ internal abstract partial class DesktopTests
             Storage source = On(b.LargeElements), target = On(b.LargeElements / 2);
             BenchOperation(b, $"bf16_pack_f32 {b.LargeText}", b.LargeElements, HipBackend.Cost("bf16_pack_f32"), () => hip.PackBFloat16(source, target, b.LargeElements));
             long fallbacks = Idrak.Abstraction.Operations.Kernels.HostCalls(hip) - before;
-            b.Row("  (measured choices, G7a)", $"{hip.Tuning.Count} kept for this device, in {hip.Tuning.File ?? "no file (IDRAK_AUTOTUNE=0 or IDRAK_TUNING_CACHE=0)"}");
+            b.Row("  (measured choices)", $"{hip.Tuning.Count} kept for this device, in {hip.Tuning.File ?? "no file (IDRAK_AUTOTUNE=0 or IDRAK_TUNING_CACHE=0)"}");
             b.Row("  (host fallbacks during the section)", fallbacks == 0 ? "none: every operation ran on its kernel" : $"{fallbacks} (SHOULD BE NONE)");
         }
         finally
