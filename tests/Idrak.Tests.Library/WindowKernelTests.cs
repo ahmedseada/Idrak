@@ -143,8 +143,9 @@ internal abstract partial class Tests
         }
 
         // Rows of different lengths (per-row starts) and packed sequences: where the device has these passes for a window
-        // (head sizes 16 and 256; the rows that start after a query, padding, get zeros).
-        foreach (int dim in new[] { 16, 256 })
+        // (head sizes 16 and 256, and one past what some devices' kernels take, which they then refuse rather than run on the
+        // host; the rows that start after a query, padding, get zeros).
+        foreach (int dim in new[] { 16, 256, 300 })
         {
             const int Rows = 3, Kv = 2, Group = 2, Steps = 7, Capacity = 24, Offset = 9;
             int heads = Rows * Kv, rowsPerHead = Group * Steps;
@@ -168,8 +169,11 @@ internal abstract partial class Tests
             foreach (var variant in WindowVariants.Prepend(default))
             {
                 (int, int) Seen(int h, int i) => (rowStarts[h / Kv], Math.Min(Offset + i % Steps, Capacity - 1) + 1);
+                long before = Idrak.Abstraction.Operations.Kernels.HostCalls(device.Backend);
                 var y = Tensor.AttentionRows(tq, tk, tv, position, Steps, scale, tStarts, Kv, variant);
+                long onHost = Idrak.Abstraction.Operations.Kernels.HostCalls(device.Backend) - before;
                 bool supported = device.Backend.SupportsAttentionRows(dim, variant);
+                Check(device.Backend is not IRowAttentionBackend || onHost == 0, $"per-row attention, dim {dim}, window {variant.Window}, cap {variant.Softcap}: {onHost} operations ran on the host");
                 if (y is null)
                 {
                     Check(!supported, $"per-row attention, dim {dim}, window {variant.Window}, cap {variant.Softcap}: refused although supported");

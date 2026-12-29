@@ -23,7 +23,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
         int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant)
     {
         if (dim <= 0 || dim > VulkanKernels.AttentionMaxDim || kvHeads <= 0 || headsPerTable <= 0 || !Fit(q, keys, values, starts, ends, y)
-            || logSumExp is not null && !Fit(logSumExp) || origins is not null && !Fit(origins))
+            || logSumExp is not null && !Fit(logSumExp) || origins is not null && !Fit(origins) || !Bindable("attention_spans_lse"))
         {
             base.AttentionSpansKernel(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
             return;
@@ -84,6 +84,11 @@ internal sealed partial class VulkanBackend : IMemoryReport
 
     /// <summary>Whether the gradient of AttentionSpans runs on this device's kernels (the kernels are on and the device binds their storages; tests).</summary>
     internal bool SpanGradientOnDevice => !KernelsOff && Bindable("attention_spans_backward_dq") && Bindable("attention_spans_backward_dkv");
+
+    // The largest head size the kernels take, forward and backward: none where the device cannot bind their storages (the
+    // callers then compose the attention on the device).
+    private int SpanHeadDim => Bindable("attention_spans_lse") && Bindable("attention_spans_backward_dq") && Bindable("attention_spans_backward_dkv")
+        ? VulkanKernels.AttentionMaxDim : 0;
 
     // Δ = dOutput · output per row, then the queries' pass and the keys' pass, at the width measured for the shape (the
     // device's own until measured), as the forward's.

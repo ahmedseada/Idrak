@@ -232,7 +232,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         ChooseWidth();                                                     // on the storage memory kept (VulkanBackend.WidthProbe.cs)
         var (native, report) = NativeTypesReported();                      // the types its products compute natively
         StartStored();                                                     // whether its floats are the CPU's (VulkanBackend.Stored.cs)
-        Capabilities = Capabilities with { NativeTypes = native, NativeReport = report, StoresDecodedFormats = _storesDecoded };
+        Capabilities = Capabilities with { NativeTypes = native, NativeReport = report, StoresDecodedFormats = _storesDecoded, SpanAttentionHeadDim = SpanHeadDim };
     }
 
     /// <summary>Whether dispatches push their descriptors (VK_KHR_push_descriptor) instead of allocating descriptor sets.</summary>
@@ -324,13 +324,17 @@ internal sealed unsafe partial class VulkanBackend : Backend
         Facts = HardwareFacts(),
     };
 
-    public override BackendCapabilities Capabilities { get; } = Device.Cpu.Backend.Capabilities with
+    // What the kernels here do, each said here: nothing is taken over from the CPU's capabilities whole, which would claim
+    // for this device what only the CPU's code does (an operation run on the host while the layers count on a kernel). The
+    // rest is the device's own report, once it runs (the constructor's end).
+    public override BackendCapabilities Capabilities { get; } = new()
     {
+        // Within the CPU's limits, where the layers change the order of their sums, so the two devices' layers take the same path.
+        FewRows = Device.Cpu.Backend.Capabilities.FewRows,
         DecodeAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.DecodeAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         TiledAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.TiledAttentionHeadDim, VulkanKernels.AttentionMaxDim),
-        SpanAttentionHeadDim = VulkanKernels.AttentionMaxDim,              // VulkanBackend.Spans.cs: larger heads take the host fallback
         StridedInputs = new HashSet<Operation>(),                          // no kernel here reads strides (nor copies them): tensors are copies, not the CPU's views
-        StoresAnyFormat = false,                                           // values kept as stored: every type with a decoder (StartStored)
+        IndexType = ElementType.Int32,                                     // indices, token ids and offsets, as the kernels read and write them
         // Its own report: every kernel reads and writes float32 values (storage buffers of
         // float words) and sums in float32, the cooperative-matrix products too (bfloat16 or 16-bit float operands,
         // float32 accumulators).
