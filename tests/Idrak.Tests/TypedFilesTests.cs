@@ -29,8 +29,67 @@ internal abstract partial class DesktopTests : Tests
         ("typed files: a tensor of any type read into the caller's memory, as stored or transposed, holds the values its arrays hold, from safetensors and GGUF, in any piece size; a layer built from a checkpoint on the CPU holds its weights once", d => { CpuOnly(d); ReadsInPlace(); }),
         ("typed files: idrak create --dtype writes a new model's matrices in a type an app registered, the values the float32 one rounds to and the rest unchanged, and the model runs; a type that is only read is refused before anything is written", d => { CpuOnly(d); CreatesTyped(); }),
         ("typed files: a checkpoint of any family converts with a type for each part: stacked experts, tables whose blocks run across rows, weights with scales; what no rule names is copied byte for byte, in any piece size", d => { CpuOnly(d); ConvertsByParts(); }),
+        ("typed files: a model whose checkpoint stacks its experts and reads a table by rows is saved under the checkpoint's names and shapes again: every byte in the type it came in, stacks and matrices in a type asked for, the table as it was, and it loads", d => { CpuOnly(d); SavesStacks(); }),
         ("typed files: a kernel registered for a type (Kernels.RegisterFor) runs for the calls of that type alone, of a weight or of a key/value cache, the device's own for the others, and is what a load asks before it keeps such weights", d => { CpuOnly(d); KernelsForTypes(); }),
     ];
+
+    private static void SavesStacks()
+    {
+        string folder = TempFolder();
+        try
+        {
+            foreach (string name in new[] { "tiny-qwen4", "tiny-qwen35-moe" })
+            {
+                string source = TestData($"plugins/qwen-hybrid/{name}"), plain = Path.Combine(folder, name), typed = plain + "-typed", again = plain + "-again";
+                var type = ElementTypes.Get("q8_0");
+                using (var model = PretrainedModel.Load(source, new PretrainedOptions { Device = Device.Cpu }))
+                {
+                    model.SaveHuggingFace(plain, SafeTensorType.BF16);
+                    model.SaveHuggingFace(typed, type);
+                }
+
+                using IRawTensorStore before = SafeTensorsReader.Open(source), same = SafeTensorsReader.Open(plain), small = SafeTensorsReader.Open(typed);
+                var unread = before.RawNames.Except(same.RawNames).ToList();
+                Check(unread.All(n => n.Contains("visual", StringComparison.Ordinal) || n.StartsWith("mtp", StringComparison.Ordinal)) && !same.RawNames.Except(before.RawNames).Any()
+                    && small.RawNames.Order().SequenceEqual(same.RawNames.Order()), $"{name}: not saved: {string.Join(", ", unread)}; not in the checkpoint: {string.Join(", ", same.RawNames.Except(before.RawNames))}");
+                int stacks = 0, tables = 0;
+                foreach (string tensor in same.RawNames)
+                {
+                    Check(before.RawOf(tensor).Shape.SequenceEqual(same.RawOf(tensor).Shape) && RawBytes(before, tensor).AsSpan().SequenceEqual(RawBytes(same, tensor)), $"{name}, {tensor}: not its bytes in the checkpoint");
+                    bool stack = tensor.Contains(".experts.", StringComparison.Ordinal), table = tensor.Contains("ngram_embedding", StringComparison.Ordinal);
+                    (stacks, tables) = (stacks + (stack ? 1 : 0), tables + (table ? 1 : 0));
+                    Check((table ? ElementType.BFloat16 : stack ? type : small.RawOf(tensor).Type.Type) == small.RawOf(tensor).Type.Type && small.RawOf(tensor).Shape.SequenceEqual(before.RawOf(tensor).Shape),
+                        $"{name}, {tensor}: saved in {small.RawOf(tensor).Type.Type}");
+                    if (stack)
+                    {
+                        Check(SameFloats(Rounded(type, ((ITensorStore)before).Read(tensor)), ((ITensorStore)small).Read(tensor), out _), $"{name}, {tensor}: not the values rounded to {type.Name}");
+                    }
+                }
+
+                Check(stacks > 4 && (tables > 0) == (name == "tiny-qwen4"), $"{name}: {stacks} stacks, {tables} tables");
+                using (var packed = PretrainedModel.Load(typed, new PretrainedOptions { Device = Device.Cpu }))
+                {
+                    packed.SaveHuggingFace(again, type);
+                }
+
+                using IRawTensorStore twice = SafeTensorsReader.Open(again);
+                var changed = small.RawNames.Where(n => !RawBytes(small, n).AsSpan().SequenceEqual(RawBytes(twice, n))).ToList();
+                Check(changed.Count == 0, $"{name}: a packed model saved in its own type changed {changed.Count} tensors: {string.Join(", ", changed.Take(4).Select(n => $"{n} {small.RawOf(n).Type.Name} to {twice.RawOf(n).Type.Name}"))}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static byte[] RawBytes(IRawTensorStore store, string name)
+    {
+        var (type, shape) = store.RawOf(name);
+        var bytes = new byte[type.Type.ByteCount(shape.Aggregate(1L, (a, b) => a * b))];
+        store.ReadRaw(name, 0, bytes);
+        return bytes;
+    }
 
     // A checkpoint of no known family: stacked experts, a table of rows shorter than a block, weights with a scale, a norm and a buffer.
     private static void ConvertsByParts()
@@ -81,23 +140,15 @@ internal abstract partial class DesktopTests : Tests
                 }
 
                 IRawTensorStore from = (IRawTensorStore)before, to = (IRawTensorStore)after;
-                byte[] Raw(IRawTensorStore store, string name)
-                {
-                    var (type, shape) = store.RawOf(name);
-                    var bytes = new byte[type.Type.ByteCount(shape.Aggregate(1L, (a, b) => a * b))];
-                    store.ReadRaw(name, 0, bytes);
-                    return bytes;
-                }
-
                 foreach (string name in new[] { "net.0.mlp.odd.weight", "net.position_ids", "net.1.mlp.scaled.weight", "net.1.mlp.scaled.weight_scale" })
                 {
-                    Check(Raw(from, name).AsSpan().SequenceEqual(Raw(to, name)), $"{name}: not copied unchanged");
+                    Check(RawBytes(from, name).AsSpan().SequenceEqual(RawBytes(to, name)), $"{name}: not copied unchanged");
                 }
 
                 // Converted once more with a rule for nothing in it: every byte again, the table whose blocks run across its rows too.
                 WithPieces(piece, () => CheckpointConversion.Convert(small, again, TypePolicies.Get("nothing=float32")));
                 using IRawTensorStore copied = SafeTensorsReader.Open(again);
-                Check(to.RawNames.Order().SequenceEqual(copied.RawNames.Order()) && to.RawNames.All(n => Raw(to, n).AsSpan().SequenceEqual(Raw(copied, n))), $"pieces of {piece} bytes: a copy differs");
+                Check(to.RawNames.Order().SequenceEqual(copied.RawNames.Order()) && to.RawNames.All(n => RawBytes(to, n).AsSpan().SequenceEqual(RawBytes(copied, n))), $"pieces of {piece} bytes: a copy differs");
             }
 
             Check(File.ReadAllText(Path.Combine(small, "config.json")).Contains("quantization_config"), "the config no longer describes the weights kept with their scales");
@@ -279,14 +330,14 @@ internal abstract partial class DesktopTests : Tests
             var codes = new byte[rows * columns];
             random.NextBytes(codes);
             float[] Scales(int count) => [.. Enumerable.Range(0, count).Select(_ => MathF.Pow(2, random.Next(-8, 0)))];     // powers of two: their reciprocals are exact
-            static byte[] Raw(float[] values) => MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+            static byte[] RawBytes(float[] values) => MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
             float[] factors = Scales(columns), perTensor = [0.0371f], perRow = [.. Scales(rows).Select(s => s * 1.1f)], perBlock = [.. Scales(6).Select(s => s * 0.7f)], zeros = [3, -4, 0, 17, 1, -1];
             string path = Path.Combine(folder, "scaled.safetensors");
             WriteRaw(path,
-                ("a.weight", "I8", [rows, columns], codes), ("a.weight.factors", "F32", [columns], Raw(factors)),
-                ("tensor", "I8", [rows, columns], codes), ("tensor_scale", "F32", [1], Raw(perTensor)),
-                ("row", "I8", [rows, columns], codes), ("row_scale", "F32", [rows, 1], Raw(perRow)),
-                ("block", "I8", [rows, columns], codes), ("block_scale", "F32", [2, 3], Raw(perBlock)), ("block_zero_point", "F32", [2, 3], Raw(zeros)));
+                ("a.weight", "I8", [rows, columns], codes), ("a.weight.factors", "F32", [columns], RawBytes(factors)),
+                ("tensor", "I8", [rows, columns], codes), ("tensor_scale", "F32", [1], RawBytes(perTensor)),
+                ("row", "I8", [rows, columns], codes), ("row_scale", "F32", [rows, 1], RawBytes(perRow)),
+                ("block", "I8", [rows, columns], codes), ("block_scale", "F32", [2, 3], RawBytes(perBlock)), ("block_zero_point", "F32", [2, 3], RawBytes(zeros)));
             float[] Expected(Func<int, int, (float Scale, float Zero)> of) =>
                 [.. Enumerable.Range(0, codes.Length).Select(i => of(i / columns, i % columns) is var (scale, zero) ? ((sbyte)codes[i] - zero) * scale : 0)];
             var expected = new Dictionary<string, float[]>
@@ -815,7 +866,7 @@ internal abstract partial class DesktopTests : Tests
                 Check(matrices >= 14, $"{matrices} matrices");
             }
 
-            var (code, _, error) = ModelsCli("run", typed, "read the page", "--max-tokens", "2", "--temperature", "0", "-d", "cpu");
+            var (code, _, error) = Idrak.Cli.Shared.StandardInput.With(TextReader.Null, () => ModelsCli("run", typed, "read the page", "--max-tokens", "2", "--temperature", "0", "-d", "cpu"));
             Check(code == 0, $"the created model runs: {error}");
             OnlyRead(unwritable.Name, () => (code, _, error) = ModelsCli("create", spec, "-o", refused, "--dtype", unwritable.Name));
             Check(code != 0 && error.Contains(unwritable.Name, StringComparison.Ordinal) && !Directory.Exists(refused), $"a type that is only read: {code} {error}");

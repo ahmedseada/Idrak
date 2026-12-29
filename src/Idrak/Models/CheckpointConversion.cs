@@ -154,6 +154,9 @@ public static class CheckpointConversion
         _ => null,
     };
 
+    /// <summary>The tensor <paramref name="name"/> of <paramref name="store"/> to write again as it is there, or null when it does not hand out its bytes.</summary>
+    internal static SavedTensor? Unchanged(ITensorStore store, string name) => store is IRawTensorStore raw && raw.RawNames.Contains(name) ? new Original(raw, name, raw.RawOf(name)) : null;
+
     // A tensor of a file as it is there: its bytes to copy, and the values the store gives it (with its scale) to encode.
     private sealed class Original(IRawTensorStore store, string name, (SafeTensorDType Type, IReadOnlyList<int> Shape) stored) : SavedTensor(name, stored.Shape)
     {

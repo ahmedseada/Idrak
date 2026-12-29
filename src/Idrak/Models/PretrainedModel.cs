@@ -1742,13 +1742,23 @@ public sealed class PretrainedModel : IDisposable
     public void SaveHuggingFace(string folder, ElementType type, SafeTensorType rest = SafeTensorType.F32, IReadOnlyDictionary<string, Tensor>? vision = null,
         Func<StoredTensor, float[]>? values = null)
     {
-        SafeTensorsWriter.DTypeOf(type, values is null ? [.. StoredTensors().Select(t => Saved(t, null))] : []);   // refused before anything is written
+        SafeTensorsWriter.DTypeOf(type, values is null ? SavedTensors(null) : []);   // refused before anything is written
         Save(folder, type, rest, vision, values);
     }
 
     private void Save(string folder, ElementType? matrices, SafeTensorType type, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values)
     {
-        using var source = Vision is null && _partTensors.Count == 0 ? null : CheckpointFormats.For(Folder).Open(Folder);
+        if (OperatingSystem.IsWindows() && (_rowReader ?? _lazyReader) is not null && Path.GetFullPath(folder).TrimEnd('\\', '/').Equals(Path.GetFullPath(Folder).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"'{folder}' is the checkpoint this model still reads from ({(_rowReader is not null ? "a table read by rows" : "layers read on first use")}), and Windows replaces no open file: "
+                + "save to another folder.");
+        }
+
+        var tables = StoredTables();
+        using var source = !Directory.Exists(Folder) && !File.Exists(Folder) ? null : CheckpointFormats.For(Folder).Open(Folder);
+        // The tables read by rows, which nothing trains: as the checkpoint stores them, never whole in memory.
+        var tableTensors = tables.Select(t => source!.Contains(t.Name) ? CheckpointConversion.Unchanged(source, t.Name) ?? SavedTensor.From(t.Name, source, t.Name)
+            : SavedTensor.From(t.Name, t.Shape, () => Rows(t))).ToList();
         var visionTensors = Vision is null ? [] : Vision.StoredTensors.Order(StringComparer.Ordinal).Select(name =>
             vision is not null && vision.TryGetValue(name, out var trained) ? SavedTensor.From(name, trained)
             : _vision.TryGetValue(name, out var kept) ? SavedTensor.From(name, kept.Shape, () => kept.Values)
@@ -1756,14 +1766,66 @@ public sealed class PretrainedModel : IDisposable
         // The parts' tensors: the kept trained ones (KeepTrainedParts), else the checkpoint's, as stored.
         var partTensors = _partTensors.Values.SelectMany(owned => owned).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name =>
             _parts.TryGetValue(name, out var kept) ? SavedTensor.From(name, kept.Shape, () => kept.Values) : SavedTensor.From(name, source!, name)).ToList();
-        WriteTensors(folder, matrices, type, [.. visionTensors, .. partTensors], values);
+        WriteTensors(folder, matrices, type, [.. visionTensors, .. partTensors, .. tableTensors, .. Settings(source)], values, source);
         // The config's description of quantized weights goes with them: plain floats are described by none.
         CheckpointConversion.CopyBeside(Folder, folder, plain: matrices is null || WeightEncoding.PlainFormat(matrices) is not null);
     }
 
+    // The checkpoint's whole numbers that are no weight's (a table's offsets, position ids): not read as weights, written as they were.
+    private static IEnumerable<SavedTensor> Settings(ITensorStore? source) => source is not IRawTensorStore raw ? [] :
+        from name in raw.RawNames
+        let type = raw.RawOf(name).Type.Type
+        where type is { IsFloat: false, BlockSize: 1 } && raw.RawOwner(name) is null && (source as IStoredWeightStore)?.StoredTypeOf(name) is null && type.BlockBits >= 32
+        select CheckpointConversion.Unchanged(source, name)!;
+
+    // A part of a table that was made with the model.
+    private static float[] Rows(StoredTable part)
+    {
+        var rows = new long[part.Shape[0]];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            rows[i] = part.First + i;
+        }
+
+        var values = new float[checked(rows.Length * part.Shape[1])];
+        part.Table.Read(rows, values);
+        return values;
+    }
+
+    // The weights as the checkpoint stores them: those it keeps inside a larger tensor put together again, where the first was.
+    private List<SavedTensor> SavedTensors(Func<StoredTensor, float[]>? values)
+    {
+        var saved = new List<SavedTensor>();
+        var stacks = new Dictionary<string, (int At, int[] Shape, List<(TensorSlice, SavedTensor)> Parts)>(StringComparer.Ordinal);
+        foreach (var stored in StoredTensors())
+        {
+            var tensor = Saved(stored, values);
+            if (stored.Slice is not { } slice)
+            {
+                saved.Add(tensor);
+                continue;
+            }
+
+            if (!stacks.TryGetValue(slice.Stored, out var stack))
+            {
+                stacks[slice.Stored] = stack = (saved.Count, slice.StoredShape, []);
+                saved.Add(tensor);                                      // its place, filled below
+            }
+
+            stack.Parts.Add((slice, tensor));
+        }
+
+        foreach (var (name, stack) in stacks)
+        {
+            saved[stack.At] = SavedTensor.Joined(name, stack.Shape, stack.Parts);
+        }
+
+        return saved;
+    }
+
     // model.safetensors of the network (LoRA merged), each weight under its checkpoint name and layout.
     // `matrices`: the element type of the matrices, or null for every tensor in `type`.
-    private void WriteTensors(string folder, ElementType? matrices, SafeTensorType type, IEnumerable<SavedTensor>? extra = null, Func<StoredTensor, float[]>? values = null)
+    private void WriteTensors(string folder, ElementType? matrices, SafeTensorType type, IEnumerable<SavedTensor>? extra = null, Func<StoredTensor, float[]>? values = null, IDisposable? source = null)
     {
         if (Network.Descendants().OfType<IPackableLinear>().Any(l => l.PackedWeight is not (null or StoredWeight))
             || Network.Descendants().OfType<Embedding>().Any(e => e.BFloat16 is not null || e.Head?.PackedWeight is not (null or StoredWeight)))
@@ -1780,7 +1842,7 @@ public sealed class PretrainedModel : IDisposable
 
         Directory.CreateDirectory(folder);
         // The header is written from the shapes; each tensor comes to the host a piece at a time as it is written.
-        List<SavedTensor> tensors = [.. StoredTensors().Select(t => Saved(t, values)), .. extra ?? []];
+        List<SavedTensor> tensors = [.. SavedTensors(values), .. extra ?? []];
         var widened = new List<SavedTensor>();
         Widened = [];
         string path2 = Path.Combine(folder, "model.safetensors");
@@ -1795,6 +1857,7 @@ public sealed class PretrainedModel : IDisposable
             SafeTensorsWriter.Write(temporary, tensors, matrices, metadata, type, null, SafeTensorsReader.WeightBlockSize(Config), widened);
         }
 
+        source?.Dispose();                                            // read to its end: it may be the file replaced
         File.Move(temporary, path2, overwrite: true);                 // a model saved over its own file reads it to the end first
         Widened = [.. widened.Select(t => new WidenedWeight(t.Name, matrices!.Name, type.ToString(), t.Changed))];
     }

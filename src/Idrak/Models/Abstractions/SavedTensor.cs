@@ -110,6 +110,9 @@ public abstract class SavedTensor
     /// <summary>The dtype it is stored in where its bytes are copied as they are, whatever they hold.</summary>
     internal virtual SafeTensorDType? Stored => null;
 
+    // Whether it is matrices one on another that take a type as a matrix does, though the file holds them as one tensor.
+    internal virtual bool Stacked => false;
+
     /// <summary>Called when the tensor has been written: lets go of what it read whole. Does nothing by default.</summary>
     public virtual void Release()
     {
@@ -416,6 +419,101 @@ public abstract class SavedTensor
         {
             Check(first, count, destination.Length, (long)count * Columns);
             weight.ReadColumns(first, count, destination);
+        }
+    }
+
+    /// <summary>
+    /// The tensor <paramref name="name"/> [<paramref name="shape"/>] put together from the matrices a model holds of it: each of
+    /// <paramref name="parts"/> has the rows its slice names. Written as one tensor again, the stored bytes copied where every
+    /// part is stored in one type.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A row of the tensor is in no part, or in two.</exception>
+    internal static SavedTensor Joined(string name, IReadOnlyList<int> shape, IReadOnlyList<(TensorSlice Slice, SavedTensor Values)> parts) => new Stack(name, shape, parts);
+
+    private sealed class Stack : SavedTensor
+    {
+        private readonly SavedTensor[] _parts;
+        private readonly int[] _part, _row;                             // each row of the last dimension: the part that has it, and where in it
+        private readonly int _width, _each;
+        private readonly ElementType? _type;
+
+        public Stack(string name, IReadOnlyList<int> shape, IReadOnlyList<(TensorSlice Slice, SavedTensor Values)> parts)
+            : base(name, shape)
+        {
+            _width = shape[^1];
+            _each = Columns / _width;
+            _parts = [.. parts.Select(p => p.Values)];
+            _part = new int[checked(Rows * _each)];
+            _row = new int[_part.Length];
+            Array.Fill(_part, -1);
+            for (int p = 0; p < _parts.Length; p++)
+            {
+                for (int r = 0; r < _parts[p].Rows; r++)
+                {
+                    long at = parts[p].Slice.RowOf(r);
+                    if (_parts[p].Columns != _width || _part[at] >= 0)
+                    {
+                        throw new InvalidDataException($"'{_parts[p].Name}' does not fit '{name}' [{string.Join(", ", shape)}] at row {at}.");
+                    }
+
+                    (_part[at], _row[at]) = (p, r);
+                }
+            }
+
+            if (Array.IndexOf(_part, -1) is >= 0 and var missing)
+            {
+                throw new InvalidDataException($"Row {missing} of '{name}' [{string.Join(", ", shape)}] is in no weight of the model.");
+            }
+
+            _type = _parts[0].StoredType is { } type && _width % type.BlockSize == 0 && _parts.All(p => ReferenceEquals(p.StoredType, type) && p.ReadScaling() is null) ? type : null;
+        }
+
+        public override ElementType? StoredType => _type;
+
+        internal override bool Stacked => true;
+
+        public override void ReadRows(int first, int count, Span<float> destination)
+        {
+            Check(first, count, destination.Length, (long)count * Columns);
+            for (int at = first * _each, end = at + count * _each, written = 0; at < end;)
+            {
+                int run = Run(at, end), values = run * _width;
+                _parts[_part[at]].ReadRows(_row[at], run, destination.Slice(written, values));
+                (at, written) = (at + run, written + values);
+            }
+        }
+
+        public override void ReadStoredRows(int first, int count, Span<byte> destination)
+        {
+            var type = _type ?? throw new NotSupportedException($"The parts of '{Name}' are not stored in one type.");
+            Check(first, count, destination.Length, type.ByteCount((long)count * Columns));
+            int line = checked((int)type.ByteCount(_width));
+            for (int at = first * _each, end = at + count * _each, written = 0; at < end;)
+            {
+                int run = Run(at, end), bytes = run * line;
+                _parts[_part[at]].ReadStoredRows(_row[at], run, destination.Slice(written, bytes));
+                (at, written) = (at + run, written + bytes);
+            }
+        }
+
+        // The rows from `at` on that follow one another in one part.
+        private int Run(int at, int end)
+        {
+            int run = 1;
+            while (at + run < end && _part[at + run] == _part[at] && _row[at + run] == _row[at] + run)
+            {
+                run++;
+            }
+
+            return run;
+        }
+
+        public override void Release()
+        {
+            foreach (var part in _parts)
+            {
+                part.Release();
+            }
         }
     }
 

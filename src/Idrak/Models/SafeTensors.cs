@@ -1421,7 +1421,7 @@ public static class SafeTensorsWriter
     {
         var stored = new SafeTensorDType(type.ToString(), Plain(type) ?? throw new NotSupportedException($"safetensors are written as F32, F16 or BF16 by their SafeTensorType; {type} is read only that way "
             + "(a quantized checkpoint's weights are read with their scales): write a registered type by its ElementType."), SafeTensorUse.Weight);
-        Write(path, tensors, _ => new Choice(stored, stored), null, null, metadata);
+        Write(path, tensors, t => t.Stored is { } kept ? new Choice(kept, kept, Named: true) : new Choice(stored, stored), null, null, metadata);
     }
 
     /// <summary>
@@ -1471,7 +1471,7 @@ public static class SafeTensorsWriter
         var dtype = DTypeOf(type, tensors) with { Type = type };                       // the values are written as the type given writes them
         var others = Plain(rest) ?? throw new ArgumentException($"The tensors not stored in {type} are written as F32, F16 or BF16, not {rest}.", nameof(rest));
         var choice = new Choice(dtype, WeightEncoding.PlainFormat(type) is null ? new SafeTensorDType(rest.ToString(), others, SafeTensorUse.Weight) : dtype);
-        Write(path, tensors, _ => choice, SafeTensorScales.Get(scales ?? SafeTensorScales.Written), blockSize, metadata, widened);
+        Write(path, tensors, t => t.Stored is { } kept ? new Choice(kept, kept, Named: true) : choice with { Named = t.Stacked }, SafeTensorScales.Get(scales ?? SafeTensorScales.Written), blockSize, metadata, widened);
     }
 
     /// <summary>

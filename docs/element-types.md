@@ -48,6 +48,21 @@ is written at every step, such as caches (0). Devices write with a program of at
 longer one the CPU writes. A type whose blocks the general writer cannot work out (`BlockWriters.Refusal` says why) is read only until it
 gives one of the parts above.
 
+### A type for each part of a model
+
+`idrak convert <model> <folder> --type "<rules>"` (`CheckpointConversion.Convert` in code) writes a checkpoint again with a type for
+each part, read and written tensor by tensor, so a model of any size converts in a small amount of memory. It works on the
+checkpoint's own files, so the model's family need not be registered. A rule names a role (`embed`, `attention`, `mlp`, `experts`,
+`head`) or a tensor's name with `*` and `?`, and the last rule that matches decides:
+
+```
+idrak convert model model-small --type "*=q4_k; *embed_tokens*=q8_0; experts=my_2bit" -P my-types.dll
+```
+
+What no rule names, and what a type cannot hold (a vector, rows that are not whole blocks), is copied byte for byte. A converted
+model loads in the types its file stores: without `-w` nothing is written again in a larger format, and placements count each part in
+its own type.
+
 ## Changing a library type
 
 Register a copy with the part changed. Everything that names the type uses yours from then on, on every device;

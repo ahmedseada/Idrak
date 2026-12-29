@@ -201,7 +201,7 @@ internal abstract partial class DesktopTests : Tests
                 using var scope = new TensorScope();
                 using var none = Autograd.NoGrad();
                 var x = Tensor.From(RandomFloats(random, m * k), [m, k], device);
-                foreach (var precision in new[] { MatMulPrecision.Float16, MatMulPrecision.Float8 })
+                foreach (var precision in device.Backend is IFloat8Backend fp8 && fp8.PaddedK(k) > 0 ? new[] { MatMulPrecision.Float16, MatMulPrecision.Float8 } : [MatMulPrecision.Float16])
                 {
                     using var mode = MixedPrecision.Use(precision);
                     long start = ElementTypes.Conversions;
