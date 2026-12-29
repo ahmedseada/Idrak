@@ -71,20 +71,40 @@ public sealed partial class Tensor
         }
 
         var storage = t.Storage;
+        if (ReferenceEquals(type, stored))
+        {
+            // The bytes are the storage's: uploaded from where they lie (whole words, then what the last one holds), so a
+            // large tensor has no second host copy on its way.
+            try
+            {
+                int whole = bytes.Length / sizeof(float);
+                if (whole > 0)
+                {
+                    t.Backend.Upload(MemoryMarshal.Cast<byte, float>(bytes[..(whole * sizeof(float))]), storage);
+                }
+
+                if (whole < storage.Length)
+                {
+                    Span<float> last = [0f];
+                    bytes[(whole * sizeof(float))..].CopyTo(MemoryMarshal.AsBytes(last));
+                    t.Backend.UploadRange(last, storage, whole);
+                }
+            }
+            catch
+            {
+                t.Dispose();
+                throw;
+            }
+
+            return t;
+        }
+
         float[] words = ArrayPool<float>.Shared.Rent(Math.Max(1, storage.Length));
         try
         {
             var target = MemoryMarshal.AsBytes(words.AsSpan(0, storage.Length));
             target.Clear();
-            if (ReferenceEquals(type, stored))
-            {
-                bytes.CopyTo(target);
-            }
-            else
-            {
-                ElementConversions.Convert(type, bytes, stored, target, t.Size);
-            }
-
+            ElementConversions.Convert(type, bytes, stored, target, t.Size);
             t.Backend.Upload(words.AsSpan(0, storage.Length), storage);
         }
         catch
@@ -182,7 +202,7 @@ public sealed partial class Tensor
     private float[] Widened(int offset, int count)
     {
         var all = new float[Size];
-        ElementType.Decode(MemoryMarshal.AsBytes(Words().AsSpan()), all);
+        Devices.HostParallel.Decode(ElementType, MemoryMarshal.AsBytes(Words().AsSpan()), all);
         return offset == 0 && count == all.Length ? all : all.AsSpan(offset, count).ToArray();
     }
 

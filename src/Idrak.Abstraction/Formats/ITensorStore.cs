@@ -52,6 +52,25 @@ public interface ITensorStore : IDisposable
     }
 
     /// <summary>
+    /// Reads the tensor <paramref name="name"/> into <paramref name="destination"/>: the values <see cref="Read"/> gives, or
+    /// <see cref="ReadTransposed"/> when <paramref name="transposed"/>. Stores override it to write them there directly, so a
+    /// tensor read into the memory it is kept in is never held twice; the default copies the array.
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="transposed">Whether a matrix is read transposed, [columns, rows].</param>
+    /// <param name="destination">As many values as the tensor has.</param>
+    void ReadInto(string name, bool transposed, Span<float> destination)
+    {
+        var values = transposed ? ReadTransposed(name) : Read(name);
+        if (values.Length != destination.Length)
+        {
+            throw new ArgumentException($"'{name}' has {values.Length} values, the destination {destination.Length}.", nameof(destination));
+        }
+
+        values.CopyTo(destination);
+    }
+
+    /// <summary>
     /// Reads rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the tensor
     /// <paramref name="name"/> (its outermost dimension) as float32 values into <paramref name="destination"/>, row-major, as
     /// <see cref="Read"/> gives them: so a large tensor (an embedding table) is read a block of rows at a time and never held

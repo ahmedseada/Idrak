@@ -245,11 +245,50 @@ public static class StoredWeights
                 return Layers.Linear.FromBFloat16(stored, bias);
             }
 
-            return Linear(store.ReadTransposed(weight), shape[1], shape[0], bias, bfloat16 ? WeightFormat.BFloat16 : Kept(store, weights, weight), device);
+            var kept = bfloat16 ? WeightFormat.BFloat16 : Kept(store, weights, weight);
+            return kept == WeightFormat.Float32
+                ? Layers.Linear.FromWeights(Transposed(store, weight, [shape[1], shape[0]], device, requiresGrad: true), bias)
+                : Linear(store.ReadTransposed(weight), shape[1], shape[0], bias, kept, device);
         }
         catch
         {
             bias?.Dispose();
+            throw;
+        }
+    }
+
+    // The matrix `name` of the store, transposed, as a float32 tensor of `shape` [columns, rows].
+    internal static Tensor Transposed(ITensorStore store, string name, int[] shape, Device device, bool requiresGrad) =>
+        Filled(shape, device, requiresGrad, values =>
+        {
+            store.ReadInto(name, transposed: true, values);
+            return true;
+        }, () => store.ReadTransposed(name));
+
+    // A float32 tensor no scope captures, its values read straight into its memory by `readInto` where that is host memory
+    // (never held twice), else (or when `readInto` gives false) through the array `read` gives.
+    internal static Tensor Filled(int[] shape, Device device, bool requiresGrad, Func<Span<float>, bool> readInto, Func<float[]> read)
+    {
+        var tensor = Tensor.Empty(shape, device, track: false);
+        try
+        {
+            if (tensor.Storage is not IHostStorage host || tensor.Storage.Evicted || !readInto(host.HostMemory[..tensor.Size]))
+            {
+                var values = read();
+                if (values.Length != tensor.Size)
+                {
+                    throw new ArgumentException($"{values.Length} values cannot fill a tensor of shape {Tensor.FormatShape(shape)} ({tensor.Size} elements).");
+                }
+
+                tensor.Load(values);
+            }
+
+            tensor.RequiresGrad = requiresGrad;
+            return tensor;
+        }
+        catch
+        {
+            tensor.Dispose();
             throw;
         }
     }

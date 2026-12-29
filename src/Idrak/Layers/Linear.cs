@@ -437,9 +437,39 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
     }
 
     /// <inheritdoc />
-    /// <remarks>"weight" [in, out] and "bias" when the layer has one; nothing for a tied layer (the embedding stores the table).</remarks>
-    IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights() =>
-        _tiedTo is not null ? [] : Bias is { } bias ? [("weight", Weight), ("bias", bias)] : [("weight", Weight)];
+    void IPackableLinear.Hold(IPackedWeight weight)
+    {
+        ArgumentNullException.ThrowIfNull(weight);
+        if (weight.Rows != InFeatures || weight.Columns != OutFeatures || weight.Device != Device)
+        {
+            throw new ArgumentException($"{this} on {Device} cannot hold {weight.Name} weights [{weight.Rows}, {weight.Columns}] on {weight.Device}.", nameof(weight));
+        }
+
+        if (!ReferenceEquals(weight, _packed))
+        {
+            ReleaseWeights();
+            SetPacked(weight);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// "weight" [in, out] and "bias" when the layer has one; nothing for a tied layer (the embedding stores the table). For a
+    /// weight kept as stored, "weight" is its stored values, [out, in] in their type (<see cref="INamedWeights.StoredWeightOf"/>).
+    /// </remarks>
+    IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights()
+    {
+        if (_tiedTo is not null)
+        {
+            return [];
+        }
+
+        var weight = _packed is StoredWeight kept ? kept.StoredValues : Weight;
+        return Bias is { } bias ? [("weight", weight), ("bias", bias)] : [("weight", weight)];
+    }
+
+    /// <inheritdoc />
+    StoredWeight? INamedWeights.StoredWeightOf(string name) => name == "weight" ? _packed as StoredWeight : null;
 
     /// <inheritdoc />
     IEnumerable<Tensor> IOffloadableLayer.StagedParameters() => Parameters();
@@ -593,14 +623,27 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
         }
 
         SharedTable?.TakeOwnTable();
-
-        using (var w = _packed.Dequantize())
-        {
-            _weight = Tensor.Persistent(w.ToArray(), [InFeatures, OutFeatures], w.Device, trainable);
-        }
-
+        _weight = Expanded(_packed, trainable);
         _packed.Dispose();
         SetPacked(null);
+    }
+
+    // The packed weight as the layer's own float32 one, expanded on the device straight into its memory.
+    private Tensor Expanded(IPackedWeight packed, bool trainable)
+    {
+        var weight = Tensor.Empty([InFeatures, OutFeatures], packed.Device, track: false);
+        try
+        {
+            packed.DequantizeInto(weight.Storage);
+        }
+        catch
+        {
+            weight.Dispose();
+            throw;
+        }
+
+        weight.RequiresGrad = trainable;
+        return weight;
     }
 
     // Loading packed weights (Module.Load): room for them, allocated without quantizing the current weights that the
@@ -688,11 +731,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
             return;
         }
 
-        using (var w = q.Dequantize())
-        {
-            _weight = Tensor.Persistent(w.ToArray(), [InFeatures, OutFeatures], w.Device, trainable);
-        }
-
+        _weight = Expanded(q, trainable);
         q.Dispose();
         SetPacked(null);
     }
@@ -702,6 +741,11 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
         if (Adapter is not { } a)
         {
             return;
+        }
+
+        if (_packed is StoredWeight)
+        {
+            ToFloat32(trainable: false);                                    // widened exactly: nothing is lost but the room it saved
         }
 
         if (Packed)

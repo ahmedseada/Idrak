@@ -11,8 +11,10 @@ namespace Idrak.Models.Abstractions;
 public delegate void GgufDequantizer(ReadOnlySpan<byte> raw, Span<float> values);
 
 /// <summary>
-/// A ggml tensor type: its name, its block (values and bytes) and how blocks become float32. Registered by type id in
-/// <see cref="GgufTypes"/>; <see cref="GgufType.Blockwise"/> makes one from a function of one block.
+/// A ggml tensor type: its name, its block (values and bytes) and how blocks become float32, and optionally how a block is
+/// decoded and encoded as programs every device runs. Registered by type id in <see cref="GgufTypes"/>;
+/// <see cref="GgufType.FromPrograms"/> makes one from its programs, <see cref="GgufType.Blockwise"/> from a function of one
+/// block.
 /// </summary>
 public interface IGgufType
 {
@@ -27,51 +29,104 @@ public interface IGgufType
 
     /// <summary>
     /// Dequantizes whole blocks: <paramref name="raw"/> holds values.Length / <see cref="BlockValues"/> blocks. Called once
-    /// per tensor or per chunk of rows, with many blocks: a type splits the work across threads here, and reads the bytes
-    /// with vector instructions where it can (a scalar tail for what is left), giving the values a value-by-value read gives.
+    /// per tensor or per chunk of rows, with many blocks: a type splits the work across threads here, unless it says that it
+    /// does not (<see cref="SplitsWork"/>), and reads the bytes with vector instructions where it can (a scalar tail for what
+    /// is left), giving the values a value-by-value read gives.
     /// </summary>
     void Dequantize(ReadOnlySpan<byte> raw, Span<float> values);
+
+    /// <summary>
+    /// Whether <see cref="Dequantize"/> splits its blocks across the threads itself (true, the default): it is then called
+    /// once with all of them. False: it reads them on the calling thread, and is called on ranges of blocks from several
+    /// threads at once; a type that also has a <see cref="Decoder"/> is then read by whichever of the two is faster on the
+    /// CPU (<see cref="ElementType.Decode"/>).
+    /// </summary>
+    bool SplitsWork => true;
+
+    /// <summary>
+    /// How a block gives its values, described once for every device (<see cref="ElementType.Decoder"/>), the values
+    /// <see cref="Dequantize"/> gives bit for bit: with it the type's weights stay as stored on the GPUs too. Null (the
+    /// default): on the CPU, and on a device whose registered kernel reads the type.
+    /// </summary>
+    BlockProgram? Decoder => null;
+
+    /// <summary>How a block's values are stored (<see cref="ElementType.Encoder"/>): with it weights are saved in the type. Null (the default): it is only read.</summary>
+    BlockProgram? Encoder => null;
 }
 
-/// <summary>Ggml tensor types made from a function of one block (<see cref="Blockwise"/>).</summary>
+/// <summary>Ggml tensor types made from their programs (<see cref="FromPrograms"/>) or from a function of one block (<see cref="Blockwise"/>).</summary>
 public static class GgufType
 {
     /// <summary>
-    /// A type whose blocks <paramref name="block"/> dequantizes one at a time (one block of bytes into
-    /// <paramref name="blockValues"/> values); the blocks are split across threads.
+    /// A type described by its programs alone: its blocks are <paramref name="decoder"/>'s, the CPU decodes them with it on
+    /// every thread, and every device makes its kernels from it.
     /// </summary>
-    public static IGgufType Blockwise(string name, int blockValues, int blockBytes, GgufDequantizer block)
+    /// <param name="name">Its name, as in llama.cpp.</param>
+    /// <param name="decoder">How a block gives its values, one at a time (<see cref="BlockProgram.Create"/>).</param>
+    /// <param name="encoder">How a block's values are stored (<see cref="BlockProgram.CreateEncoder"/>), or null for a type that is only read.</param>
+    public static IGgufType FromPrograms(string name, BlockProgram decoder, BlockProgram? encoder = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(decoder);
+        return new ProgramType(name, decoder, encoder);
+    }
+
+    private sealed class ProgramType(string name, BlockProgram decoder, BlockProgram? encoder) : IGgufType
+    {
+        private readonly ElementType _type = new()                          // what a part of the blocks is decoded with
+        {
+            Name = name, Summary = name, BlockSize = decoder.BlockValues, BlockBits = checked(decoder.BlockBytes * 8), Decoder = decoder,
+        };
+
+        public string Name => name;
+
+        public int BlockValues => decoder.BlockValues;
+
+        public int BlockBytes => decoder.BlockBytes;
+
+        public BlockProgram Decoder => decoder;
+
+        public BlockProgram? Encoder => encoder;
+
+        public bool SplitsWork => false;
+
+        public void Dequantize(ReadOnlySpan<byte> raw, Span<float> values) => _type.Decode(raw, values);
+
+        public override string ToString() => name;
+    }
+
+    /// <summary>
+    /// A type whose blocks <paramref name="block"/> dequantizes one at a time (one block of bytes into
+    /// <paramref name="blockValues"/> values); a tensor's blocks are split across threads. With a <paramref name="decoder"/> (the
+    /// same values bit for bit) the GPUs decode it too, with an <paramref name="encoder"/> weights are saved in it.
+    /// </summary>
+    public static IGgufType Blockwise(string name, int blockValues, int blockBytes, GgufDequantizer block, BlockProgram? decoder = null, BlockProgram? encoder = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(block);
-        return new BlockwiseType(name, blockValues, blockBytes, block);
+        return new BlockwiseType(name, blockValues, blockBytes, block, decoder, encoder);
     }
 
-    private sealed class BlockwiseType(string name, int blockValues, int blockBytes, GgufDequantizer block) : IGgufType
+    private sealed class BlockwiseType(string name, int blockValues, int blockBytes, GgufDequantizer block, BlockProgram? decoder, BlockProgram? encoder) : IGgufType
     {
+        public BlockProgram? Decoder => decoder;
+
+        public BlockProgram? Encoder => encoder;
+
         public string Name => name;
 
         public int BlockValues => blockValues;
 
         public int BlockBytes => blockBytes;
 
-        public unsafe void Dequantize(ReadOnlySpan<byte> raw, Span<float> values)
+        public bool SplitsWork => false;
+
+        public void Dequantize(ReadOnlySpan<byte> raw, Span<float> values)
         {
             int blocks = values.Length / blockValues;
-            // The workers cannot capture spans: they read and write the pinned memory through pointers.
-            fixed (byte* input = raw)
-            fixed (float* output = values)
+            for (int b = 0; b < blocks; b++)
             {
-                nint source = (nint)input, target = (nint)output;
-                Parallel.For(0, (blocks + 1023) / 1024, chunk =>
-                {
-                    int first = chunk * 1024, last = Math.Min(blocks, first + 1024);
-                    for (int b = first; b < last; b++)
-                    {
-                        block(new ReadOnlySpan<byte>((byte*)source + (long)b * blockBytes, blockBytes),
-                            new Span<float>((float*)target + (long)b * blockValues, blockValues));
-                    }
-                });
+                block(raw.Slice(checked(b * blockBytes), blockBytes), values.Slice(b * blockValues, blockValues));
             }
         }
 
@@ -101,10 +156,12 @@ public static class GgufTypes
     /// <summary>
     /// Registers the ggml type with id <paramref name="id"/>; under a built-in id it overrides the library's type, which
     /// stays behind it (see <see cref="SetPolicy"/>) until <see cref="Unregister"/>. This is the only registration it needs:
-    /// its element type is made of it and registered in <see cref="ElementTypes"/> under its lower-case name, so tensors of
-    /// it stay as stored on a device that multiplies them; an element type the app registers under that name itself (with
-    /// an encoder, or kernels chosen by it) is used in its place.
+    /// its element type is made of it (with its <see cref="IGgufType.Decoder"/> and <see cref="IGgufType.Encoder"/>) and
+    /// registered in <see cref="ElementTypes"/> under its lower-case name, so tensors of it stay as stored on every device
+    /// that multiplies them, the GPUs among them when it has a decoder, and models are saved in it when it has an encoder; an
+    /// element type the app registers under that name itself is used in its place.
     /// </summary>
+    /// <exception cref="ArgumentException">A block of no values or bytes, or a program whose blocks are not the type's.</exception>
     [MethodImpl(MethodImplOptions.NoInlining)]   // the caller is the registering assembly (its Origin)
     public static void Register(int id, IGgufType type)
     {
@@ -112,6 +169,15 @@ public static class GgufTypes
         if (type.BlockValues <= 0 || type.BlockBytes <= 0)
         {
             throw new ArgumentException($"{type.Name}: a block needs at least one value and one byte.", nameof(type));
+        }
+
+        foreach (var (program, encodes) in (ReadOnlySpan<(BlockProgram?, bool)>)[(type.Decoder, false), (type.Encoder, true)])
+        {
+            if (program is not null && (program.Encodes != encodes || program.BlockValues % type.BlockValues != 0
+                || (long)program.BlockValues * type.BlockBytes != (long)program.BlockBytes * type.BlockValues))
+            {
+                throw new ArgumentException($"{type.Name}: {program} does not {(encodes ? "store" : "read")} its blocks of {type.BlockValues} values in {type.BlockBytes} bytes.", nameof(type));
+            }
         }
 
         Registry.Register(id, type, System.Reflection.Assembly.GetCallingAssembly(), type.Name);
@@ -160,7 +226,14 @@ public static class GgufTypes
     /// What happens when the app's dequantizer of type <paramref name="id"/> fails (<see cref="SlotPolicy.Throw"/> unless set:
     /// the error reaches the caller; <see cref="SlotPolicy.FallBack"/> retries on the library's). It falls back per call, when the app's type has the library's block sizes.
     /// </summary>
-    public static void SetPolicy(int id, SlotPolicy policy, double shadowRate = Slot.DefaultShadowRate) => Registry.SetPolicy(id, policy, shadowRate);
+    public static void SetPolicy(int id, SlotPolicy policy, double shadowRate = Slot.DefaultShadowRate)
+    {
+        Registry.SetPolicy(id, policy, shadowRate);
+        if (s_ready && Origin(id) is not (null or Overrides.Library))
+        {
+            GgufElementTypes.Added(id);                                     // whose values it gives may have changed (GuardedType.Decoder)
+        }
+    }
 
     // A type with other block sizes reads other bytes: the library's cannot stand in for it.
     private static IGgufType Guard(Slot slot, IGgufType app, IGgufType library) =>
@@ -174,19 +247,25 @@ public static class GgufTypes
 
         public int BlockBytes => app.BlockBytes;
 
+        // Shadowed, the values are the library's (Dequantize): no device decodes them with the app's program.
+        public BlockProgram? Decoder => slot.Policy == SlotPolicy.Shadow ? null : app.Decoder;
+
+        public BlockProgram? Encoder => app.Encoder;
+
+        // One call a tensor, so a failure or a comparison counts once: the types' own ranges are split in here (GgufFile.Split).
         public void Dequantize(ReadOnlySpan<byte> raw, Span<float> values)
         {
             if (slot.Policy == SlotPolicy.Shadow)
             {
                 var run = slot.Shadow();
-                library.Dequantize(raw, values);
+                GgufFile.Split(library, raw, values);
                 if (run is not null)
                 {
                     run.Answered();
                     var other = new float[values.Length];
                     try
                     {
-                        app.Dequantize(raw, other);
+                        GgufFile.Split(app, raw, other);
                         run.Done(Comparisons.Difference(values, other, 1e-5f));
                     }
                     catch (Exception e) when (e is not OperationCanceledException)
@@ -200,11 +279,11 @@ public static class GgufTypes
 
             try
             {
-                app.Dequantize(raw, values);
+                GgufFile.Split(app, raw, values);
             }
             catch (Exception e) when (slot.Failed(e))
             {
-                library.Dequantize(raw, values);
+                GgufFile.Split(library, raw, values);
             }
         }
     }

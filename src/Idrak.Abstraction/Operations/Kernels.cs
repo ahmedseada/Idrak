@@ -61,10 +61,11 @@ public static class Kernels
 
     /// <summary>
     /// Registers <paramref name="kernel"/> as <see cref="Register"/>
-    /// does, for the calls whose stored weight is of one of <paramref name="types"/> only: a kernel of one's own for a
-    /// weight format (<see cref="Ops.StoredMatMul"/>). A call with a weight of another type runs the kernel registered
-    /// before it that takes the type, else the device's own. Saying which types it reads is also what tells a load to keep
-    /// weights of them as stored on the device (<see cref="Generation.WeightStorage.Multiplies"/>).
+    /// does, for the calls of one of <paramref name="types"/> only: a kernel of one's own for a weight format
+    /// (<see cref="Ops.StoredMatMul"/>, <see cref="Ops.StoredGather"/>, <see cref="Ops.ExpertStoredMatMul"/>) or for a
+    /// key/value cache's (<see cref="Ops.KeyValueWriteStored"/>, <see cref="Ops.AttentionStored"/>). A call of another type
+    /// runs the kernel registered before it that takes the type, else the device's own. Saying which types it reads is also
+    /// what tells a load to keep weights of them as stored on the device (<see cref="Generation.WeightStorage.Multiplies"/>).
     /// </summary>
     /// <remarks>
     /// A kernel registered without types runs for every call, whatever the weight's type, and changes nothing about what a
@@ -72,7 +73,7 @@ public static class Kernels
     /// matched by its name and its block (<see cref="ElementType.BlockSize"/>, <see cref="ElementType.BlockBits"/>), so a
     /// type registered again under its name is still the kernel's.
     /// </remarks>
-    /// <param name="operation">An operation that reads a weight as it is stored (<see cref="Operation.TypeParameter"/>).</param>
+    /// <param name="operation">An operation whose calls are of an element type (<see cref="Operation.TypeParameter"/>).</param>
     /// <param name="deviceKind">The kind of device (any case).</param>
     /// <param name="types">The element types the kernel reads (at least one).</param>
     /// <param name="kernel">The kernel.</param>
@@ -87,7 +88,7 @@ public static class Kernels
         ArgumentNullException.ThrowIfNull(kernel);
         if (operation.TypeParameter is null)
         {
-            throw new ArgumentException($"{operation} reads no weight as it is stored, so its kernels are not chosen by an element type "
+            throw new ArgumentException($"{operation}'s calls are of no element type, so its kernels are not chosen by one "
                 + $"(those that are: {string.Join(", ", Ops.All.Where(o => o.TypeParameter is not null))}).", nameof(operation));
         }
 

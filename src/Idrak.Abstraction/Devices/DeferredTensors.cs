@@ -38,6 +38,16 @@ public static class DeferredTensors
         return tensor.Storage is DeferredStorage;
     }
 
+    /// <summary>
+    /// Whether <paramref name="tensor"/>'s values are still to be read from its source (<see cref="SourceOf"/>): deferred, and
+    /// nothing written into it since. A model is saved from the checkpoint's own bytes for those alone.
+    /// </summary>
+    public static bool IsUnread(Tensor tensor)
+    {
+        ArgumentNullException.ThrowIfNull(tensor);
+        return tensor.Storage is DeferredStorage { Source: not null, Kept: null };
+    }
+
     /// <summary>The name its source was given (<see cref="SetSource"/>), or null.</summary>
     public static string? SourceOf(Tensor tensor)
     {

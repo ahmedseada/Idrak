@@ -69,13 +69,18 @@ TYPED_AS_STORED = {
     "ExpertStoredMatMul": {"experts"},
 }
 # The parameter whose element type chooses the kernel, by operation (Operation.TypeParameter): a kernel may be registered
-# for some types only (Kernels.RegisterFor), and a call with a weight of another type runs the next one, or the
-# device's own.
+# for some types only (Kernels.RegisterFor), and a call of another type runs the next one, or the device's own. It is a
+# storage kept as stored, a span of tuples whose first element is one (all of one type: the first's chooses), or the
+# ElementType itself (chosen_type).
 CHOSEN_BY_TYPE = {
     "StoredMatMul": "weight",
     "ExpandStored": "weight",
     "StoredMatMulTransposed": "weight",
     "StoredGather": "weight",
+    "ExpertStoredMatMul": "experts",
+    "KeyValueWriteStored": "type",
+    "KeyValueExpandStored": "type",
+    "AttentionStored": "type",
 }
 OPERATIONS = ROOT / "src/Idrak.Abstraction/Operations/Operations.g.cs"
 DISPATCH = ROOT / "src/Idrak.Abstraction/Devices/Backend.Operations.g.cs"
@@ -142,6 +147,23 @@ def tuple_types(declared):
     """The element types of a span of tuples, `ReadOnlySpan<(Storage Packed, int Columns)>` -> [Storage, int]."""
     inner = declared[declared.index("(") + 1:declared.rindex(")")]
     return [" ".join(element.split()[:-1]) for element in split_top(inner)]
+
+
+def chosen_type(op, parameters):
+    """The expression of the element type that chooses `op`'s kernel (CHOSEN_BY_TYPE), or None."""
+    chosen = CHOSEN_BY_TYPE.get(op)
+    if chosen is None:
+        return None
+    declared = next((parts(q)[1] for q in split_top(parameters) if parts(q)[2] == chosen), None)
+    if declared == "ElementType":
+        return chosen
+    kept = chosen in TYPED_AS_STORED.get(op, set())
+    if kept and declared == "Storage":
+        return f"{chosen}.ElementType"
+    if kept and declared is not None and declared.startswith("ReadOnlySpan<(Storage "):
+        first = split_top(declared[declared.index("(") + 1:declared.rindex(")")])[0].split()[-1]
+        return f"{chosen}.IsEmpty ? ElementType.Float32 : {chosen}[0].{first}.ElementType"    # none: nothing to multiply
+    sys.exit(f"CHOSEN_BY_TYPE: {op}'s {chosen} is neither an ElementType nor among its TYPED_AS_STORED")
 
 
 def recorded(parameter):
@@ -337,9 +359,11 @@ def generate():
         found = next((p for name, o, r, p, *_ in named if o == op), None)
         if found is None or any(n not in [parts(q)[2] for q in split_top(found)] for n in kept):
             sys.exit(f"TYPED_AS_STORED names {op} or a parameter of it that Backend does not declare")
-    for op, chosen in CHOSEN_BY_TYPE.items():
-        if chosen not in TYPED_AS_STORED.get(op, set()):
-            sys.exit(f"CHOSEN_BY_TYPE: {op}'s {chosen} is not among its TYPED_AS_STORED")
+    for op in CHOSEN_BY_TYPE:
+        found = next((p for name, o, r, p, *_ in named if o == op), None)
+        if found is None:
+            sys.exit(f"CHOSEN_BY_TYPE names {op}, which Backend does not declare")
+        chosen_type(op, found)
     for op, uses in INDICES.items():
         found = next((p for name, o, r, p, *_ in named if o == op), None)
         if found is None:
@@ -439,7 +463,7 @@ def generate():
         own = f"{method}Kernel({arguments})"
         registered = f"{op}Registered({arguments})"
         guarded = f"{op}Guarded({arguments})"
-        slot = f"Kernel(OperationIndex.{op}{f', {CHOSEN_BY_TYPE[op]}.ElementType' if op in CHOSEN_BY_TYPE else ''})"
+        slot = f"Kernel(OperationIndex.{op}{f', {chosen_type(op, parameters)}' if op in CHOSEN_BY_TYPE else ''})"
         if i:
             d.append("")
         # The fast path (no kernel registered for this device and no trace: one field read) is inlined into the call

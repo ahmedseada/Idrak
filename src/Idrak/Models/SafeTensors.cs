@@ -145,6 +145,18 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         return true;
     }
 
+    bool IStoredWeightStore.ReadStoredRows(string name, int first, int count, Span<byte> destination)
+    {
+        if (((IStoredWeightStore)this).StoredTypeOf(name) is not { } type || _tensors[name] is not { } info || first < 0 || count < 0 || first > info.Shape[0] - count
+            || type.ByteCount(info.Shape[1]) is var rowBytes && destination.Length != count * rowBytes)
+        {
+            return false;
+        }
+
+        ReadTimed(_files[info.File].SafeFileHandle, destination, info.Offset + first * rowBytes);
+        return true;
+    }
+
     Idrak.Abstraction.Formats.StoredScaling? IStoredWeightStore.ScalingOf(string name)
     {
         if (!_scalings.TryGetValue(name, out var scaling) || scaling.PerMatrix)
@@ -247,21 +259,47 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
     public float[] Read(string name)
     {
         var info = _tensors.TryGetValue(name, out var t) ? t : throw Missing(name);
-        // Positional reads (no shared stream position, so tensors can be read concurrently) straight into the result:
-        // float32 bytes land in place; 16-bit types are widened chunk by chunk through one pooled buffer.
-        int count = checked((int)info.Count);
+        var values = GC.AllocateUninitializedArray<float>(checked((int)info.Count));
+        ReadValues(info, values);
+        return values;
+    }
+
+    /// <inheritdoc cref="ITensorStore.ReadInto"/>
+    public void ReadInto(string name, bool transposed, Span<float> destination)
+    {
+        var info = _tensors.TryGetValue(name, out var t) ? t : throw Missing(name);
+        if (destination.Length != info.Count)
+        {
+            throw new ArgumentException($"'{name}' has {info.Count} values, the destination {destination.Length}.", nameof(destination));
+        }
+
+        if (transposed)
+        {
+            ReadTransposed(info, name, destination);
+        }
+        else
+        {
+            ReadValues(info, destination);
+        }
+    }
+
+    // The whole tensor's values, as stored, into `values`. Positional reads (no shared stream position, so tensors can be
+    // read concurrently) straight into the result: float32 bytes land in place; 16-bit types are widened chunk by chunk
+    // through one pooled buffer.
+    private void ReadValues(SafeTensorInfo info, Span<float> values)
+    {
+        int count = values.Length;
         var handle = _files[info.File].SafeFileHandle;
-        var values = GC.AllocateUninitializedArray<float>(count);
         if (!info.IsPlain)
         {
             ReadTyped(info, 0, values);
-            return values;
+            return;
         }
 
         if (info.Type == SafeTensorType.F32 && BitConverter.IsLittleEndian)
         {
-            ReadTimed(handle, MemoryMarshal.AsBytes(values.AsSpan()), info.Offset);
-            return values;
+            ReadTimed(handle, MemoryMarshal.AsBytes(values), info.Offset);
+            return;
         }
 
         const int ChunkValues = 1 << 22;                                            // 8 MB of 16-bit values
@@ -273,15 +311,13 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
                 int n = Math.Min(ChunkValues, count - first);
                 int width = info.Type == SafeTensorType.F32 ? 4 : 2;
                 ReadTimed(handle, buffer.AsSpan(0, n * width), info.Offset + (long)first * width);
-                DecodeInto(buffer, info.Type, values, first, n);
+                Widen(buffer.AsSpan(0, n * width), info.Type, values.Slice(first, n));
             }
         }
         finally
         {
             System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
-
-        return values;
     }
 
     /// <inheritdoc cref="ITensorStore.ReadRows"/>
@@ -368,22 +404,13 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         return identity;
     }
 
-    // Widens stored values into float32 (a span: the rows' destination).
-    private static void Widen(ReadOnlySpan<byte> bytes, SafeTensorType type, Span<float> values)
+    // Widens stored values into float32 (a span: the rows' destination), a large piece's parts on every thread.
+    private static void Widen(ReadOnlySpan<byte> bytes, SafeTensorType type, Span<float> values) => WeightEncoding.Decode(type switch
     {
-        switch (type)
-        {
-            case SafeTensorType.F32:
-                StoredFloats.ReadFloat32(bytes, values);
-                break;
-            case SafeTensorType.F16:
-                StoredFloats.WidenFloat16(bytes, values);
-                break;
-            default:
-                StoredFloats.WidenBFloat16(bytes, values);
-                break;
-        }
-    }
+        SafeTensorType.F32 => ElementType.Float32,
+        SafeTensorType.F16 => ElementType.Float16,
+        _ => ElementType.BFloat16,
+    }, bytes, values);
 
     /// <inheritdoc cref="ITensorStore.SameValues"/>
     /// <remarks>
@@ -471,77 +498,97 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
     public float[] ReadTransposed(string name)
     {
         var info = _tensors.TryGetValue(name, out var t) ? t : throw Missing(name);
+        var values = GC.AllocateUninitializedArray<float>(checked((int)info.Count));
+        ReadTransposed(info, name, values);
+        return values;
+    }
+
+    private unsafe void ReadTransposed(SafeTensorInfo info, string name, Span<float> destination)
+    {
         if (info.Shape.Length != 2)
         {
             throw new ArgumentException($"'{name}' is [{string.Join(", ", info.Shape)}], not a matrix.", nameof(name));
         }
 
-        if (!BitConverter.IsLittleEndian || !info.IsPlain)
-        {
-            return Idrak.Abstraction.Devices.HostParallel.Transpose(Read(name), info.Shape[0], info.Shape[1]);
-        }
-
-        // Chunks of stored rows are read through one pooled buffer and scattered, widened, into the transposed result.
+        // Chunks of stored rows are read through one pooled buffer and scattered, widened, into the transposed result. A type of
+        // its own (decoded, scaled) is decoded a chunk at a time first, so the stored order never exists as a full array.
         int rows = info.Shape[0], columns = info.Shape[1], width = info.BytesPerValue;
+        bool plain = BitConverter.IsLittleEndian && info.IsPlain;
         var handle = _files[info.File].SafeFileHandle;
-        var values = GC.AllocateUninitializedArray<float>(checked(rows * columns));
-        int chunkRows = Math.Max(1, (1 << 22) / Math.Max(1, columns));
-        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Max(1, (int)Math.Min(info.Length, (long)chunkRows * columns * width)));
+        int chunkRows = ComputeResources.WeightPieceRows((long)columns * (plain ? width : sizeof(float)), rows), chunk = checked(chunkRows * columns);
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(plain ? checked(chunk * width) : 0);
+        float[] decoded = System.Buffers.ArrayPool<float>.Shared.Rent(plain ? 0 : chunk);
         try
         {
             for (int r0 = 0; r0 < rows; r0 += chunkRows)
             {
                 int n = Math.Min(chunkRows, rows - r0), first = r0;
-                ReadTimed(handle, buffer.AsSpan(0, n * columns * width), info.Offset + (long)r0 * columns * width);
-                var type = info.Type;
-                Idrak.Abstraction.Devices.HostParallel.For(columns, Math.Max(1, (1 << 14) / n), (c0, c1) =>
+                if (plain)
                 {
-                    const int Tile = 64;
-                    for (int t0 = 0; t0 < n; t0 += Tile)
-                    {
-                        int t1 = Math.Min(n, t0 + Tile);
-                        for (int c = c0; c < c1; c++)
-                        {
-                            var column = values.AsSpan(c * rows + first, n);
-                            switch (type)
-                            {
-                                case SafeTensorType.F32:
-                                    var floats = MemoryMarshal.Cast<byte, float>(buffer.AsSpan(0, n * columns * 4));
-                                    for (int r = t0; r < t1; r++)
-                                    {
-                                        column[r] = floats[r * columns + c];
-                                    }
+                    ReadTimed(handle, buffer.AsSpan(0, n * columns * width), info.Offset + (long)r0 * columns * width);
+                }
+                else
+                {
+                    ReadRange(info, (long)r0 * columns, decoded.AsSpan(0, n * columns));
+                }
 
-                                    break;
-                                case SafeTensorType.F16:
-                                    var halves = MemoryMarshal.Cast<byte, Half>(buffer.AsSpan(0, n * columns * 2));
-                                    for (int r = t0; r < t1; r++)
-                                    {
-                                        column[r] = (float)halves[r * columns + c];
-                                    }
-
-                                    break;
-                                default:
-                                    var bits = MemoryMarshal.Cast<byte, ushort>(buffer.AsSpan(0, n * columns * 2));
-                                    var target = MemoryMarshal.Cast<float, uint>(column);
-                                    for (int r = t0; r < t1; r++)
-                                    {
-                                        target[r] = (uint)bits[r * columns + c] << 16;
-                                    }
-
-                                    break;
-                            }
-                        }
-                    }
-                });
+                var type = plain ? info.Type : SafeTensorType.F32;
+                fixed (float* pinned = destination)
+                {
+                    float* values = pinned;                                 // a lambda takes no span: the destination stays pinned here
+                    Idrak.Abstraction.Devices.HostParallel.For(columns, Math.Max(1, (1 << 14) / n), (c0, c1) =>
+                        Scatter(plain ? buffer.AsSpan(0, n * columns * width) : MemoryMarshal.AsBytes(decoded.AsSpan(0, n * columns)), type, columns, c0, c1, values + first, rows, n));
+                }
             }
         }
         finally
         {
             System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            System.Buffers.ArrayPool<float>.Shared.Return(decoded);
         }
+    }
 
-        return values;
+    // Columns [c0, c1) of `n` stored rows, each written as n values of a row of the transposed result: column c's start at
+    // values + c * stride.
+    private static unsafe void Scatter(ReadOnlySpan<byte> stored, SafeTensorType type, int columns, int c0, int c1, float* values, int stride, int n)
+    {
+        const int Tile = 64;
+        for (int t0 = 0; t0 < n; t0 += Tile)
+        {
+            int t1 = Math.Min(n, t0 + Tile);
+            for (int c = c0; c < c1; c++)
+            {
+                var column = new Span<float>(values + (long)c * stride, n);
+                switch (type)
+                {
+                    case SafeTensorType.F32:
+                        var floats = MemoryMarshal.Cast<byte, float>(stored);
+                        for (int r = t0; r < t1; r++)
+                        {
+                            column[r] = floats[r * columns + c];
+                        }
+
+                        break;
+                    case SafeTensorType.F16:
+                        var halves = MemoryMarshal.Cast<byte, Half>(stored);
+                        for (int r = t0; r < t1; r++)
+                        {
+                            column[r] = (float)halves[r * columns + c];
+                        }
+
+                        break;
+                    default:
+                        var bits = MemoryMarshal.Cast<byte, ushort>(stored);
+                        var target = MemoryMarshal.Cast<float, uint>(column);
+                        for (int r = t0; r < t1; r++)
+                        {
+                            target[r] = (uint)bits[r * columns + c] << 16;
+                        }
+
+                        break;
+                }
+            }
+        }
     }
 
     /// <inheritdoc cref="IBFloat16TensorStore.ReadBFloat16"/>
@@ -801,7 +848,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
     }
 
     // config.json's quantization_config.weight_block_size beside the checkpoint ([rows, columns]), or null.
-    private static int[]? WeightBlockSize(string folder)
+    internal static int[]? WeightBlockSize(string folder)
     {
         string config = Path.Combine(folder, "config.json");
         if (!File.Exists(config))
@@ -811,15 +858,16 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
 
         try
         {
-            return JsonNode.Parse(File.ReadAllText(config))?["quantization_config"]?["weight_block_size"] is JsonArray { Count: 2 } size
-                ? [(int)size[0]!, (int)size[1]!]
-                : null;
+            return WeightBlockSize(JsonNode.Parse(File.ReadAllText(config)));
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException)
         {
             return null;                                                    // the model's loader reports a broken config
         }
     }
+
+    internal static int[]? WeightBlockSize(JsonNode? config) =>
+        config?["quantization_config"]?["weight_block_size"] is JsonArray { Count: 2 } size ? [(int)size[0]!, (int)size[1]!] : null;
 
     // Each weight's scale and zero point, found by the names of the registered conventions (SafeTensorScales) once every
     // file's header is read (a shard may hold a scale apart from its weight): any type but the plain floats and the buffers'
@@ -859,7 +907,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
             }
 
             var zero = Find(convention.ZeroPointName?.Invoke(entry.Name));
-            _scalings[entry.Name] = Link(convention, entry, scale, zero);
+            _scalings[entry.Name] = Link(convention, entry, scale, zero, _blockSize);
             foreach (var part in new[] { scale, zero })
             {
                 if (part is not null)
@@ -889,7 +937,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
     }
 
     // Where a weight's values find their scale, as its convention lays it out, checked to cover the weight.
-    private Scaling Link(SafeTensorScaleConvention convention, Entry weight, Entry scale, Entry? zero)
+    private static Scaling Link(SafeTensorScaleConvention convention, Entry weight, Entry scale, Entry? zero, int[]? blockSize)
     {
         int rank = weight.Shape.Length;
         int columns = rank == 0 ? 1 : weight.Shape[^1], rows = rank >= 2 ? weight.Shape[^2] : 1;
@@ -901,11 +949,11 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
 
         if (convention.Layout is null)
         {
-            return new Scaling(scale, zero, convention.Reciprocal, rows, columns, Geometry(weight, scale, rows, columns, scales));
+            return new Scaling(scale, zero, convention.Reciprocal, rows, columns, Geometry(weight, scale, rows, columns, scales, blockSize));
         }
 
         string shapes = $"a scale of [{string.Join(", ", scale.Shape)}] for a weight of [{string.Join(", ", weight.Shape)}]";
-        var layout = convention.Layout(new SafeTensorScaleShapes(weight.Shape, scale.Shape, zero?.Shape, _blockSize))
+        var layout = convention.Layout(new SafeTensorScaleShapes(weight.Shape, scale.Shape, zero?.Shape, blockSize))
             ?? throw new NotSupportedException($"The quantized weight '{weight.Name}' ({weight.DType.Name}) in {weight.File} has {shapes}, which the scale convention '{convention.Name}' does not lay out.");
         long values = Values(weight.Shape), matrix = (long)rows * columns, matrices = matrix == 0 ? 0 : values / matrix;
         var blocks = layout.Blocks;
@@ -920,6 +968,22 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         return new Scaling(scale, zero, convention.Reciprocal, rows, columns, layout);
     }
 
+    // Which scale each value of a matrix takes when a file is read: what the writer checks before it writes scales of
+    // `scale`'s shape (and zero points beside them) under the convention; null where the reader would refuse them.
+    internal static StoredScales? LayoutRead(SafeTensorScaleConvention convention, SafeTensorDType type, int[] weight, int[] scale, bool zeros, int[]? blockSize)
+    {
+        var plain = new SafeTensorDType(nameof(SafeTensorType.F32), ElementType.Float32, SafeTensorUse.Weight);
+        Entry Of(string name, SafeTensorDType dtype, int[] shape) => new(name, dtype, shape, 0, 0, "");
+        try
+        {
+            return Link(convention, Of("weight", type, weight), Of("scale", plain, scale), zeros ? Of("zero", plain, scale) : null, blockSize) is { PerMatrix: false } linked ? linked.Layout : null;
+        }
+        catch (Exception e) when (e is NotSupportedException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     private static long Values(int[] shape) => shape.Aggregate(1L, (x, y) => x * y);
 
     private static NotSupportedException Unfit(Entry weight, string what) => new($"The quantized weight '{weight.Name}' ({weight.DType.Name}) in {weight.File} has {what}: "
@@ -928,7 +992,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
 
     // The library's layout: one scale for the tensor, one per row ([rows] or [rows, 1] of a matrix), or a grid of blocks per
     // matrix (the scale's leading dimensions the weight's).
-    private SafeTensorScaleLayout Geometry(Entry weight, Entry scale, int rows, int columns, long scales)
+    private static SafeTensorScaleLayout Geometry(Entry weight, Entry scale, int rows, int columns, long scales, int[]? blockSize)
     {
         int rank = weight.Shape.Length;
         int a, b;
@@ -951,8 +1015,8 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
             throw Unfit(weight, $"a scale of [{string.Join(", ", scale.Shape)}] for a weight of [{string.Join(", ", weight.Shape)}]");
         }
 
-        int blockRows = Block(rows, a, _blockSize?[0]) ?? throw Unfit(weight, $"{a} scale rows for {rows} rows");
-        int blockColumns = Block(columns, b, _blockSize?[1]) ?? throw Unfit(weight, $"{b} scale columns for {columns} columns");
+        int blockRows = Block(rows, a, blockSize?[0]) ?? throw Unfit(weight, $"{a} scale rows for {rows} rows");
+        int blockColumns = Block(columns, b, blockSize?[1]) ?? throw Unfit(weight, $"{b} scale columns for {columns} columns");
         return new SafeTensorScaleLayout(new StoredScales(blockRows, blockColumns, b), perMatrix ? checked(a * b) : 0);
     }
 
@@ -1093,15 +1157,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         var bytes = new byte[entry.Length];
         ReadTimed(_files[entry.File].SafeFileHandle, bytes, entry.Offset);
         var values = new float[count];
-        if (WeightEncoding.PlainFormat(type) is { } format)
-        {
-            WeightCodec.For(format).Decode(bytes, values);                    // little-endian on every machine
-        }
-        else
-        {
-            type.Decode(bytes, values);
-        }
-
+        WeightEncoding.Decode(type, bytes, values);
         return values;
     }
 
@@ -1120,25 +1176,9 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         return values;
     }
 
-    // Widens `count` stored values from the start of bytes into values[offset..] (all cores for large chunks).
-    private static void DecodeInto(byte[] bytes, SafeTensorType type, float[] values, int offset, int count)
-    {
-        switch (type)
-        {
-            case SafeTensorType.F32:
-                StoredFloats.ReadFloat32(bytes.AsSpan(0, count * 4), values.AsSpan(offset, count));
-                break;
-            case SafeTensorType.F16:
-                Idrak.Abstraction.Devices.HostParallel.For(count, 1 << 16, (first, last) =>
-                    StoredFloats.WidenFloat16(bytes.AsSpan(first * 2, (last - first) * 2), values.AsSpan(offset + first, last - first)));
-                break;
-            default:
-                // bfloat16 is the top half of a float32.
-                Idrak.Abstraction.Devices.HostParallel.For(count, 1 << 16, (first, last) =>
-                    StoredFloats.WidenBFloat16(bytes.AsSpan(first * 2, (last - first) * 2), values.AsSpan(offset + first, last - first)));
-                break;
-        }
-    }
+    // Widens `count` stored values from the start of bytes into values[offset..].
+    private static void DecodeInto(byte[] bytes, SafeTensorType type, float[] values, int offset, int count) =>
+        Widen(bytes.AsSpan(0, checked(count * (type == SafeTensorType.F32 ? 4 : 2))), type, values.AsSpan(offset, count));
 
     /// <inheritdoc />
     public void Dispose()
@@ -1154,16 +1194,18 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
 
 /// <summary>
 /// Writes safetensors files (for example fine-tuned weights, for other tools): every tensor as F32, F16 or BF16, or the
-/// matrices in any registered element type that has an encoder (<see cref="SafeTensorTypes"/>).
+/// matrices in any registered element type that has an encoder (<see cref="SafeTensorTypes"/>), or that they are stored in.
 /// </summary>
 /// <remarks>
 /// In a registered type, the tensors it holds are the matrices ([rows, columns]) whose rows are whole blocks of it on byte
 /// boundaries, embedding tables among them; every other tensor (norm gains, biases, stacked or convolution weights, a matrix
-/// of another width) is kept in a float type, F32 unless another is asked for. A signed integer type's codes alone hold no
-/// fractions, so its matrices are written with one scale per row (the row's largest magnitude over the type's largest value)
-/// as an F32 tensor beside them, <c>{name}_scale</c> [rows, 1] (<see cref="SafeTensorScales.Written"/>). Every file reads
-/// back through <see cref="SafeTensorsReader"/> with the type registered. Each tensor's values are encoded a chunk of whole
-/// blocks at a time, on every thread, through one pooled buffer.
+/// of another width) is kept in a float type, F32 unless another is asked for. A matrix stored in that very type where it
+/// comes from (<see cref="SavedTensor.StoredType"/>) is copied byte for byte, its scales with it; a type without an encoder
+/// holds those alone. A signed integer type's codes alone hold no fractions, so the matrices encoded in it have one scale per
+/// row (the row's largest magnitude over the type's largest value) as an F32 tensor beside them, <c>{name}_scale</c>
+/// [rows, 1] (<see cref="SafeTensorScales.Written"/>, or the convention asked for). Every file reads back through
+/// <see cref="SafeTensorsReader"/> with the type registered. A tensor is read, encoded on every thread and written a piece of
+/// rows at a time (<see cref="ComputeResources.WeightPieceBytes"/>), so a file of any size takes little memory.
 /// </remarks>
 public static class SafeTensorsWriter
 {
@@ -1173,15 +1215,21 @@ public static class SafeTensorsWriter
 
     /// <summary>
     /// Writes tensors whose values are produced one at a time by <c>Values</c>, as each is written: the header comes from
-    /// the shapes, so only one tensor's values (and one chunk of its bytes) exist at once (a model's weights are never all
+    /// the shapes, so only one tensor's values (and a piece of its bytes) exist at once (a model's weights are never all
     /// on the host together).
     /// </summary>
     public static void Write(string path, IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> tensors, SafeTensorType type,
-        IReadOnlyDictionary<string, string>? metadata = null)
+        IReadOnlyDictionary<string, string>? metadata = null) => Write(path, Produced(tensors), type, metadata);
+
+    /// <summary>
+    /// Writes <paramref name="tensors"/> to <paramref name="path"/> in <paramref name="type"/> (F32, F16 or BF16), each read a
+    /// piece at a time as it is written.
+    /// </summary>
+    public static void Write(string path, IReadOnlyList<SavedTensor> tensors, SafeTensorType type, IReadOnlyDictionary<string, string>? metadata = null)
     {
-        var stored = Plain(type) ?? throw new NotSupportedException($"safetensors are written as F32, F16 or BF16 by their SafeTensorType; {type} is read only that way "
-            + "(a quantized checkpoint's weights are read with their scales): write a registered type by its ElementType.");
-        Write(path, tensors, new Target(stored, type.ToString()), new Target(stored, type.ToString()), metadata);
+        var stored = new SafeTensorDType(type.ToString(), Plain(type) ?? throw new NotSupportedException($"safetensors are written as F32, F16 or BF16 by their SafeTensorType; {type} is read only that way "
+            + "(a quantized checkpoint's weights are read with their scales): write a registered type by its ElementType."), SafeTensorUse.Weight);
+        Write(path, tensors, stored, stored, null, null, metadata);
     }
 
     /// <summary>
@@ -1202,12 +1250,35 @@ public static class SafeTensorsWriter
     /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>).</exception>
     /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
     public static void Write(string path, IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> tensors, ElementType type,
-        IReadOnlyDictionary<string, string>? metadata = null, SafeTensorType rest = SafeTensorType.F32)
+        IReadOnlyDictionary<string, string>? metadata = null, SafeTensorType rest = SafeTensorType.F32) => Write(path, Produced(tensors), type, metadata, rest);
+
+    /// <summary>
+    /// Writes <paramref name="tensors"/> to <paramref name="path"/>, each read a piece at a time as it is written, with their
+    /// matrices in <paramref name="type"/>, under the dtype registered for it, and the others in <paramref name="rest"/>
+    /// (every tensor in <paramref name="type"/> when it is float32, float16 or bfloat16). A matrix stored in the type already
+    /// is copied unchanged.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="tensors">The tensors, written in the order given among those of one width.</param>
+    /// <param name="type">The matrices' type.</param>
+    /// <param name="metadata">The header's <c>__metadata__</c>, or null.</param>
+    /// <param name="rest">The other tensors' type: F32, F16 or BF16.</param>
+    /// <param name="scales">The convention that names and lays out the scales of a type that needs them (<see cref="SafeTensorScales"/>), or null for <see cref="SafeTensorScales.Written"/>.</param>
+    /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>), or no such convention.</exception>
+    /// <exception cref="NotSupportedException">The type has no encoder and none of the tensors is stored in it, or it holds no weights.</exception>
+    public static void Write(string path, IReadOnlyList<SavedTensor> tensors, ElementType type, IReadOnlyDictionary<string, string>? metadata = null,
+        SafeTensorType rest = SafeTensorType.F32, string? scales = null) =>
+        Write(path, tensors, type, metadata, rest, scales, SafeTensorsReader.WeightBlockSize(Path.GetDirectoryName(Path.GetFullPath(path))!));
+
+    // blockSize: the weight_block_size of the config.json the file is read beside, which decides how a grid of scales is read.
+    internal static void Write(string path, IReadOnlyList<SavedTensor> tensors, ElementType type, IReadOnlyDictionary<string, string>? metadata, SafeTensorType rest, string? scales,
+        int[]? blockSize)
     {
-        var dtype = DTypeOf(type);
+        ArgumentNullException.ThrowIfNull(tensors);
+        var dtype = DTypeOf(type, tensors);
         var others = Plain(rest) ?? throw new ArgumentException($"The tensors not stored in {type} are written as F32, F16 or BF16, not {rest}.", nameof(rest));
-        var target = new Target(type, dtype.Name);
-        Write(path, tensors, target, WeightEncoding.PlainFormat(type) is null ? new Target(others, rest.ToString()) : target, metadata);
+        Write(path, tensors, dtype, WeightEncoding.PlainFormat(type) is null ? new SafeTensorDType(rest.ToString(), others, SafeTensorUse.Weight) : dtype,
+            SafeTensorScales.Get(scales ?? SafeTensorScales.Written), blockSize, metadata);
     }
 
     /// <summary>
@@ -1216,10 +1287,19 @@ public static class SafeTensorsWriter
     /// </summary>
     /// <exception cref="NotRegisteredException">No dtype is registered for the type.</exception>
     /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
-    public static SafeTensorDType DTypeOf(ElementType type)
+    public static SafeTensorDType DTypeOf(ElementType type) => DTypeOf(type, []);
+
+    /// <summary>
+    /// <see cref="DTypeOf(ElementType)"/> for saving <paramref name="tensors"/>: a type without an encoder is one some of them
+    /// are stored in already (<see cref="SavedTensor.StoredType"/>), whose bytes are copied.
+    /// </summary>
+    /// <exception cref="NotRegisteredException">No dtype is registered for the type.</exception>
+    /// <exception cref="NotSupportedException">The type has no encoder and none of the tensors is stored in it, or it holds no weights.</exception>
+    public static SafeTensorDType DTypeOf(ElementType type, IReadOnlyList<SavedTensor> tensors)
     {
         ArgumentNullException.ThrowIfNull(type);
-        WeightEncoding.CheckSaves(type);
+        ArgumentNullException.ThrowIfNull(tensors);
+        WeightEncoding.CheckSaves(type, copied: type.FromFloat32 is null && tensors.Any(t => t.StoredType is { } stored && WeightEncoding.Same(stored, type)));
         var dtype = SafeTensorTypes.For(type) ?? throw new NotRegisteredException(nameof(SafeTensorTypes), type.Name, SafeTensorTypes.Names,
             $"No safetensors dtype is registered for the element type {type.Name} (registered: {string.Join(", ", SafeTensorTypes.Names)}); add one with SafeTensorTypes.Register(dtype, elementType).");
         return dtype.Use != SafeTensorUse.Buffer ? dtype
@@ -1234,76 +1314,232 @@ public static class SafeTensorsWriter
         _ => null,
     };
 
-    private static List<(string, int[], Func<float[]>)> Produced(IEnumerable<(string Name, int[] Shape, float[] Values)> tensors)
+    private static List<SavedTensor> Produced(IEnumerable<(string Name, int[] Shape, float[] Values)> tensors)
     {
-        var list = new List<(string, int[], Func<float[]>)>();
+        var list = new List<SavedTensor>();
         foreach (var (name, shape, values) in tensors)
         {
-            Check(name, shape, values);
-            list.Add((name, shape, () => values));
+            if (values.Length != shape.Aggregate(1L, (a, b) => a * b))
+            {
+                throw new ArgumentException($"'{name}': {values.Length} values do not fill [{string.Join(", ", shape)}].");
+            }
+
+            list.Add(SavedTensor.From(name, shape, () => values));
         }
 
         return list;
     }
 
-    // An element type and the dtype it is written under.
-    private readonly record struct Target(ElementType Type, string DType)
-    {
-        // The bytes a tensor's start is a multiple of (readers take views of whole numbers): 1 for blocks and codes.
-        public int Alignment => Type is { BlockSize: 1 } && Type.BlockBits % 8 == 0 ? Type.BlockBits / 8 : 1;
-    }
+    private static List<SavedTensor> Produced(IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> tensors) =>
+        [.. tensors.Select(t => SavedTensor.From(t.Name, t.Shape, t.Values))];
 
     // A tensor of the file: where its bytes go from the start of the data.
-    private sealed class Part(string name, int[] shape, Target target)
+    private sealed class Part(string name, IReadOnlyList<int> shape, SafeTensorDType type)
     {
         public string Name => name;
 
-        public int[] Shape => shape;
+        public IReadOnlyList<int> Shape => shape;
 
-        public Target Target => target;
+        public ElementType Type => type.Type;
 
-        public long Bytes { get; } = target.Type.ByteCount(shape.Aggregate(1L, (a, b) => a * b));
+        public string DType => type.Name;
+
+        // The bytes the tensor's start is a multiple of (readers take views of whole numbers): 1 for blocks and codes.
+        public int Alignment => type.Type is { BlockSize: 1 } one && one.BlockBits % 8 == 0 ? one.BlockBits / 8 : 1;
+
+        public long Bytes { get; } = type.Type.ByteCount(shape.Aggregate(1L, (a, b) => a * b));
 
         public long Offset { get; set; }
     }
 
-    private static void Write(string path, IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> tensors, Target type, Target rest,
+    // How a tensor is written: its bytes copied as they are stored or its values encoded, with the scales and zero points
+    // beside it: those it is stored with, those of its rows computed as it is written (Computed), or a single 1.
+    private sealed record Plan(SavedTensor Tensor, Part Values, bool Copied)
+    {
+        public Part? ScalePart { get; init; }
+
+        public Part? ZeroPart { get; init; }
+
+        public float[]? Scales { get; init; }
+
+        public float[]? Zeros { get; init; }
+
+        public bool Computed { get; init; }
+    }
+
+    private static void Write(string path, IReadOnlyList<SavedTensor> tensors, SafeTensorDType type, SafeTensorDType rest, SafeTensorScaleConvention? convention, int[]? blockSize,
         IReadOnlyDictionary<string, string>? metadata)
     {
-        bool scaled = WeightEncoding.TakesRowScales(type.Type);
-        var convention = scaled ? SafeTensorScales.Get(SafeTensorScales.Written) : null;
-        var parts = new (Part Values, Part? Scales)[tensors.Count];
+        var plans = new Plan[tensors.Count];
         var all = new List<Part>(tensors.Count);
-        var names = scaled ? tensors.Select(t => t.Name).ToHashSet(StringComparer.Ordinal) : null;
-        for (int t = 0; t < parts.Length; t++)
+        var names = tensors.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        for (int t = 0; t < plans.Length; t++)
         {
-            var (name, shape, _) = tensors[t];
-            bool stored = WeightEncoding.PlainFormat(type.Type) is not null || WeightEncoding.Stores(type.Type, shape);
-            var values = new Part(name, shape, stored ? type : rest);
-            Part? scales = null;
-            if (stored && scaled)
+            var plan = plans[t] = PlanOf(tensors[t], type, rest, convention, blockSize);
+            all.Add(plan.Values);
+            foreach (var beside in new[] { plan.ScalePart, plan.ZeroPart })
             {
-                string scale = convention!.ScaleName(name) ?? throw new NotSupportedException($"The scale convention '{convention.Name}' names no scale for '{name}', which {type.Type} weights need.");
-                scales = names!.Add(scale) ? new Part(scale, [shape[0], 1], new Target(ElementType.Float32, nameof(SafeTensorType.F32)))
-                    : throw new ArgumentException($"'{scale}' is a tensor to write already; {type.Type} weights store the scales of '{name}' under that name.");
-            }
-
-            parts[t] = (values, scales);
-            all.Add(values);
-            if (scales is not null)
-            {
-                all.Add(scales);
+                if (beside is not null)
+                {
+                    all.Add(names.Add(beside.Name) ? beside
+                        : throw new ArgumentException($"'{beside.Name}' is a tensor to write already; {type.Type} weights store the scales of '{plan.Values.Name}' under that name."));
+                }
             }
         }
 
         // The widest numbers first (the order given among equals), so each starts on a multiple of its size with no gap.
         long offset = 0;
-        foreach (var part in all.OrderByDescending(p => p.Target.Alignment))
+        foreach (var part in all.OrderByDescending(p => p.Alignment))
         {
             part.Offset = offset;
             offset += part.Bytes;
         }
 
+        using var stream = File.Create(path);
+        long data = WriteHeader(stream, all, metadata);
+        using var file = new PieceWriter(stream);
+        foreach (var plan in plans)
+        {
+            file.MoveTo(data + plan.Values.Offset);
+            if (plan.Copied)
+            {
+                WeightEncoding.Copy(file, plan.Tensor);
+            }
+            else
+            {
+                WeightEncoding.Write(file, plan.Tensor, plan.Values.Type, plan.Scales, plan.Computed);
+            }
+
+            plan.Tensor.Release();
+            foreach (var (part, values) in new[] { (plan.ScalePart, plan.Scales), (plan.ZeroPart, plan.Zeros) })
+            {
+                if (part is not null)
+                {
+                    float[] beside = ReferenceEquals(part, plan.ScalePart) && convention!.Reciprocal ? Array.ConvertAll(values!, s => 1f / s) : values!;
+                    file.MoveTo(data + part.Offset);
+                    WeightEncoding.Write(file, SavedTensor.From(part.Name, part.Shape, () => beside), part.Type);
+                }
+            }
+        }
+
+        file.Finish();
+    }
+
+    // Which type a tensor is written in, whether its bytes are copied, and the scales written beside it.
+    private static Plan PlanOf(SavedTensor tensor, SafeTensorDType type, SafeTensorDType rest, SafeTensorScaleConvention? convention, int[]? blockSize)
+    {
+        int[] shape = [.. tensor.Shape];
+        if (WeightEncoding.PlainFormat(type.Type) is null && !WeightEncoding.Stores(type.Type, shape))
+        {
+            return new Plan(tensor, new Part(tensor.Name, shape, rest), false);
+        }
+
+        bool stored = tensor.StoredType is { } kept && WeightEncoding.Same(kept, type.Type);
+        var values = new Part(tensor.Name, shape, type);
+        if (WeightEncoding.PlainFormat(type.Type) is not null)
+        {
+            return new Plan(tensor, values, stored && tensor.ReadScaling() is null);
+        }
+
+        // The type of the values gives it no scale of its own: written with scales only where it is read with them.
+        bool needsScale = type.Use == SafeTensorUse.ScaledWeight;
+        if (stored)
+        {
+            var scaling = tensor.ReadScaling();
+            if (scaling is null && !needsScale)
+            {
+                return new Plan(tensor, values, true);
+            }
+
+            if (Beside(tensor, scaling, type, convention!, blockSize) is { } copied)
+            {
+                return copied;
+            }
+        }
+
+        if (type.Type.FromFloat32 is null)
+        {
+            return new Plan(tensor, new Part(tensor.Name, shape, rest), false);                // read only: it holds what is stored in it
+        }
+
+        if (!needsScale && !WeightEncoding.TakesRowScales(type.Type))
+        {
+            return new Plan(tensor, values, false);
+        }
+
+        // One scale per row, or a single 1 for a type whose values are what they are but which is read with a scale only.
+        bool perRow = WeightEncoding.TakesRowScales(type.Type);
+        foreach (int[] scale in perRow ? (int[][])[[shape[0], 1], [shape[0]]] : [[1]])
+        {
+            var wanted = new StoredScales(perRow ? 1 : shape[0], shape[1], 1);
+            if (SafeTensorsReader.LayoutRead(convention!, type, shape, scale, false, blockSize) is { } read && Alike(wanted, read, shape[0], shape[1]))
+            {
+                return new Plan(tensor, values, false)
+                {
+                    ScalePart = new Part(ScaleName(tensor, type, convention!), scale, Float32), Scales = perRow ? new float[shape[0]] : [1f], Computed = perRow,
+                };
+            }
+        }
+
+        throw new NotSupportedException($"The scale convention '{convention!.Name}' does not lay out one scale per row for '{tensor.Name}' [{string.Join(", ", shape)}], which {type.Type} weights need.");
+    }
+
+    private static SafeTensorDType Float32 { get; } = new(nameof(SafeTensorType.F32), ElementType.Float32, SafeTensorUse.Weight);
+
+    private static string ScaleName(SavedTensor tensor, SafeTensorDType type, SafeTensorScaleConvention convention) => convention.ScaleName(tensor.Name)
+        ?? throw new NotSupportedException($"The scale convention '{convention.Name}' names no scale for '{tensor.Name}', which {type.Type} weights need.");
+
+    // A tensor copied with the scales it is stored with (none: a single 1), as a grid of one scale a block; null when the
+    // file's reader would not give every value the same scale and zero point again, bit for bit.
+    private static Plan? Beside(SavedTensor tensor, StoredScaling? scaling, SafeTensorDType type, SafeTensorScaleConvention convention, int[]? blockSize)
+    {
+        int rows = tensor.Shape[0], columns = tensor.Shape[1];
+        var layout = scaling?.Layout ?? new StoredScales(rows, columns, 1);
+        int a = (rows - 1) / layout.BlockRows + 1, b = (columns - 1) / layout.BlockColumns + 1;
+        string? zeroName = scaling?.Zeros is null ? null : convention.ZeroPointName?.Invoke(tensor.Name);
+        var packed = new StoredScales(layout.BlockRows, layout.BlockColumns, b);
+        // The shapes a convention may take the grid in: a matrix, and a list where it is one row or column.
+        int[][] shapes = a * b == 1 ? [[1], [1, 1]] : a == 1 ? [[1, b], [b]] : b == 1 ? [[a, 1], [a]] : [[a, b]];
+        if (scaling?.Zeros is not null && zeroName is null || convention.ScaleName(tensor.Name) is not { } scaleName
+            || Array.Find(shapes, s => SafeTensorsReader.LayoutRead(convention, type, [rows, columns], s, zeroName is not null, blockSize) is { } read && Alike(packed, read, rows, columns)) is not { } shape)
+        {
+            return null;
+        }
+
+        float[] scales = new float[a * b];
+        float[]? zeros = scaling?.Zeros is null ? null : new float[a * b];
+        for (int r = 0, i = 0; r < a; r++)
+        {
+            for (int c = 0; c < b; c++, i++)
+            {
+                int from = r * layout.ScaleColumns + c;
+                scales[i] = scaling?.Scales[from] ?? 1f;
+                if (convention.Reciprocal && 1f / (1f / scales[i]) != scales[i])
+                {
+                    return null;
+                }
+
+                if (zeros is not null)
+                {
+                    zeros[i] = scaling!.Zeros![from];
+                }
+            }
+        }
+
+        return new Plan(tensor, new Part(tensor.Name, tensor.Shape, type), true)
+        {
+            ScalePart = new Part(scaleName, shape, Float32), Scales = scales, ZeroPart = zeroName is null ? null : new Part(zeroName, shape, Float32), Zeros = zeros,
+        };
+    }
+
+    // Whether two layouts give every value of a [rows, columns] matrix the same scale.
+    private static bool Alike(StoredScales a, StoredScales b, int rows, int columns) =>
+        Math.Min(a.BlockRows, rows) == Math.Min(b.BlockRows, rows) && Math.Min(a.BlockColumns, columns) == Math.Min(b.BlockColumns, columns)
+        && (a.BlockRows >= rows || a.ScaleColumns == b.ScaleColumns);
+
+    // The header, padded so the data starts 8-byte aligned; returns where it starts.
+    private static long WriteHeader(FileStream stream, List<Part> parts, IReadOnlyDictionary<string, string>? metadata)
+    {
         var header = new JsonObject();
         if (metadata is not null)
         {
@@ -1316,11 +1552,11 @@ public static class SafeTensorsWriter
             header["__metadata__"] = meta;
         }
 
-        foreach (var part in all)
+        foreach (var part in parts)
         {
             header[part.Name] = new JsonObject
             {
-                ["dtype"] = part.Target.DType,
+                ["dtype"] = part.DType,
                 ["shape"] = new JsonArray([.. part.Shape.Select(d => (JsonNode)d)]),
                 ["data_offsets"] = new JsonArray(part.Offset, part.Offset + part.Bytes),
             };
@@ -1333,47 +1569,14 @@ public static class SafeTensorsWriter
         }
 
         var headerBytes = headerJson.WrittenSpan;
-        int padding = (8 - headerBytes.Length % 8) % 8;                      // the data starts 8-byte aligned
-        using var stream = File.Create(path);
+        int padding = (8 - headerBytes.Length % 8) % 8;
         Span<byte> length = stackalloc byte[8];
         BinaryPrimitives.WriteInt64LittleEndian(length, headerBytes.Length + padding);
         stream.Write(length);
         stream.Write(headerBytes);
         length.Fill((byte)' ');
         stream.Write(length[..padding]);
-        long data = 8L + headerBytes.Length + padding;
-        for (int t = 0; t < parts.Length; t++)
-        {
-            var (name, shape, produce) = tensors[t];
-            var (stored, scales) = parts[t];
-            var values = produce();
-            Check(name, shape, values);
-            var rowScales = scales is null ? null : WeightEncoding.RowScales(values, shape[1], stored.Target.Type);
-            Seek(stream, data + stored.Offset);
-            WeightEncoding.Write(stream, values, stored.Target.Type, rowScales is null ? 0 : shape[1], rowScales);
-            if (scales is not null)
-            {
-                Seek(stream, data + scales.Offset);
-                WeightEncoding.Write(stream, convention!.Reciprocal ? Array.ConvertAll(rowScales!, s => 1f / s) : rowScales!, ElementType.Float32);
-            }
-        }
-    }
-
-    // To where a tensor's bytes go: nothing to do for tensors of one width, written in the order of the file.
-    private static void Seek(FileStream stream, long position)
-    {
-        if (stream.Position != position)
-        {
-            stream.Position = position;
-        }
-    }
-
-    private static void Check(string name, int[] shape, float[] values)
-    {
-        if (values.Length != shape.Aggregate(1L, (a, b) => a * b))
-        {
-            throw new ArgumentException($"'{name}': {values.Length} values do not fill [{string.Join(", ", shape)}].");
-        }
+        return 8L + headerBytes.Length + padding;
     }
 }
 

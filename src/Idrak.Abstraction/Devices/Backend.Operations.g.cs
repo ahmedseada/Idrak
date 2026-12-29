@@ -19317,7 +19317,7 @@ public abstract partial class Backend
     private void ExpertStoredMatMulRegistered(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.ExpertStoredMatMul) is OperationKernels.ExpertStoredMatMul kernel)
+        if (Kernel(OperationIndex.ExpertStoredMatMul, experts.IsEmpty ? ElementType.Float32 : experts[0].Weight.ElementType) is OperationKernels.ExpertStoredMatMul kernel)
         {
             kernel(this, x, offsets, experts, y, rows, k, n, layout);
             return;
@@ -19451,7 +19451,7 @@ public abstract partial class Backend
     private void KeyValueWriteStoredRegistered(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.KeyValueWriteStored) is OperationKernels.KeyValueWriteStored kernel)
+        if (Kernel(OperationIndex.KeyValueWriteStored, type) is OperationKernels.KeyValueWriteStored kernel)
         {
             kernel(this, source, cache, position, heads, steps, capacity, dim, type);
             return;
@@ -19573,7 +19573,7 @@ public abstract partial class Backend
     private void KeyValueExpandStoredRegistered(Storage cache, Storage y, int rows, int dim, ElementType type)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.KeyValueExpandStored) is OperationKernels.KeyValueExpandStored kernel)
+        if (Kernel(OperationIndex.KeyValueExpandStored, type) is OperationKernels.KeyValueExpandStored kernel)
         {
             kernel(this, cache, y, rows, dim, type);
             return;
@@ -19702,7 +19702,7 @@ public abstract partial class Backend
     private void AttentionStoredRegistered(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.AttentionStored) is OperationKernels.AttentionStored kernel)
+        if (Kernel(OperationIndex.AttentionStored, type) is OperationKernels.AttentionStored kernel)
         {
             kernel(this, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
             return;

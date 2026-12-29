@@ -109,6 +109,24 @@ public sealed class RenamedTensorStore : IBFloat16TensorStore
     }
 
     /// <inheritdoc />
+    public void ReadInto(string name, bool transposed, Span<float> destination)
+    {
+        if (Resolve(name) is (var stored, null))
+        {
+            _inner.ReadInto(stored, transposed, destination);
+            return;
+        }
+
+        var values = transposed ? ReadTransposed(name) : Read(name);        // a folded weight is computed whole
+        if (values.Length != destination.Length)
+        {
+            throw new ArgumentException($"'{name}' has {values.Length} values, the destination {destination.Length}.", nameof(destination));
+        }
+
+        values.CopyTo(destination);
+    }
+
+    /// <inheritdoc />
     public WeightFormat? FormatOf(string name) => Resolve(name) is (var stored, null) ? _inner.FormatOf(stored) : null;   // a folded weight is computed in float32
 
     /// <inheritdoc />

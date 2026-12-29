@@ -86,6 +86,9 @@ public sealed record LoraAdapter(Tensor A, Tensor B, int Rank, float Scale) : IP
 
     /// <inheritdoc />
     public ILinearAdapter MoveTo(Func<Tensor, Tensor> move) => this with { A = move(A), B = move(B) };
+
+    /// <inheritdoc />
+    public ILinearAdapter ForOutputs(int first, int count) => this with { B = B.Narrow(1, first, count) };
 }
 
 /// <summary>
@@ -109,6 +112,15 @@ public interface ILinearAdapter
 
     /// <summary>The adapter with each of its tensors replaced by <paramref name="move"/>(tensor) (the layer moves to another device).</summary>
     ILinearAdapter MoveTo(Func<Tensor, Tensor> move);
+
+    /// <summary>
+    /// The adapter of outputs [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) alone, whose
+    /// <see cref="Merge"/> takes those columns of the weight ([in, count]) and gives those columns of the merged one: so a
+    /// large weight kept in its file's format is merged and saved a piece at a time, never whole. Its tensors may be parts of
+    /// this one's or this one's own; it is not disposed. Null (the default) when an output's merge needs the others: the
+    /// weight is then merged whole.
+    /// </summary>
+    ILinearAdapter? ForOutputs(int first, int count) => null;
 }
 
 /// <summary>
@@ -192,8 +204,12 @@ public sealed class DoraAdapter : IPeftAdapter, IDisposable
     {
         var dense = weight + A.MatMul(B) * Scale;
         var inverse = ((dense * dense).Sum(0).Log() * -0.5f).Exp();
-        return dense.GroupAffine(Magnitude * inverse, null, layer.OutFeatures, 1);
+        return dense.GroupAffine(Magnitude * inverse, null, dense.Shape[1], 1);
     }
+
+    /// <inheritdoc />
+    /// <remarks>Each output's column is scaled by its own norm and magnitude: a part of them needs no other.</remarks>
+    public ILinearAdapter ForOutputs(int first, int count) => new DoraAdapter(A, B.Narrow(1, first, count), Magnitude.Narrow(0, first, count), Rank, Scale);
 
     /// <inheritdoc />
     public ILinearAdapter MoveTo(Func<Tensor, Tensor> move)

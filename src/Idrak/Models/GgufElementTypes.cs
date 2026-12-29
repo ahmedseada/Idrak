@@ -66,7 +66,8 @@ internal static class GgufElementTypes
         IsFloat = type.Name.StartsWith("MXFP", StringComparison.OrdinalIgnoreCase),
         IsSigned = true,
         Scales = ReferenceEquals(type, GgufTypes.Default(id)) ? Scales.GetValueOrDefault(type.Name) : null,   // an app's layout is its own
-        Decoder = GgufDecoders.Find(id, type),
+        Decoder = type.Decoder ?? GgufDecoders.Find(id, type),
+        Encoder = type.Encoder,
         ToFloat32 = type.Dequantize,
     };
 

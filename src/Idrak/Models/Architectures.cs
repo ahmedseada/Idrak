@@ -427,6 +427,21 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         return values;
     }
 
+    public bool ReadInto(string name, IReadOnlyList<int> shape, Span<float> destination)
+    {
+        // An adapter adds to its tensor's array: read by Read.
+        if (Deferred || Stored(name, shape) is not { } stored
+            || Adapter is not null && stored.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(stored[..^".weight".Length]))
+        {
+            return false;
+        }
+
+        long start = Stopwatch.GetTimestamp();
+        reader.ReadInto(stored, architecture.Transposed(name), destination);
+        _readTicks += Stopwatch.GetTimestamp() - start;
+        return true;
+    }
+
     // A tensor read as stored (no transposition, no adapter adding to it): its rows are the store's rows.
     private bool AsStored(string name, string stored) =>
         !Deferred && !architecture.Transposed(name) && (Adapter is null || !stored.EndsWith(".weight", StringComparison.Ordinal) || !Adapter.Updates(stored[..^".weight".Length]));
@@ -490,18 +505,33 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
             return null;
         }
 
-        var bytes = GC.AllocateUninitializedArray<byte>(checked((int)type.ByteCount((long)k * n)));
-        long start = Stopwatch.GetTimestamp();
-        bool read = store.ReadStored(stored, bytes);
-        _readTicks += Stopwatch.GetTimestamp() - start;
-        if (!read)
+        // Read a piece at a time straight into the weight's memory (or through one buffer to the device's): never held twice.
+        long begun = Stopwatch.GetTimestamp(), reading = 0;
+        var weight = Abstraction.Generation.StoredWeight.FromRows(type, k, n, store.ScalingOf(stored), device, (first, count, destination) =>
         {
-            return null;
+            long start = Stopwatch.GetTimestamp();
+            bool read = store.ReadStoredRows(stored, first, count, destination) || first == 0 && count == n && store.ReadStored(stored, destination);
+            reading += Stopwatch.GetTimestamp() - start;
+            return read;
+        });
+        if (weight is null)
+        {
+            // A store that hands out whole tensors only, for a device filled a piece at a time.
+            var bytes = GC.AllocateUninitializedArray<byte>(checked((int)type.ByteCount((long)k * n)));
+            long start = Stopwatch.GetTimestamp();
+            bool read = store.ReadStored(stored, bytes);
+            reading += Stopwatch.GetTimestamp() - start;
+            if (!read)
+            {
+                _readTicks += reading;
+                return null;
+            }
+
+            weight = Abstraction.Generation.StoredWeight.FromStored(type, bytes, k, n, store.ScalingOf(stored), device);
         }
 
-        long begun = Stopwatch.GetTimestamp();
-        var weight = Abstraction.Generation.StoredWeight.FromStored(type, bytes, k, n, store.ScalingOf(stored), device);
-        _uploadTicks += Stopwatch.GetTimestamp() - begun;
+        _readTicks += reading;
+        _uploadTicks += Stopwatch.GetTimestamp() - begun - reading;
         _kept++;
         _keptBytes += weight.Bytes;
         return weight;

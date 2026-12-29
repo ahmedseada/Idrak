@@ -26,13 +26,15 @@ internal sealed class MergeCommand : Command
 
         Options:
           -o, --out DIR  the merged model, in the Hugging Face layout (model.safetensors, config, tokenizer)
-              --type T   the element type of the written weights (default bf16): any type with an encoder and a
-                         safetensors dtype (float8_e4m3, int8, a plug-in's); one other than bf16, f16 and f32 holds
-                         the matrices, and norms, biases and matrices of another width stay float32
+              --type T   the element type of the written weights (default bf16): any registered type with an
+                         encoder (float8_e4m3, int8, a plug-in's), or the one MODEL stores its matrices in (q8_0):
+                         those the adapter does not change are copied unchanged, the others need the encoder or
+                         become float32; norms, biases and matrices of another width stay float32
           -f, --force    write into a folder that is not empty
               --dry-run  check the adapter and say what would be written
 
-        The merge runs in float32 on the chosen device (-d); the merged model loads like any other (idrak chat DIR).
+        The merge runs in float32 on the CPU, a piece of a weight at a time as it is written (IDRAK_WEIGHT_PIECE_MB), so
+        a model of any size merges in little memory; the merged model loads like any other (idrak chat DIR).
 
         Examples:
           idrak merge Qwen/Qwen3-0.6B ./run/adapter -o ./qwen-tuned
@@ -67,9 +69,8 @@ internal sealed class MergeCommand : Command
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        using var model = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, null, null, null, adapter), autoWeights: false);
+        using var model = ModelWork.LoadToSave(context, local.Folder, adapter, out string? merged);
         ModelWork.SaveHuggingFace(model, output, type);
-        string? merged = model.Notes.FirstOrDefault(n => n.StartsWith("adapter ", StringComparison.Ordinal));
         long bytes = ModelCache.FolderBytes(output);
         context.Write($"Merged the {kind} adapter into {name}: {merged ?? "done"}");
         context.Write(string.Create(CultureInfo.InvariantCulture, $"Wrote {output} ({Units.Bytes(bytes)}, {ModelWork.NameOf(type)}) in {clock.Elapsed.TotalSeconds:F1} s. Try it: idrak run {output} \"Hello\""));
@@ -81,7 +82,7 @@ internal sealed class MergeCommand : Command
             ["out"] = output,
             ["type"] = ModelWork.NameOf(type),
             ["bytes"] = bytes,
-            ["notes"] = new JsonArray([.. model.Notes.Select(n => (JsonNode?)JsonValue.Create(n))]),
+            ["notes"] = new JsonArray([.. model.Notes.Concat(merged is null || model.Notes.Contains(merged) ? [] : [merged]).Select(n => (JsonNode?)JsonValue.Create(n))]),
         });
         return ExitCodes.Ok;
     }

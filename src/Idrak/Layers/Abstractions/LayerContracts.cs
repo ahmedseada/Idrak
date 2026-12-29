@@ -10,8 +10,19 @@ namespace Idrak.Layers.Abstractions;
 /// </summary>
 public interface INamedWeights
 {
-    /// <summary>The layer's stored weights: each one's name after the layer's path and its tensor, in order.</summary>
+    /// <summary>
+    /// The layer's stored weights: each one's name after the layer's path and its tensor, in order. For a weight kept in its
+    /// file's format, the tensor is its stored values as they are (<see cref="StoredWeight.StoredValues"/>), and
+    /// <see cref="StoredWeightOf"/> gives the weight.
+    /// </summary>
     IEnumerable<(string Name, Tensor Tensor)> NamedWeights();
+
+    /// <summary>
+    /// The weight <paramref name="name"/> of <see cref="NamedWeights"/> when the layer keeps it in its file's format, whose
+    /// stored rows are the checkpoint's (a projection's outputs, a table's entries): saved without being expanded. Null (the
+    /// default) when it is a tensor of floats.
+    /// </summary>
+    StoredWeight? StoredWeightOf(string name) => null;
 }
 
 /// <summary>

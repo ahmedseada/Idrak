@@ -82,6 +82,23 @@ internal abstract partial class DesktopTests : Tests
                 Check(recognizer is IdrakAudioCtcModel && synthesizer is IdrakAudioTtsModel, $"the folders read back: {recognizer.GetType().Name}, {synthesizer.GetType().Name}");
             }
 
+            // --dtype: the matrices in that type, for either kind of speech model, each a model that loads.
+            foreach (string kind in new[] { "ctc", "tts" })
+            {
+                string typed = Path.Combine(root, kind + "-int8");
+                AudioCliJson("create", kind == "ctc" ? ctcSpec : ttsSpec, "-o", typed, "--dtype", "int8", "-P", IdrakAudioPluginPath);
+                using (var reader = SafeTensorsReader.Open(Path.Combine(typed, "model.safetensors")))
+                {
+                    Check(reader.Tensors.Values.Any(t => t.Type == SafeTensorType.I8) && reader.Tensors.Values.Where(t => t.Shape.Length == 1).All(t => t.Type == SafeTensorType.F32),
+                        $"create --dtype int8 of the {kind} spec: {string.Join(", ", reader.Tensors.Values.Select(t => t.DType).Distinct())}");
+                }
+
+                using IDisposable loaded = kind == "ctc" ? SpeechModels.Load(typed) : SpeechSynthesisModels.Load(typed);
+            }
+
+            var untyped = AudioCli("create", ctcSpec, "-o", Path.Combine(root, "no-type"), "--dtype", "nosuchtype", "-P", IdrakAudioPluginPath);
+            Check(untyped.Code != 0 && untyped.Err.Contains("nosuchtype", StringComparison.Ordinal) && !Directory.Exists(Path.Combine(root, "no-type")), $"create in a type nobody registered: {untyped.Code} {untyped.Err}");
+
             // The library's Create with the same spec, tokenizer and seed writes the same weights.
             CreateTone(Path.Combine(root, "ctc-library"), tokenizer, Device.Cpu).Dispose();
             CreateToneTts(Path.Combine(root, "tts-library"), tokenizer, Device.Cpu).Dispose();

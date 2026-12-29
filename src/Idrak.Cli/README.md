@@ -302,7 +302,7 @@ The model cache: what `pull` downloads is what loading reads (Hugging Face model
 | `idrak merge` | Merge a LoRA or DoRA adapter into the base weights |
 | `idrak inspect` (`i`) | Tensor names, shapes, types and metadata of a GGUF, safetensors or .ikm file |
 | `idrak verify` | Check a cached model's files: sizes, hashes where the hub gives them, readable tensors |
-| `idrak convert` | Convert between GGUF and Hugging Face folders (safetensors bf16, f16, f32) |
+| `idrak convert` | Convert between GGUF and Hugging Face folders (safetensors bf16, f16, f32, any registered type with an encoder, or the type the file stores, copied unchanged), a piece of a weight at a time |
 | `idrak diff` | Which tensors differ between two checkpoints, and by how much |
 | `idrak families` | Supported model families and what each supports (windows, soft-capping, RoPE scalings, experts, GGUF) |
 
@@ -749,6 +749,7 @@ stored by `idrak login`, not here. The most used:
 | `IDRAK_CACHE` | The cache folder (`--cache` wins) |
 | `IDRAK_PACKED_CACHE`, `IDRAK_PACKED_CACHE_DIR` | Whether int8 and int4 weights are kept between loads (default on; `0` or `off`: quantized on every load) and their folder (default `packed` in the cache folder); `--packed-cache` wins |
 | `IDRAK_KEEP_PACKED` | Whether weights stored in a format of their own (GGUF block formats such as q4_k, F8 or I8 with scales) stay in it in memory, about the file's size, where the device multiplies it (default on; `0` or `off`: expanded to float32 at load; the same results either way). The load says `weights kept packed: …` or `weights expanded: …` |
+| `IDRAK_WEIGHT_PIECE_MB` | How much of a weight is held besides the weight itself while it is read, converted, uploaded or written, in MiB (default 16): a load, a save, `convert` and `merge` go through a large tensor a piece of this size at a time, never whole |
 | `IDRAK_WEIGHT_MAPPING` | Whether a decoder's weights are read in place from the checkpoint's file mapping: `map` (default: a split model's CPU layers and lazily built layers read float32 weights, and formats kept as stored, where the file's pages lie, so the system's page cache holds them once; the same results) or `copy` (every weight copied into memory, as before). The load says `weights mapped: …` |
 | `IDRAK_DEFAULT_DTYPE` | The element type a run computes in on each device: `auto` (default: what the device computes natively as its backend reports it, bfloat16, else float16, else float32), `float32` (results as before), `bfloat16` (`bf16`) or `float16` (`f16`). A 16-bit run multiplies in its type with float32 sums and chooses its weights among the 16-bit and smaller formats; the load says `element type: bfloat16 on cuda:0 (picked by auto: …)` or `(selected by the user (--dtype))` for each device. `--dtype` (run, serve, ui, tune, pretrain, bench) wins |
 | `IDRAK_KV_CACHE_TYPE` | The KV cache format when `--kv` names none: `auto` (default: the run's element type, a bfloat16 cache for a bfloat16 run), `float32`, `bfloat16`, `int8` or a registered format |

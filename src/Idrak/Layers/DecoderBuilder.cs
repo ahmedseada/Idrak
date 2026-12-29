@@ -56,8 +56,7 @@ public static class DecoderBuilder
         {
             Tensor Tensor(string name, int[] shape, Func<float[]> fallback)
             {
-                var values = weights is null ? fallback() : weights.Read(name, shape) ?? throw new InvalidDataException($"The weights have no '{name}' {Idrak.Abstraction.Tensor.FormatShape(shape)}.");
-                return Idrak.Abstraction.Tensor.Persistent(values, shape, device, requiresGrad: true);
+                return weights is null ? Idrak.Abstraction.Tensor.Persistent(fallback(), shape, device, requiresGrad: true) : Trainable(weights, name, shape, device);
             }
 
             float[] Uniform(int count, float bound) => [.. Enumerable.Range(0, count).Select(_ => (random.NextSingle() * 2f - 1f) * bound)];
@@ -133,7 +132,8 @@ public static class DecoderBuilder
                         return Linear.FromPacked(kept, b);
                     }
 
-                    return Linear.FromWeights(Idrak.Abstraction.Tensor.Persistent(Values(), shape, device, requiresGrad: true), b);
+                    return Linear.FromWeights(weights is not null && tiedTable is null ? Trainable(weights, $"{name}.weight", shape, device)
+                        : Idrak.Abstraction.Tensor.Persistent(Values(), shape, device, requiresGrad: true), b);
                 }
 
                 // Packed weights a load keeps (PretrainedOptions.PackedCache): read back when kept for the same stored tensor,
@@ -233,7 +233,8 @@ public static class DecoderBuilder
                     ? BFloat16Weight.FromValues(EmbeddingValues(), spec.Vocabulary, spec.Dim, device)
                     : weights.ReadBFloat16("embed.weight", [spec.Vocabulary, spec.Dim], device)
                         ?? throw new InvalidDataException($"The weights have no 'embed.weight' [{spec.Vocabulary}, {spec.Dim}]."))
-                : Embedding.FromWeights(Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
+                : Embedding.FromWeights(embeddingValues is null && weights is not null ? Trainable(weights, "embed.weight", [spec.Vocabulary, spec.Dim], device)
+                    : Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
             embedding.Name = "embed";
             created.Add(embedding);
             if (embedding.BFloat16 is { } table && device.Backend.Offload is { } offload)
@@ -456,4 +457,9 @@ public static class DecoderBuilder
     }
 
     private static float[] Transpose(float[] values, int rows, int columns) => HostParallel.Transpose(values, rows, columns);
+
+    // The float32 weight `name` [shape] on `device`, a parameter: read straight into its memory where the source can.
+    private static Tensor Trainable(IWeightSource weights, string name, int[] shape, Device device) =>
+        Models.StoredWeights.Filled(shape, device, requiresGrad: true, values => weights.ReadInto(name, shape, values),
+            () => weights.Read(name, shape) ?? throw new InvalidDataException($"The weights have no '{name}' {Idrak.Abstraction.Tensor.FormatShape(shape)}."));
 }

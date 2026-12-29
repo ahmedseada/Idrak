@@ -250,7 +250,7 @@ internal sealed class OnnxTensor
     private static float[] BFloat16s(ReadOnlySpan<byte> raw, int count)
     {
         var values = new float[count];
-        Idrak.Models.StoredFloats.WidenBFloat16(raw, values);
+        Idrak.Models.WeightEncoding.Decode(ElementType.BFloat16, raw, values);
         return values;
     }
 

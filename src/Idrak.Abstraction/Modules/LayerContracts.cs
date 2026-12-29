@@ -49,6 +49,13 @@ public interface IPackableLinear : ILinearLayer
     /// weights the layer holds, which it lets go of); nothing when it holds that format already.
     /// </summary>
     void Reserve(PackedFormat format);
+
+    /// <summary>
+    /// Holds <paramref name="weight"/> ([in, out], on the layer's device) from now on, letting go of the weights it holds: a
+    /// weight loaded in the format it is stored in (<see cref="StoredWeight"/>). The layer owns it.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The layer holds the built-in packed formats only (the default).</exception>
+    void Hold(IPackedWeight weight) => throw new NotSupportedException($"{GetType().Name} holds no weight packed as {weight.Name}: it implements no {nameof(IPackableLinear)}.{nameof(Hold)}.");
 }
 
 /// <summary>

@@ -58,9 +58,10 @@ public class Operation
     public IReadOnlyList<string> IndexParameters { get; internal init; } = [];
 
     /// <summary>
-    /// The parameter holding a weight as it is stored, whose element type chooses the kernel (<see cref="Ops.StoredMatMul"/>
-    /// and <see cref="Ops.ExpandStored"/>: "weight"): a kernel may be registered
-    /// for some types only (<see cref="Kernels.RegisterFor"/>). Null for any other operation.
+    /// The parameter whose element type chooses the kernel: a weight as it is stored (<see cref="Ops.StoredMatMul"/>,
+    /// <see cref="Ops.StoredGather"/>: "weight"), the experts' weights, all of one type (<see cref="Ops.ExpertStoredMatMul"/>:
+    /// "experts"), or the type itself (<see cref="Ops.KeyValueWriteStored"/>, <see cref="Ops.AttentionStored"/>: "type").
+    /// A kernel may be registered for some types only (<see cref="Kernels.RegisterFor"/>). Null for any other operation.
     /// </summary>
     public string? TypeParameter { get; internal init; }
 

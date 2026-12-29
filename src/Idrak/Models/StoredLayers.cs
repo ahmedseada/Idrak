@@ -149,7 +149,12 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{prefix}.weight' is {Abstraction.Tensor.FormatShape(shape)}, the configuration says [{outFeatures}, {inFeatures}].");
         }
 
-        var weight = Parameter(prefix + ".weight", store.ReadTransposed(prefix + ".weight"), [inFeatures, outFeatures], shape, transposed: true);
+        var weight = StoredWeights.Transposed(store, prefix + ".weight", [inFeatures, outFeatures], Device, Trainable);
+        if (Trainable)
+        {
+            _trained.Add(new StoredParameter(prefix + ".weight", weight, shape, true));
+        }
+
         return Layers.Linear.FromWeights(weight, store.Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null);
     }
 

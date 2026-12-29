@@ -14,6 +14,17 @@ public interface IWeightSource
     float[]? Read(string name, IReadOnlyList<int> shape);
 
     /// <summary>
+    /// Reads the tensor <paramref name="name"/> (<paramref name="shape"/>) into <paramref name="destination"/>: the values
+    /// <see cref="Read"/> gives, written straight into the memory the weight is kept in, so a large one is never held twice.
+    /// False, having written nothing, when the source has not the tensor or reads it through <see cref="Read"/> only (the
+    /// default): the caller does that.
+    /// </summary>
+    /// <param name="name">The tensor's name.</param>
+    /// <param name="shape">Its shape.</param>
+    /// <param name="destination">As many values as <paramref name="shape"/> has.</param>
+    bool ReadInto(string name, IReadOnlyList<int> shape, Span<float> destination) => false;
+
+    /// <summary>
     /// Reads rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the matrix
     /// <paramref name="name"/> [rows, columns] (<paramref name="shape"/>, as <see cref="Read"/> takes it) into
     /// <paramref name="destination"/>: the values <see cref="Read"/> gives for those rows. So a large matrix (an embedding

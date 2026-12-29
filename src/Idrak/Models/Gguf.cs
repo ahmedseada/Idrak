@@ -187,7 +187,10 @@ public sealed partial class GgufFile : IDisposable
 
     /// <summary>
     /// Dequantizes blocks of <paramref name="type"/> into float32 values (in parallel over blocks): the type is looked up
-    /// once in <see cref="GgufTypes"/>, then its <see cref="IGgufType.Dequantize"/> runs on all the blocks.
+    /// once in <see cref="GgufTypes"/>, then its element type widens ranges of the blocks (<see cref="ElementType.Decode"/>:
+    /// the faster of its block program and its <see cref="IGgufType.Dequantize"/> on this machine, which give the same
+    /// values), or its <see cref="IGgufType.Dequantize"/> runs on all of them when it splits the work itself
+    /// (<see cref="IGgufType.SplitsWork"/>).
     /// </summary>
     public static void Dequantize(int type, ReadOnlySpan<byte> raw, Span<float> values)
     {
@@ -198,8 +201,39 @@ public sealed partial class GgufFile : IDisposable
             throw new ArgumentException($"{raw.Length} bytes hold fewer than {blocks} blocks of {info.Name}.", nameof(raw));
         }
 
-        info.Dequantize(raw, values);
+        values = values[..(blocks * info.BlockValues)];
+        if (!info.SplitsWork && GgufElementTypes.For(type) is { ToFloat32: not null } element)
+        {
+            WeightEncoding.Decode(element, raw, values);
+            return;
+        }
+
+        Split(info, raw, values);
     }
+
+    // A type's own dequantizer over a tensor's blocks: once when it splits them itself, else on ranges of them on every thread.
+    internal static unsafe void Split(IGgufType type, ReadOnlySpan<byte> raw, Span<float> values)
+    {
+        int blockValues = type.BlockValues, blockBytes = type.BlockBytes, blocks = values.Length / blockValues;
+        if (type.SplitsWork || values.Length < 2 * SplitGrain)
+        {
+            type.Dequantize(raw, values);
+            return;
+        }
+
+        // The workers cannot capture spans, so they read and write the pinned memory through pointers (no copies of the
+        // input or the output).
+        fixed (byte* input = raw)
+        fixed (float* output = values)
+        {
+            nint source = (nint)input, target = (nint)output;
+            HostParallel.For(blocks, Math.Max(1, SplitGrain / blockValues), (first, last) =>
+                type.Dequantize(new ReadOnlySpan<byte>((byte*)source + (long)first * blockBytes, checked((last - first) * blockBytes)),
+                    new Span<float>((float*)target + (long)first * blockValues, (last - first) * blockValues)));
+        }
+    }
+
+    private const int SplitGrain = 1 << 16;                                 // the fewest values worth a thread of their own
 
     // The built-in types, which LibraryRegistrations registers in GgufTypes: id, name, values and bytes per block.
     internal static IEnumerable<(int Id, IGgufType Type)> BuiltInTypes() =>
@@ -221,50 +255,33 @@ public sealed partial class GgufFile : IDisposable
 
         public int BlockBytes => blockBytes;
 
+        public bool SplitsWork => false;
+
         public void Dequantize(ReadOnlySpan<byte> raw, Span<float> values) => DequantizeBuiltIn(id, blockValues, blockBytes, raw, values);
 
         public override string ToString() => name;
     }
 
-    // A built-in type's blocks (see BuiltInTypes).
-    internal static unsafe void DequantizeBuiltIn(int type, int blockValues, int blockBytes, ReadOnlySpan<byte> raw, Span<float> values)
+    // A built-in type's blocks (see BuiltInTypes), one after another: ggml's own computation, which the types' block programs
+    // are checked against, and what widens them where programs cannot be compiled.
+    private static void DequantizeBuiltIn(int type, int blockValues, int blockBytes, ReadOnlySpan<byte> raw, Span<float> values)
     {
-        int blocks = values.Length / blockValues;
-        if (type == 0)
+        switch (type)
         {
-            StoredFloats.ReadFloat32(raw, values);                     // little-endian on every machine
-            return;
+            case 0:
+                StoredFloats.ReadFloat32(raw, values);                 // little-endian on every machine
+                return;
+            case 1:
+                StoredFloats.WidenFloat16(raw, values);
+                return;
+            case 30:
+                StoredFloats.WidenBFloat16(raw, values);
+                return;
         }
 
-        // Blocks are independent: split them across threads. The workers cannot capture spans, so they read and write the
-        // pinned memory through pointers (no copies of the input or the output).
-        fixed (byte* input = raw)
-        fixed (float* output = values)
+        for (int b = 0, blocks = values.Length / blockValues; b < blocks; b++)
         {
-            nint source = (nint)input, target = (nint)output;
-            switch (type)
-            {
-                case 1:
-                    Idrak.Abstraction.Devices.HostParallel.For(values.Length, 1 << 16, (first, last) =>
-                        StoredFloats.WidenFloat16(new ReadOnlySpan<byte>((byte*)source + 2L * first, 2 * (last - first)),
-                            new Span<float>((float*)target + first, last - first)));
-                    return;
-                case 30:
-                    Idrak.Abstraction.Devices.HostParallel.For(values.Length, 1 << 16, (first, last) =>
-                        StoredFloats.WidenBFloat16(new ReadOnlySpan<byte>((byte*)source + 2L * first, 2 * (last - first)),
-                            new Span<float>((float*)target + first, last - first)));
-                    return;
-            }
-
-            Parallel.For(0, (blocks + 1023) / 1024, chunk =>
-            {
-                int first = chunk * 1024, last = Math.Min(blocks, first + 1024);
-                for (int b = first; b < last; b++)
-                {
-                    DequantizeBlock(type, new ReadOnlySpan<byte>((byte*)source + (long)b * blockBytes, blockBytes),
-                        new Span<float>((float*)target + (long)b * blockValues, blockValues));
-                }
-            });
+            DequantizeBlock(type, raw.Slice(checked(b * blockBytes), blockBytes), values.Slice(b * blockValues, blockValues));
         }
     }
 

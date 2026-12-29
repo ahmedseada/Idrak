@@ -290,9 +290,10 @@ internal static class ModelChoices
     /// Without <c>-w</c> (or with <c>-w auto</c>) the weights' format is chosen before any weight is read
     /// (<see cref="PretrainedOptions.AutoWeights"/>: the largest that fits the device's free memory with the key/value room
     /// of the context), and the choice is said; <paramref name="autoWeights"/> false keeps float32 then (a reference
-    /// model, a conversion).
+    /// model, a conversion). <paramref name="deferred"/> opens the model without reading a weight
+    /// (<see cref="PretrainedOptions.Deferred"/>: a model that is only written again).
     /// </remarks>
-    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null, bool autoWeights = true)
+    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null, bool autoWeights = true, bool deferred = false)
     {
         device ??= context.Device;
         string folder = Resolve(context, choice.Model);
@@ -320,6 +321,7 @@ internal static class ModelChoices
                 HeadFormatName = HeadFormat(choice.HeadWeights),
                 MaxPositions = choice.Context,
                 MergeAdapter = choice.Adapter,
+                Deferred = deferred,
                 AutoWeights = auto,
                 AutoWeightsContext = choice.Context ?? DefaultContext,
                 DeviceLayers = choice.DeviceLayers,
