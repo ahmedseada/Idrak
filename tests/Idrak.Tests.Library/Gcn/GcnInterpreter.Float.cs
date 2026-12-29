@@ -11,6 +11,20 @@ namespace Idrak.Tests.Gcn;
 /// v_rsq_f32 1/√x; a kernel's result may so differ from the device's by about an ULP per such step, which the
 /// device-against-CPU tolerance covers. v_mad_f32 and v_mac_f32 round the product before the add and flush
 /// denormals, as gfx9 does.
+/// <para>
+/// With <see cref="Inexact"/> those seven err as the hardware may, so that two kernels claimed equal bit for bit are
+/// proven to take the same instructions on the same values, not only the same mathematics. The error is a fixed function
+/// of the instruction and its input's bits: other inputs err otherwise, one input always alike, on every machine.
+/// </para>
+/// <para>
+/// What is allowed, from LLVM 21's AMDGPU backend (no accuracy is taken from a card): v_rcp_f32 and v_rsq_f32 "do not
+/// support denormals", with "a worst case error of 1 ulp" by AMD's documentation (AMDGPUCodeGenPrepare.cpp,
+/// optimizeWithRcp); v_sqrt_f32, "the raw instruction is 1 ulp" (there, visitSqrt); v_exp_f32 and v_log_f32, "1ULP
+/// accuracy for float", no denormal inputs (AMDGPUUsage.rst, llvm.exp2 and llvm.log2). So an exact value that is no
+/// float gives either of the two floats around it (each less than 1 ulp away), an exact one itself, and denormal inputs
+/// and results are zeros of their sign. For v_sin_f32 and v_cos_f32 no bound is documented there; published measurements
+/// of a card give an absolute error of about 2^-23 near their zeros, so they are taken wrong by up to 2^-23, absolutely.
+/// </para>
 /// </summary>
 /// <remarks>
 /// 2^x, log2 x, sin and cos are the interpreter's own series in double precision (exact reductions, a fixed number of
@@ -31,6 +45,76 @@ internal static class GcnFloat
     internal static Half H(ulong bits) => BitConverter.UInt16BitsToHalf((ushort)bits);
 
     internal static ulong B(Half value) => BitConverter.HalfToUInt16Bits(value);
+
+    // Follows a test into whatever threads it starts.
+    private static readonly AsyncLocal<bool?> s_inexact = new();
+
+    private static readonly bool s_inexactRun = Environment.GetEnvironmentVariable("IDRAK_GCN_INEXACT") == "1";
+
+    /// <summary>
+    /// Whether the approximate instructions err as the hardware may (see the class): for what a test runs through
+    /// <see cref="RunInexact"/>, or for the whole run with IDRAK_GCN_INEXACT=1.
+    /// </summary>
+    internal static bool Inexact => s_inexact.Value ?? s_inexactRun;
+
+    /// <summary>Whether an approximate instruction has run since this was last set false (a second run with them inexact proves nothing without one).</summary>
+    internal static bool Approximated { get; set; }
+
+    /// <summary>Runs <paramref name="run"/> with <see cref="Inexact"/> on.</summary>
+    internal static void RunInexact(Action run)
+    {
+        bool? before = s_inexact.Value;
+        s_inexact.Value = true;
+        try
+        {
+            run();
+        }
+        finally
+        {
+            s_inexact.Value = before;
+        }
+    }
+
+    // The instructions' own streams of errors.
+    private const uint RcpErrors = 1, RsqErrors = 2, SqrtErrors = 3, ExpErrors = 4, LogErrors = 5, SinErrors = 6, CosErrors = 7;
+
+    // 32 even bits of the instruction and its input (a bijection of the input for each instruction: Murmur3's finalizer).
+    private static uint ErrorBits(float x, uint instruction)
+    {
+        uint h = BitConverter.SingleToUInt32Bits(x) ^ (instruction * 0x9E3779B9u);
+        h = (h ^ (h >> 16)) * 0x85EBCA6Bu;
+        h = (h ^ (h >> 13)) * 0xC2B2AE35u;
+        return h ^ (h >> 16);
+    }
+
+    // A value of an instruction right to 1 ulp: rounded to nearest, or with Inexact either float around it, by the input.
+    private static float Rounded(double exact, float x, uint instruction)
+    {
+        float nearest = (float)exact;
+        Approximated = true;
+        if (!Inexact)
+        {
+            return nearest;
+        }
+
+        if (nearest != exact && float.IsFinite(nearest) && (ErrorBits(x, instruction) & 1) != 0)
+        {
+            float other = nearest < exact ? MathF.BitIncrement(nearest) : MathF.BitDecrement(nearest);
+            nearest = float.IsFinite(other) ? other : nearest;
+        }
+
+        return Flush(nearest);
+    }
+
+    // The input of an instruction that reads no denormals.
+    private static float Input(float x) => Inexact ? Flush(x) : x;
+
+    // A sine or cosine, with Inexact off by up to 2^-23 of 1 (never past ±1; a zero stays one).
+    private static float Turned(double exact, float x, uint instruction)
+    {
+        Approximated = true;
+        return !Inexact || exact == 0 ? (float)exact : (float)Math.Clamp(exact + (ErrorBits(x, instruction) / (double)uint.MaxValue * 2 - 1) * Math.ScaleB(1, -23), -1, 1);
+    }
 
     /// <summary>A denormal flushed to a zero of its sign.</summary>
     internal static float Flush(float x) => float.IsSubnormal(x) ? (float.IsNegative(x) ? -0f : 0f) : x;
@@ -98,13 +182,17 @@ internal static class GcnFloat
 
     internal static float MulLegacy(float a, float b) => a == 0 || b == 0 ? 0f : a * b;
 
-    internal static float Exp(float x) => (float)Exp2(x);
+    internal static float Exp(float x) => Rounded(Exp2(Input(x)), x, ExpErrors);
 
-    internal static float Log(float x) => x == 0 ? float.NegativeInfinity : x < 0 ? float.NaN : (float)Log2(x);
+    internal static float Log(float x)
+    {
+        float v = Input(x);
+        return v == 0 ? float.NegativeInfinity : v < 0 ? float.NaN : Rounded(Log2(v), x, LogErrors);
+    }
 
-    internal static float Sin(float x) => float.IsFinite(x) ? (float)SinTurns(x - Math.Round((double)x)) : float.NaN;
+    internal static float Sin(float x) => float.IsFinite(x) ? Turned(SinTurns(x - Math.Round((double)x)), x, SinErrors) : float.NaN;
 
-    internal static float Cos(float x) => float.IsFinite(x) ? (float)SinTurns(0.25 - Math.Abs(x - Math.Round((double)x))) : float.NaN;
+    internal static float Cos(float x) => float.IsFinite(x) ? Turned(SinTurns(0.25 - Math.Abs(x - Math.Round((double)x))), x, CosErrors) : float.NaN;
 
     private const double Ln2 = 0.6931471805599453;
 
@@ -187,9 +275,11 @@ internal static class GcnFloat
         return sum;
     }
 
-    internal static float Rcp(float x) => (float)(1.0 / x);
+    internal static float Rcp(float x) => Rounded(1.0 / Input(x), x, RcpErrors);
 
-    internal static float Rsq(float x) => (float)(1.0 / Math.Sqrt(x));
+    internal static float Rsq(float x) => Rounded(1.0 / Math.Sqrt(Input(x)), x, RsqErrors);
+
+    internal static float Sqrt(float x) => Rounded(Math.Sqrt(Input(x)), x, SqrtErrors);
 
     internal static float Fract(float x)
     {

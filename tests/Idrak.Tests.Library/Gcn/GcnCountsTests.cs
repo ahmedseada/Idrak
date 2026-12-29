@@ -98,7 +98,8 @@ internal abstract partial class Tests
             }
         }
 
-        Check(changed.Count == 0, $"the outputs' bits differ from the pinned ones (the same bits expected): {string.Join("; ", changed)}");
+        // Pinned with the approximate instructions exact: with them off by what a device may be, the bits are others.
+        Check(changed.Count == 0 || GcnFloat.Inexact, $"the outputs' bits differ from the pinned ones (the same bits expected): {string.Join("; ", changed)}");
     }
 
     // The causal attention forward pass the backward passes above start from (row r of a head over positions 0..r): the

@@ -197,7 +197,7 @@ internal static partial class GcnSemantics
         F32(t, "v_rcp_f32", Rcp);
         F32(t, "v_rcp_iflag_f32", Rcp);
         F32(t, "v_rsq_f32", Rsq);
-        F32(t, "v_sqrt_f32", MathF.Sqrt);
+        F32(t, "v_sqrt_f32", Sqrt);
         F32(t, "v_sin_f32", Sin);
         F32(t, "v_cos_f32", Cos);
         F32(t, "v_frexp_mant_f32", FrexpMant);

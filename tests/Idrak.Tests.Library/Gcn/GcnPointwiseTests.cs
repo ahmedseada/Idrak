@@ -69,7 +69,7 @@ internal abstract partial class Tests
         [
             ("gcn kernels: element-wise: GcnKernels.All (fill_f32, the element-wise and the row kernels) assembles into one code object for gfx900, gfx906, gfx908 and gfx90c, every kernel found in it by name; each element-wise kernel declares its argument list, its block of 256 and the dispatch packet, and its printed text reads back to the same bytes", PointwiseAll),
             .. cases.Select(c => ($"gcn kernels: element-wise {c.Kernel}, {c.What}: in the interpreter for gfx90c, gfx906, gfx1030 and gfx1100 over 1, 255, 1,000 and about 70,000 elements (grids of 1 to 5 blocks) and about 4,100 misaligned ones, special values included, against the CPU backend {(c.Exact ? "bit for bit" : string.Create(CultureInfo.InvariantCulture, $"within {c.Tolerance:G}"))}; no missing wait, race or access out of range, nothing outside the count written",
-                (Action<Device>)(device => PointwiseCheck(device, c)))),
+                c.Exact ? AlsoInexact(device => PointwiseCheck(device, c)) : device => PointwiseCheck(device, c))),
         ];
     }
 

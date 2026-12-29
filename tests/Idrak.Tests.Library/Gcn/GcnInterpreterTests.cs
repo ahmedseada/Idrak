@@ -24,7 +24,9 @@ internal abstract partial class Tests
         ("gcn interpreter: the snippets decode as llvm-objdump prints them; a bounds check and an if/else narrow EXEC (two waves, the last partial): each lane takes its branch, no lane past the count stores", GcnInterpreterDivergent),
         ("gcn interpreter: a sum in LDS across four waves (s_barrier before each step of a fixed tree) equals the same tree on the CPU bit for bit, under three seeds", GcnInterpreterReduce),
         ("gcn interpreter: lane movement: DPP (row_shr with bound_ctrl, quad_perm, row_bcast under a row mask, wave_shr, row_mirror), ds_swizzle, ds_bpermute, readlane, writelane, mbcnt, readfirstlane under a narrowed EXEC, SDWA selections", GcnInterpreterLanes),
-        ("gcn interpreter: float32: LLVM's division sequence (div_scale, rcp, fma, div_fmas, div_fixup) gives a / b within an ULP, over- and underflow and the special cases included; transcendentals, fma, mad, med3, clamp, conversions and rounding as the CPU computes them", GcnInterpreterMath),
+        ("gcn interpreter: float32: LLVM's division sequence (div_scale, rcp, fma, div_fmas, div_fixup) gives a / b within an ULP, over- and underflow and the special cases included; transcendentals, fma, mad, med3, clamp, conversions and rounding as the CPU computes them", AlsoInexact(GcnInterpreterMath)),
+        ("gcn interpreter: inexact: rcp, rsq, sqrt, exp and log give either float around the exact value (an exact one itself, denormals as zeros), sin and cos are off by 2^-23 at most; an input errs always alike, others otherwise; off again after the run", GcnInterpreterInexact),
+        ("gcn interpreter: ds_bpermute_b32 reaches all 64 lanes on gfx90c and the lane's own 32 on gfx1030 and gfx1100", GcnInterpreterPermute),
         ("gcn interpreter: a missing s_waitcnt fails loudly with both offsets: a load used before vmcnt retires it, vmcnt(2) where the second of two loads is used, two SMEM loads waited with lgkmcnt(1), LDS reads used early, a write over a pending load, LDS written without lgkmcnt(0) before the s_barrier", GcnInterpreterMissingWaits),
         ("gcn interpreter: races fail loudly: LDS read and written by two waves with no s_barrier between, two workgroups writing the same bytes", GcnInterpreterRaces),
         ("gcn interpreter: out-of-range accesses are reported, never ignored: a store and a load past a storage, LDS past the workgroup's size; and registers past the descriptor's counts", GcnInterpreterOutOfRange),
@@ -383,6 +385,122 @@ internal abstract partial class Tests
         return Math.Abs(x - y);
     }
 
+    // The smallest normal float.
+    private const float Smallest = 1.17549435e-38f;
+
+    // A test of kernels in the interpreter that runs again with the approximate instructions off by what the hardware may be
+    // (GcnFloat.Inexact), when its kernels use one: for those that claim equal bits, which two kernels otherwise keep
+    // here by reaching one value through different instructions, and lose on a device.
+    private static Action<Device> AlsoInexact(Action<Device> test) => device =>
+    {
+        GcnFloat.Approximated = false;
+        test(device);
+        if (!GcnFloat.Approximated || GcnFloat.Inexact)
+        {
+            return;
+        }
+
+        try
+        {
+            GcnFloat.RunInexact(() => test(device));
+        }
+        catch (Exception e) when (e is not SkippedException)
+        {
+            throw new Exception($"with rcp, rsq, sqrt, exp, log, sin and cos off by what the hardware may be (right with them exact): {e.Message}", e);
+        }
+    };
+
+    internal static void GcnInterpreterInexact(Device device)
+    {
+        _ = device;
+        const int Count = 200_000;
+        static float Flushed(double value) => Math.Abs((float)value) < Smallest ? 0f * (float)value : (float)value;
+        var random = new Random(36);
+        (string Name, Func<float, float> Run, Func<double, double> Exact, bool Turns)[] functions =
+        [
+            ("v_rcp_f32", GcnFloat.Rcp, v => 1 / v, false), ("v_rsq_f32", GcnFloat.Rsq, v => 1 / Math.Sqrt(v), false), ("v_sqrt_f32", GcnFloat.Sqrt, Math.Sqrt, false),
+            ("v_exp_f32", GcnFloat.Exp, v => Math.Pow(2, v), false), ("v_log_f32", GcnFloat.Log, Math.Log2, false),
+            ("v_sin_f32", GcnFloat.Sin, v => Math.Sin(2 * Math.PI * (v - Math.Round(v))), true), ("v_cos_f32", GcnFloat.Cos, v => Math.Cos(2 * Math.PI * (v - Math.Round(v))), true),
+        ];
+        bool before = GcnFloat.Inexact;
+        foreach (var (name, run, exact, turns) in functions)
+        {
+            GcnFloat.RunInexact(() =>
+            {
+                Check(GcnFloat.Inexact, "RunInexact turns the mode on");
+                int off = 0;
+                double most = 0;
+                for (int i = 0; i < Count; i++)
+                {
+                    float x = turns || name == "v_exp_f32" ? (float)(random.NextDouble() * 200 - 100) : (float)Math.Pow(2, random.NextDouble() * 200 - 100);
+                    float got = run(x);
+                    Check(BitConverter.SingleToInt32Bits(run(x)) == BitConverter.SingleToInt32Bits(got), $"{name} of {x:R}: another answer the second time");
+                    double right = exact(x);
+                    // The spacing of floats at the value, as a double (exact's own error is far below it).
+                    double ulp = MathF.BitIncrement(MathF.Abs((float)right)) - (double)MathF.Abs((float)right), error = turns ? Math.Abs(got - right) / Math.ScaleB(1, -23) : Math.Abs(got - right) / ulp;
+                    Check(error <= (turns ? 1.26 : 1.0001), $"{name} of {x:R}: {got:R} for {right:R}, {error:F3} {(turns ? "times 2^-23" : "ULP")}");
+                    most = Math.Max(most, error);
+                    off += got != (float)right ? 1 : 0;
+                }
+
+                Check(off > Count / 5 && off < Count * (turns ? 1 : 0.8) && most > 0.9, $"{name}: {off} of {Count} answers are not the rounded value, the largest error {most:F2}");
+            });
+        }
+
+        GcnFloat.RunInexact(() =>
+        {
+            foreach (var (name, got, right) in new[]
+                     {
+                         ("rcp 4", GcnFloat.Rcp(4), 0.25f), ("rcp -0", GcnFloat.Rcp(-0f), float.NegativeInfinity), ("rcp ∞", GcnFloat.Rcp(float.PositiveInfinity), 0f), ("rcp 1e-40", GcnFloat.Rcp(1e-40f), float.PositiveInfinity),
+                         ("rcp 3e38", GcnFloat.Rcp(3e38f), Flushed(1 / 3e38)), ("rsq 16", GcnFloat.Rsq(16), 0.25f), ("rsq 0", GcnFloat.Rsq(0), float.PositiveInfinity), ("rsq -1", GcnFloat.Rsq(-1), float.NaN),
+                         ("sqrt 9", GcnFloat.Sqrt(9), 3f), ("sqrt 1e-40", GcnFloat.Sqrt(1e-40f), 0f), ("exp 3", GcnFloat.Exp(3), 8f), ("exp 0", GcnFloat.Exp(0), 1f), ("exp -130", GcnFloat.Exp(-130), 0f),
+                         ("exp 200", GcnFloat.Exp(200), float.PositiveInfinity), ("log 8", GcnFloat.Log(8), 3f), ("log 1", GcnFloat.Log(1), 0f), ("log 1e-40", GcnFloat.Log(1e-40f), float.NegativeInfinity),
+                         ("log -1", GcnFloat.Log(-1), float.NaN), ("sin 0", GcnFloat.Sin(0), 0f), ("sin ∞", GcnFloat.Sin(float.PositiveInfinity), float.NaN),
+                     })
+            {
+                Check(BitConverter.SingleToInt32Bits(got) == BitConverter.SingleToInt32Bits(right) || (float.IsNaN(got) && float.IsNaN(right)), $"{name}: {got:R}, expected {right:R}");
+            }
+        });
+        Check(GcnFloat.Inexact == before, "RunInexact leaves the mode as it was");
+    }
+
+    // Each lane's number read by ds_bpermute from lane 63 - lane.
+    private const string PermuteKernel = """
+        .kernel permute
+        .arg out, 8, global
+        .reqd_workgroup_size 64, 1, 1
+        .user_sgpr kernarg_segment_ptr
+          s_load_dwordx2 %s[4:5], s[0:1], 0x0
+          v_and_b32_e32 %v1, 63, v0
+          v_sub_u32_e32 %v2, 63, %v1
+          v_lshlrev_b32_e32 %v2, 2, %v2
+          v_lshlrev_b32_e32 %v3, 2, %v1
+          ds_bpermute_b32 %v4, %v2, %v1
+          global_store_dword %v3, %v4, %s[4:5]
+          s_endpgm
+        """;
+
+    internal static void GcnInterpreterPermute(Device device)
+    {
+        _ = device;
+        foreach (var (cpu, half) in new[] { ("gfx90c", 0), ("gfx1030", 32), ("gfx1100", 32) })
+        {
+            var isa = GcnIsaVersion.Parse(cpu);
+            var target = KernelTarget(isa);
+            using var asm = new GcnAssembler(target, isa);
+            var image = GcnCodeObjectReader.Read(GcnCodeObject.Write(target, isa, 5, [asm.AssembleKernel(System.Text.Encoding.UTF8.GetBytes(PermuteKernel), null)]), "permute");
+            var memory = new GcnMemory();
+            ulong output = memory.Map("out", 64 * 4);
+            GcnInterpreter.Run(image, memory, new GcnDispatch { Workgroups = (1, 1, 1), WorkgroupSize = (64, 1, 1), Arguments = Arguments(output) });
+            uint[] got = memory.Read<uint>(output, 64);
+            for (int lane = 0; lane < 64; lane++)
+            {
+                int from = half == 0 ? 63 - lane : (lane & half) | (half - 1 - (lane & (half - 1)));
+                Check(got[lane] == from, $"{cpu}, lane {lane}: ds_bpermute_b32 reads lane {got[lane]}, expected {from}");
+            }
+        }
+    }
+
     internal static void GcnInterpreterMath(Device device)
     {
         _ = device;
@@ -416,13 +534,14 @@ internal abstract partial class Tests
 
             Near(0, "a / b", x / y, 1);
             Near(1, "2^a", (float)Math.Pow(2, x), 1);
-            Near(2, "log2 |b|", (float)Math.Log2(Math.Abs(y)), 1);
+            float positive = Math.Abs(y) < Smallest && GcnFloat.Inexact ? 0 : Math.Abs(y);  // what the approximate instructions read: no denormals
+            Near(2, "log2 |b|", (float)Math.Log2(positive), 1);
             double turn = x - Math.Round((double)x);
             float sin = (float)Math.Sin(2 * Math.PI * turn), cos = (float)Math.Cos(2 * Math.PI * turn);
             Check(!float.IsFinite(x) ? float.IsNaN(Out(3)) : Math.Abs(Out(3) - sin) <= 2e-6f, $"sin(2π a) for a = {x:R}: {Out(3):R}, expected {sin:R}");
             Check(!float.IsFinite(x) ? float.IsNaN(Out(4)) : Math.Abs(Out(4) - cos) <= 2e-6f, $"cos(2π a) for a = {x:R}: {Out(4):R}, expected {cos:R}");
-            Near(5, "√|b|", MathF.Sqrt(Math.Abs(y)), 0);
-            Near(6, "1/√|b|", (float)(1 / Math.Sqrt(Math.Abs(y))), 1);
+            Near(5, "√|b|", MathF.Sqrt(positive), GcnFloat.Inexact ? 1 : 0);
+            Near(6, "1/√|b|", (float)(1 / Math.Sqrt(positive)), 1);
             Near(7, "fma(a, b, -a)", MathF.FusedMultiplyAdd(x, y, -x), 0);
             Near(8, "mad(a, b, 0.5)", GcnFloat.Mad(x, y, 0.5f), 0);
             Near(9, "med3(a, -1, 1)", float.IsNaN(x) ? -1 : Math.Clamp(x, -1, 1), 0);
