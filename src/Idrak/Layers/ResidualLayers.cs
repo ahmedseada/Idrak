@@ -88,24 +88,22 @@ public sealed class HyperConnection : ResidualConnection, INamedWeights
     public override Tensor Read(Tensor flow, out Tensor? gates)
     {
         ArgumentNullException.ThrowIfNull(flow);
-        int n = flow.Shape[0], t = flow.Shape[1], width = flow.Shape[2];
-        if (width != _gain.Size)
+        if (flow.Rank != 3 || flow.Shape[2] != _gain.Size)
         {
             throw new ArgumentException($"A connection of {_streams} streams reads [batch, steps, {_gain.Size}], got {Tensor.FormatShape(flow.Shape)}.", nameof(flow));
         }
 
-        float share = 1f / _streams;
-        var normed = Streams.Normalize(flow, _gain, _streams, _epsilon, _offset);
+        var normed = flow.RmsNormGroups(_gain, _streams, _epsilon, _offset);
         var read = _read.Forward(normed);
-        gates = _inject is null ? null : (read[1] * share).Sigmoid() * 2f;
-        var scales = _up.Forward((read[0] * share).Silu()).Sigmoid();
-        return (scales * normed).Reshape(n, t, _streams, width / _streams).Mean(2);
+        gates = _inject is null ? null : read[1];
+        return normed.GatedGroupMean(_up.Forward(read[0].Silu(1f / _streams)), _streams);
     }
 
     /// <inheritdoc />
     /// <exception cref="InvalidOperationException">A connection that only mixes the streams.</exception>
     public override Tensor Add(Tensor flow, Tensor branch, Tensor? gates) =>
-        flow + Streams.Spread(branch, gates ?? throw new InvalidOperationException("A connection without shares mixes the streams into one; nothing is added through it."));
+        flow.AddGatedGroups(branch, gates ?? throw new InvalidOperationException("A connection without shares mixes the streams into one; nothing is added through it."),
+            scale: 1f / _streams, gain: 2f);
 
     /// <inheritdoc />
     public override IEnumerable<Module> Children() => _inject is null ? [Down, _up] : [Down, _up, _inject];

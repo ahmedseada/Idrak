@@ -2240,6 +2240,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void AdaptiveMaxPoolKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
   public virtual void AddBroadcastScalarKernel(Idrak.Abstraction.Devices.Storage s, Idrak.Abstraction.Devices.Storage y, int n, float scale)
   public virtual void AddDropoutKernel(Idrak.Abstraction.Devices.Storage residual, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage output, int n, float p, uint seed)
+  public virtual void AddGatedGroupsKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage added, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale, float gain)
   public virtual void AddRmsNormAffineKernel(Idrak.Abstraction.Devices.Storage a, Idrak.Abstraction.Devices.Storage b, Idrak.Abstraction.Devices.Storage sum, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset)
   public virtual void AddRowVectorKernel(Idrak.Abstraction.Devices.Storage a, Idrak.Abstraction.Devices.Storage v, Idrak.Abstraction.Devices.Storage c, int rows, int cols)
   public virtual void AffineKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float alpha, float beta)
@@ -2300,6 +2301,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void GatedActivationKernel(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage y, int n, int kind)
   public virtual void GatedActivationPackedKernel(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
   public virtual void GatedDeltaKernel(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+  public virtual void GatedGroupSumKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale)
   public virtual void GatherBFloat16ColumnsKernel(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public virtual void GatherBFloat16Kernel(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public virtual void GatherKernel(Idrak.Abstraction.Devices.Storage table, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
@@ -2344,6 +2346,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void ResizeNormalizeKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage coefficients, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage y, int planes, int channels, int height, int width, int outHeight, int outWidth, int xTaps, int yTaps, bool bytes)
   public virtual void RmsNormAffineKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset)
   public virtual void RmsNormBackwardKernel(Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage inv, Idrak.Abstraction.Devices.Storage dx, int rows, int cols)
+  public virtual void RmsNormGroupsKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int groups, int cols, float eps, float offset)
   public virtual void RmsNormKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage inv, int rows, int cols, float eps)
   public virtual void RmsNormRopeKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage cos, Idrak.Abstraction.Devices.Storage sin, Idrak.Abstraction.Devices.Storage positions, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset, int heads, int steps, int half, bool interleaved)
   public virtual void RmsNormRopePairKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows1, float eps, float offset, int heads, Idrak.Abstraction.Devices.Storage x2, Idrak.Abstraction.Devices.Storage gain2, Idrak.Abstraction.Devices.Storage y2, int rows2, float eps2, float offset2, int heads2, Idrak.Abstraction.Devices.Storage cos, Idrak.Abstraction.Devices.Storage sin, Idrak.Abstraction.Devices.Storage positions, int cols, int steps, int half, bool interleaved)
@@ -2355,6 +2358,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void SgdStepKernel(Idrak.Abstraction.Devices.Storage p, Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage? v, int n, float lr, float momentum)
   public virtual void SigmoidFocalLossBackwardKernel(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage lossGrads, Idrak.Abstraction.Devices.Storage dLogits, int count, float alpha, float gamma)
   public virtual void SigmoidFocalLossKernel(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage losses, int count, float alpha, float gamma)
+  public virtual void SiluScaledKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float scale)
   public virtual void SoftmaxBackwardKernel(Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int rows, int cols, bool log)
   public virtual void SoftmaxCrossEntropyRowsKernel(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage weights, Idrak.Abstraction.Devices.Storage losses, int rows, int vocabulary, float scale)
   public virtual void SoftmaxKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int rows, int cols, bool log)
@@ -2382,6 +2386,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void AdaptiveMaxPoolBackward(Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage argmax, Idrak.Abstraction.Devices.Storage dx, int planes, int height, int width, int outHeight, int outWidth)
   public void AddBroadcastScalar(Idrak.Abstraction.Devices.Storage s, Idrak.Abstraction.Devices.Storage y, int n, float scale)
   public void AddDropout(Idrak.Abstraction.Devices.Storage residual, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage output, int n, float p, uint seed)
+  public void AddGatedGroups(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage added, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale, float gain)
   public void AddRmsNormAffine(Idrak.Abstraction.Devices.Storage a, Idrak.Abstraction.Devices.Storage b, Idrak.Abstraction.Devices.Storage sum, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset)
   public void AddRowVector(Idrak.Abstraction.Devices.Storage a, Idrak.Abstraction.Devices.Storage v, Idrak.Abstraction.Devices.Storage c, int rows, int cols)
   public void Affine(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float alpha, float beta)
@@ -2444,6 +2449,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void GatedActivationBackwardPacked(Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
   public void GatedActivationPacked(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
   public void GatedDelta(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+  public void GatedGroupSum(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale)
   public void Gather(Idrak.Abstraction.Devices.Storage table, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public void GatherBFloat16(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public void GatherBFloat16Columns(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
@@ -2489,6 +2495,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void RmsNorm(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage inv, int rows, int cols, float eps)
   public void RmsNormAffine(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset)
   public void RmsNormBackward(Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage inv, Idrak.Abstraction.Devices.Storage dx, int rows, int cols)
+  public void RmsNormGroups(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int groups, int cols, float eps, float offset)
   public void RmsNormRope(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage cos, Idrak.Abstraction.Devices.Storage sin, Idrak.Abstraction.Devices.Storage positions, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset, int heads, int steps, int half, bool interleaved)
   public void RmsNormRopePair(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows1, float eps, float offset, int heads, Idrak.Abstraction.Devices.Storage x2, Idrak.Abstraction.Devices.Storage gain2, Idrak.Abstraction.Devices.Storage y2, int rows2, float eps2, float offset2, int heads2, Idrak.Abstraction.Devices.Storage cos, Idrak.Abstraction.Devices.Storage sin, Idrak.Abstraction.Devices.Storage positions, int cols, int steps, int half, bool interleaved)
   public void Rope(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage cos, Idrak.Abstraction.Devices.Storage sin, Idrak.Abstraction.Devices.Storage positions, int rows, int heads, int steps, int dim, int half, bool interleaved, float sign)
@@ -2500,6 +2507,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void SgdStep(Idrak.Abstraction.Devices.Storage p, Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage? v, int n, float lr, float momentum)
   public void SigmoidFocalLoss(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage losses, int count, float alpha, float gamma)
   public void SigmoidFocalLossBackward(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage lossGrads, Idrak.Abstraction.Devices.Storage dLogits, int count, float alpha, float gamma)
+  public void SiluScaled(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float scale)
   public void Softmax(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int rows, int cols, bool log)
   public void SoftmaxBackward(Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int rows, int cols, bool log)
   public void SoftmaxCrossEntropyRows(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage weights, Idrak.Abstraction.Devices.Storage losses, int rows, int vocabulary, float scale)
@@ -6346,6 +6354,7 @@ public static class Idrak.Abstraction.Operations.OperationKernels
   nested Idrak.Abstraction.Operations.OperationKernels.AdaptiveMaxPoolBackward (below)
   nested Idrak.Abstraction.Operations.OperationKernels.AddBroadcastScalar (below)
   nested Idrak.Abstraction.Operations.OperationKernels.AddDropout (below)
+  nested Idrak.Abstraction.Operations.OperationKernels.AddGatedGroups (below)
   nested Idrak.Abstraction.Operations.OperationKernels.AddRmsNormAffine (below)
   nested Idrak.Abstraction.Operations.OperationKernels.AddRowVector (below)
   nested Idrak.Abstraction.Operations.OperationKernels.Affine (below)
@@ -6415,6 +6424,7 @@ public static class Idrak.Abstraction.Operations.OperationKernels
   nested Idrak.Abstraction.Operations.OperationKernels.GatedActivationBackwardPacked (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatedActivationPacked (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatedDelta (below)
+  nested Idrak.Abstraction.Operations.OperationKernels.GatedGroupSum (below)
   nested Idrak.Abstraction.Operations.OperationKernels.Gather (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16 (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16Columns (below)
@@ -6482,6 +6492,7 @@ public static class Idrak.Abstraction.Operations.OperationKernels
   nested Idrak.Abstraction.Operations.OperationKernels.RmsNorm (below)
   nested Idrak.Abstraction.Operations.OperationKernels.RmsNormAffine (below)
   nested Idrak.Abstraction.Operations.OperationKernels.RmsNormBackward (below)
+  nested Idrak.Abstraction.Operations.OperationKernels.RmsNormGroups (below)
   nested Idrak.Abstraction.Operations.OperationKernels.RmsNormRope (below)
   nested Idrak.Abstraction.Operations.OperationKernels.RmsNormRopePair (below)
   nested Idrak.Abstraction.Operations.OperationKernels.Rope (below)
@@ -6492,6 +6503,7 @@ public static class Idrak.Abstraction.Operations.OperationKernels
   nested Idrak.Abstraction.Operations.OperationKernels.SgdStep (below)
   nested Idrak.Abstraction.Operations.OperationKernels.SigmoidFocalLoss (below)
   nested Idrak.Abstraction.Operations.OperationKernels.SigmoidFocalLossBackward (below)
+  nested Idrak.Abstraction.Operations.OperationKernels.SiluScaled (below)
   nested Idrak.Abstraction.Operations.OperationKernels.Softmax (below)
   nested Idrak.Abstraction.Operations.OperationKernels.SoftmaxBackward (below)
   nested Idrak.Abstraction.Operations.OperationKernels.SoftmaxCrossEntropyRows (below)
@@ -6526,6 +6538,8 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.AdaptiveMaxPo
 public delegate void Idrak.Abstraction.Operations.OperationKernels.AddBroadcastScalar(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage s, Idrak.Abstraction.Devices.Storage y, int n, float scale)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.AddDropout(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage residual, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage output, int n, float p, uint seed)
+
+public delegate void Idrak.Abstraction.Operations.OperationKernels.AddGatedGroups(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage added, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale, float gain)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.AddRmsNormAffine(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage a, Idrak.Abstraction.Devices.Storage b, Idrak.Abstraction.Devices.Storage sum, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset)
 
@@ -6665,6 +6679,8 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedActivati
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedDelta(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
 
+public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedGroupSum(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale)
+
 public delegate void Idrak.Abstraction.Operations.OperationKernels.Gather(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage table, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
@@ -6799,6 +6815,8 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.RmsNormAffine
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.RmsNormBackward(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage inv, Idrak.Abstraction.Devices.Storage dx, int rows, int cols)
 
+public delegate void Idrak.Abstraction.Operations.OperationKernels.RmsNormGroups(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows, int groups, int cols, float eps, float offset)
+
 public delegate void Idrak.Abstraction.Operations.OperationKernels.RmsNormRope(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage cos, Idrak.Abstraction.Devices.Storage sin, Idrak.Abstraction.Devices.Storage positions, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float eps, float offset, int heads, int steps, int half, bool interleaved)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.RmsNormRopePair(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gain, Idrak.Abstraction.Devices.Storage y, int rows1, float eps, float offset, int heads, Idrak.Abstraction.Devices.Storage x2, Idrak.Abstraction.Devices.Storage gain2, Idrak.Abstraction.Devices.Storage y2, int rows2, float eps2, float offset2, int heads2, Idrak.Abstraction.Devices.Storage cos, Idrak.Abstraction.Devices.Storage sin, Idrak.Abstraction.Devices.Storage positions, int cols, int steps, int half, bool interleaved)
@@ -6818,6 +6836,8 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.SgdStep(Idrak
 public delegate void Idrak.Abstraction.Operations.OperationKernels.SigmoidFocalLoss(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage losses, int count, float alpha, float gamma)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.SigmoidFocalLossBackward(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage lossGrads, Idrak.Abstraction.Devices.Storage dLogits, int count, float alpha, float gamma)
+
+public delegate void Idrak.Abstraction.Operations.OperationKernels.SiluScaled(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float scale)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.Softmax(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int rows, int cols, bool log)
 
@@ -6868,6 +6888,7 @@ public static class Idrak.Abstraction.Operations.Ops
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.AdaptiveMaxPoolBackward> AdaptiveMaxPoolBackward
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.AddBroadcastScalar> AddBroadcastScalar
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.AddDropout> AddDropout
+  public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.AddGatedGroups> AddGatedGroups
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.AddRmsNormAffine> AddRmsNormAffine
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.AddRowVector> AddRowVector
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.Affine> Affine
@@ -6937,6 +6958,7 @@ public static class Idrak.Abstraction.Operations.Ops
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedActivationBackwardPacked> GatedActivationBackwardPacked
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedActivationPacked> GatedActivationPacked
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedDelta> GatedDelta
+  public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedGroupSum> GatedGroupSum
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.Gather> Gather
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16> GatherBFloat16
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16Columns> GatherBFloat16Columns
@@ -7004,6 +7026,7 @@ public static class Idrak.Abstraction.Operations.Ops
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.RmsNorm> RmsNorm
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.RmsNormAffine> RmsNormAffine
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.RmsNormBackward> RmsNormBackward
+  public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.RmsNormGroups> RmsNormGroups
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.RmsNormRope> RmsNormRope
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.RmsNormRopePair> RmsNormRopePair
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.Rope> Rope
@@ -7014,6 +7037,7 @@ public static class Idrak.Abstraction.Operations.Ops
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SgdStep> SgdStep
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SigmoidFocalLoss> SigmoidFocalLoss
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SigmoidFocalLossBackward> SigmoidFocalLossBackward
+  public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SiluScaled> SiluScaled
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.Softmax> Softmax
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SoftmaxBackward> SoftmaxBackward
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SoftmaxCrossEntropyRows> SoftmaxCrossEntropyRows
@@ -7803,6 +7827,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public Idrak.Abstraction.Tensor Abs()
   public Idrak.Abstraction.Tensor AdaptiveAvgPool((int, int) size)
   public Idrak.Abstraction.Tensor AdaptiveMaxPool((int, int) size)
+  public Idrak.Abstraction.Tensor AddGatedGroups(Idrak.Abstraction.Tensor added, Idrak.Abstraction.Tensor gates, float scale = 1f, float gain = 1f)
   public Idrak.Abstraction.Tensor ArgMax()
   public Idrak.Abstraction.Tensor AvgPool(in Idrak.Abstraction.Devices.ConvGeometry geometry, bool countIncludePad = true, int? padBottom = null, int? padRight = null)
   public Idrak.Abstraction.Tensor BiasGelu(Idrak.Abstraction.Tensor bias)
@@ -7824,6 +7849,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public Idrak.Abstraction.Tensor Expand(scoped params System.ReadOnlySpan<int> shape)
   public Idrak.Abstraction.Tensor Flatten(int startDim = 1)
   public Idrak.Abstraction.Tensor Flip(int dim)
+  public Idrak.Abstraction.Tensor GatedGroupMean(Idrak.Abstraction.Tensor gates, int groups)
   public Idrak.Abstraction.Tensor Gelu()
   public Idrak.Abstraction.Tensor GeluErf()
   public Idrak.Abstraction.Tensor GroupAffine(Idrak.Abstraction.Tensor? scale, Idrak.Abstraction.Tensor? shift, int groups, int inner)
@@ -7852,6 +7878,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public Idrak.Abstraction.Tensor Reshape(scoped params System.ReadOnlySpan<int> shape)
   public Idrak.Abstraction.Tensor ResizeNormalize(int height, int width, System.ReadOnlySpan<float> mean, System.ReadOnlySpan<float> std, float scale = 1f, bool antialias = true)
   public Idrak.Abstraction.Tensor RmsNormAffine(Idrak.Abstraction.Tensor gain, float eps, float offset)
+  public Idrak.Abstraction.Tensor RmsNormGroups(Idrak.Abstraction.Tensor gain, int groups, float epsilon, float offset = 0f)
   public Idrak.Abstraction.Tensor RmsNormalize(float eps)
   public Idrak.Abstraction.Tensor Rope(Idrak.Abstraction.Tensor cos, Idrak.Abstraction.Tensor sin, Idrak.Abstraction.Tensor positions, int half, bool interleaved)
   public Idrak.Abstraction.Tensor ScaleMaskSoftmax(float scale, Idrak.Abstraction.Tensor? mask)
@@ -7860,6 +7887,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public Idrak.Abstraction.Tensor SigmoidFocalLoss(Idrak.Abstraction.Tensor targets, float alpha = 0.25f, float gamma = 2f)
   public Idrak.Abstraction.Tensor Sign()
   public Idrak.Abstraction.Tensor Silu()
+  public Idrak.Abstraction.Tensor Silu(float scale)
   public Idrak.Abstraction.Tensor Sin()
   public Idrak.Abstraction.Tensor Softmax()
   public Idrak.Abstraction.Tensor Sqrt()
