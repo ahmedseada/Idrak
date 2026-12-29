@@ -11,7 +11,7 @@ scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.
 
 | Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced |
 |---|---|---|---|---|---|
-| `Idrak.Abstraction` | 218 | 28 | 77 | 323 | 0 |
+| `Idrak.Abstraction` | 219 | 28 | 77 | 324 | 0 |
 | `Idrak` | 64 | 7 | 26 | 97 | 0 |
 | `Idrak.Gpu` | 7 | 0 | 1 | 8 | 0 |
 | `Idrak.Imaging` | 0 | 0 | 0 | 0 | 0 |
@@ -240,6 +240,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Generation.ISlidingWindowLayout` | interface | public | Tensor | ElementLayout, KeyValueLayouts.BFloat16Layout, KeyValueLayouts.Float32Layout, KeyValueLayouts.Int8Layout |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.ISoftPartSource` | interface | public | — | ChatAudioParts |  | Abstraction, Audio, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Generation.IStatefulLayer` | interface | public | — | CompressedKeySelector, GatedDeltaMixer, HashedNgramMemory |  | Abstraction, Audio.Plugins, Idrak, Text, Text.Plugins, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Generation.IStepInput` | interface | public | — | HashedNgramMemory |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Generation.IStreamedFormat` | interface | public | Device | PackedWeightFormats.ElementFormat |  | Abstraction, Audio.Plugins, Idrak, Vision | Abstraction |
 | `Idrak.Abstraction.Generation.ITextModel` | interface | public | — | ChatEngineModel, Seq2SeqEngineModel, Seq2SeqGenerator, TextEngineModel, TextGenerator |  | Abstraction, AspNetCore, Idrak, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Generation.ITokenMemoryKind` | interface | public | — | DecoderPartKinds.Ngrams |  | Abstraction, Audio.Plugins, Idrak, Text, Text.Plugins, Vision.Plugins | Abstraction |
@@ -384,7 +385,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Layers.Abstractions.IDecoderBlock` | interface | public | — | ComposedDecoderBlock, DecoderBlock |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.IFusedRecurrentCell` | interface | public | Tensor | GRU.GruCell, LSTM.LstmCell |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.IGraphOp` | interface | public | Tensor | GraphOps.FunctionOp, GraphOps.GuardedOp |  | Idrak | Idrak |
-| `Idrak.Layers.Abstractions.IHostRoundTrip` | interface | public | Backend | CompressedKeySelector, HashedNgramMemory, MixtureOfExperts, PipelineBoundary |  | Idrak | Idrak |
+| `Idrak.Layers.Abstractions.IHostRoundTrip` | interface | public | Backend | CompressedKeySelector, MixtureOfExperts, PipelineBoundary |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.ILayerType` | interface | public | Device, Module | LayerTypes.FunctionType<T>, LayerTypes.GuardedType |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.ILayerType<T>` | interface | public | Device | LayerTypes.FunctionType<T> |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.INamedLambda` | interface | public | — | Lambda |  | Idrak | Idrak |
@@ -713,10 +714,10 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | Device | Methods overridden |
 |---|---|
 | `CpuBackend` | 148 of 165 |
-| `CudaBackend` | 152 of 165 |
+| `CudaBackend` | 153 of 165 |
 | `DeferredBackend` | 11 of 165 |
-| `HipBackend` | 151 of 165 |
-| `VulkanBackend` | 141 of 165 |
+| `HipBackend` | 152 of 165 |
+| `VulkanBackend` | 142 of 165 |
 
 | Operation | Kind | Cpu | Cuda | Deferred | Hip | Vulkan |
 |---|---|---|---|---|---|---|
@@ -868,7 +869,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `StoredGatherKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `StoredMatMulKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `StoredMatMulTransposedKernel(9)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
-| `StridedCopyKernel(5)` | virtual | ✓ |  |  |  |  |
+| `StridedCopyKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumAxisKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumColumnsKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `SumKernel(4)` | virtual | ✓ | ✓ |  | ✓ | ✓ |

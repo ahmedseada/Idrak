@@ -17,10 +17,10 @@ namespace Idrak.Gpu.Cuda;
 // - route_offsets_f32: one thread; the counts are added in expert order.
 // - route_place_f32: a thread per expert; its rows are placed in slot order.
 // The experts' gated pairs and products are made from their weights' element type (StoredExperts, PtxKernels.Stored.cs), one
-// launch for up to ExpertsPerLaunch experts. The driver API has no launch whose size the device writes: dynamic parallelism
-// needs the device runtime linked, and graph conditional nodes need a newer driver. So the launch walks its experts one
-// after another. Each expert's addresses come from its slot of the parameters, its rows from the offsets on the device. An
-// expert without rows costs two reads, not a launch. Each output is one fused multiply-add chain over k from zero, in order
+// launch for all of a mixture's experts. The driver API has no launch whose size the device writes: dynamic parallelism
+// needs the device runtime linked, and graph conditional nodes need a newer driver. But the rows of all experts together are
+// known, so the launch is cut by rows: a warp finds its rows' experts in the offsets on the device and their addresses in a
+// table there (AddressTables). An expert without rows costs nothing. Each output is one fused multiply-add chain over k from zero, in order
 // (rule 86, the CPU's product). The bias is added after it with add.rn, never contracted; a null bias pointer means none.
 // Then comes a gated pair's activation as gated_act_f32 computes it (GatedActivation).
 //
@@ -34,12 +34,6 @@ internal static partial class PtxKernels
 {
     /// <summary>The kernels of this file (in the main module).</summary>
     public static readonly string[] RoutingNames = ["route_choose_f32", "route_counts_f32", "route_offsets_f32", "route_place_f32"];
-
-    /// <summary>
-    /// The experts one expert launch takes: each expert's addresses are parameters of their own (a slot), read as the
-    /// launch reaches the expert. A mixture with more experts takes a launch for each such group.
-    /// </summary>
-    public const int ExpertsPerLaunch = 16;
 
     private static void BuildRouting(StringBuilder sb)
     {

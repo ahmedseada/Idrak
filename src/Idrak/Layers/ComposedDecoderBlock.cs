@@ -103,6 +103,11 @@ public sealed class ComposedDecoderBlock : DecoderLayer
         var flow = input;
         if (Memory is not null)
         {
+            if (ComputeGraph.IsCapturing && Memory is not IStepInput)
+            {
+                throw new NotSupportedException($"{Memory} reads the token ids of every step and does not say what a replay of a recorded one needs of them (IStepInput): run the steps as they are.");
+            }
+
             flow += Memory.Recall(flow, TokenFeed.Tokens(input.Shape[0], input.Shape[1]), context);
         }
 

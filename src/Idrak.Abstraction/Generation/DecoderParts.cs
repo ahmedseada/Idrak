@@ -287,7 +287,11 @@ public abstract class TokenMemory : Module, IStatefulLayer
 {
     /// <summary>What to add to <paramref name="flow"/> [batch, steps, width], the same shape.</summary>
     /// <param name="flow">What flows into the layer.</param>
-    /// <param name="tokens">The pass's token ids, [batch, steps], row by row.</param>
+    /// <param name="tokens">
+    /// The pass's token ids, [batch, steps], row by row. None while the step is recorded (<see cref="ComputeGraph.IsCapturing"/>),
+    /// which only a memory that is an <see cref="IStepInput"/> is asked for: what it reads by them on the host is then
+    /// <see cref="DecodingContext.InputFor"/>'s.
+    /// </param>
     /// <param name="context">The context of a cached pass, which keeps what the next steps need of these tokens, or null for a whole sequence.</param>
     public abstract Tensor Recall(Tensor flow, ReadOnlySpan<int> tokens, DecodingContext? context);
 

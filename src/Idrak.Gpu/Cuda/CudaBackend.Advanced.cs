@@ -251,10 +251,31 @@ internal sealed unsafe partial class CudaBackend
             throw new NotSupportedException($"Permute supports at most {R} dimensions on CUDA.");
         }
 
+        LaunchPermute(P(x), y, outShape, inStrides, accumulate);
+    }
+
+    /// <summary>A strided view made contiguous: the permutations' kernel, whose strides may be any, from the view's first element.</summary>
+    public override void StridedCopyKernel(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
+    {
+        Span<int> sizes = stackalloc int[PtxKernels.MaxPermuteRank], steps = stackalloc int[PtxKernels.MaxPermuteRank];
+        int rank = StridedShapes.Merge(shape, strides, offset, sizes, steps, out int count);
+        if (rank < 0)
+        {
+            base.StridedCopyKernel(x, offset, shape, strides, y);
+        }
+        else if (count > 0)
+        {
+            LaunchPermute(P(x) + ((ulong)offset * sizeof(float)), y, sizes[..rank], steps[..rank], accumulate: false);
+        }
+    }
+
+    private void LaunchPermute(ulong x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
+    {
         // Right-align the dimensions; unused leading slots have size 1 and stride 0.
+        const int R = PtxKernels.MaxPermuteRank;
         Span<ulong> args = stackalloc ulong[2 + 2 * R + 2];
         int pad = R - outShape.Length, n = 1;
-        args[0] = P(x);
+        args[0] = x;
         args[1] = P(y);
         for (int d = 0; d < R; d++)
         {

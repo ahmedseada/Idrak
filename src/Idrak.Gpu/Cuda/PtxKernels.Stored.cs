@@ -43,8 +43,8 @@ internal static partial class PtxKernels
     internal readonly record struct StoredSource(StoredFormat Format, StoredScaleShape Scales, bool Skewed, int Whole = 0, int Width = 1);
 
     // The module around a stored kernel: the program's tables, the entry with its parameters each in a register %k_{name}
-    // (pointers as global addresses), then `body`. `listed`: 64-bit parameters after those, which the body reads itself.
-    private static string StoredModule(PtxBlockCode code, (string Type, string Name)[] parameters, int threads, string shared, StringBuilder body, string[]? listed = null)
+    // (pointers as global addresses), then `body`.
+    private static string StoredModule(PtxBlockCode code, (string Type, string Name)[] parameters, int threads, string shared, StringBuilder body)
     {
         var s = new StringBuilder();
         s.AppendLine(".version 6.0");
@@ -53,7 +53,7 @@ internal static partial class PtxKernels
         s.AppendLine();
         s.Append(code.Tables);
         s.AppendLine($".visible .entry {StoredEntry}(");
-        s.AppendLine(string.Join(",\n", parameters.Select(p => $"    .param .{(p.Type == "ptr" ? "u64" : p.Type)} p_{p.Name}").Concat((listed ?? []).Select(name => $"    .param .u64 p_{name}"))));
+        s.AppendLine(string.Join(",\n", parameters.Select(p => $"    .param .{(p.Type == "ptr" ? "u64" : p.Type)} p_{p.Name}")));
         s.AppendLine(")");
         s.AppendLine(CultureInfo.InvariantCulture, $".maxntid {threads}, 1, 1");
         s.AppendLine("{");
@@ -1246,14 +1246,19 @@ internal static partial class PtxKernels
             """);
     }
 
+    /// <summary>The addresses an expert has in the table a launch over experts reads.</summary>
+    internal const int ExpertAddresses = 4;
+
     /// <summary>Threads of a stored expert product's block: four warps, each with outputs of its own.</summary>
     internal const int StoredExpertThreads = 128;
 
     /// <summary>
     /// y[row, column] = x[row] · W[:, column] + bias[column] over each expert's rows (Backend.ExpertStoredMatMul), each
-    /// expert's W stored as n rows of k values. A warp takes 32 columns of up to <paramref name="rows"/> of an expert's rows
-    /// at a time, decoding each value once for them; the warps take turns over all the launch's experts, whose rows they read
-    /// from the offsets, so no count comes back to the host and none waits for another. Terms are added in ascending order
+    /// expert's W stored as n rows of k values. One launch serves any number of experts: a warp takes 32 columns of
+    /// <paramref name="rows"/> rows of x one after another, whichever experts they are of. It searches the offsets for the first
+    /// one's expert, reads that expert's addresses from a table on the device (four for each expert: the weight, its scales, its
+    /// zero points and the bias), decodes each value once for the expert's rows among its own, and goes on with the next
+    /// expert's. So no count comes back to the host, and an expert without rows costs nothing. Terms are added in ascending order
     /// with fused multiply-adds, bias last. <paramref name="width"/>: the words a load of x takes. <paramref name="across"/>:
     /// W is stored the other way, k rows of n values (float32 weights as a layer holds them), so a warp's 32 columns are
     /// neighbours in memory and each thread reads down its own; for types whose value is whole words. Such
@@ -1281,49 +1286,74 @@ internal static partial class PtxKernels
 
         var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         var s = new StringBuilder();
-        string lane = code.Int32(), turn = code.Int32(), turns = code.Int32(), expert = code.Int32(), other = code.Int32(), first = code.Int32(), count = code.Int32();
-        string groups = code.Int32(), sharing = code.Int32(), tasks = code.Int32(), group = code.Int32(), column = code.Int32(), stored = code.Int32(), last = code.Int32(), position = code.Int32();
+        string lane = code.Int32(), turn = code.Int32(), expert = code.Int32(), other = code.Int32(), high = code.Int32(), from = code.Int32(), end = code.Int32(), stop = code.Int32();
+        string groups = code.Int32(), sharing = code.Int32(), group = code.Int32(), column = code.Int32(), stored = code.Int32(), last = code.Int32(), position = code.Int32();
         string past = code.Truth(), address = code.Int64(), inputBytes = code.Int64();
         string weight = code.Int64(), scales = code.Int64(), zeros = code.Int64(), bias = code.Int64();
+        var (major, minor, inner) = across ? (column, group, sharing) : (group, column, groups);
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 mov.u32 {turn}, %tid.x;
                 and.b32 {lane}, {turn}, 31;
                 shr.u32 {turn}, {turn}, 5;
                 mov.u32 {other}, %ctaid.x;
                 mad.lo.u32 {turn}, {other}, {Warps}, {turn};
-                mov.u32 {turns}, %nctaid.x;
-                mul.lo.u32 {turns}, {turns}, {Warps};
                 add.u32 {groups}, %k_n, 31;
                 shr.u32 {groups}, {groups}, 5;
+                add.u32 {sharing}, %k_rows, {rows - 1};
+                div.u32 {sharing}, {sharing}, {rows};
+                mul.lo.u32 {other}, {sharing}, {groups};
+                setp.ge.u32 {past}, {turn}, {other};
+                @{past} bra.uni DONE;
                 mul.wide.u32 {inputBytes}, %k_k, 4;
+                div.u32 {major}, {turn}, {inner};
+                mul.lo.u32 {minor}, {major}, {inner};
+                sub.u32 {minor}, {turn}, {minor};
+                shl.b32 {column}, {column}, 5;
+                add.u32 {column}, {column}, {lane};
+                sub.u32 {last}, %k_n, 1;
+                min.u32 {stored}, {column}, {last};
+                mul.lo.u32 {from}, {group}, {rows};
+                add.u32 {end}, {from}, {rows};
+                min.u32 {end}, {end}, %k_rows;
+                ld.global.u32 {other}, [%k_offsets];
+                max.u32 {from}, {from}, {other};
+                mul.wide.u32 {address}, %k_experts, 4;
+                add.u64 {address}, {address}, %k_offsets;
+                ld.global.u32 {other}, [{address}];
+                min.u32 {end}, {end}, {other};
                 mov.u32 {expert}, 0;
             EXPERT:
-                setp.ge.u32 {past}, {expert}, %k_experts;
+                setp.ge.u32 {past}, {from}, {end};
                 @{past} bra.uni DONE;
-                add.u32 {other}, %k_first, {expert};
-                mul.wide.u32 {address}, {other}, 4;
+                mov.u32 {high}, %k_experts;
+            FIND:
+                sub.u32 {other}, {high}, {expert};
+                setp.le.u32 {past}, {other}, 1;
+                @{past} bra.uni FOUND;
+                add.u32 {last}, {expert}, {high};
+                shr.u32 {last}, {last}, 1;
+                mul.wide.u32 {address}, {last}, 4;
                 add.u64 {address}, {address}, %k_offsets;
-                ld.global.u32 {first}, [{address}];
-                ld.global.u32 {count}, [{address}+4];
-                sub.u32 {count}, {count}, {first};
-                add.u32 {sharing}, {count}, {rows - 1};
-                div.u32 {sharing}, {sharing}, {rows};
-                mul.lo.u32 {tasks}, {sharing}, {groups};
-                setp.ge.u32 {past}, {turn}, {tasks};
-                @{past} bra.uni NEXT;
+                ld.global.u32 {other}, [{address}];
+                setp.le.u32 {past}, {other}, {from};
+                selp.u32 {expert}, {last}, {expert}, {past};
+                selp.u32 {high}, {high}, {last}, {past};
+                bra.uni FIND;
+            FOUND:
+                mul.wide.u32 {address}, {expert}, 4;
+                add.u64 {address}, {address}, %k_offsets;
+                ld.global.u32 {stop}, [{address}+4];
+                min.u32 {stop}, {stop}, {end};
+                sub.u32 {last}, {stop}, 1;
+                mul.wide.u32 {address}, {expert}, {8 * ExpertAddresses};
+                add.u64 {address}, {address}, %k_table;
             """);
         // A gated pair's: the up weights where the scales are, the gate's bias where the zero points are.
         var (up, gateBias) = (scales, zeros);
-        (string Register, string Name)[] pointers = gated ? [(weight, "gate"), (up, "up"), (gateBias, "gatebias"), (bias, "upbias")]
-            : [(weight, "weight"), (scales, "scales"), (zeros, "zeros"), (bias, "bias")];
-        for (int j = 0; j < ExpertsPerLaunch; j++)
+        string[] pointers = [weight, scales, zeros, bias];
+        for (int i = 0; i < pointers.Length; i++)
         {
-            string here = code.Truth();
-            s.AppendLine(CultureInfo.InvariantCulture, $"    setp.eq.u32 {here}, {expert}, {j};");
-            foreach (var (register, name) in pointers)
-            {
-                s.AppendLine(CultureInfo.InvariantCulture, $"    @{here} ld.param.u64 {register}, [p_{name}{j}];");
-            }
+            s.AppendLine(CultureInfo.InvariantCulture, $"    ld.global.u64 {pointers[i]}, [{address}+{8 * i}];");
         }
 
         string biased = code.Truth(), gateBiased = code.Truth();
@@ -1333,23 +1363,11 @@ internal static partial class PtxKernels
             s.AppendLine($"    setp.ne.u64 {gateBiased}, {gateBias}, 0;");
         }
 
-        foreach (var (register, _) in pointers)
+        foreach (string register in pointers)
         {
             s.AppendLine($"    cvta.to.global.u64 {register}, {register};");
         }
 
-        var (major, minor, inner) = across ? (column, group, sharing) : (group, column, groups);
-        s.AppendLine($"""
-            TASK:
-                div.u32 {major}, {turn}, {inner};
-                mul.lo.u32 {minor}, {major}, {inner};
-                sub.u32 {minor}, {turn}, {minor};
-                shl.b32 {column}, {column}, 5;
-                add.u32 {column}, {column}, {lane};
-                sub.u32 {last}, %k_n, 1;
-                min.u32 {stored}, {column}, {last};
-                sub.u32 {last}, {count}, 1;
-            """);
         string row, upRow = "";
         if (across)
         {
@@ -1371,7 +1389,7 @@ internal static partial class PtxKernels
         string[] inputs = new string[rows], sums = new string[rows], ups = new string[gated ? rows : 0], outputs = new string[rows];
         for (int r = 0; r < rows; r++)
         {
-            // A row past the expert's last reads that one again: its sums are not stored.
+            // A row past the expert's last among the warp's reads that one again: its sums are not stored.
             (outputs[r], inputs[r], sums[r]) = (code.Int32(), code.Int64(), code.Float32());
             if (gated)
             {
@@ -1380,9 +1398,8 @@ internal static partial class PtxKernels
             }
 
             s.AppendLine(CultureInfo.InvariantCulture, $"""
-                    mad.lo.u32 {outputs[r]}, {group}, {rows}, {r};
+                    add.u32 {outputs[r]}, {from}, {r};
                     min.u32 {other}, {outputs[r]}, {last};
-                    add.u32 {other}, {other}, {first};
                     cvt.u64.u32 {inputs[r]}, {other};
                     mul.lo.u64 {inputs[r]}, {inputs[r]}, {inputBytes};
                     add.u64 {inputs[r]}, {inputs[r]}, %k_x;
@@ -1465,9 +1482,8 @@ internal static partial class PtxKernels
         for (int r = 0; r < rows; r++)
         {
             s.AppendLine($"""
-                    setp.lt.u32 {here0}, {outputs[r]}, {count};
+                    setp.lt.u32 {here0}, {outputs[r]}, {stop};
                     setp.lt.and.u32 {here0}, {column}, %k_n, {here0};
-                    add.u32 {outputs[r]}, {outputs[r]}, {first};
                     mul.wide.u32 {to}, {outputs[r]}, %k_n;
                     cvt.u64.u32 {offset}, {column};
                     add.u64 {to}, {to}, {offset};
@@ -1478,19 +1494,14 @@ internal static partial class PtxKernels
         }
 
         s.AppendLine($"""
-                add.u32 {turn}, {turn}, {turns};
-                setp.lt.u32 {past}, {turn}, {tasks};
-                @{past} bra.uni TASK;
-            NEXT:
-                sub.u32 {turn}, {turn}, {tasks};
-                add.u32 {expert}, {expert}, 1;
+                mov.u32 {from}, {stop};
                 bra.uni EXPERT;
             DONE:
             """);
         return StoredModule(code,
-            [("ptr", "x"), ("ptr", "offsets"), ("ptr", "y"), ("u32", "first"), ("u32", "experts"), ("u32", "k"), ("u32", "n"), ("u64", "rowbytes"), ("u32", "blockrows"), ("u32", "scalecolumns")],
+            [("ptr", "x"), ("ptr", "offsets"), ("ptr", "y"), ("ptr", "table"), ("u32", "rows"), ("u32", "experts"), ("u32", "k"), ("u32", "n"), ("u64", "rowbytes"), ("u32", "blockrows"), ("u32", "scalecolumns")],
             StoredExpertThreads, gated ? string.Create(CultureInfo.InvariantCulture, $"    .reg .f32 %f<20>;\n    .reg .pred %p<7>;\n    .reg .u32 %s_kind;\n    mov.u32 %s_kind, {activation};\n") : "",
-            s, [.. Enumerable.Range(0, ExpertsPerLaunch).SelectMany(j => pointers.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Name}{j}")))]);
+            s);
 
         // Each row's sum and the thread's column of a bias, where the expert has one.
         void Biased(string given, string from, string[] to, string none)

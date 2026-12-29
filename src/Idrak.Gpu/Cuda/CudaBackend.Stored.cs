@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
@@ -792,35 +793,35 @@ internal sealed unsafe partial class CudaBackend
         }
 
         ulong input = P(x);
-        var (together, width) = ExpertCut(input, rows, k, experts.Length, StoredExpertRows);
-        Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
-        for (int first = 0; first < experts.Length;)
+        ulong[] addresses = ArrayPool<ulong>.Shared.Rent(PtxKernels.ExpertAddresses * experts.Length);
+        try
         {
-            // A launch's experts are stored alike: one type, scales and zero points in each or in none.
-            var alike = experts[first];
-            int count = 1;
-            while (first + count < experts.Length && count < PtxKernels.ExpertsPerLaunch && experts[first + count] is var next && ReferenceEquals(next.Weight.ElementType, alike.Weight.ElementType)
-                && next.Scales is null == alike.Scales is null && next.Zeros is null == alike.Zeros is null)
+            for (int first = 0; first < experts.Length;)
             {
-                count++;
-            }
+                // A launch's experts are stored alike: one type, scales and zero points in each or in none.
+                var alike = experts[first];
+                var w = new StoredOperand(StoredFormat.Of(alike.Weight.ElementType)!, alike.Weight, alike.Scales, alike.Zeros, layout, k);
+                var (whole, words) = w.Tiled();
+                int count = 0;
+                while (first + count < experts.Length && experts[first + count] is var (weight, scales, zeros, bias) && ReferenceEquals(weight.ElementType, alike.Weight.ElementType)
+                    && scales is null == alike.Scales is null && zeros is null == alike.Zeros is null)
+                {
+                    ulong at = P(weight);
+                    words = Math.Min(words, w.WidthAt(at));
+                    (addresses[4 * count], addresses[4 * count + 1], addresses[4 * count + 2], addresses[4 * count + 3]) =
+                        (at, scales is null ? 0UL : P(scales), zeros is null ? 0UL : P(zeros), bias is null ? 0UL : P(bias));
+                    count++;
+                }
 
-            var w = new StoredOperand(StoredFormat.Of(alike.Weight.ElementType)!, alike.Weight, alike.Scales, alike.Zeros, layout, k);
-            args.Clear();
-            (args[0], args[1], args[2], args[3], args[4], args[5], args[6]) = (input, P(offsets), P(y), U(first), U(count), U(k), U(n));
-            (args[7], args[8], args[9]) = ((ulong)w.RowBytes, U(Math.Max(1, layout.BlockRows)), U(layout.ScaleColumns));
-            var (whole, words) = w.Tiled();
-            for (int j = 0; j < count; j++)
-            {
-                var (weight, scales, zeros, bias) = experts[first + j];
-                words = Math.Min(words, w.WidthAt(P(weight)));
-                (args[10 + 4 * j], args[11 + 4 * j], args[12 + 4 * j], args[13 + 4 * j]) =
-                    (P(weight), scales is null ? 0UL : P(scales), zeros is null ? 0UL : P(zeros), bias is null ? 0UL : P(bias));
+                var (together, width) = ExpertCut(input, rows, k, experts.Length, StoredExpertRows);
+                var kernel = new StoredKernel(StoredKernelKind.Experts, w.Format.Program.Signature, w.Shape, w.Skewed, Rows: together, Columns: width, Whole: whole, Width: words);
+                LaunchExperts(StoredFunction(kernel, w.Format), input, offsets, y, first, addresses.AsSpan(0, 4 * count), rows, k, n, together, (ulong)w.RowBytes, layout);
+                first += count;
             }
-
-            LaunchExperts(StoredFunction(new StoredKernel(StoredKernelKind.Experts, w.Format.Program.Signature, w.Shape, w.Skewed, Rows: together, Columns: width, Whole: whole, Width: words), w.Format),
-                rows, n, together, count, args);
-            first += count;
+        }
+        finally
+        {
+            ArrayPool<ulong>.Shared.Return(addresses);
         }
     }
 
@@ -830,13 +831,25 @@ internal sealed unsafe partial class CudaBackend
         ((int)Math.Clamp(BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, rows / experts)), 1, most),
             x % 16 == 0 && k % 4 == 0 ? 4 : x % 8 == 0 && k % 2 == 0 ? 2 : 1);
 
-    // A warp for each 32 outputs of each group of rows there can be, within what the device holds at once.
-    private void LaunchExperts(IntPtr kernel, int rows, int n, int together, int experts, ReadOnlySpan<ulong> args)
+    // The tables of experts' addresses the launches read (AddressTables).
+    private AddressTables? _expertTables;
+
+    internal AddressTables ExpertTables => _expertTables ?? Interlocked.CompareExchange(ref _expertTables, new AddressTables(this), null) ?? _expertTables;
+
+    // One launch over the experts from `first` whose addresses are given: a warp for each 32 outputs of each `together` rows.
+    private void LaunchExperts(IntPtr kernel, ulong x, Storage offsets, Storage y, int first, ReadOnlySpan<ulong> addresses, int rows, int k, int n, int together, ulong rowBytes, StoredScales layout)
     {
-        long resident = Math.Max(1L, (long)_limits.Multiprocessors * _limits.MaxThreadsPerMultiprocessor / PtxKernels.StoredExpertThreads);
-        long warps = (long)((n + 31) / 32) * ((rows + together - 1) / together + experts);
-        Launch(kernel, (uint)Math.Clamp((warps * 32 + PtxKernels.StoredExpertThreads - 1) / PtxKernels.StoredExpertThreads, 1, Math.Min(resident, int.MaxValue)), 1,
-            PtxKernels.StoredExpertThreads, 1, args);
+        var table = ExpertTables.Take(addresses, _captureFree is not null && Environment.CurrentManagedThreadId == Volatile.Read(ref _captureThread), LiveGraphs > 0);
+        try
+        {
+            long warps = (long)((n + 31) / 32) * ((rows + together - 1) / together);
+            Launch(kernel, (uint)Math.Min((warps * 32 + PtxKernels.StoredExpertThreads - 1) / PtxKernels.StoredExpertThreads, int.MaxValue), 1, PtxKernels.StoredExpertThreads, 1,
+                x, P(offsets) + (ulong)first * sizeof(int), P(y), P(table), U(rows), U(addresses.Length / PtxKernels.ExpertAddresses), U(k), U(n), rowBytes, U(Math.Max(1, layout.BlockRows)), U(layout.ScaleColumns));
+        }
+        finally
+        {
+            table.Release();
+        }
     }
 
     /// <summary>
@@ -850,18 +863,20 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
-        for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
+        ulong[] addresses = ArrayPool<ulong>.Shared.Rent(PtxKernels.ExpertAddresses * experts.Length);
+        try
         {
-            int count = Math.Min(PtxKernels.ExpertsPerLaunch, experts.Length - first);
-            args.Clear();
-            for (int j = 0; j < count; j++)
+            for (int e = 0; e < experts.Length; e++)
             {
-                var (weight, bias) = experts[first + j];
-                (args[10 + 4 * j], args[13 + 4 * j]) = (P(weight), bias is null ? 0UL : P(bias));
+                var (weight, bias) = experts[e];
+                (addresses[4 * e], addresses[4 * e + 1], addresses[4 * e + 2], addresses[4 * e + 3]) = (P(weight), 0UL, 0UL, bias is null ? 0UL : P(bias));
             }
 
-            LaunchFloatExperts(x, offsets, y, first, count, experts.Length, rows, k, n, activation: -1, args);
+            LaunchFloatExperts(x, offsets, y, addresses.AsSpan(0, 4 * experts.Length), rows, k, n, activation: -1);
+        }
+        finally
+        {
+            ArrayPool<ulong>.Shared.Return(addresses);
         }
     }
 
@@ -883,32 +898,32 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
-        for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
+        ulong[] addresses = ArrayPool<ulong>.Shared.Rent(PtxKernels.ExpertAddresses * experts.Length);
+        try
         {
-            int count = Math.Min(PtxKernels.ExpertsPerLaunch, experts.Length - first);
-            args.Clear();
-            for (int j = 0; j < count; j++)
+            for (int e = 0; e < experts.Length; e++)
             {
-                var (gate, gateBias, up, upBias) = experts[first + j];
-                (args[10 + 4 * j], args[11 + 4 * j], args[12 + 4 * j], args[13 + 4 * j]) = (P(gate), P(up), gateBias is null ? 0UL : P(gateBias), upBias is null ? 0UL : P(upBias));
+                var (gate, gateBias, up, upBias) = experts[e];
+                (addresses[4 * e], addresses[4 * e + 1], addresses[4 * e + 2], addresses[4 * e + 3]) = (P(gate), P(up), gateBias is null ? 0UL : P(gateBias), upBias is null ? 0UL : P(upBias));
             }
 
-            LaunchFloatExperts(x, offsets, hidden, first, count, experts.Length, rows, k, n, activation, args);
+            LaunchFloatExperts(x, offsets, hidden, addresses.AsSpan(0, 4 * experts.Length), rows, k, n, activation);
+        }
+        finally
+        {
+            ArrayPool<ulong>.Shared.Return(addresses);
         }
     }
 
-    // One launch over float32 experts first … first + count - 1 of `experts`, whose addresses `args` holds from index 10 on.
-    private void LaunchFloatExperts(Storage x, Storage offsets, Storage y, int first, int count, int experts, int rows, int k, int n, int activation, Span<ulong> args)
+    // One launch over float32 experts at these addresses.
+    private void LaunchFloatExperts(Storage x, Storage offsets, Storage y, ReadOnlySpan<ulong> addresses, int rows, int k, int n, int activation)
     {
         var format = StoredFormat.Of(ElementType.Float32)!;
         ulong input = P(x);
-        var (together, width) = ExpertCut(input, rows, k, experts, activation < 0 ? StoredExpertRows : GatedExpertRows);
+        var (together, width) = ExpertCut(input, rows, k, addresses.Length / PtxKernels.ExpertAddresses, activation < 0 ? StoredExpertRows : GatedExpertRows);
         IntPtr kernel = StoredFunction(new StoredKernel(StoredKernelKind.ExpertsAcross, format.Program.Signature, default, false, Rows: together, Columns: width,
             Whole: k % StoredFormat.Unit == 0 ? StoredFormat.Unit : 0, Activation: activation), format);
-        (args[0], args[1], args[2], args[3], args[4], args[5], args[6]) = (input, P(offsets), P(y), U(first), U(count), U(k), U(n));
-        (args[7], args[8]) = ((ulong)n * sizeof(float), 1UL);
-        LaunchExperts(kernel, rows, n, together, count, args);
+        LaunchExperts(kernel, input, offsets, y, first: 0, addresses, rows, k, n, together, (ulong)n * sizeof(float), default);
     }
 
     public override void AttentionStoredKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,

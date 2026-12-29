@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("decoder parts: a context keeps layers' states and rows by position: they grow with the caches, follow reordered rows, are put back when a step is withdrawn, go back to a saved position (SaveStates, RestorableTo, Truncate) and refuse one that was not saved", ContextStates),
         ("decoder parts: gated-delta, hyper, hashed-ngrams, compressed-top-k and the attention gate match plain loops (alone and together, the training path too); parameter counts and JSON round trip", PartsMatchReference),
         ("decoder parts: cached decoding gives the full pass's logits (one step at a time, in pieces, from a saved position again, two rows of different lengths, rows exchanged), below and past the key selector's budget", PartsCached),
+        ("decoder parts: a recorded step takes a token memory's rows as an input written before each replay: replays give the logits of steps run as they are (rows of different lengths, the context used again), and need the token ids; a memory that does not say what a replay needs runs as it is; a generator records unless the context is past the key selector's budget", PartsRecorded),
         ("decoder parts: weights stored in packed formats, element types and a made-up type give the logits of the values they store", PartsStored),
         ("decoder parts: hashed n-grams name the rows the reference names, a run never reads across an end token, and pieces name the same rows as the whole", NgramRows),
         ("decoder parts: a table read by rows gives the same rows from its file and from memory, in the file's type, in a type named for it and in one whose blocks are longer than a row", RowTableKindsAgree),
@@ -597,6 +598,165 @@ internal abstract partial class Tests
         Check(Fails(() => kept.Generate("the", options with { Draft = new TextGenerator(model, tokenizer, 64) })) && Fails(() => kept.StartDraft([1, 2], options)),
             "a model with states takes no draft and drafts for none");
         kept.ReleaseCache();
+    }
+
+    // ---------------------------------------------------------------------------------------------- recorded steps
+
+    // The logits [step, row, vocabulary] of ids [rows, length] after the first `prompt` positions, fed a token a row at a time:
+    // each step run as it is, or, after the first, a recorded one replayed. The whole twice over one context, the second time
+    // with what the first recorded.
+    private static float[] SteppedLogits(Sequential network, int vocabulary, int[] ids, int rows, int prompt, int capacity, Device device, bool record, out ComputeGraph? step, int[]? starts = null)
+    {
+        int length = ids.Length / rows;
+        using var noGrad = Autograd.NoGrad();
+        using var context = new DecodingContext(device, rows, capacity) { GrowCaches = false };
+        using var next = Tensor.Zeros([rows], device);
+        using var logits = Tensor.Zeros([rows, vocabulary], device);
+        var all = new List<float>();
+        ComputeGraph? graph = null;
+        void Step() => logits.CopyFrom(network.ForwardCached(next.Reshape(rows, 1), context).Reshape(rows, vocabulary));
+        for (int run = 0; run < 2; run++)
+        {
+            context.Reset();
+            if (starts is not null && run == 0)                            // kept by a reset
+            {
+                context.SetRowStarts(starts);
+            }
+
+            using (new TensorScope())
+            {
+                network.ForwardCached(PartInput([.. Enumerable.Range(0, rows).SelectMany(r => ids.Skip(r * length).Take(prompt))], device, rows), context);
+            }
+
+            for (int t = prompt; t < length; t++)
+            {
+                next.Load([.. Enumerable.Range(0, rows).Select(r => (float)ids[r * length + t])]);
+                if (record && (run > 0 || t > prompt))
+                {
+                    graph ??= context.CaptureStep(Step);
+                    if (graph.IsRecorded && network.Descendants().Any(m => m is IStepInput))
+                    {
+                        ThrowsNaming<InvalidOperationException>(() => context.ReplayStep(graph), "a replay without the token ids", "token ids");
+                    }
+
+                    context.ReplayStep(graph, next);
+                }
+                else
+                {
+                    using var scope = new TensorScope();
+                    Step();
+                }
+
+                Check(context.Length == t + 1, $"after position {t} the context is at {context.Length}");
+                all.AddRange(logits.ToArray());
+            }
+        }
+
+        graph?.Dispose();
+        step = graph;
+        return [.. all];
+    }
+
+    // A memory of an app that adds a part of each token's id, and does not say what a replay needs of them; it keeps a state.
+    private sealed class EchoMemory : TokenMemory
+    {
+        public override Tensor Recall(Tensor flow, ReadOnlySpan<int> tokens, DecodingContext? context)
+        {
+            int n = flow.Shape[0], t = flow.Shape[1], width = flow.Shape[2];
+            var values = new float[n * t * width];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = 0.01f * tokens[i / width] * (i % 3);
+            }
+
+            context?.StateFor(this, "seen", 1).AddInPlace(t);
+            return Tensor.From(values, [n, t, width], flow.Device);
+        }
+    }
+
+    private sealed class EchoMemoryKind : ITokenMemoryKind
+    {
+        public string Name => "tests.echo";
+
+        public string Summary => "adds a part of each token's id (the tests')";
+
+        public long ParameterCount(DecoderSpec spec, DecoderPart part, int layer) => 0;
+
+        public long TableValues(DecoderSpec spec, DecoderPart part, int layer) => 0;
+
+        public TokenMemory Build(IDecoderPartBuilder build) => new EchoMemory();
+    }
+
+    internal static void PartsRecorded(Device device)
+    {
+        const int Prompt = 4, Capacity = 24;
+        var faults = new FaultList();
+        bool records = device.Backend.SupportsGraphs;
+        var whole = Part("compressed-top-k", ("heads", 2), ("dim", 8), ("budget", Capacity), ("ratio", 3));   // a context of its budget chooses nothing
+        TokenMemories.Register(new EchoMemoryKind());
+        try
+        {
+            foreach (var (name, spec) in new[]
+            {
+                ("a token memory over one stream", SmallSpec with { MaxPositions = 64, TokenMemory = NgramPart, TokenMemoryLayers = [true, false] }),
+                ("every part, two memories", EveryPart with { KeySelector = whole, TokenMemoryLayers = [false, true, false, true] }),
+                ("an app's memory", SmallSpec with { MaxPositions = 64, TokenMemory = Part("tests.echo"), TokenMemoryLayers = [true, false] }),
+            })
+            {
+                bool own = spec.TokenMemory!.Type == "tests.echo";
+                using var model = spec.Build(new PartWeights(64), new DecoderBuildOptions { Device = device });
+                model.Eval();
+                int[] other = [.. PartIds.Reverse()];
+                foreach (var (what, ids, rows, starts) in new[]
+                {
+                    ("one row", PartIds, 1, (int[]?)null), ("two rows", [.. PartIds, .. other], 2, null),
+                    ("rows of different lengths", [.. PartIds, .. Enumerable.Repeat(1, 3), .. other[..^3]], 2, new[] { 0, 3 }),
+                })
+                {
+                    faults.Try($"{name}, {what}", () =>
+                    {
+                        float[] direct = SteppedLogits(model, spec.Vocabulary, ids, rows, Prompt, Capacity, device, record: false, out _, starts);
+                        float[] replayed = SteppedLogits(model, spec.Vocabulary, ids, rows, Prompt, Capacity, device, record: true, out var step, starts);
+                        AssertClose(direct, replayed, 1e-4f, $"{name}, {what}: replayed steps");
+                        Check(step!.IsRecorded == (records && !own), $"{name}, {what}: the step is {(step.IsRecorded ? "" : "not ")}recorded ({step.FailureReason})");
+                        Check(!own || !records || step.FailureReason!.Contains(nameof(IStepInput), StringComparison.Ordinal), $"{name}, {what}: {step.FailureReason}");
+                    });
+                }
+            }
+        }
+        finally
+        {
+            TokenMemories.Unregister("tests.echo");
+        }
+
+        faults.Try("a generator", () =>
+        {
+            var tokenizer = new CharTokenizer("abcdefghijklmnopqrstuvwxyz .,<>|/_{}\":\n");
+            using var model = (EveryPart with { Vocabulary = tokenizer.VocabularySize, KeySelector = whole }).Build(null, new DecoderBuildOptions { Device = device, Seed = 3 });
+            foreach (int window in new[] { Capacity, Capacity + 8 })
+            {
+                var options = new GenerationOptions { Seed = 5, NumPredict = window - 10, Temperature = 0.8f, TopK = 5, RepeatPenalty = 1.1f, ChunkSize = 3, NumCtx = window };
+                string expected = new TextGenerator(model, tokenizer, window) { KeepCache = false }.Generate("the quick", options with { UseGraph = false }).Text;
+                var generator = new TextGenerator(model, tokenizer, window) { KeepCache = false, ReuseDecoding = true };
+                foreach (string which in new[] { "a first reply", "a second one with what the first kept" })
+                {
+                    string text = generator.Generate("the quick", options).Text;
+                    Check(text == expected, $"a window of {window}, {which}: '{text}', '{expected}' without a graph");
+                }
+
+                var step = generator.HeldDecoding.Step;
+                Check(window <= Capacity ? step is not null && step.IsRecorded == records : step is null,
+                    $"a window of {window} with a budget of {Capacity}: the step is {(step is null ? "run as it is" : step.IsRecorded ? "recorded" : $"replayed as it is ({step.FailureReason})")}");
+                generator.ReleaseCache();
+                if (window <= Capacity)                                    // past the budget the selector takes no rows of different lengths
+                {
+                    string[] Batch(bool graph) => [.. new TextGenerator(model, tokenizer, window).GenerateBatch(["the quick", "a dog"], options with { UseGraph = graph }).Select(r => r.Text)];
+                    string[] batch = Batch(graph: true), plain = Batch(graph: false);
+                    Check(batch.SequenceEqual(plain), $"a batch: '{string.Join("', '", batch)}', '{string.Join("', '", plain)}' without a graph");
+                }
+            }
+        });
+        faults.Throw();
     }
 
     // ---------------------------------------------------------------------------------------------- registries

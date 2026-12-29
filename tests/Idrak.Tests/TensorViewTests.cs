@@ -22,6 +22,7 @@ internal abstract partial class DesktopTests : Tests
         ("tensor views: views off (IDRAK_VIEWS=0, TensorViews.Enabled) make today's copies and no view; a device copying the CPU's capabilities (the minimal test device) reads its views the same", ViewsOff),
         ("tensor views: the tiled attention reads heads split from projections and permuted (q, keys, values views) where they are, and the merged heads go to the output product as a view, forward and gradients bit for bit against views off, no view copied", AttentionReadsViews),
         ("tensor views: the product reads a strided right operand itself (few rows and many, transposed or not, batched), forward and gradients bit for bit against views off, no view copied", ProductReadsViews),
+        ("tensor views: a strided copy on any device (from an offset, permuted, repeated rows, neighbours that merge, one element, none) is the CPU's bit for bit and stays on a GPU; a view of more dimensions than its kernel takes goes through the host", StridedCopies),
         ("tensor views: values released while a view still reads them stay until the view is copied to its own (then they go), and Release keeps a view's source", ReleaseKeepsViewedValues),
     ];
 
@@ -127,6 +128,42 @@ internal abstract partial class DesktopTests : Tests
         finally
         {
             TensorViews.Enabled = before;
+        }
+    }
+
+    private static void StridedCopies(Device device)
+    {
+        const int Size = 1500;
+        float[] values = RandomFloats(new Random(71), Size);
+        using var x = Tensor.From(values, [Size], device);
+        using var hostX = Tensor.From(values, [Size], Device.Cpu);
+        (string What, long Offset, int[] Shape, long[] Strides)[] copies =
+        [
+            ("a narrowed matrix", 13, [7, 5], [20, 1]),
+            ("a permuted view of four dimensions", 0, [4, 2, 5, 3], [15, 60, 1, 5]),
+            ("a view of four dimensions from an offset, two of them neighbours", 31, [3, 4, 5, 6], [200, 30, 6, 1]),
+            ("rows repeated", 9, [6, 4, 8], [0, 8, 1]),
+            ("one value repeated", 1499, [70], [0]),
+            ("every other value", 1, [700], [2]),
+            ("seven dimensions, some of one element", 3, [2, 1, 3, 1, 4, 1, 5], [400, 9999, 100, 7, 20, 0, 3]),
+            ("one element", 77, [1, 1], [5, 9]),
+            ("no element", 0, [4, 0, 3], [3, 3, 1]),
+            ("seven dimensions, none of them neighbours", 0, [2, 2, 2, 2, 2, 2, 2], [1, 4, 16, 64, 2, 8, 32]),
+        ];
+        using var trace = Kernels.Trace(device.Backend);
+        foreach (var (what, offset, shape, strides) in copies)
+        {
+            int count = shape.Aggregate(1, (a, b) => a * b);
+            using Tensor y = Tensor.Zeros([count + 1], device), expected = Tensor.Zeros([count + 1], Device.Cpu);
+            long before = trace.HostCallsByOperation.Where(o => o.Key.Contains("StridedCopy", StringComparison.Ordinal)).Sum(o => (long)o.Value);
+            device.Backend.StridedCopy(x.Storage, offset, shape, strides, y.Storage);
+            long host = trace.HostCallsByOperation.Where(o => o.Key.Contains("StridedCopy", StringComparison.Ordinal)).Sum(o => (long)o.Value) - before;
+            Device.Cpu.Backend.StridedCopy(hostX.Storage, offset, shape, strides, expected.Storage);
+            Check(BitsOf(y.ToArray()).SequenceEqual(BitsOf(expected.ToArray())), $"{device}: {what} is not the CPU's copy");
+            if (device.Type is DeviceType.Cuda or DeviceType.Vulkan)
+            {
+                Check(host == 0 || what.EndsWith("none of them neighbours", StringComparison.Ordinal), $"{device}: {what} went through the host");
+            }
         }
     }
 

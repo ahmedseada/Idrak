@@ -204,6 +204,108 @@ internal static partial class VulkanKernels
         });
     }
 
+    /// <summary>The addresses an expert has in the table a dispatch over all of them reads: its weight, scales, zero points and bias (a gated pair's: gate, up, and their biases).</summary>
+    public const int ExpertAddresses = 4;
+
+    // body(place, from, to, column) for the experts' rows `from` to `to` - 1 of x among the `together` rows this workgroup
+    // takes, an expert after another, and each output column: `place` is where the expert's addresses start in the table, in
+    // words. The workgroups are the rows, `together` at a time, by the outputs, a width of them; each searches the offsets
+    // (offsets[first] to offsets[first + experts], read on the device) for its rows' experts, so one without rows costs nothing.
+    private static void ExpertRuns(KernelBuilder k, int width, int together, Buf offsets, Val rows, Val first, Val experts, Val n, Action<Val, Val, Val, Val> body)
+    {
+        var across = (n + (width - 1)) / width;
+        k.For(k.GroupX, (rows + (together - 1)) / together * across, task =>
+        {
+            var column = task % across * width + k.LocalX;
+            k.If(column < n, () =>
+            {
+                var start = task / across * together;
+                var from = k.Local(k.Max(start, offsets.Int(first)));
+                var end = k.Min(k.Min(start + together, rows), offsets.Int(first + experts));
+                var expert = k.Local(0);
+                k.While(() => from.V < end, () =>
+                {
+                    // The last expert whose first row is at most `from`: one without rows starts where the next does.
+                    var high = k.Local(experts);
+                    k.While(() => high.V - expert.V > 1, () =>
+                    {
+                        var middle = (expert.V + high.V) / 2;
+                        k.If(offsets.Int(first + middle) <= from.V, () => expert.V = middle, () => high.V = middle);
+                    });
+                    var to = k.Local(k.Min(offsets.Int(first + expert.V + 1), end));
+                    body(expert.V * (2 * ExpertAddresses), from.V, to.V, column);
+                    from.V = to.V;
+                });
+            });
+        }, k.GroupsX);
+    }
+
+    /// <summary>
+    /// expert_matmul (or, <paramref name="gated"/>, expert_gated_pair) over every expert in one dispatch, their float32 weights
+    /// [k, n] and biases read by address: an invocation an output column, <paramref name="together"/> rows of x at a time.
+    /// </summary>
+    public static SpirvKernel Experts(int width, int together, bool gated)
+    {
+        var k = new KernelBuilder($"{(gated ? "experts_gated_pair" : "experts_matmul")}_w{width}_r{together}", width);
+        var (x, offsets, table, y) = (k.Buffer("x"), k.Buffer("offsets"), k.Buffer("table"), k.Buffer("y"));
+        var (rows, first, experts, depth, n, activation) = (k.PushInt("rows"), k.PushInt("first"), k.PushInt("experts"), k.PushInt("k"), k.PushInt("n"), k.PushInt("activation"));
+        ExpertRuns(k, width, together, offsets, rows, first, experts, n, (place, from, to, j) =>
+        {
+            // A product's weight and bias are its first and last address, a gated pair's gate, up and their biases all four.
+            var weight = k.Addressed(table, place);
+            var up = gated ? k.Addressed(table, place + 2) : null;
+            var starts = Enumerable.Range(0, together).Select(r => k.Min(from + r, to - 1) * depth).ToArray();
+            var (sums, ups) = (starts.Select(_ => k.Local(0f)).ToArray(), starts.Select(_ => gated ? k.Local(0f) : null).ToArray());
+            k.For(k.Int(0), depth, p =>
+            {
+                var at = p * n + j;
+                var value = weight[at];
+                var upValue = up is null ? value : up[at];
+                for (int r = 0; r < together; r++)
+                {
+                    var input = x[starts[r] + p];
+                    sums[r].V = k.Fma(input, value, sums[r].V);
+                    if (ups[r] is { } sum)
+                    {
+                        sum.V = k.Fma(input, upValue, sum.V);
+                    }
+                }
+            });
+            Biased(sums, gated ? 4 : 6);
+            if (gated)
+            {
+                Biased(ups!, 6);
+            }
+
+            for (int r = 0; r < together; r++)
+            {
+                var (at, sum, other) = (from + r, sums[r], ups[r]);
+                k.If(at < to, () =>
+                {
+                    if (other is null)
+                    {
+                        y[at * n + j] = sum.V;
+                        return;
+                    }
+
+                    var (value, _) = Activation(k, sum.V, activation, slope: false);
+                    var (upValue, _) = UpSide(k, other.V, activation, slope: false);
+                    y[at * n + j] = value.V * upValue.V;
+                });
+            }
+
+            void Biased(Var[] to, int word) => k.If(k.HasAddress(table, place + word), () =>
+            {
+                var bias = k.Addressed(table, place + word)[j];
+                foreach (var sum in to)
+                {
+                    sum.V = k.AddRounded(sum.V, bias);
+                }
+            });
+        });
+        return k.Build();
+    }
+
     // body(row, column) over expert `expert`'s rows (offsets[expert] to offsets[expert + 1], read on the device) and the n
     // columns: workgroup g takes the expert's row blocks g, g + groups, … of ExpertRows rows, its invocations the columns.
     private static void ExpertRowBlocks(KernelBuilder k, Buf offsets, Val expert, Val n, Action<Val, Val> body)

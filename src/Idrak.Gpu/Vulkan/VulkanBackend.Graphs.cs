@@ -22,9 +22,9 @@ namespace Idrak.Gpu.Vulkan;
 // barrier bookkeeping needs nothing per command of the graph.
 //
 // While recording, the backend's queue lock is held, so other threads' work waits instead of landing in the graph. An
-// upload during the recording happens at once (as on CUDA): into mapped memory by the host, else through the staging
-// buffer on the queue, outside the graph. Reading device memory during the recording fails (nothing recorded has run),
-// which also turns a host fallback into a failed recording: ComputeGraph then re-runs the step instead.
+// upload during the recording happens at once (as a long-lived storage's does on CUDA): into mapped memory by the host,
+// else through the staging buffer on the queue, outside the graph. Reading device memory during the recording fails
+// (nothing recorded has run), which also turns a host fallback into a failed recording: ComputeGraph then re-runs the step.
 internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILongLivedAllocations
 {
     [ThreadStatic]

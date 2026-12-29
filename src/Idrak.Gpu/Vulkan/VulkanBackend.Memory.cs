@@ -164,6 +164,9 @@ internal sealed unsafe partial class VulkanBackend
         public readonly long Offset = offset;
         public readonly long Reserved = reserved;
 
+        /// <summary>The buffer's address on the device, asked for on first use (0: not yet; VulkanBackend.Addresses.cs).</summary>
+        public ulong Address;
+
         /// <summary>The batch that last used the block (VulkanBackend.Dispatch.cs): host access waits for it.</summary>
         public ulong LastUse;
 
@@ -291,7 +294,14 @@ internal sealed unsafe partial class VulkanBackend
             return 0;
         }
 
-        var info = new VkMemoryAllocateInfo { SType = StructureMemoryAllocateInfo, AllocationSize = (ulong)size, MemoryTypeIndex = memoryType };
+        var flags = new VkMemoryAllocateFlagsInfo { SType = StructureMemoryAllocateFlagsInfo, Flags = MemoryAllocateDeviceAddress };
+        var info = new VkMemoryAllocateInfo
+        {
+            SType = StructureMemoryAllocateInfo,
+            PNext = _addresses.Enabled ? &flags : null,                     // its buffers may be read by address
+            AllocationSize = (ulong)size,
+            MemoryTypeIndex = memoryType,
+        };
         int result = vkAllocateMemory(_device, &info, null, out ulong memory);
         if (result != Success)
         {

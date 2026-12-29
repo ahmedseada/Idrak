@@ -162,16 +162,21 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
                 _captureThread = Environment.CurrentManagedThreadId;
             }
 
-            int result = cuStreamBeginCapture(_stream, StreamCaptureModeRelaxed);
-            if (result != 0)
+            try
             {
+                MarkBeforeRecording();
+                Check(cuStreamBeginCapture(_stream, StreamCaptureModeRelaxed), nameof(cuStreamBeginCapture));
+            }
+            catch
+            {
+                DropRecordingMark();
                 lock (_pool)
                 {
                     _captureFree = null;
                     _captureThread = 0;
                 }
 
-                Check(result, nameof(cuStreamBeginCapture));
+                throw;
             }
 
             _recording = operation;
@@ -236,6 +241,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
     {
         if (_streamGate.IsWriteLockHeld)
         {
+            DropRecordingMark();
             _streamGate.ExitWriteLock();
             var operation = _recording;
             _recording = default;

@@ -361,10 +361,22 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
     // Whether a decoding step can be recorded: not through a layer that goes beyond the device here (IHostRoundTrip.RoundTrips):
     // experts whose routing is read back to the host (a device that routes them itself records them), or a
-    // pipeline's boundary, which sends each step to the other stages: a recorded step would replay without them.
-    private bool StepsRecordable => _stepsRecordable ??= !Model.Descendants().Any(m => m is IHostRoundTrip trip && trip.RoundTrips(Device.Backend));
+    // pipeline's boundary, which sends each step to the other stages: a recorded step would replay without them. Asked of the
+    // layers for this context, at every step until one is recorded: experts may become resident meanwhile.
+    private bool StepsRecordable(DecodingContext decoding)
+    {
+        foreach (var trip in _roundTrips ??= [.. Model.Descendants().OfType<IHostRoundTrip>()])
+        {
+            if (trip.RoundTrips(Device.Backend, decoding))
+            {
+                return false;
+            }
+        }
 
-    private bool? _stepsRecordable;
+        return true;
+    }
+
+    private IHostRoundTrip[]? _roundTrips;
 
     /// <summary>
     /// Keep the decoding context, the sampler and the recorded decoding step between generations that keep no attention
@@ -898,7 +910,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     graph = null;
                 }
 
-                if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable)
+                if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable(decoding))
                 {
                     graph = decoding.CaptureStep(Step);
                 }
@@ -906,7 +918,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                 steppedOnce = true;
                 if (graph is not null)
                 {
-                    decoding.ReplayStep(graph);
+                    decoding.ReplayStep(graph, sampler.Ids);
                 }
                 else
                 {
@@ -1345,7 +1357,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                             graph = null;
                         }
 
-                        if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable)
+                        if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable(decoding))
                         {
                             graph = decoding.CaptureStep(Step);
                         }
@@ -1354,7 +1366,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                         if (graph is not null)
                         {
-                            decoding.ReplayStep(graph);
+                            decoding.ReplayStep(graph, sampler.Ids);
                         }
                         else
                         {

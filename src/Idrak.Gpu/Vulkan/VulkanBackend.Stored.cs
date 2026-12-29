@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -979,19 +980,59 @@ internal sealed partial class VulkanBackend
         var reading = ReadingOf(key, format, k, ColumnLanes, out bool measure);
         if (measure)
         {
-            reading = MeasureExperts(key, reading, format, x, offsets, experts.ToArray(), y, k, n, layout);
+            reading = MeasureExperts(key, reading, format, x, offsets, experts.ToArray(), y, rows, k, n, layout);
         }
 
-        RunExperts(reading, x, offsets, experts, y, k, n, layout);
+        RunExperts(reading, x, offsets, experts, y, rows, k, n, layout);
     }
 
     private Reading MeasureExperts(VulkanTuneKey key, Reading formula, StoredFormat format, Storage x, Storage offsets, (Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)[] experts,
-        Storage y, int k, int n, StoredScales layout) =>
-        MeasureReading(key, format, k, formula, reading => RunExperts(reading, x, offsets, experts, y, k, n, layout));
+        Storage y, int rows, int k, int n, StoredScales layout) =>
+        MeasureReading(key, format, k, formula, reading => RunExperts(reading, x, offsets, experts, y, rows, k, n, layout));
 
-    private void RunExperts(Reading reading, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int k, int n,
+    // One dispatch over all the experts whose weights are stored alike, read by address, where the device has addresses.
+    private void RunExpertsByAddress(Reading reading, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
+        int rows, int k, int n, StoredScales layout)
+    {
+        int together = ExpertRowsTogether(rows, experts.Length);
+        Span<byte> b = stackalloc byte[28];
+        var storages = ArrayPool<Storage?>.Shared.Rent(VulkanKernels.ExpertAddresses * experts.Length);
+        try
+        {
+            for (int first = 0; first < experts.Length;)
+            {
+                var alike = experts[first];
+                int count = 0;
+                while (first + count < experts.Length && experts[first + count] is var (weight, scales, zeros, bias) && ReferenceEquals(weight.ElementType, alike.Weight.ElementType)
+                    && scales is null == alike.Scales is null && zeros is null == alike.Zeros is null)
+                {
+                    (storages[4 * count], storages[4 * count + 1], storages[4 * count + 2], storages[4 * count + 3]) = (weight, scales, zeros, bias);
+                    count++;
+                }
+
+                var program = FormatOf(alike.Weight.ElementType)!.Program(reading.Lanes, k)!;
+                var kernel = StoredKernelOf(Spec(VulkanKernels.StoredForm.Experts, Width, together, scales: ScaleForm(alike.Scales, layout, program.Lanes), zeros: alike.Zeros is not null,
+                    inside: reading.Inside), program);
+                var push = Rows(new Push(b).I(k).I(n), alike.Weight.ElementType.ByteCount(k), 0, alike.Scales, layout).Bytes;
+                DispatchExperts(kernel.Kernel, x, offsets, kernel.Tables, y, storages.AsSpan(0, 4 * count), first, rows, n, together, push);
+                first += count;
+            }
+        }
+        finally
+        {
+            ArrayPool<Storage?>.Shared.Return(storages, clearArray: true);
+        }
+    }
+
+    private void RunExperts(Reading reading, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n,
         StoredScales layout)
     {
+        if (Addresses)
+        {
+            RunExpertsByAddress(reading, x, offsets, experts, y, rows, k, n, layout);
+            return;
+        }
+
         var dispatches = ExpertSizes(offsets, experts.Length);
         Span<byte> b = stackalloc byte[36];
         var bindings = new StoredBinding();

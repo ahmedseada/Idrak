@@ -213,6 +213,7 @@ internal static class EnvironmentVariables
         new("IDRAK_VULKAN_INF_NAN", Vulkan, "on where reported", "0 or false: kernels do not declare SignedZeroInfNanPreserve, so the driver may assume every float is finite (diagnostics)", OnDevice),
         new("IDRAK_VULKAN_SUBGROUPS", Vulkan, "on where reported", "0 or false: reductions through workgroup memory alone, as on devices without subgroup arithmetic", OnDevice),
         new("IDRAK_VULKAN_SUBGROUP_SIZE", Vulkan, "on where reported", "0 or false: no per-kernel subgroup size (every pipeline at the device's default)", OnDevice),
+        new("IDRAK_VULKAN_ADDRESSES", Vulkan, "on where reported", "0 or false: no storage is read by its buffer device address; a mixture's experts take a dispatch each (the same results)", OnDevice),
         new("IDRAK_VULKAN_STORAGE", Vulkan, "measured", "staging, mapped-device, mapped-cached or mapped-uncached: the memory tensors are kept in", OnDevice),
         new("IDRAK_VULKAN_MEMORY_BUDGET", Vulkan, "on where reported", "0 or false: the driver's memory budget (VK_EXT_memory_budget) is not read; the memory available is the heap less what is in use and the reserve", OnDevice),
         new("IDRAK_VULKAN_SYSTEM_MEMORY_DEVICE", Devices, "on", "0 or false: an integrated GPU whose system memory is larger than its own is not listed a second time (after every device, as \"NAME, system memory\") with its tensors there", OnDevice),

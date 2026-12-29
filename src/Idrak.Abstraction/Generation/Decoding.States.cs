@@ -82,10 +82,10 @@ public sealed partial class DecodingContext
     public Tensor StateFor(object owner, string name, int width, Device? device = null)
     {
         var state = LayerStateFor(owner, name, width, 0, device);
-        if (!state.Touched)
+        if (!state.Touched && !(ComputeGraph.IsCapturing && state.Value.Device == Device))   // a recording changes nothing on the device: one that fails loses no state
         {
             state.Touched = true;
-            if (Cancellation.CanBeCanceled && !ComputeGraph.IsCapturing)
+            if (Cancellation.CanBeCanceled)
             {
                 state.Before = LayerState.CopyOf(state.Value);
             }

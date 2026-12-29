@@ -423,11 +423,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             if (batch is null)
             {
                 // The copy stream first waits for the work queued so far: pooled blocks may still be read by it.
-                if (_copyStream == IntPtr.Zero)
-                {
-                    Check(cuStreamCreate(out _copyStream, StreamNonBlocking), nameof(cuStreamCreate));
-                }
-
+                CopyStream();
                 IntPtr ready = TakeOffloadEvent();
                 Check(cuEventRecord(ready, _stream), nameof(cuEventRecord));
                 Check(cuStreamWaitEvent(_copyStream, ready, 0), nameof(cuStreamWaitEvent));
@@ -974,6 +970,17 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         {
             _offloadEvents.Push(batch.Done);                               // a later record replaces its state
         }
+    }
+
+    // The stream of copies beside the work stream, made on first use (with the stream gate held).
+    private IntPtr CopyStream()
+    {
+        if (_copyStream == IntPtr.Zero)
+        {
+            Check(cuStreamCreate(out _copyStream, StreamNonBlocking), nameof(cuStreamCreate));
+        }
+
+        return _copyStream;
     }
 
     private IntPtr TakeOffloadEvent()

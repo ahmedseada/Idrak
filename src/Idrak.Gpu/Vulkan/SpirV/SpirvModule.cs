@@ -32,6 +32,7 @@ internal sealed class SpirvModule
     private readonly SortedSet<uint> _floatModes = [];                   // SPV_KHR_float_controls' execution modes, for 32-bit floats
     private uint _next = 1;
     private bool _terminated;
+    private bool _addresses;                                             // the PhysicalStorageBuffer64 addressing model
 
     /// <summary>Creates the module and its fixed parts: the extended instruction set and the function's first block.</summary>
     public SpirvModule()
@@ -74,6 +75,17 @@ internal sealed class SpirvModule
     }
 
     private const string FloatControls = "SPV_KHR_float_controls";
+
+    /// <summary>
+    /// Declares SPV_KHR_physical_storage_buffer: the module may read buffers through 64-bit addresses (capability
+    /// PhysicalStorageBufferAddresses and its addressing model), for a device that reports bufferDeviceAddress.
+    /// </summary>
+    public void Addresses()
+    {
+        _addresses = true;
+        Capability(5347);
+        Extension("SPV_KHR_physical_storage_buffer");
+    }
 
     // ------------------------------------------------------------------ types
 
@@ -289,7 +301,7 @@ internal sealed class SpirvModule
         }
 
         Emit(words, SpirvOp.ExtInstImport, [GlslSet, .. Text("GLSL.std.450")]);
-        Emit(words, SpirvOp.MemoryModel, 0, 1);                          // Logical, GLSL450
+        Emit(words, SpirvOp.MemoryModel, _addresses ? 5348u : 0u, 1);    // PhysicalStorageBuffer64 or Logical, GLSL450
         Emit(words, SpirvOp.EntryPoint, [5, Function, .. Text("main"), .. _interface]);   // GLCompute
         Emit(words, SpirvOp.ExecutionMode, Function, 17, localX, localY, localZ);         // LocalSize
         foreach (uint mode in _floatModes)

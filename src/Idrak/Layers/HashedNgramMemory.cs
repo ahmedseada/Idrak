@@ -15,11 +15,12 @@ namespace Idrak.Layers;
 /// causal convolution per channel, <see cref="HashedNgrams.Longest"/> positions between its taps, adds what the positions before took.
 /// <para>
 /// The table is read by rows on the host (<see cref="IRowTable"/>) and only the rows' vectors go to the device, so it takes no
-/// device memory; it does not train. A cached pass keeps the last tokens and the convolution's last inputs in the context. A
-/// row padded on the left starts at its own first token, as if nothing were before it.
+/// device memory; it does not train. A cached pass keeps the last tokens and the convolution's last inputs in the context, and
+/// a recorded step takes the rows' vectors as an input written before each replay (<see cref="IStepInput"/>). A row padded on
+/// the left starts at its own first token, as if nothing were before it.
 /// </para>
 /// </summary>
-public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables, IHostRoundTrip
+public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables, IStepInput
 {
     // The smallest agreement a stream's gate is computed from.
     private const float LeastAgreement = 1e-6f;
@@ -78,7 +79,8 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables
     {
         ArgumentNullException.ThrowIfNull(flow);
         int n = flow.Shape[0], t = flow.Shape[1], width = flow.Shape[2], size = width / _streams;
-        if (width != _taps.Shape[1] || tokens.Length != n * t)
+        bool recorded = ComputeGraph.IsCapturing && context is not null;
+        if (width != _taps.Shape[1] || tokens.Length != (recorded ? 0 : n * t))
         {
             throw new ArgumentException($"A flow {Tensor.FormatShape(flow.Shape)} and {tokens.Length} tokens; the memory takes [batch, steps, {_taps.Shape[1]}] and a token for each position.", nameof(flow));
         }
@@ -88,7 +90,8 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables
             throw new NotSupportedException("A memory of the last tokens reads along a row: sequences packed in one row would read each other's. Give each a row of its own.");
         }
 
-        var vectors = Vectors(tokens, n, t, context, flow.Device);
+        int named = Ngrams.Heads * Table.Width;
+        var vectors = recorded ? context!.InputFor(this, checked(t * named)).Reshape(n, t, named) : Vectors(tokens, n, t, context, flow.Device);
         var read = _read.Forward(vectors);
         var agreement = (Streams.Normalize(read[0], _keyGain, _streams, _epsilon, _offset) * Streams.Normalize(flow, _flowGain, _streams, _epsilon, _offset))
             .Reshape(n, t, _streams, size).Sum(3) * (1f / MathF.Sqrt(size));
@@ -111,13 +114,35 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables
         }
     }
 
+    /// <inheritdoc />
+    void IStepInput.Fill(ReadOnlySpan<int> tokens, Span<float> values, DecodingContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        Read(tokens, context.Batch, tokens.Length / context.Batch, context, values);
+    }
+
     // The vectors of each position's rows side by side, [batch, steps, heads · table width], read on the host.
     private Tensor Vectors(ReadOnlySpan<int> tokens, int n, int t, DecodingContext? context, Device device)
     {
-        int heads = Ngrams.Heads, earlier = Ngrams.Longest - 1, run = earlier + t, values = checked(n * t * heads * Table.Width);
+        int named = Ngrams.Heads * Table.Width, values = checked(n * t * named);
+        float[] vectors = ArrayPool<float>.Shared.Rent(values);
+        try
+        {
+            Read(tokens, n, t, context, vectors.AsSpan(0, values));
+            return Tensor.From(vectors.AsSpan(0, values), [n, t, named], device);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(vectors);
+        }
+    }
+
+    // Vectors' values into `vectors`, the context's last tokens moved on.
+    private void Read(ReadOnlySpan<int> tokens, int n, int t, DecodingContext? context, Span<float> vectors)
+    {
+        int heads = Ngrams.Heads, earlier = Ngrams.Longest - 1, run = earlier + t;
         int[] line = ArrayPool<int>.Shared.Rent(run);
         long[] rows = ArrayPool<long>.Shared.Rent(checked(n * t * heads));
-        float[] vectors = ArrayPool<float>.Shared.Rent(values);
         try
         {
             // The tokens before the pass, kept one above themselves: 0 is none, which reads as an end.
@@ -144,15 +169,13 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables
                 }
             }
 
-            Table.Read(rows.AsSpan(0, n * t * heads), vectors.AsSpan(0, values));
+            Table.Read(rows.AsSpan(0, n * t * heads), vectors);
             kept?.Load(last);
-            return Tensor.From(vectors.AsSpan(0, values), [n, t, heads * Table.Width], device);
         }
         finally
         {
             ArrayPool<int>.Shared.Return(line);
             ArrayPool<long>.Shared.Return(rows);
-            ArrayPool<float>.Shared.Return(vectors);
         }
     }
 

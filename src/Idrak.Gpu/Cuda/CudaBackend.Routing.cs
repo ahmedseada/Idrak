@@ -6,12 +6,13 @@ namespace Idrak.Gpu.Cuda;
 // The mixture-of-experts operations on the device, as Vulkan's and HIP's:
 // - the routing in four launches (PtxKernels.Routing.cs): each token's choices and weights, each expert's count, the
 //   offsets, then the rows grouped by expert;
-// - the experts' gated pairs and products (CudaBackend.Stored.cs) in one launch per PtxKernels.ExpertsPerLaunch experts.
-//   Each launch walks its experts on the device, each expert's rows read from the offsets where they are.
-// An empty expert therefore costs a few reads, not a launch, and the host never learns the counts.
+// - the experts' gated pairs and products (CudaBackend.Stored.cs) in one launch each for all the experts. The launch is cut
+//   by rows: each warp finds its rows' experts in the offsets, where they are, and their addresses in a table on the device
+//   (AddressTables).
+// An empty expert therefore costs nothing, and the host never learns the counts.
 // Nothing is read back, so a mixture-of-experts layer routes here (Backend.RoutesExperts) and a decoding step through it
-// is captured in a CUDA graph, the experts' addresses captured with the launches' parameters. Shapes past the kernels'
-// 32-bit indices take the host fallback.
+// is captured in a CUDA graph, whose launches read the tables they were recorded with: they stay while the graph does. Shapes
+// past the kernels' 32-bit indices take the host fallback.
 internal sealed unsafe partial class CudaBackend
 {
     // Each slot's chosen expert (and, while route_choose_f32 runs, each token's list) and each expert's slot count between

@@ -139,7 +139,7 @@ internal abstract partial class Tests
 
         // What the check is for: the CPU's capabilities taken over whole, as HIP's were, name what only the CPU has.
         claimed = ClaimsWithoutKernel(hip, Device.Cpu.Backend.Capabilities);
-        Check(claimed.SequenceEqual(["StridedInputs: AttentionTiledStrided", "StridedInputs: AttentionTiledStridedBackward", "StridedInputs: BatchedMatMulStrided", "StridedInputs: StridedCopy"]),
+        Check(claimed.SequenceEqual(["StridedInputs: AttentionTiledStrided", "StridedInputs: AttentionTiledStridedBackward", "StridedInputs: BatchedMatMulStrided"]),
             $"the CPU's capabilities on HIP: {string.Join(", ", claimed)}");
     }
 

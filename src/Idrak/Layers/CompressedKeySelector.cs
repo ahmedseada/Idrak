@@ -68,6 +68,14 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
     /// <inheritdoc />
     public override int Budget { get; }
 
+    /// <inheritdoc />
+    /// <remarks>A context of at most <see cref="Budget"/> positions is read whole: nothing is scored, chosen or kept.</remarks>
+    bool IHostRoundTrip.RoundTrips(Backend backend, DecodingContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.Capacity > Budget;
+    }
+
     /// <summary>Positions of a run.</summary>
     public int Ratio { get; }
 

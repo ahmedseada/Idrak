@@ -444,13 +444,14 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         var device = input.Device;
         var backend = input.Backend;
         long start = Telemetry.Start(TelemetryLevel.Operations);
-        Tensor weights, offsets, tokenOfRow, slotRow;
+        Tensor weights, tokenOfRow, slotRow;
+        Tensor? offsets = null;
+        int[] offsetValues = [];
         if (routed is { } host)
         {
             var (choices, hostWeights) = host;
-            var (offsetValues, tokenValues, rowValues) = Grouped(choices, experts, k);
+            (offsetValues, var tokenValues, var rowValues) = Grouped(choices, experts, k);
             weights = Tensor.From(hostWeights, [tokens, 1, k], device);
-            offsets = Tensor.Indices(offsetValues, device);
             tokenOfRow = Tensor.Indices(tokenValues, device);
             slotRow = Tensor.Indices(rowValues, device);
         }
@@ -466,7 +467,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         Tensor? rows = null, gated = null, outputs = null, slotOrder = null;
         try
         {
-            if (routed is null)
+            if (offsets is not null)
             {
                 backend.RouteTopK(probabilities.Storage, weights.Storage, offsets.Storage, tokenOfRow.Storage, slotRow.Storage, tokens, experts, k, NormalizeTopK);
                 Tensor.Traced("route_top_k", weights, start);
@@ -475,13 +476,17 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             rows = x.EmbeddingLookup(tokenOfRow);                                     // [slots, dim], expert by expert
             gated = Tensor.Empty([slots, hidden], device, track: false);
             outputs = Tensor.Empty([slots, dim], device, track: false);
-            if (Cache is { } cache && routed is not null)
+            if (offsets is not null)
             {
-                CachedExpertOperations(cache, rows, gated, outputs, Grouped(routed.Value.Choices, experts, k).Offsets, offsets);
+                ExpertOperations(backend, rows, offsets, gated, outputs, _every ??= [.. Enumerable.Range(0, experts)]);
+            }
+            else if (Cache is { } cache)
+            {
+                CachedExpertOperations(cache, rows, gated, outputs, offsetValues);
             }
             else
             {
-                ExpertOperations(backend, rows, offsets, gated, outputs, Enumerable.Range(0, experts).ToArray());
+                ChosenExpertOperations(rows, gated, outputs, offsetValues, Chosen(offsetValues));
             }
 
             slotOrder = outputs.EmbeddingLookup(slotRow);                             // [slots, dim], token by token
@@ -499,7 +504,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         {
             // Read by the operations above only (on a device with a queue, freed after them in its order).
             weights.Dispose();
-            offsets.Dispose();
+            offsets?.Dispose();
             tokenOfRow.Dispose();
             slotRow.Dispose();
             rows?.Dispose();
@@ -509,8 +514,41 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         }
     }
 
-    // The experts' gated pairs and down projections over their rows of `rows` (grouped by expert as `offsets` says) into
-    // `gated` and `outputs`: each expert e takes the weights of experts[e], an expert whose rows are none any resident one's.
+    // Every expert's index, for a routing only the device knows.
+    private int[]? _every;
+
+    // The experts that have rows, in order, by the first row of each expert and the end of the last.
+    private static List<int> Chosen(int[] offsets)
+    {
+        var chosen = new List<int>();
+        for (int e = 0; e + 1 < offsets.Length; e++)
+        {
+            if (offsets[e + 1] > offsets[e])
+            {
+                chosen.Add(e);
+            }
+        }
+
+        return chosen;
+    }
+
+    // ExpertOperations for `chosen` experts alone, whose rows follow one another: a device is given the few that have rows, not
+    // all of the mixture with most of them empty.
+    private void ChosenExpertOperations(Tensor rows, Tensor gated, Tensor outputs, int[] offsets, List<int> chosen)
+    {
+        var starts = new int[chosen.Count + 1];
+        for (int i = 0; i < chosen.Count; i++)
+        {
+            starts[i] = offsets[chosen[i]];
+        }
+
+        starts[^1] = offsets[chosen[^1] + 1];
+        using var firstRows = Tensor.Indices(starts, rows.Device);
+        ExpertOperations(rows.Backend, rows, firstRows, gated, outputs, [.. chosen]);
+    }
+
+    // The gated pairs and down projections of the experts `weightsOf` names over their rows of `rows` (grouped by expert: the
+    // rows of the i-th are offsets[i] to offsets[i + 1] - 1) into `gated` and `outputs`.
     private void ExpertOperations(Backend backend, Tensor rows, Tensor offsets, Tensor gated, Tensor outputs, int[] weightsOf)
     {
         int dim = Router.InFeatures, slots = rows.Shape[0], hidden = Experts[0].Up.OutFeatures;
@@ -571,15 +609,14 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     }
 
     // The experts of a host-routed step through a cache. The picked experts go in expert order, in waves of at most the
-    // cache's capacity, each wave made resident and then run over its own rows: the offsets are clamped to the wave's range,
-    // so every other expert has no rows. With the cache's ColdOnCpu, a cold expert breaks the waves and its rows are
+    // cache's capacity, each wave made resident and then run over its own rows, which follow one another. With the cache's
+    // ColdOnCpu, a cold expert breaks the waves and its rows are
     // computed on the host, written into `outputs` at their place. Every row is computed by the same operations on the same
     // weights as with every expert resident, so the results are those bit for bit.
-    private void CachedExpertOperations(ExpertCache cache, Tensor rows, Tensor gated, Tensor outputs, int[] offsetValues, Tensor offsets)
+    private void CachedExpertOperations(ExpertCache cache, Tensor rows, Tensor gated, Tensor outputs, int[] offsetValues)
     {
-        int experts = _experts.Length, dim = Router.InFeatures;
-        var backend = rows.Backend;
-        var needed = Enumerable.Range(0, experts).Where(e => offsetValues[e + 1] > offsetValues[e]).ToList();
+        int dim = Router.InFeatures;
+        var needed = Chosen(offsetValues);
         if (cache.ColdOnCpu)
         {
             cache.Promote(needed);
@@ -619,33 +656,14 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         foreach (var w in waves)
         {
             cache.Ensure(w);
-            int first = offsetValues[w[0]], end = offsetValues[w[^1] + 1];
-            bool whole = waves.Count == 1 && cold.Count == 0;
-            var waveOffsets = whole ? offsets : Tensor.Indices(offsetValues.Select(o => Math.Clamp(o, first, end)).ToArray(), rows.Device);
-            try
-            {
-                var weightsOf = new int[experts];
-                for (int e = 0; e < experts; e++)
-                {
-                    weightsOf[e] = w.Contains(e) ? e : w[0];                          // no rows in this wave: any resident expert's weights
-                }
-
-                ExpertOperations(backend, rows, waveOffsets, gated, outputs, weightsOf);
-            }
-            finally
-            {
-                if (!whole)
-                {
-                    waveOffsets.Dispose();
-                }
-            }
+            ChosenExpertOperations(rows, gated, outputs, offsetValues, w);
         }
 
         foreach (int e in cold)
         {
             int first = offsetValues[e], count = offsetValues[e + 1] - first;
             var y = OnHost(cache, e, rows.Narrow(0, first, count));
-            backend.UploadRange(y, outputs.Storage, first * dim);
+            rows.Backend.UploadRange(y, outputs.Storage, first * dim);
         }
     }
 

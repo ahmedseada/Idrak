@@ -592,6 +592,7 @@ public interface Idrak.Layers.Abstractions.IGraphOp : Idrak.Abstraction.IKind
 
 public interface Idrak.Layers.Abstractions.IHostRoundTrip
   public (default) bool RoundTrips(Idrak.Abstraction.Devices.Backend backend)
+  public (default) bool RoundTrips(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Generation.DecodingContext context)
 
 public interface Idrak.Layers.Abstractions.ILayerType : Idrak.Abstraction.IKind
   public Idrak.Abstraction.Module Create(System.Text.Json.Nodes.JsonObject description, Idrak.Abstraction.Device device)
@@ -1213,7 +1214,7 @@ public sealed class Idrak.Layers.GroupNorm : Idrak.Abstraction.Module
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Parameters()
   public override string ToString()
 
-public sealed class Idrak.Layers.HashedNgramMemory : Idrak.Abstraction.Generation.TokenMemory, Idrak.Layers.Abstractions.IHostRoundTrip, Idrak.Layers.Abstractions.INamedTables, Idrak.Layers.Abstractions.INamedWeights
+public sealed class Idrak.Layers.HashedNgramMemory : Idrak.Abstraction.Generation.TokenMemory, Idrak.Abstraction.Generation.IStepInput, Idrak.Layers.Abstractions.INamedTables, Idrak.Layers.Abstractions.INamedWeights
   public HashedNgramMemory(Idrak.Layers.HashedNgrams ngrams, Idrak.Abstraction.Generation.IRowTable table, Idrak.Abstraction.Module key, Idrak.Abstraction.Module value, Idrak.Abstraction.Tensor keyGain, Idrak.Abstraction.Tensor flowGain, Idrak.Abstraction.Tensor inputGain, Idrak.Abstraction.Tensor taps, int streams, float epsilon, float offset)
   public Idrak.Abstraction.Generation.IRowTable Table { get; }
   public Idrak.Layers.HashedNgrams Ngrams { get; }

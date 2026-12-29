@@ -4502,6 +4502,7 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public Idrak.Abstraction.Generation.KeyValueCache? this[Idrak.Abstraction.Module layer] { get; }
   public Idrak.Abstraction.Generation.KeyValueFormat Format { get; }
   public Idrak.Abstraction.Generation.KeyValuePages? Pages { get; }
+  public Idrak.Abstraction.Tensor InputFor(Idrak.Abstraction.Generation.IStepInput layer, int width)
   public Idrak.Abstraction.Tensor Position { get; }
   public Idrak.Abstraction.Tensor PositionOf(Idrak.Abstraction.Generation.KeyValueCache cache)
   public Idrak.Abstraction.Tensor RowsFor(object owner, string name, int width, int stride)
@@ -4557,6 +4558,7 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public void Dispose()
   public void EndStep(int steps)
   public void ReorderRows(System.Collections.Generic.IReadOnlyList<int> sources)
+  public void ReplayStep(Idrak.Abstraction.ComputeGraph graph, Idrak.Abstraction.Tensor ids)
   public void ReplayStep(Idrak.Abstraction.ComputeGraph graph, int steps = 1)
   public void Reset()
   public void SaveStates()
@@ -5029,6 +5031,9 @@ public interface Idrak.Abstraction.Generation.ISoftPartSource
   public string Kind { get; }
 
 public interface Idrak.Abstraction.Generation.IStatefulLayer
+
+public interface Idrak.Abstraction.Generation.IStepInput
+  public void Fill(System.ReadOnlySpan<int> tokens, System.Span<float> values, Idrak.Abstraction.Generation.DecodingContext context)
 
 public interface Idrak.Abstraction.Generation.IStreamedFormat : Idrak.Abstraction.Generation.IPackedFormat, Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind, Idrak.Abstraction.IKind<Idrak.Abstraction.Generation.PackRequest, Idrak.Abstraction.Generation.IPackedWeight>
   public (default) Idrak.Abstraction.Generation.IPackedWeight FromValues(float[] values, int rows, int columns, Idrak.Abstraction.Device device, bool transposed = false)
