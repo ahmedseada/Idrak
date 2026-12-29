@@ -19,6 +19,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: scales and zero points of any layout (a value, a part of a step, more than a step, a whole row; blocks of rows) in every stored operation", OnTheDevice(StoredScaleLayouts)),
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
         ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts'", OnTheDevice(StoredExpertProducts)),
+        ("stored kernels: experts' gated pairs over float32 weights (more of them than a launch takes, some without rows, some with biases) are the two products and the device's gated activation bit for bit, the CPU's bit for bit for ReLU and within 1e-6 (1 + |gate|) (1 + |up|) for SiLU, GELU and tanh", ExpertGatedPairs),
         ("stored kernels: attention over a cache of any type, few rows and tiled, with a window and a soft cap, for head sizes that fill a warp's lanes and that do not, is the widened cache's", OnTheDevice(StoredCacheAttention)),
         ("stored kernels: attention with heads of any width (up to past what shared memory holds) over float32, int8, bfloat16 and an element type's caches, one step and many, rows of different lengths, windows and caps, is the plain sum's", OnTheDevice(WideHeads)),
         ("stored kernels: every stored operation replays inside a recorded graph, its kernels compiled as it records, the position read on the device", OnTheDevice(StoredOperationsRecord)),
@@ -416,6 +417,60 @@ internal abstract partial class DesktopTests : Tests
                         owner.Dispose();
                     }
                 }
+            }
+        }
+    }
+
+    private static void ExpertGatedPairs(Device device)
+    {
+        if (device.Backend is not CudaBackend backend)
+        {
+            return;
+        }
+
+        var random = new Random(157);
+        // As many rows an expert as a warp takes at once, fewer and more; inputs that end within a pass.
+        foreach (var (experts, rows, n, k) in new[] { (3, 2, 70, 90), (19, 60, 40, 128), (4, 200, 33, 131), (2, 40, 300, 1024), (1, 5, 1, 1) })
+        {
+            using var scope = new TensorScope();
+            int[] cuts = [0, .. Enumerable.Range(0, experts - 1).Select(_ => random.Next(rows + 1)).Order(), rows];
+            var held = new List<(float[] Gate, float[]? GateBias, float[] Up, float[]? UpBias)>();
+            for (int e = 0; e < experts; e++)
+            {
+                held.Add((RandomFloats(random, k * n), e % 3 == 1 ? null : RandomFloats(random, n), RandomFloats(random, k * n), e % 2 == 1 ? null : RandomFloats(random, n)));
+            }
+
+            float[] input = RandomFloats(random, rows * k);
+            Storage On(Device where, float[] values) => Tensor.From(values, [values.Length], where).Storage;
+            float[] Run(Device where, Action<Storage, Storage, Storage> run)
+            {
+                var y = Tensor.Zeros([rows, n], where);
+                run(On(where, input), Tensor.Indices(cuts, where).Storage, y.Storage);
+                return y.ToArray();
+            }
+
+            float[] Product(Device where, bool gate) => Run(where, (x, offsets, y) => where.Backend.ExpertMatMul(x, offsets,
+                [.. held.Select(h => (On(where, gate ? h.Gate : h.Up), (gate ? h.GateBias : h.UpBias) is { } b ? On(where, b) : null))], y, rows, k, n));
+            float[] Gated(Device where, int kind) => Run(where, (x, offsets, y) => where.Backend.ExpertGatedPair(x, offsets,
+                [.. held.Select(h => (On(where, h.Gate), h.GateBias is { } a ? On(where, a) : null, On(where, h.Up), h.UpBias is { } b ? On(where, b) : null))], y, rows, k, n, kind));
+
+            float[] gates = Product(device, gate: true), ups = Product(device, gate: false);
+            Check(SameFloats(Product(Device.Cpu, gate: true), gates, out int off) && SameFloats(Product(Device.Cpu, gate: false), ups, out off), $"{experts} experts, {rows} rows: sum {off} is not the CPU's");
+            foreach (int kind in new[] { 0, 1, 2, 3 })
+            {
+                string what = $"gated pairs on {device}, activation {kind}, {experts} experts of {rows} rows of {k} into {n}";
+                float[] given = Gated(device, kind), host = Gated(Device.Cpu, kind);
+                var composed = Tensor.Zeros([rows, n], device);
+                backend.GatedActivation(On(device, gates), On(device, ups), composed.Storage, rows * n, kind);
+                Check(SameFloats(composed.ToArray(), given, out int at), $"{what}: output {at} is not the two products' through the device's activation");
+                if (kind == 2)
+                {
+                    Check(SameFloats(host, given, out at), $"{what}: output {at} is {given[Math.Min(at, given.Length - 1)]}, the CPU's {host[Math.Min(at, given.Length - 1)]}");
+                    continue;
+                }
+
+                float most = Enumerable.Range(0, given.Length).Max(i => MathF.Abs(given[i] - host[i]) / ((1 + MathF.Abs(gates[i])) * (1 + MathF.Abs(ups[i]))));
+                Check(most <= 1e-6f, $"{what}: an output is {most} (1 + |gate|) (1 + |up|) from the CPU's");
             }
         }
     }

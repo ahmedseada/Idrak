@@ -205,7 +205,8 @@ internal abstract partial class DesktopTests : Tests
     // The operations beside the product, over what is kept as stored and over float32: attention over a key/value cache (one
     // step and a prompt), rows gathered, a matrix expanded, the input's gradient of a product, and experts' products.
     // Microseconds a call (the least of many runs of calls queued back to back), and the most memory a call takes besides
-    // its operands and result. IDRAK_BENCH_OPS: only these parts (attention,gather,expand,gradient,experts);
+    // its operands and result. IDRAK_BENCH_OPS: only these parts (attention,gather,expand,gradient,experts,gated: experts' gated pairs, for a
+    // stored type its two products and the activation);
     // IDRAK_BENCH_HEADS: other head sizes; IDRAK_BENCH_CAPACITY: other cache lengths than 2048.
     internal static int BenchStoredOperations(string[] names)
     {
@@ -218,7 +219,7 @@ internal abstract partial class DesktopTests : Tests
         var device = Device.Cuda();
         var backend = (CudaBackend)device.Backend;
         string[] types = names.Length > 0 ? names : ["q4_0", "q4_k", "q8_0", "iq2_xxs", "made_up_17byte"];
-        string[] parts = Environment.GetEnvironmentVariable("IDRAK_BENCH_OPS") is { Length: > 0 } some ? some.Split(',') : ["attention", "gather", "expand", "gradient", "experts"];
+        string[] parts = Environment.GetEnvironmentVariable("IDRAK_BENCH_OPS") is { Length: > 0 } some ? some.Split(',') : ["attention", "gather", "expand", "gradient", "experts", "gated"];
         int[] dims = Environment.GetEnvironmentVariable("IDRAK_BENCH_HEADS") is { Length: > 0 } heads ? [.. heads.Split(',').Select(int.Parse)] : [64, 128, 256, 512, 1024];
         var random = new Random(5);
         using var none = Autograd.NoGrad();
@@ -335,7 +336,7 @@ internal abstract partial class DesktopTests : Tests
             }
         }
 
-        if (!parts.Any(p => p is "gather" or "expand" or "gradient" or "experts"))
+        if (!parts.Any(p => p is "gather" or "expand" or "gradient" or "experts" or "gated"))
         {
             return 0;
         }
@@ -399,11 +400,13 @@ internal abstract partial class DesktopTests : Tests
                 }));
             }
 
-            if (parts.Contains("experts") && packed is null)
+            if ((parts.Contains("experts") || parts.Contains("gated")) && packed is null)
             {
-                var held = Enumerable.Range(0, Experts).Select(_ => type is null ? null
+                // The experts' weights, and for gated pairs as many up weights after them.
+                int matrices = parts.Contains("gated") ? 2 * Experts : Experts;
+                var held = Enumerable.Range(0, matrices).Select(_ => type is null ? null
                     : StoredWeight.FromStored(type, RandomBlocks(type, expertBytes, random).Bytes, ExpertInputs, ExpertOutputs, null, device)).ToArray();
-                var dense = Enumerable.Range(0, Experts).Select(_ => type is null ? Tensor.Persistent(floats.AsSpan(0, expertBytes).ToArray(), [ExpertInputs, ExpertOutputs], device) : null).ToArray();
+                var dense = Enumerable.Range(0, matrices).Select(_ => type is null ? Tensor.Persistent(floats.AsSpan(0, expertBytes).ToArray(), [ExpertInputs, ExpertOutputs], device) : null).ToArray();
                 foreach (int rows in new[] { 8, 512 })
                 {
                     using var scope = new TensorScope();
@@ -413,13 +416,42 @@ internal abstract partial class DesktopTests : Tests
                     {
                         if (type is null)
                         {
-                            backend.ExpertMatMul(x.Storage, offsets.Storage, [.. dense.Select(d => (d!.Storage, (Storage?)null))], y.Storage, rows, ExpertInputs, ExpertOutputs);
+                            backend.ExpertMatMul(x.Storage, offsets.Storage, [.. dense.Take(Experts).Select(d => (d!.Storage, (Storage?)null))], y.Storage, rows, ExpertInputs, ExpertOutputs);
                         }
                         else
                         {
-                            backend.ExpertStoredMatMul(x.Storage, offsets.Storage, [.. held.Select(h => (h!.StoredValues.Storage, (Storage?)null, (Storage?)null, (Storage?)null))], y.Storage,
+                            backend.ExpertStoredMatMul(x.Storage, offsets.Storage, [.. held.Take(Experts).Select(h => (h!.StoredValues.Storage, (Storage?)null, (Storage?)null, (Storage?)null))], y.Storage,
                                 rows, ExpertInputs, ExpertOutputs, default);
                         }
+                    }
+
+                    if (parts.Contains("gated"))
+                    {
+                        Tensor gate = Tensor.Zeros([rows, ExpertOutputs], device), up = Tensor.Zeros([rows, ExpertOutputs], device);
+                        void Gated()
+                        {
+                            if (type is null)
+                            {
+                                backend.ExpertGatedPair(x.Storage, offsets.Storage, [.. dense.Take(Experts).Select((d, e) => (d!.Storage, (Storage?)null, dense[Experts + e]!.Storage, (Storage?)null))], y.Storage,
+                                    rows, ExpertInputs, ExpertOutputs, 0);
+                                return;
+                            }
+
+                            foreach (var (to, from) in new[] { (gate, 0), (up, Experts) })
+                            {
+                                backend.ExpertStoredMatMul(x.Storage, offsets.Storage, [.. held.Skip(from).Take(Experts).Select(h => (h!.StoredValues.Storage, (Storage?)null, (Storage?)null, (Storage?)null))],
+                                    to.Storage, rows, ExpertInputs, ExpertOutputs, default);
+                            }
+
+                            backend.GatedActivation(gate.Storage, up.Storage, y.Storage, rows * ExpertOutputs, 0);
+                        }
+
+                        line.Append(CultureInfo.InvariantCulture, $" | gated, {rows} rows ").Append(Time(Gated));
+                    }
+
+                    if (!parts.Contains("experts"))
+                    {
+                        continue;
                     }
 
                     line.Append(CultureInfo.InvariantCulture, $" | experts, {rows} rows ").Append(Time(Call));

@@ -738,7 +738,8 @@ internal static partial class PtxKernels
 
     // act(gate) and act'(gate) into %f5 and %f6 (kind %s_kind: 0 SiLU, 1 GELU tanh, 2 ReLU, 3 tanh) from %f1; the up side's
     // function into %f19 (up itself, or sigmoid(up) for kind 3) and its slope into %f17 (1, or sigmoid'(up)); %f2 keeps the up
-    // value as read. Uses %f1-%f12, %f17, %f19, %p5 and %p6; shared by the gated kernels and expert_gated_f32 (PtxKernels.Routing.cs).
+    // value as read. Uses %f1-%f12, %f17, %f19, %p5 and %p6; shared by the gated kernels and
+    // the experts' gated pairs (StoredExperts).
     private static string GatedActivation => $"""
             mov.f32 %f17, {One};
             mov.f32 %f19, %f2;

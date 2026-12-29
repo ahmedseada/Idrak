@@ -14,9 +14,9 @@ internal sealed unsafe partial class CudaBackend
 {
     /// <summary>
     /// The head size from which attention over any cache takes the kernel of wide heads, at most one past the last the other
-    /// kernels take; null: each cache's own (<see cref="StoredWideAttentionFrom"/> over a cache kept as an element type, else
-    /// one past that last, since the sums run in another order there and the last bits differ). IDRAK_CUDA_WIDE_ATTENTION
-    /// sets it at start.
+    /// kernels take; null: every head over a cache kept as an element type (decoding a value once for several rows was faster
+    /// or as fast at every size timed, from 4), else one past that last, since the sums run in another order there and the last
+    /// bits differ. IDRAK_CUDA_WIDE_ATTENTION sets it at start.
     /// </summary>
     internal static int? WideAttentionFrom
     {
@@ -24,10 +24,6 @@ internal sealed unsafe partial class CudaBackend
         set => field = value is int from ? Math.Clamp(from, 1, PtxKernels.DecodeMaxDim + 1) : null;
     } = int.TryParse(Environment.GetEnvironmentVariable("IDRAK_CUDA_WIDE_ATTENTION"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int from)
         ? Math.Clamp(from, 1, PtxKernels.DecodeMaxDim + 1) : null;
-
-    // A cache kept as an element type: from the size where decoding a value once for several rows, by a warp for every 32
-    // dimensions, was faster for every prompt timed and for a step over a long cache (over a short one a step takes as long).
-    private const int StoredWideAttentionFrom = 65;
 
     private static bool TakesWideAttention(int dim) => dim >= (WideAttentionFrom ?? PtxKernels.DecodeMaxDim + 1);
 

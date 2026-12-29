@@ -1258,12 +1258,22 @@ internal static partial class PtxKernels
     /// W is stored the other way, k rows of n values (float32 weights as a layer holds them), so a warp's 32 columns are
     /// neighbours in memory and each thread reads down its own; for types whose value is whole words. Such
     /// weights are large, so warps side by side take the same columns for other rows: what one reads is cached for the next.
+    /// <paramref name="activation"/>, from 0 (across only): the experts' gated pairs (Backend.ExpertGatedPair), y = act(x · gate +
+    /// its bias) · (x · up + its bias) with gated_act_f32's activation of that kind; a pass then takes half as many terms, for
+    /// both weights' values to have registers.
     /// </summary>
-    internal static string StoredExperts(in StoredSource source, int rows, int width, bool across = false)
+    internal static string StoredExperts(in StoredSource source, int rows, int width, bool across = false, int activation = -1)
     {
-        const int Unit = StoredFormat.Unit, Warps = StoredExpertThreads / 32;
+        const int Warps = StoredExpertThreads / 32;
+        bool gated = activation >= 0;
+        int Unit = gated ? StoredFormat.Unit / 2 : StoredFormat.Unit;
         int valueBytes = source.Format.Program.BlockBytes;
         bool whole = source.Whole > 0;
+        if (gated && !across)
+        {
+            throw new ArgumentException("Gated pairs are read down their weights' columns only.");
+        }
+
         if (across && (source.Format.Program.BlockValues != 1 || valueBytes % 4 != 0 || source.Scales.Scales))
         {
             throw new ArgumentException("Weights are read down their columns only where a value is whole words with no scale apart.");
@@ -1302,7 +1312,10 @@ internal static partial class PtxKernels
                 setp.ge.u32 {past}, {turn}, {tasks};
                 @{past} bra.uni NEXT;
             """);
-        (string Register, string Name)[] pointers = [(weight, "weight"), (scales, "scales"), (zeros, "zeros"), (bias, "bias")];
+        // A gated pair's: the up weights where the scales are, the gate's bias where the zero points are.
+        var (up, gateBias) = (scales, zeros);
+        (string Register, string Name)[] pointers = gated ? [(weight, "gate"), (up, "up"), (gateBias, "gatebias"), (bias, "upbias")]
+            : [(weight, "weight"), (scales, "scales"), (zeros, "zeros"), (bias, "bias")];
         for (int j = 0; j < ExpertsPerLaunch; j++)
         {
             string here = code.Truth();
@@ -1313,8 +1326,13 @@ internal static partial class PtxKernels
             }
         }
 
-        string biased = code.Truth();
+        string biased = code.Truth(), gateBiased = code.Truth();
         s.AppendLine($"    setp.ne.u64 {biased}, {bias}, 0;");
+        if (gated)
+        {
+            s.AppendLine($"    setp.ne.u64 {gateBiased}, {gateBias}, 0;");
+        }
+
         foreach (var (register, _) in pointers)
         {
             s.AppendLine($"    cvta.to.global.u64 {register}, {register};");
@@ -1332,22 +1350,35 @@ internal static partial class PtxKernels
                 min.u32 {stored}, {column}, {last};
                 sub.u32 {last}, {count}, 1;
             """);
-        string row;
+        string row, upRow = "";
         if (across)
         {
             row = code.Int64();
-            s.AppendLine(CultureInfo.InvariantCulture, $"    mul.wide.u32 {row}, {stored}, {valueBytes};\n    add.u64 {row}, {row}, {weight};");
+            s.AppendLine(CultureInfo.InvariantCulture, $"    mul.wide.u32 {row}, {stored}, {valueBytes};");
+            if (gated)
+            {
+                upRow = code.Int64();
+                s.AppendLine($"    add.u64 {upRow}, {row}, {up};");
+            }
+
+            s.AppendLine($"    add.u64 {row}, {row}, {weight};");
         }
         else
         {
             row = StoredRow(s, code, source, stored, weight, scales, zeros);
         }
 
-        string[] inputs = new string[rows], sums = new string[rows], outputs = new string[rows];
+        string[] inputs = new string[rows], sums = new string[rows], ups = new string[gated ? rows : 0], outputs = new string[rows];
         for (int r = 0; r < rows; r++)
         {
             // A row past the expert's last reads that one again: its sums are not stored.
             (outputs[r], inputs[r], sums[r]) = (code.Int32(), code.Int64(), code.Float32());
+            if (gated)
+            {
+                ups[r] = code.Float32();
+                s.AppendLine($"    mov.f32 {ups[r]}, {Zero};");
+            }
+
             s.AppendLine(CultureInfo.InvariantCulture, $"""
                     mad.lo.u32 {outputs[r]}, {group}, {rows}, {r};
                     min.u32 {other}, {outputs[r]}, {last};
@@ -1373,7 +1404,8 @@ internal static partial class PtxKernels
             s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {other}, {position}, {g * width};\n    setp.lt.u32 {guards[g]}, {other}, %k_k;");
         }
 
-        var values = across ? Down() : code.Unit(s, Unit, row, position, "%k_k", source.Whole);
+        var values = across ? Down(row) : code.Unit(s, Unit, row, position, "%k_k", source.Whole);
+        string[] upValues = gated ? Down(upRow) : [];
         // Four terms of every row in turn: the rows' sums do not wait for one another.
         for (int g = 0; g < Unit; g += 4)
         {
@@ -1397,6 +1429,10 @@ internal static partial class PtxKernels
                 for (int c = 0; c < 4; c++)
                 {
                     s.AppendLine($"    @{guards[(g + c) / width]} fma.rn.f32 {sums[r]}, {x[c]}, {values[g + c]}, {sums[r]};");
+                    if (gated)
+                    {
+                        s.AppendLine($"    @{guards[(g + c) / width]} fma.rn.f32 {ups[r]}, {x[c]}, {upValues[g + c]}, {ups[r]};");
+                    }
                 }
             }
         }
@@ -1406,22 +1442,26 @@ internal static partial class PtxKernels
             s.AppendLine(CultureInfo.InvariantCulture, $"    add.u64 {inputs[r]}, {inputs[r]}, {4 * Unit};");
         }
 
-        string added = code.Float32(), biasAt = code.Int64(), here0 = code.Truth(), offset = code.Int64(), to = code.Int64();
+        string here0 = code.Truth(), offset = code.Int64(), to = code.Int64();
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 add.u32 {position}, {position}, {Unit};
                 bra.uni TERMS;
             TERMS_END:
-                @!{biased} bra.uni UNBIASED;
-                mul.wide.u32 {biasAt}, {stored}, 4;
-                add.u64 {biasAt}, {biasAt}, {bias};
-                ld.global.f32 {added}, [{biasAt}];
             """);
-        foreach (string sum in sums)
+        if (gated)
         {
-            s.AppendLine($"    add.rn.f32 {sum}, {sum}, {added};");
+            Biased(gateBiased, gateBias, sums, "GATE_UNBIASED");
         }
 
-        s.AppendLine("UNBIASED:");
+        Biased(biased, bias, gated ? ups : sums, "UNBIASED");
+        for (int r = 0; r < ups.Length; r++)
+        {
+            // The registers the activation's text names, for a row at a time.
+            s.AppendLine($"    mov.f32 %f1, {sums[r]};\n    mov.f32 %f2, {ups[r]};");
+            s.AppendLine(GatedActivation.Replace("ACT_", string.Create(CultureInfo.InvariantCulture, $"ACT{r}_"), StringComparison.Ordinal));
+            s.AppendLine($"    mul.f32 {sums[r]}, %f5, %f19;");
+        }
+
         for (int r = 0; r < rows; r++)
         {
             s.AppendLine($"""
@@ -1449,10 +1489,29 @@ internal static partial class PtxKernels
             """);
         return StoredModule(code,
             [("ptr", "x"), ("ptr", "offsets"), ("ptr", "y"), ("u32", "first"), ("u32", "experts"), ("u32", "k"), ("u32", "n"), ("u64", "rowbytes"), ("u32", "blockrows"), ("u32", "scalecolumns")],
-            StoredExpertThreads, "", s, [.. Enumerable.Range(0, ExpertsPerLaunch).SelectMany(j => pointers.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Name}{j}")))]);
+            StoredExpertThreads, gated ? string.Create(CultureInfo.InvariantCulture, $"    .reg .f32 %f<20>;\n    .reg .pred %p<7>;\n    .reg .u32 %s_kind;\n    mov.u32 %s_kind, {activation};\n") : "",
+            s, [.. Enumerable.Range(0, ExpertsPerLaunch).SelectMany(j => pointers.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Name}{j}")))]);
 
-        // The thread's column of the next 32 rows of W, all loads under way at once; zeros past the last row.
-        string[] Down()
+        // Each row's sum and the thread's column of a bias, where the expert has one.
+        void Biased(string given, string from, string[] to, string none)
+        {
+            string added = code.Float32(), at = code.Int64();
+            s.AppendLine($"""
+                    @!{given} bra.uni {none};
+                    mul.wide.u32 {at}, {stored}, 4;
+                    add.u64 {at}, {at}, {from};
+                    ld.global.f32 {added}, [{at}];
+                """);
+            foreach (string sum in to)
+            {
+                s.AppendLine($"    add.rn.f32 {sum}, {sum}, {added};");
+            }
+
+            s.AppendLine($"{none}:");
+        }
+
+        // The thread's column of the next rows of W from `row` on, all loads under way at once; zeros past the last row.
+        string[] Down(string row)
         {
             var taken = new string[Unit];
             string left = code.Int32(), at = code.Int64();

@@ -40,9 +40,9 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // A stored kernel: what it does, the program it is made from (its content, never a type's name) and what it is cut to.
-    // Whole and Width: PtxKernels.StoredSource's.
+    // Whole and Width: PtxKernels.StoredSource's. Activation: the gated experts', none of them -1.
     private readonly record struct StoredKernel(StoredKernelKind Kind, string Program, StoredScaleShape Scales, bool Skewed, PtxKernels.StoredFewShape Few = default,
-        int Rows = 0, int Columns = 0, int Whole = 0, int Width = 1, PtxKernels.WideAttentionShape Wide = default);
+        int Rows = 0, int Columns = 0, int Whole = 0, int Width = 1, PtxKernels.WideAttentionShape Wide = default, int Activation = -1);
 
     private readonly ConcurrentDictionary<StoredKernel, IntPtr> _storedKernels = new();
     // A gate a kernel: one thread compiles it, others that want it wait, and different kernels compile side by side.
@@ -87,7 +87,7 @@ internal sealed unsafe partial class CudaBackend
                 StoredKernelKind.Gather => PtxKernels.StoredRows(source, gathered: true, kernel.Columns),
                 StoredKernelKind.Expand => PtxKernels.StoredExpand(source),
                 StoredKernelKind.Experts => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns),
-                StoredKernelKind.ExpertsAcross => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns, across: true),
+                StoredKernelKind.ExpertsAcross => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns, across: true, kernel.Activation),
                 StoredKernelKind.AttentionRows => PtxKernels.StoredAttention(source, tiled: false),
                 StoredKernelKind.AttentionTiled => PtxKernels.StoredAttention(source, tiled: true),
                 StoredKernelKind.AttentionWide => PtxKernels.WideAttention(source, kernel.Wide),
@@ -792,7 +792,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         ulong input = P(x);
-        var (together, width) = ExpertCut(input, rows, k, experts.Length);
+        var (together, width) = ExpertCut(input, rows, k, experts.Length, StoredExpertRows);
         Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
         for (int first = 0; first < experts.Length;)
         {
@@ -825,9 +825,9 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // How experts' products are cut: as many of an expert's rows a warp as an expert has when they share the rows evenly (the
-    // host never learns the counts), and the words a load of x takes.
-    private static (int Together, int Width) ExpertCut(ulong x, int rows, int k, int experts) =>
-        ((int)Math.Clamp(BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, rows / experts)), 1, StoredExpertRows),
+    // host never learns the counts), `most` at most, and the words a load of x takes.
+    private static (int Together, int Width) ExpertCut(ulong x, int rows, int k, int experts, int most) =>
+        ((int)Math.Clamp(BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, rows / experts)), 1, most),
             x % 16 == 0 && k % 4 == 0 ? 4 : x % 8 == 0 && k % 2 == 0 ? 2 : 1);
 
     // A warp for each 32 outputs of each group of rows there can be, within what the device holds at once.
@@ -850,26 +850,65 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        var format = StoredFormat.Of(ElementType.Float32)!;
-        ulong input = P(x);
-        var (together, width) = ExpertCut(input, rows, k, experts.Length);
-        IntPtr kernel = StoredFunction(new StoredKernel(StoredKernelKind.ExpertsAcross, format.Program.Signature, default, false, Rows: together, Columns: width,
-            Whole: k % StoredFormat.Unit == 0 ? StoredFormat.Unit : 0), format);
         Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
         for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
         {
             int count = Math.Min(PtxKernels.ExpertsPerLaunch, experts.Length - first);
             args.Clear();
-            (args[0], args[1], args[2], args[3], args[4], args[5], args[6]) = (input, P(offsets), P(y), U(first), U(count), U(k), U(n));
-            (args[7], args[8]) = ((ulong)n * sizeof(float), 1UL);
             for (int j = 0; j < count; j++)
             {
                 var (weight, bias) = experts[first + j];
                 (args[10 + 4 * j], args[13 + 4 * j]) = (P(weight), bias is null ? 0UL : P(bias));
             }
 
-            LaunchExperts(kernel, rows, n, together, count, args);
+            LaunchFloatExperts(x, offsets, y, first, count, experts.Length, rows, k, n, activation: -1, args);
         }
+    }
+
+    // The rows of an expert a warp takes at a time through its gate and up weights: as StoredExpertRows, with two sums a row.
+    internal static int GatedExpertRows { get; set; } = PtxKernels.RowsWithin(each: 5, besides: 5 * StoredFormat.Unit);
+
+    /// <summary>The experts' gated pairs over float32 weights, on the same kernel: it reads the gate's and the up weights' columns side by side.</summary>
+    public override void ExpertGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden,
+        int rows, int k, int n, int activation)
+    {
+        if (activation is < 0 or > 3)
+        {
+            base.ExpertGatedPairKernel(x, offsets, experts, hidden, rows, k, n, activation);
+            return;
+        }
+
+        if (rows == 0 || n == 0 || experts.Length == 0)
+        {
+            return;
+        }
+
+        Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
+        for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
+        {
+            int count = Math.Min(PtxKernels.ExpertsPerLaunch, experts.Length - first);
+            args.Clear();
+            for (int j = 0; j < count; j++)
+            {
+                var (gate, gateBias, up, upBias) = experts[first + j];
+                (args[10 + 4 * j], args[11 + 4 * j], args[12 + 4 * j], args[13 + 4 * j]) = (P(gate), P(up), gateBias is null ? 0UL : P(gateBias), upBias is null ? 0UL : P(upBias));
+            }
+
+            LaunchFloatExperts(x, offsets, hidden, first, count, experts.Length, rows, k, n, activation, args);
+        }
+    }
+
+    // One launch over float32 experts first … first + count - 1 of `experts`, whose addresses `args` holds from index 10 on.
+    private void LaunchFloatExperts(Storage x, Storage offsets, Storage y, int first, int count, int experts, int rows, int k, int n, int activation, Span<ulong> args)
+    {
+        var format = StoredFormat.Of(ElementType.Float32)!;
+        ulong input = P(x);
+        var (together, width) = ExpertCut(input, rows, k, experts, activation < 0 ? StoredExpertRows : GatedExpertRows);
+        IntPtr kernel = StoredFunction(new StoredKernel(StoredKernelKind.ExpertsAcross, format.Program.Signature, default, false, Rows: together, Columns: width,
+            Whole: k % StoredFormat.Unit == 0 ? StoredFormat.Unit : 0, Activation: activation), format);
+        (args[0], args[1], args[2], args[3], args[4], args[5], args[6]) = (input, P(offsets), P(y), U(first), U(count), U(k), U(n));
+        (args[7], args[8]) = ((ulong)n * sizeof(float), 1UL);
+        LaunchExperts(kernel, rows, n, together, count, args);
     }
 
     public override void AttentionStoredKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
@@ -887,7 +926,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int words = type.RowWords(dim);
-        if (dim >= (WideAttentionFrom ?? StoredWideAttentionFrom))
+        if (dim >= (WideAttentionFrom ?? 1))
         {
             WideAttention(type, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, words, tiled, variant);
             return;
