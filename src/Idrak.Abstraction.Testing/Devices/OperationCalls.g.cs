@@ -191,7 +191,7 @@ internal static class OperationCalls
         ["cache", "y", "rows", "dim", "type"],
         ["q", "keys", "values", "position", "y", "heads", "rowsPerHead", "steps", "capacity", "dim", "scale", "tiled", "type", "variant"],
         ["queries", "keys", "values", "decay", "rate", "state", "output", "batch", "steps", "keyHeads", "heads", "keyDim", "valueDim"],
-        ["input", "history", "taps", "output", "batch", "steps", "channels", "kernel", "dilation", "silu"],
+        ["input", "history", "taps", "output", "batch", "steps", "channels", "tapCount", "dilation", "silu"],
     ];
 
     // Registers, for devices of `kind`, a kernel per operation that reports each call to `recorder` with its arguments
@@ -2455,12 +2455,12 @@ internal static class OperationCalls
                 recorder.Exit(call);
             }
         })),
-        Kernels.Register(Ops.CausalDepthwise, kind, (OperationKernels.CausalDepthwise)((Backend backend, Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu) =>
+        Kernels.Register(Ops.CausalDepthwise, kind, (OperationKernels.CausalDepthwise)((Backend backend, Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu) =>
         {
-            var call = recorder.Enter(backend, Ops.CausalDepthwise, [input, history, taps, output, batch, steps, channels, kernel, dilation, silu]);
+            var call = recorder.Enter(backend, Ops.CausalDepthwise, [input, history, taps, output, batch, steps, channels, tapCount, dilation, silu]);
             try
             {
-                backend.CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+                backend.CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
                 CallRecorder.Returned(call, null);
             }
             finally

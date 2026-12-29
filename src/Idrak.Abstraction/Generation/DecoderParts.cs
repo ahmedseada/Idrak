@@ -290,6 +290,9 @@ public abstract class TokenMemory : Module, IStatefulLayer
     /// <param name="tokens">The pass's token ids, [batch, steps], row by row.</param>
     /// <param name="context">The context of a cached pass, which keeps what the next steps need of these tokens, or null for a whole sequence.</param>
     public abstract Tensor Recall(Tensor flow, ReadOnlySpan<int> tokens, DecodingContext? context);
+
+    /// <inheritdoc />
+    protected override Tensor ForwardCore(Tensor input) => throw new NotSupportedException($"{Name} reads the pass's token ids besides what flows into its layer (call Recall).");
 }
 
 /// <summary>A kind of <see cref="TokenMemory"/> (<see cref="TokenMemories"/>).</summary>
@@ -361,10 +364,11 @@ public abstract class KeyChoice : IDisposable
 {
     /// <summary>
     /// The mask added to the scores of the pass's queries [<paramref name="first"/>, <paramref name="first"/> +
-    /// <paramref name="count"/>) before the softmax: 0 where a query reads, -1e9 elsewhere, later positions included;
-    /// [1 or batch, <paramref name="count"/>, keys].
+    /// <paramref name="count"/>) before the softmax over <paramref name="keys"/> slots (the sequence's positions so far and,
+    /// in a cache, the free slots after them): 0 where a query reads, -1e9 elsewhere, later positions and free slots
+    /// included; [1 or batch, <paramref name="count"/>, <paramref name="keys"/>].
     /// </summary>
-    public abstract Tensor Mask(int first, int count);
+    public abstract Tensor Mask(int first, int count, int keys);
 
     /// <summary>Frees what the choice holds.</summary>
     public void Dispose()
@@ -394,9 +398,8 @@ public abstract class KeySelector : Module, IStatefulLayer
     /// pass of the sequence: a selector may keep what it needs of earlier positions in the context. The caller disposes the choice.
     /// </summary>
     /// <param name="input">The new positions, [batch, steps, dim].</param>
-    /// <param name="keys">The keys the masks are for: the pass's positions, or the filled slots of the layer's cache.</param>
     /// <param name="context">The context of a cached pass, or null for a whole sequence.</param>
-    public abstract KeyChoice? Select(Tensor input, int keys, DecodingContext? context);
+    public abstract KeyChoice? Select(Tensor input, DecodingContext? context);
 
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => throw new NotSupportedException($"{Name} chooses the positions an attention layer reads; it maps no tensor of its own (call Select).");

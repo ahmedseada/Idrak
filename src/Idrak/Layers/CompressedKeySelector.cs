@@ -71,7 +71,7 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
     public int Ratio { get; }
 
     /// <inheritdoc />
-    public override KeyChoice? Select(Tensor input, int keys, DecodingContext? context)
+    public override KeyChoice? Select(Tensor input, DecodingContext? context)
     {
         ArgumentNullException.ThrowIfNull(input);
         int n = input.Shape[0], t = input.Shape[1], before = context?.Length ?? 0, total = before + t;
@@ -113,7 +113,7 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
 
         var queries = Turned(_queryNorm.Forward(projected.Narrow(2, 0, _heads * _size).Reshape(n, t, _heads, _size)), before, 1);
         int whole = total / Ratio;
-        return new Choice(this, queries, all.Shape[1] == whole ? all : all.Narrow(1, 0, whole), before, keys);
+        return new Choice(this, queries, all.Shape[1] == whole ? all : all.Narrow(1, 0, whole), before);
     }
 
     // The keys of `count` runs of `rows` [batch, count · ratio, size], the first of them run `first` of the sequence: [batch, count, size].
@@ -148,17 +148,17 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
     }
 
     // The runs each query reads, chosen when its mask is asked for.
-    private sealed class Choice(CompressedKeySelector selector, Tensor queries, Tensor runs, int before, int slots) : KeyChoice
+    private sealed class Choice(CompressedKeySelector selector, Tensor queries, Tensor runs, int before) : KeyChoice
     {
         private const float Closed = -1e9f;                                // what the library's masks add
 
-        public override Tensor Mask(int first, int count)
+        public override Tensor Mask(int first, int count, int keys)
         {
             int n = queries.Shape[0], heads = selector._heads, size = selector._size, whole = runs.Shape[1], ratio = selector.Ratio, most = selector.Budget / ratio;
             var q = queries.Narrow(1, first, count).Permute(0, 2, 1, 3).Reshape(n, heads * count, size);
             var scores = q.MatMul(runs, transposeB: true).Relu().Reshape(n, heads, count, whole).Sum(1);
-            float[] scored = scores.ToArray(), mask = GC.AllocateUninitializedArray<float>(checked(n * count * slots));
-            HostParallel.For(n * count, Math.Max(1, (1 << 16) / Math.Max(1, slots)), (from, to) =>
+            float[] scored = scores.ToArray(), mask = GC.AllocateUninitializedArray<float>(checked(n * count * keys));
+            HostParallel.For(n * count, Math.Max(1, (1 << 16) / Math.Max(1, keys)), (from, to) =>
             {
                 float[] scratch = ArrayPool<float>.Shared.Rent(Math.Max(1, whole));
                 try
@@ -166,7 +166,7 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
                     for (int r = from; r < to; r++)
                     {
                         int position = before + first + r % count, complete = (position + 1) / ratio;
-                        var row = mask.AsSpan(r * slots, slots);
+                        var row = mask.AsSpan(r * keys, keys);
                         row.Fill(Closed);
                         Open(scored.AsSpan(r * whole, complete), most, ratio, row, scratch);
                         row[(complete * ratio)..(position + 1)].Clear();   // the unfinished run, the query's own position with it
@@ -177,7 +177,7 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
                     ArrayPool<float>.Shared.Return(scratch);
                 }
             });
-            return Tensor.From(mask, [n, count, slots], queries.Device);
+            return Tensor.From(mask, [n, count, keys], queries.Device);
         }
 
         // Clears the positions of the `most` best runs of `scores` in `row`, the earliest first among equals.

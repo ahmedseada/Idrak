@@ -528,6 +528,11 @@ public sealed class Idrak.Inference.Predictor<TIn, TOut> : Idrak.Abstraction.Ser
   public void Dispose()
   public void Save(string path)
 
+public abstract class Idrak.Layers.Abstractions.DecoderLayer : Idrak.Abstraction.Module, Idrak.Abstraction.Modules.ICheckpointable, Idrak.Layers.Abstractions.ICachedModule, Idrak.Layers.Abstractions.IDecoderBlock
+  public Idrak.Abstraction.Device? PlacedOn { get; }
+  public Idrak.Abstraction.Tensor ForwardCached(Idrak.Abstraction.Tensor input, Idrak.Abstraction.Generation.DecodingContext context)
+  public abstract int Width { get; }
+
 public sealed record Idrak.Layers.Abstractions.GraphNode : System.IEquatable<Idrak.Layers.Abstractions.GraphNode>
   public GraphNode(string Op, System.Collections.Generic.IReadOnlyList<string> Inputs, string Output, System.Text.Json.Nodes.JsonObject? Attributes = null, Idrak.Abstraction.Module? Layer = null)
   public Idrak.Abstraction.Module? Layer { get; init; }
@@ -770,6 +775,14 @@ public sealed class Idrak.Layers.AdaptiveMaxPool2d : Idrak.Abstraction.Module
   public int OutputWidth { get; }
   public override string ToString()
 
+public sealed class Idrak.Layers.AddedConnection : Idrak.Abstraction.Generation.ResidualConnection
+  public AddedConnection(Idrak.Abstraction.Module norm)
+  public Idrak.Abstraction.Module Norm { get; }
+  public override Idrak.Abstraction.Tensor Add(Idrak.Abstraction.Tensor flow, Idrak.Abstraction.Tensor branch, Idrak.Abstraction.Tensor? gates)
+  public override Idrak.Abstraction.Tensor Read(Idrak.Abstraction.Tensor flow, out Idrak.Abstraction.Tensor? gates)
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
+  public override string ToString()
+
 public static class Idrak.Layers.Architectures
   public static Idrak.Layers.NetworkBuilder Cnn(int channels, int height, int width, int[] filters, int kernelSize, int outputs)
   public static Idrak.Layers.NetworkBuilder Gpt(int vocabulary, int context, int dim, int heads, int layers, int ffDim, float dropout)
@@ -818,12 +831,14 @@ public sealed class Idrak.Layers.CausalSelfAttention : Idrak.Abstraction.Module,
   public CausalSelfAttention(Idrak.Layers.Linear query, Idrak.Layers.Linear key, Idrak.Layers.Linear value, Idrak.Layers.Linear output, Idrak.Layers.RMSNorm? queryNorm, Idrak.Layers.RMSNorm? keyNorm, int heads, int kvHeads, int headDim, Idrak.Abstraction.Generation.RopeSettings? rope, int maxPositions)
   public CausalSelfAttention(int dim, int heads, int kvHeads, int headDim, Idrak.Abstraction.Generation.RopeSettings? rope, int maxPositions, bool qkvBias = false, bool outputBias = false, float? qkNormEpsilon = null, Idrak.Abstraction.Device? device = null, System.Random? random = null)
   public Idrak.Abstraction.Generation.IAttentionPositionBias? PositionBias { get; init; }
+  public Idrak.Abstraction.Generation.KeySelector? Selector { get; init; }
   public Idrak.Abstraction.Generation.RopeSettings? Rope { get; }
   public Idrak.Abstraction.Tensor ForwardCached(Idrak.Abstraction.Tensor input, Idrak.Abstraction.Generation.DecodingContext context)
   public Idrak.Layers.Linear Key { get; }
   public Idrak.Layers.Linear Output { get; }
   public Idrak.Layers.Linear Query { get; }
   public Idrak.Layers.Linear Value { get; }
+  public Idrak.Layers.Linear? Gate { get; init; }
   public Idrak.Layers.RMSNorm? KeyNorm { get; }
   public Idrak.Layers.RMSNorm? QueryNorm { get; }
   public bool SharesPositionBias { get; init; }
@@ -849,6 +864,28 @@ public sealed class Idrak.Layers.ChannelNormalize : Idrak.Abstraction.Module
 public static class Idrak.Layers.Checkpointing
   public static Idrak.Abstraction.Tensor Checkpoint(System.Func<Idrak.Abstraction.Tensor, Idrak.Abstraction.Tensor> forward, Idrak.Abstraction.Tensor input)
   public static Idrak.Abstraction.Tensor RunBlock(System.Func<Idrak.Abstraction.Tensor, Idrak.Abstraction.Tensor> forward, Idrak.Abstraction.Tensor input)
+
+public sealed class Idrak.Layers.ComposedDecoderBlock : Idrak.Layers.Abstractions.DecoderLayer
+  public ComposedDecoderBlock(Idrak.Abstraction.Generation.ResidualConnection mixing, Idrak.Layers.CausalSelfAttention? attention, Idrak.Abstraction.Generation.SequenceMixer? mixer, Idrak.Abstraction.Generation.ResidualConnection feeding, Idrak.Abstraction.Module feedForward, int width, Idrak.Abstraction.Generation.TokenMemory? memory = null)
+  public Idrak.Abstraction.Generation.ResidualConnection Feeding { get; }
+  public Idrak.Abstraction.Generation.ResidualConnection Mixing { get; }
+  public Idrak.Abstraction.Generation.SequenceMixer? Mixer { get; }
+  public Idrak.Abstraction.Generation.TokenMemory? Memory { get; }
+  public Idrak.Abstraction.Module FeedForward { get; }
+  public Idrak.Layers.CausalSelfAttention? Attention { get; }
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
+  public override int Width { get; }
+  public override string ToString()
+  public override void Dispose()
+
+public sealed class Idrak.Layers.CompressedKeySelector : Idrak.Abstraction.Generation.KeySelector, Idrak.Layers.Abstractions.IHostRoundTrip
+  public CompressedKeySelector(Idrak.Abstraction.Module projection, Idrak.Abstraction.Module queryNorm, Idrak.Abstraction.Module keyNorm, int heads, int size, int budget, int ratio, Idrak.Abstraction.Generation.RopeSettings? rope, int ropeSize, int maxPositions, Idrak.Abstraction.Device device)
+  public int Ratio { get; }
+  public override Idrak.Abstraction.Generation.KeyChoice? Select(Idrak.Abstraction.Tensor input, Idrak.Abstraction.Generation.DecodingContext? context)
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
+  public override int Budget { get; }
+  public override string ToString()
+  public override void Dispose()
 
 public sealed class Idrak.Layers.Conv1d : Idrak.Abstraction.Module
   public Conv1d(Idrak.Layers.Conv2d convolution, Idrak.Layers.WeightNorm? weightNorm = null)
@@ -977,23 +1014,21 @@ public sealed class Idrak.Layers.CrossAttention : Idrak.Abstraction.Module, Idra
   public void SetMemory(Idrak.Abstraction.Tensor memory, Idrak.Abstraction.Generation.DecodingContext context)
   public void SetMemory(Idrak.Abstraction.Tensor memory, Idrak.Abstraction.Generation.DecodingContext context, System.Collections.Generic.IReadOnlyList<int>? lengths)
 
-public sealed class Idrak.Layers.DecoderBlock : Idrak.Abstraction.Module, Idrak.Abstraction.Modules.ICheckpointable, Idrak.Layers.Abstractions.ICachedModule, Idrak.Layers.Abstractions.IDecoderBlock
+public sealed class Idrak.Layers.DecoderBlock : Idrak.Layers.Abstractions.DecoderLayer
   public DecoderBlock(Idrak.Abstraction.Module attentionNorm, Idrak.Layers.CausalSelfAttention attention, Idrak.Abstraction.Module crossNorm, Idrak.Layers.CrossAttention cross, Idrak.Abstraction.Module feedForwardNorm, Idrak.Abstraction.Module feedForward, Idrak.Layers.Dropout? residualDropout = null)
   public DecoderBlock(Idrak.Abstraction.Module attentionNorm, Idrak.Layers.CausalSelfAttention attention, Idrak.Abstraction.Module? feedForwardNorm, Idrak.Abstraction.Module feedForward, Idrak.Abstraction.Module? postAttentionNorm = null, Idrak.Abstraction.Module? postFeedForwardNorm = null, Idrak.Layers.Dropout? residualDropout = null)
-  public Idrak.Abstraction.Device? PlacedOn { get; }
   public Idrak.Abstraction.Module AttentionNorm { get; }
   public Idrak.Abstraction.Module FeedForward { get; }
   public Idrak.Abstraction.Module? CrossNorm { get; }
   public Idrak.Abstraction.Module? FeedForwardNorm { get; }
   public Idrak.Abstraction.Module? PostAttentionNorm { get; }
   public Idrak.Abstraction.Module? PostFeedForwardNorm { get; }
-  public Idrak.Abstraction.Tensor ForwardCached(Idrak.Abstraction.Tensor input, Idrak.Abstraction.Generation.DecodingContext context)
   public Idrak.Layers.CausalSelfAttention Attention { get; }
   public Idrak.Layers.CrossAttention? Cross { get; }
   public Idrak.Layers.Dropout? ResidualDropout { get; }
   public bool Parallel { get; }
-  public int Width { get; }
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
+  public override int Width { get; }
   public override string ToString()
 
 public static class Idrak.Layers.DecoderBuilder
@@ -1122,6 +1157,25 @@ public sealed class Idrak.Layers.GRU : Idrak.Layers.Abstractions.RecurrentModule
   public bool CandidateBias { get; }
   public override string ToString()
 
+public sealed class Idrak.Layers.GatedDeltaMixer : Idrak.Abstraction.Generation.SequenceMixer, Idrak.Layers.Abstractions.INamedWeights
+  public GatedDeltaMixer(Idrak.Abstraction.Module queriesKeysValues, Idrak.Abstraction.Module gate, Idrak.Abstraction.Module rate, Idrak.Abstraction.Module decay, Idrak.Abstraction.Module output, Idrak.Abstraction.Tensor taps, Idrak.Abstraction.Tensor logDecay, Idrak.Abstraction.Tensor decayBias, Idrak.Abstraction.Tensor gain, Idrak.Layers.GatedDeltaShape shape, bool siluGate, float epsilon)
+  public Idrak.Layers.GatedDeltaShape Shape { get; }
+  public int Kernel { get; }
+  public override Idrak.Abstraction.Tensor Mix(Idrak.Abstraction.Tensor input, Idrak.Abstraction.Generation.DecodingContext? context)
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Parameters()
+  public override string ToString()
+  public override void Dispose()
+
+public sealed record Idrak.Layers.GatedDeltaShape : System.IEquatable<Idrak.Layers.GatedDeltaShape>
+  public GatedDeltaShape(int KeyHeads, int KeyDim, int Heads, int ValueDim)
+  public int Channels { get; }
+  public int Heads { get; init; }
+  public int KeyDim { get; init; }
+  public int KeyHeads { get; init; }
+  public int ValueDim { get; init; }
+  public override string ToString()
+
 public sealed class Idrak.Layers.GlobalAveragePool2d : Idrak.Abstraction.Module
   public GlobalAveragePool2d()
   public override string ToString()
@@ -1147,6 +1201,36 @@ public sealed class Idrak.Layers.GroupNorm : Idrak.Abstraction.Module
   public float Epsilon { get; }
   public int Channels { get; }
   public int Groups { get; }
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Parameters()
+  public override string ToString()
+
+public sealed class Idrak.Layers.HashedNgramMemory : Idrak.Abstraction.Generation.TokenMemory, Idrak.Layers.Abstractions.IHostRoundTrip, Idrak.Layers.Abstractions.INamedWeights
+  public HashedNgramMemory(Idrak.Layers.HashedNgrams ngrams, Idrak.Abstraction.Generation.IRowTable table, Idrak.Abstraction.Module key, Idrak.Abstraction.Module value, Idrak.Abstraction.Tensor keyGain, Idrak.Abstraction.Tensor flowGain, Idrak.Abstraction.Tensor inputGain, Idrak.Abstraction.Tensor taps, int streams, float epsilon, float offset)
+  public Idrak.Abstraction.Generation.IRowTable Table { get; }
+  public Idrak.Layers.HashedNgrams Ngrams { get; }
+  public int Kernel { get; }
+  public override Idrak.Abstraction.Tensor Recall(Idrak.Abstraction.Tensor flow, System.ReadOnlySpan<int> tokens, Idrak.Abstraction.Generation.DecodingContext? context)
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Parameters()
+  public override string ToString()
+  public override void Dispose()
+
+public sealed class Idrak.Layers.HashedNgrams
+  public HashedNgrams(int vocabulary, int longest, int headsPerRun, int leastRows, int multiple, long seed, int index, int end)
+  public int End { get; }
+  public int Heads { get; }
+  public int HeadsPerRun { get; }
+  public int Longest { get; }
+  public long Rows { get; }
+  public override string ToString()
+  public void RowsOf(System.ReadOnlySpan<int> tokens, System.Span<long> rows)
+
+public sealed class Idrak.Layers.HyperConnection : Idrak.Abstraction.Generation.ResidualConnection, Idrak.Layers.Abstractions.INamedWeights
+  public HyperConnection(Idrak.Abstraction.Tensor gain, Idrak.Abstraction.Module down, Idrak.Abstraction.Module up, Idrak.Abstraction.Module? inject, int streams, float epsilon, float offset)
+  public int StreamCount { get; }
+  public override Idrak.Abstraction.Tensor Add(Idrak.Abstraction.Tensor flow, Idrak.Abstraction.Tensor branch, Idrak.Abstraction.Tensor? gates)
+  public override Idrak.Abstraction.Tensor Read(Idrak.Abstraction.Tensor flow, out Idrak.Abstraction.Tensor? gates)
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Tensor> Parameters()
   public override string ToString()
 
@@ -1494,6 +1578,11 @@ public sealed class Idrak.Layers.RelativePositionAttention : Idrak.Abstraction.M
   public override void Dispose()
   public static Idrak.Layers.RelativePositionAttention FromStored(Idrak.Models.StoredLayers stored, string prefix, int hidden, int heads, int window)
 
+public sealed class Idrak.Layers.RepeatedStreams : Idrak.Abstraction.Module
+  public RepeatedStreams(int count)
+  public int Count { get; }
+  public override string ToString()
+
 public sealed class Idrak.Layers.Scale : Idrak.Abstraction.Module
   public Scale(float factor)
   public float Factor { get; }
@@ -1621,6 +1710,7 @@ public sealed record Idrak.Models.Abstractions.DecoderBuildOptions : System.IEqu
   public Idrak.Abstraction.Devices.LookupTablePlacement? LookupTables { get; init; }
   public Idrak.Abstraction.Generation.ITypePolicy? Types { get; init; }
   public Idrak.Models.Abstractions.ExpertPlan? Experts { get; init; }
+  public Idrak.Models.Abstractions.IRowTableKind? RowTables { get; init; }
   public Idrak.Models.Abstractions.IWeightMapping? WeightMapping { get; init; }
   public bool BFloat16 { get; init; }
   public bool Int4 { get; init; }
@@ -1845,6 +1935,9 @@ public interface Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily
   public Idrak.Abstraction.Generation.ISeq2SeqModel Build(Idrak.Models.Abstractions.PretrainedCheckpoint checkpoint)
   public string Name { get; }
 
+public interface Idrak.Models.Abstractions.IRowTableKind : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Generation.IRowTable Open(Idrak.Models.Abstractions.RowTableRequest request)
+
 public interface Idrak.Models.Abstractions.IStoredWeightStore : Idrak.Abstraction.Formats.ITensorStore, System.IDisposable
   public (default) Idrak.Abstraction.Formats.StoredScaling? ScalingOf(string name)
   public (default) bool ReadStoredRows(string name, int first, int count, System.Span<byte> destination)
@@ -1899,6 +1992,7 @@ public interface Idrak.Models.Abstractions.IWeightSource
   public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadMapped(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
   public (default) Idrak.Abstraction.Generation.IPackedWeight? ReadStored(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
   public (default) Idrak.Abstraction.Generation.StoredWeight? ReadStoredTable(string name, System.Collections.Generic.IReadOnlyList<int> shape, Idrak.Abstraction.Device device, bool keep)
+  public (default) System.Func<int, int, System.Span<float>, bool>? RowReader(string name, System.Collections.Generic.IReadOnlyList<int> shape)
   public (default) bool ReadColumns(string name, System.Collections.Generic.IReadOnlyList<int> shape, int first, int count, System.Span<float> destination)
   public (default) bool ReadInto(string name, System.Collections.Generic.IReadOnlyList<int> shape, System.Span<float> destination)
   public (default) bool ReadRows(string name, System.Collections.Generic.IReadOnlyList<int> shape, int first, int count, System.Span<float> destination)
@@ -1988,6 +2082,30 @@ public static class Idrak.Models.Abstractions.PretrainedSeq2Seq
   public static bool Unregister(string name)
   public static string? Origin(string name)
   public static void Register(Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily family)
+
+public sealed record Idrak.Models.Abstractions.RowTableRequest : System.IEquatable<Idrak.Models.Abstractions.RowTableRequest>
+  public Idrak.Models.Abstractions.IWeightSource Weights { get; init; }
+  public RowTableRequest(Idrak.Models.Abstractions.IWeightSource Weights, string Name, System.Collections.Generic.IReadOnlyList<int> PartRows, int Width, string? Type)
+  public System.Collections.Generic.IReadOnlyList<int> PartRows { get; init; }
+  public int Width { get; init; }
+  public string Name { get; init; }
+  public string PartName(int i)
+  public string? Type { get; init; }
+
+public static class Idrak.Models.Abstractions.RowTables
+  public const string Auto = "auto"
+  public const string EnvironmentVariable = "IDRAK_ROW_TABLES"
+  public const string File = "file"
+  public const string Memory = "memory"
+  public static Idrak.Models.Abstractions.IRowTableKind Get(string name)
+  public static Idrak.Models.Abstractions.IRowTableKind? Default(string name)
+  public static Idrak.Models.Abstractions.IRowTableKind? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string DefaultName { get; }
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Models.Abstractions.IRowTableKind kind)
 
 public sealed record Idrak.Models.Abstractions.SafeTensorDType : Idrak.Abstraction.IKind, System.IEquatable<Idrak.Models.Abstractions.SafeTensorDType>
   public Idrak.Abstraction.ElementType Type { get; init; }
@@ -2617,6 +2735,7 @@ public sealed record Idrak.Models.PretrainedOptions : System.IEquatable<Idrak.Mo
   public string? MergeAdapter { get; init; }
   public string? PackedCacheFolder { get; init; }
   public string? PackedFormatName { get; init; }
+  public string? RowTables { get; init; }
   public string? WeightMapping { get; init; }
   public string? WeightPlacement { get; init; }
   public string? WeightTypes { get; init; }

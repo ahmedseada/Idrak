@@ -1559,13 +1559,13 @@ public static class OperationKernels
 
     /// <summary>
     /// A kernel for <see cref="Ops.CausalDepthwise"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
-    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (kernel - 1 - j) ·
+    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (tapCount - 1 - j) ·
     /// dilation, c], j from 0 (the oldest) in order, through x · sigmoid(x) when <paramref name="silu"/>. The positions
-    /// before <paramref name="input"/> [batch, steps, channels] are <paramref name="history"/> [batch, (kernel - 1) ·
+    /// before <paramref name="input"/> [batch, steps, channels] are <paramref name="history"/> [batch, (tapCount - 1) ·
     /// dilation, channels], which holds the last positions of history and input together afterwards;
-    /// <paramref name="taps"/> is [kernel, channels].
+    /// <paramref name="taps"/> is [tapCount, channels].
     /// </summary>
-    public delegate void CausalDepthwise(Backend backend, Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu);
+    public delegate void CausalDepthwise(Backend backend, Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu);
 }
 
 /// <summary>
@@ -2765,11 +2765,11 @@ public static partial class Ops
     public static readonly Operation<OperationKernels.GatedDelta> GatedDelta = new("GatedDelta", OperationIndex.GatedDelta, KernelSource.Host);
 
     /// <summary>
-    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (kernel - 1 - j) ·
+    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (tapCount - 1 - j) ·
     /// dilation, c], j from 0 (the oldest) in order, through x · sigmoid(x) when <c>silu</c>. The positions
-    /// before <c>input</c> [batch, steps, channels] are <c>history</c> [batch, (kernel - 1) ·
+    /// before <c>input</c> [batch, steps, channels] are <c>history</c> [batch, (tapCount - 1) ·
     /// dilation, channels], which holds the last positions of history and input together afterwards;
-    /// <c>taps</c> is [kernel, channels].
+    /// <c>taps</c> is [tapCount, channels].
     /// </summary>
     public static readonly Operation<OperationKernels.CausalDepthwise> CausalDepthwise = new("CausalDepthwise", OperationIndex.CausalDepthwise, KernelSource.Host);
 

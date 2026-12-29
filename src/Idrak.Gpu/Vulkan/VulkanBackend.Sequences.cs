@@ -45,10 +45,10 @@ internal sealed partial class VulkanBackend
         DispatchKernel(kernel, GridGroups(columns), 1, 1, [queries, keys, values, decay, rate, state, output], constants.Bytes);
     }
 
-    public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation,
+    public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation,
         bool silu)
     {
-        int n = batch * steps * channels, before = (kernel - 1) * dilation;
+        int n = batch * steps * channels, before = (tapCount - 1) * dilation;
         if (n <= 0)
         {
             return;
@@ -56,12 +56,12 @@ internal sealed partial class VulkanBackend
 
         if (!Fit(input, history, taps, output))
         {
-            base.CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            base.CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
             return;
         }
 
         Span<byte> push = stackalloc byte[24];
-        Grid("causal_depthwise", n, [input, history, taps, output], new Push(push).I(n).I(steps).I(channels).I(kernel).I(dilation).B(silu).Bytes);
+        Grid("causal_depthwise", n, [input, history, taps, output], new Push(push).I(n).I(steps).I(channels).I(tapCount).I(dilation).B(silu).Bytes);
         if (before > 0)
         {
             Grid("causal_history", batch * channels, [input, history], new Push(push).I(batch * channels).I(steps).I(channels).I(before).Bytes);

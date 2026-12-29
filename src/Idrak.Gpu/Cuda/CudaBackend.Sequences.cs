@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Text;
+using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
 
@@ -54,10 +55,10 @@ internal sealed unsafe partial class CudaBackend
         return function;
     }))).Value;
 
-    public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation,
+    public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation,
         bool silu)
     {
-        long n = (long)batch * steps * channels, before = (kernel - 1L) * dilation;
+        long n = (long)batch * steps * channels, before = (tapCount - 1L) * dilation;
         if (n <= 0)
         {
             return;
@@ -65,11 +66,11 @@ internal sealed unsafe partial class CudaBackend
 
         if (n > int.MaxValue || batch * before > int.MaxValue || steps + before > int.MaxValue)
         {
-            base.CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            base.CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
             return;
         }
 
-        Launch1D(K("causal_depthwise_f32"), (int)n, P(input), P(history), P(taps), P(output), U(steps), U(channels), U(kernel), U(dilation), U(silu ? 1 : 0), U((int)n));
+        Launch1D(K("causal_depthwise_f32"), (int)n, P(input), P(history), P(taps), P(output), U(steps), U(channels), U(tapCount), U(dilation), U(silu ? 1 : 0), U((int)n));
         if (before > 0)
         {
             Launch1D(K("causal_history_f32"), batch * channels, P(input), P(history), U(steps), U(channels), U((int)before), U(batch * channels));

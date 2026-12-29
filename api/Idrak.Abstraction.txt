@@ -2111,6 +2111,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   protected static long TuningBegan()
   protected virtual bool BuildsKernelsWhenUsed { get; }
   protected virtual bool LivesForProcess { get; }
+  protected virtual string? HostReason(Idrak.Abstraction.ElementType written)
   protected virtual void Dispose(bool disposing)
   protected virtual void KernelFellBack(string operation, Idrak.Abstraction.Devices.KernelUnavailableException refused, string fallback)
   protected void ComposedAttention(Idrak.Abstraction.Devices.Storage q, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage? mask, Idrak.Abstraction.Devices.Storage scores, Idrak.Abstraction.Devices.Storage weights, Idrak.Abstraction.Devices.Storage y, int heads, int rows, int keyRows, int dim, float scale)
@@ -2269,6 +2270,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void BoxIouLossBackwardKernel(Idrak.Abstraction.Devices.Storage predicted, Idrak.Abstraction.Devices.Storage target, Idrak.Abstraction.Devices.Storage lossGrads, Idrak.Abstraction.Devices.Storage dPredicted, int count, Idrak.Abstraction.BoxOverlap overlap, float eps)
   public virtual void BoxIouLossKernel(Idrak.Abstraction.Devices.Storage predicted, Idrak.Abstraction.Devices.Storage target, Idrak.Abstraction.Devices.Storage losses, int count, Idrak.Abstraction.BoxOverlap overlap, float eps)
   public virtual void BroadcastAxisKernel(Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int outer, int dim, int inner, float scale)
+  public virtual void CausalDepthwiseKernel(Idrak.Abstraction.Devices.Storage input, Idrak.Abstraction.Devices.Storage history, Idrak.Abstraction.Devices.Storage taps, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
   public virtual void ClampBackwardKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int n, float min, float max)
   public virtual void ClampKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float min, float max)
   public virtual void ClassMatchKernel(Idrak.Abstraction.Devices.Storage predictions, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float threshold)
@@ -2297,6 +2299,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void GatedActivationBackwardPackedKernel(Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
   public virtual void GatedActivationKernel(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage y, int n, int kind)
   public virtual void GatedActivationPackedKernel(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
+  public virtual void GatedDeltaKernel(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
   public virtual void GatherBFloat16ColumnsKernel(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public virtual void GatherBFloat16Kernel(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public virtual void GatherKernel(Idrak.Abstraction.Devices.Storage table, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
@@ -2409,6 +2412,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void BoxIouLoss(Idrak.Abstraction.Devices.Storage predicted, Idrak.Abstraction.Devices.Storage target, Idrak.Abstraction.Devices.Storage losses, int count, Idrak.Abstraction.BoxOverlap overlap, float eps)
   public void BoxIouLossBackward(Idrak.Abstraction.Devices.Storage predicted, Idrak.Abstraction.Devices.Storage target, Idrak.Abstraction.Devices.Storage lossGrads, Idrak.Abstraction.Devices.Storage dPredicted, int count, Idrak.Abstraction.BoxOverlap overlap, float eps)
   public void BroadcastAxis(Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int outer, int dim, int inner, float scale)
+  public void CausalDepthwise(Idrak.Abstraction.Devices.Storage input, Idrak.Abstraction.Devices.Storage history, Idrak.Abstraction.Devices.Storage taps, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
   public void Clamp(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float min, float max)
   public void ClampBackward(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int n, float min, float max)
   public void ClassMatch(Idrak.Abstraction.Devices.Storage predictions, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage y, int rows, int cols, float threshold)
@@ -2439,6 +2443,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void GatedActivationBackward(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
   public void GatedActivationBackwardPacked(Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
   public void GatedActivationPacked(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
+  public void GatedDelta(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
   public void Gather(Idrak.Abstraction.Devices.Storage table, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public void GatherBFloat16(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public void GatherBFloat16Columns(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
@@ -4408,19 +4413,38 @@ public enum Idrak.Abstraction.Generation.DecoderNorm : int
   Layer = 1
   Rms = 0
 
+public sealed record Idrak.Abstraction.Generation.DecoderPart : System.IEquatable<Idrak.Abstraction.Generation.DecoderPart>
+  public DecoderPart(string Type, System.Text.Json.Nodes.JsonObject Parameters)
+  public System.Text.Json.Nodes.JsonObject Parameters { get; init; }
+  public bool Equals(Idrak.Abstraction.Generation.DecoderPart? other)
+  public int Int(string key)
+  public int Int(string key, int otherwise)
+  public override int GetHashCode()
+  public string Text(string key, string otherwise)
+  public string Type { get; init; }
+
 public sealed record Idrak.Abstraction.Generation.DecoderSpec : System.IEquatable<Idrak.Abstraction.Generation.DecoderSpec>
   [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public DecoderSpec()
   public Idrak.Abstraction.Generation.DecoderNorm Norm { get; init; }
+  public Idrak.Abstraction.Generation.DecoderPart? KeySelector { get; init; }
+  public Idrak.Abstraction.Generation.DecoderPart? Residual { get; init; }
+  public Idrak.Abstraction.Generation.DecoderPart? SequenceMixer { get; init; }
+  public Idrak.Abstraction.Generation.DecoderPart? TokenMemory { get; init; }
   public Idrak.Abstraction.Generation.FeedForwardActivation Activation { get; init; }
   public Idrak.Abstraction.Generation.RopeSettings? Rope { get; init; }
   public Idrak.Abstraction.Generation.RopeSettings? SlidingWindowRope { get; init; }
   public System.Collections.Generic.IReadOnlyList<bool>? ExpertLayers { get; init; }
+  public System.Collections.Generic.IReadOnlyList<bool>? SequenceMixerLayers { get; init; }
   public System.Collections.Generic.IReadOnlyList<bool>? SlidingWindowLayers { get; init; }
+  public System.Collections.Generic.IReadOnlyList<bool>? TokenMemoryLayers { get; init; }
   public System.Text.Json.Nodes.JsonObject ToJson()
+  public bool AttentionGate { get; init; }
   public bool FeedForwardBias { get; init; }
   public bool Gated { get; init; }
+  public bool HasTokenMemory(int layer)
   public bool HeadBias { get; init; }
   public bool IsExpertLayer(int layer)
+  public bool IsMixerLayer(int layer)
   public bool IsWindowed(int layer)
   public bool LearnedPositions { get; init; }
   public bool NormalizeTopK { get; init; }
@@ -4445,6 +4469,8 @@ public sealed record Idrak.Abstraction.Generation.DecoderSpec : System.IEquatabl
   public int? SlidingWindow { get; init; }
   public long ActiveParameterCount { get; }
   public long ParameterCount { get; }
+  public long StateValues { get; }
+  public long TokenTableValues { get; }
   public required int Dim { get; init; }
   public required int FfDim { get; init; }
   public required int HeadDim { get; init; }
@@ -4475,6 +4501,8 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public Idrak.Abstraction.Generation.KeyValuePages? Pages { get; }
   public Idrak.Abstraction.Tensor Position { get; }
   public Idrak.Abstraction.Tensor PositionOf(Idrak.Abstraction.Generation.KeyValueCache cache)
+  public Idrak.Abstraction.Tensor RowsFor(object owner, string name, int width, int stride)
+  public Idrak.Abstraction.Tensor StateFor(object owner, string name, int width, Idrak.Abstraction.Device? device = null)
   public Idrak.Abstraction.Tensor? Mask { get; }
   public Idrak.Abstraction.Tensor? MaskOf(Idrak.Abstraction.Generation.KeyValueCache cache)
   public Idrak.Abstraction.Tensor? PositionIndices { get; }
@@ -4488,12 +4516,14 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public System.Collections.Generic.IReadOnlyList<int>? RowStarts { get; }
   public System.Threading.CancellationToken Cancellation { get; set; }
   public bool GrowCaches { get; set; }
+  public bool HasStates { get; }
   public bool InStep { get; }
   public bool IsCurrent(Idrak.Abstraction.ComputeGraph graph)
   public bool LastPositionOnly { get; set; }
   public bool Recordable { get; }
   public bool Reserve(int positions)
   public const string GrowVariable = "IDRAK_KV_GROW"
+  public const string StateSavesVariable = "IDRAK_STATE_SAVES"
   public event System.Action<Idrak.Abstraction.Generation.DecodingContext>? StepEnded
   public int Batch { get; }
   public int CacheGrowths { get; }
@@ -4503,14 +4533,19 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public int Length { get; }
   public int LengthOf(Idrak.Abstraction.Generation.KeyValueCache cache)
   public int PageCount { get; }
+  public int RestorableTo(int length)
   public int SlidingWindowSteps { get; set; }
   public int SlotsFor(int positions)
+  public int StateSaves { get; set; }
+  public long BytesOf(System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> layers)
   public long CacheBytes { get; }
   public long MemoryBytes { get; }
   public long MoveCache(Idrak.Abstraction.Module layer, Idrak.Abstraction.Device device)
   public long PageBytes { get; }
+  public long StateBytes { get; }
   public static bool DefaultGrowCaches { get; set; }
   public static int DefaultGrowthStart { get; set; }
+  public static int DefaultStateSaves { get; set; }
   public void BeginStep(int steps)
   public void CancelStep()
   public void ClearMemory()
@@ -4519,6 +4554,7 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public void ReorderRows(System.Collections.Generic.IReadOnlyList<int> sources)
   public void ReplayStep(Idrak.Abstraction.ComputeGraph graph, int steps = 1)
   public void Reset()
+  public void SaveStates()
   public void SetMemory(object owner, Idrak.Abstraction.Tensor keys, Idrak.Abstraction.Tensor values)
   public void SetMemory(object owner, Idrak.Abstraction.Tensor keys, Idrak.Abstraction.Tensor values, System.Collections.Generic.IReadOnlyList<int>? lengths)
   public void SetRotaryOffsets(System.Collections.Generic.IReadOnlyList<int>? offsets, int from)
@@ -4763,6 +4799,18 @@ public interface Idrak.Abstraction.Generation.IChatTemplateReader : Idrak.Abstra
 public interface Idrak.Abstraction.Generation.ICtcDecoder : Idrak.Abstraction.IKind
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.CtcHypothesis> Decode(System.ReadOnlyMemory<float> logProbs, int steps, int classes, Idrak.Abstraction.Generation.CtcDecodeOptions options)
 
+public interface Idrak.Abstraction.Generation.IDecoderPartBuilder
+  public Idrak.Abstraction.Device Device { get; }
+  public Idrak.Abstraction.Generation.DecoderPart Part { get; }
+  public Idrak.Abstraction.Generation.DecoderSpec Spec { get; }
+  public Idrak.Abstraction.Generation.IRowTable Table(string name, System.Collections.Generic.IReadOnlyList<int> partRows, int width)
+  public Idrak.Abstraction.Module Normalization(string name, int features)
+  public Idrak.Abstraction.Module Projection(string name, int inputs, int outputs, bool exact = false)
+  public Idrak.Abstraction.Tensor Parameter(string name, int[] shape, System.Func<float[]> initial)
+  public float[] Uniform(int count, float bound)
+  public int Layer { get; }
+  public int MaxPositions { get; }
+
 public interface Idrak.Abstraction.Generation.IDecodingStep : System.IDisposable
   public bool Opened { get; }
   public int Steps { get; }
@@ -4831,6 +4879,10 @@ public interface Idrak.Abstraction.Generation.IKernelPackedWeight : Idrak.Abstra
   public bool Float8Copy { get; }
   public bool LowRankProducts { get; }
   public bool TransposedProduct(Idrak.Abstraction.Tensor g, Idrak.Abstraction.Devices.Storage dx, int m, int k, int n, float beta, Idrak.Abstraction.Devices.Storage? dt, Idrak.Abstraction.Devices.Storage? a, int rank)
+
+public interface Idrak.Abstraction.Generation.IKeySelectorKind : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Generation.KeySelector Build(Idrak.Abstraction.Generation.IDecoderPartBuilder build)
+  public long ParameterCount(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Generation.DecoderPart part)
 
 public interface Idrak.Abstraction.Generation.IKeyValueLayout : Idrak.Abstraction.IKind
   public (default) int RowWidth(int headDim, bool keys)
@@ -4904,11 +4956,25 @@ public interface Idrak.Abstraction.Generation.IPretrainedVision
 public interface Idrak.Abstraction.Generation.IRecordableLayout : Idrak.Abstraction.Generation.IKeyValueLayout, Idrak.Abstraction.IKind, Idrak.Abstraction.IRecordable
   public (default) bool RecordsOn(Idrak.Abstraction.Device device)
 
+public interface Idrak.Abstraction.Generation.IResidualConnectionKind : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Generation.ResidualConnection Connect(Idrak.Abstraction.Generation.IDecoderPartBuilder build)
+  public Idrak.Abstraction.Module Leave(Idrak.Abstraction.Generation.IDecoderPartBuilder build)
+  public Idrak.Abstraction.Module? Enter(Idrak.Abstraction.Generation.IDecoderPartBuilder build)
+  public int Width(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Generation.DecoderPart part)
+  public long ParameterCount(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Generation.DecoderPart part)
+
 public interface Idrak.Abstraction.Generation.IRopeScaling : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind, Idrak.Abstraction.IKind<Idrak.Abstraction.Generation.RopeScalingInput, Idrak.Abstraction.Generation.RopeScalingResult>
 
 public interface Idrak.Abstraction.Generation.IRowStartsLayout : Idrak.Abstraction.Generation.IKeyValueLayout, Idrak.Abstraction.IKind
   public (default) Idrak.Abstraction.Tensor? AttendRows(Idrak.Abstraction.Tensor q, Idrak.Abstraction.Generation.KeyValueCache cache, Idrak.Abstraction.Generation.DecodingContext context, int steps, float scale, Idrak.Abstraction.Tensor starts, int headsPerRow, Idrak.Abstraction.Devices.AttentionVariant variant)
   public Idrak.Abstraction.Tensor? AttendRows(Idrak.Abstraction.Tensor q, Idrak.Abstraction.Generation.KeyValueCache cache, Idrak.Abstraction.Tensor position, int steps, float scale, Idrak.Abstraction.Tensor starts, int headsPerRow, Idrak.Abstraction.Devices.AttentionVariant variant)
+
+public interface Idrak.Abstraction.Generation.IRowTable : System.IDisposable
+  public int Width { get; }
+  public long HeldBytes { get; }
+  public long Rows { get; }
+  public string Format { get; }
+  public void Read(System.ReadOnlySpan<long> rows, System.Span<float> destination)
 
 public interface Idrak.Abstraction.Generation.ISavableTokenizer : Idrak.Abstraction.Generation.ITokenizer
   public string Type { get; }
@@ -4937,6 +5003,11 @@ public interface Idrak.Abstraction.Generation.ISequenceEncoder : System.IDisposa
   public int Vocabulary { get; }
   public int Width { get; }
 
+public interface Idrak.Abstraction.Generation.ISequenceMixerKind : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Generation.SequenceMixer Build(Idrak.Abstraction.Generation.IDecoderPartBuilder build)
+  public long ParameterCount(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Generation.DecoderPart part)
+  public long StateValues(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Generation.DecoderPart part)
+
 public interface Idrak.Abstraction.Generation.ISequencePooler
   public Idrak.Abstraction.Tensor Pool(Idrak.Abstraction.Tensor hidden, System.Collections.Generic.IReadOnlyList<int>? lengths)
   public string Name { get; }
@@ -4952,6 +5023,8 @@ public interface Idrak.Abstraction.Generation.ISoftPartSource
   public int Width { get; }
   public string Kind { get; }
 
+public interface Idrak.Abstraction.Generation.IStatefulLayer
+
 public interface Idrak.Abstraction.Generation.IStreamedFormat : Idrak.Abstraction.Generation.IPackedFormat, Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind, Idrak.Abstraction.IKind<Idrak.Abstraction.Generation.PackRequest, Idrak.Abstraction.Generation.IPackedWeight>
   public (default) Idrak.Abstraction.Generation.IPackedWeight FromValues(float[] values, int rows, int columns, Idrak.Abstraction.Device device, bool transposed = false)
   public Idrak.Abstraction.Generation.IPackedWeight? FromRows(int rows, int columns, Idrak.Abstraction.Device device, System.Func<int, int, System.Span<float>, bool> read, bool transposed = false)
@@ -4959,6 +5032,11 @@ public interface Idrak.Abstraction.Generation.IStreamedFormat : Idrak.Abstractio
 public interface Idrak.Abstraction.Generation.ITextModel
   public (default) Idrak.Abstraction.Generation.SamplingSettings? RecommendedSampling { get; }
   public System.Collections.Generic.IAsyncEnumerable<Idrak.Abstraction.Generation.GenerationChunk> StreamAsync(string prompt, Idrak.Abstraction.Generation.GenerationOptions options, System.Threading.CancellationToken cancellationToken = default)
+
+public interface Idrak.Abstraction.Generation.ITokenMemoryKind : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Generation.TokenMemory Build(Idrak.Abstraction.Generation.IDecoderPartBuilder build)
+  public long ParameterCount(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Generation.DecoderPart part, int layer)
+  public long TableValues(Idrak.Abstraction.Generation.DecoderSpec spec, Idrak.Abstraction.Generation.DecoderPart part, int layer)
 
 public interface Idrak.Abstraction.Generation.ITokenSampler : System.IDisposable
   public Idrak.Abstraction.Generation.SampledToken[][] Read(int fromStep, int toStep)
@@ -5172,6 +5250,28 @@ public sealed class Idrak.Abstraction.Generation.Int8Weight : Idrak.Abstraction.
   public static Idrak.Abstraction.Generation.Int8Weight Quantize(System.ReadOnlySpan<float> values, int rows, int columns, Idrak.Abstraction.Device device)
   public static Idrak.Abstraction.Generation.Int8Weight QuantizeColumns(int rows, int columns, Idrak.Abstraction.Device device, Idrak.Abstraction.Generation.ColumnBlockReader read)
   public static long PackedLength(int rows, int columns)
+
+public abstract class Idrak.Abstraction.Generation.KeyChoice : System.IDisposable
+  protected KeyChoice()
+  protected virtual void Dispose(bool disposing)
+  public abstract Idrak.Abstraction.Tensor Mask(int first, int count, int keys)
+  public void Dispose()
+
+public abstract class Idrak.Abstraction.Generation.KeySelector : Idrak.Abstraction.Module, Idrak.Abstraction.Generation.IStatefulLayer
+  protected KeySelector()
+  protected override Idrak.Abstraction.Tensor ForwardCore(Idrak.Abstraction.Tensor input)
+  public abstract Idrak.Abstraction.Generation.KeyChoice? Select(Idrak.Abstraction.Tensor input, Idrak.Abstraction.Generation.DecodingContext? context)
+  public abstract int Budget { get; }
+
+public static class Idrak.Abstraction.Generation.KeySelectors
+  public static Idrak.Abstraction.Generation.IKeySelectorKind Get(string name)
+  public static Idrak.Abstraction.Generation.IKeySelectorKind? Default(string name)
+  public static Idrak.Abstraction.Generation.IKeySelectorKind? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Generation.IKeySelectorKind kind)
 
 public sealed class Idrak.Abstraction.Generation.KeyValueCache : System.IDisposable
   public Idrak.Abstraction.Generation.IFusedWriteLayout? FusedWriteLayout { get; }
@@ -5393,6 +5493,23 @@ public sealed class Idrak.Abstraction.Generation.RelativePositionBias : Idrak.Ab
   public override int Bucket(int relative)
   public override string ToString()
 
+public abstract class Idrak.Abstraction.Generation.ResidualConnection : Idrak.Abstraction.Module
+  protected ResidualConnection()
+  protected override Idrak.Abstraction.Tensor ForwardCore(Idrak.Abstraction.Tensor input)
+  public abstract Idrak.Abstraction.Tensor Add(Idrak.Abstraction.Tensor flow, Idrak.Abstraction.Tensor branch, Idrak.Abstraction.Tensor? gates)
+  public abstract Idrak.Abstraction.Tensor Read(Idrak.Abstraction.Tensor flow, out Idrak.Abstraction.Tensor? gates)
+
+public static class Idrak.Abstraction.Generation.ResidualConnections
+  public const string Plain = "add"
+  public static Idrak.Abstraction.Generation.IResidualConnectionKind Get(string name)
+  public static Idrak.Abstraction.Generation.IResidualConnectionKind? Default(string name)
+  public static Idrak.Abstraction.Generation.IResidualConnectionKind? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Generation.IResidualConnectionKind kind)
+
 public sealed record Idrak.Abstraction.Generation.ResolvedSampling : System.IEquatable<Idrak.Abstraction.Generation.ResolvedSampling>
   public Idrak.Abstraction.Generation.GenerationOptions Options { get; init; }
   public ResolvedSampling(Idrak.Abstraction.Generation.GenerationOptions Options, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.SampledSetting> Settings)
@@ -5498,6 +5615,21 @@ public sealed record Idrak.Abstraction.Generation.SamplingSettings : System.IEqu
   public static Idrak.Abstraction.Generation.SamplingSettings? Read(string folder)
   public string? Source { get; init; }
 
+public abstract class Idrak.Abstraction.Generation.SequenceMixer : Idrak.Abstraction.Module, Idrak.Abstraction.Generation.IStatefulLayer
+  protected SequenceMixer()
+  protected override Idrak.Abstraction.Tensor ForwardCore(Idrak.Abstraction.Tensor input)
+  public abstract Idrak.Abstraction.Tensor Mix(Idrak.Abstraction.Tensor input, Idrak.Abstraction.Generation.DecodingContext? context)
+
+public static class Idrak.Abstraction.Generation.SequenceMixers
+  public static Idrak.Abstraction.Generation.ISequenceMixerKind Get(string name)
+  public static Idrak.Abstraction.Generation.ISequenceMixerKind? Default(string name)
+  public static Idrak.Abstraction.Generation.ISequenceMixerKind? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Generation.ISequenceMixerKind kind)
+
 public static class Idrak.Abstraction.Generation.SequencePoolers
   public const string First = "first"
   public const string Max = "max"
@@ -5565,6 +5697,21 @@ public sealed record Idrak.Abstraction.Generation.StoredWeightsSummary : System.
   public long KeptBytes { get; init; }
   public override string ToString()
   public string? Why { get; init; }
+
+public static class Idrak.Abstraction.Generation.TokenMemories
+  public static Idrak.Abstraction.Generation.ITokenMemoryKind Get(string name)
+  public static Idrak.Abstraction.Generation.ITokenMemoryKind? Default(string name)
+  public static Idrak.Abstraction.Generation.ITokenMemoryKind? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Generation.ITokenMemoryKind kind)
+
+public abstract class Idrak.Abstraction.Generation.TokenMemory : Idrak.Abstraction.Module, Idrak.Abstraction.Generation.IStatefulLayer
+  protected TokenMemory()
+  protected override Idrak.Abstraction.Tensor ForwardCore(Idrak.Abstraction.Tensor input)
+  public abstract Idrak.Abstraction.Tensor Recall(Idrak.Abstraction.Tensor flow, System.ReadOnlySpan<int> tokens, Idrak.Abstraction.Generation.DecodingContext? context)
 
 public sealed class Idrak.Abstraction.Generation.TokenSampler : Idrak.Abstraction.Generation.ITokenSampler, System.IDisposable
   public Idrak.Abstraction.Generation.SampledToken[][] Read(int fromStep, int toStep)
@@ -5807,6 +5954,7 @@ public static class Idrak.Abstraction.Generation.TypeRoles
   public const string Experts = "experts"
   public const string FeedForward = "mlp"
   public const string Head = "head"
+  public const string Memory = "memory"
   public static string Of(string name)
 
 public sealed class Idrak.Abstraction.Generation.TypeRules : Idrak.Abstraction.Generation.ITypePolicy, Idrak.Abstraction.IKind
@@ -6225,6 +6373,7 @@ public static class Idrak.Abstraction.Operations.OperationKernels
   nested Idrak.Abstraction.Operations.OperationKernels.BoxIouLoss (below)
   nested Idrak.Abstraction.Operations.OperationKernels.BoxIouLossBackward (below)
   nested Idrak.Abstraction.Operations.OperationKernels.BroadcastAxis (below)
+  nested Idrak.Abstraction.Operations.OperationKernels.CausalDepthwise (below)
   nested Idrak.Abstraction.Operations.OperationKernels.Clamp (below)
   nested Idrak.Abstraction.Operations.OperationKernels.ClampBackward (below)
   nested Idrak.Abstraction.Operations.OperationKernels.ClassMatch (below)
@@ -6254,6 +6403,7 @@ public static class Idrak.Abstraction.Operations.OperationKernels
   nested Idrak.Abstraction.Operations.OperationKernels.GatedActivationBackward (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatedActivationBackwardPacked (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatedActivationPacked (below)
+  nested Idrak.Abstraction.Operations.OperationKernels.GatedDelta (below)
   nested Idrak.Abstraction.Operations.OperationKernels.Gather (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16 (below)
   nested Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16Columns (below)
@@ -6442,6 +6592,8 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.BoxIouLossBac
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.BroadcastAxis(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int outer, int dim, int inner, float scale)
 
+public delegate void Idrak.Abstraction.Operations.OperationKernels.CausalDepthwise(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage input, Idrak.Abstraction.Devices.Storage history, Idrak.Abstraction.Devices.Storage taps, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
+
 public delegate void Idrak.Abstraction.Operations.OperationKernels.Clamp(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float min, float max)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.ClampBackward(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int n, float min, float max)
@@ -6499,6 +6651,8 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedActivati
 public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedActivationBackwardPacked(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedActivationPacked(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
+
+public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedDelta(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.Gather(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage table, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
 
@@ -6741,6 +6895,7 @@ public static class Idrak.Abstraction.Operations.Ops
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.BoxIouLoss> BoxIouLoss
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.BoxIouLossBackward> BoxIouLossBackward
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.BroadcastAxis> BroadcastAxis
+  public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.CausalDepthwise> CausalDepthwise
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.Clamp> Clamp
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.ClampBackward> ClampBackward
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.ClassMatch> ClassMatch
@@ -6770,6 +6925,7 @@ public static class Idrak.Abstraction.Operations.Ops
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedActivationBackward> GatedActivationBackward
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedActivationBackwardPacked> GatedActivationBackwardPacked
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedActivationPacked> GatedActivationPacked
+  public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatedDelta> GatedDelta
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.Gather> Gather
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16> GatherBFloat16
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.GatherBFloat16Columns> GatherBFloat16Columns
@@ -7640,6 +7796,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public Idrak.Abstraction.Tensor AvgPool(in Idrak.Abstraction.Devices.ConvGeometry geometry, bool countIncludePad = true, int? padBottom = null, int? padRight = null)
   public Idrak.Abstraction.Tensor BiasGelu(Idrak.Abstraction.Tensor bias)
   public Idrak.Abstraction.Tensor BoxIouLoss(Idrak.Abstraction.Tensor target, Idrak.Abstraction.BoxOverlap overlap = (Idrak.Abstraction.BoxOverlap)1, float eps = 1E-07f)
+  public Idrak.Abstraction.Tensor CausalDepthwise(Idrak.Abstraction.Tensor taps, Idrak.Abstraction.Tensor history, int dilation = 1, bool silu = false)
   public Idrak.Abstraction.Tensor Clamp(float min, float max)
   public Idrak.Abstraction.Tensor Clone()
   public Idrak.Abstraction.Tensor Col2Im(in Idrak.Abstraction.Devices.ConvGeometry geometry)
@@ -7741,6 +7898,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public static Idrak.Abstraction.Tensor FromValues(System.ReadOnlySpan<float> values, System.ReadOnlySpan<int> shape, Idrak.Abstraction.ElementType? type = null, Idrak.Abstraction.Device? device = null, bool requiresGrad = false, bool track = true)
   public static Idrak.Abstraction.Tensor Full(System.ReadOnlySpan<int> shape, float value, Idrak.Abstraction.Device? device = null, bool requiresGrad = false)
   public static Idrak.Abstraction.Tensor GatedActivation(Idrak.Abstraction.Tensor gate, Idrak.Abstraction.Tensor up, Idrak.Abstraction.Generation.FeedForwardActivation activation)
+  public static Idrak.Abstraction.Tensor GatedDelta(Idrak.Abstraction.Tensor queries, Idrak.Abstraction.Tensor keys, Idrak.Abstraction.Tensor values, Idrak.Abstraction.Tensor decay, Idrak.Abstraction.Tensor rate, Idrak.Abstraction.Tensor state)
   public static Idrak.Abstraction.Tensor GatherRows(Idrak.Abstraction.Tensor x, int[] rows)
   public static Idrak.Abstraction.Tensor Ids(System.ReadOnlySpan<int> ids, System.ReadOnlySpan<int> shape, Idrak.Abstraction.ElementType? type = null, Idrak.Abstraction.Device? device = null)
   public static Idrak.Abstraction.Tensor Ids(System.ReadOnlySpan<long> ids, System.ReadOnlySpan<int> shape, Idrak.Abstraction.ElementType? type = null, Idrak.Abstraction.Device? device = null)

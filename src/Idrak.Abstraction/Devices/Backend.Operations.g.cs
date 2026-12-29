@@ -19912,74 +19912,74 @@ public abstract partial class Backend
     }
 
     /// <summary>
-    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (kernel - 1 - j) ·
+    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (tapCount - 1 - j) ·
     /// dilation, c], j from 0 (the oldest) in order, through x · sigmoid(x) when <paramref name="silu"/>. The positions
-    /// before <paramref name="input"/> [batch, steps, channels] are <paramref name="history"/> [batch, (kernel - 1) ·
+    /// before <paramref name="input"/> [batch, steps, channels] are <paramref name="history"/> [batch, (tapCount - 1) ·
     /// dilation, channels], which holds the last positions of history and input together afterwards;
-    /// <paramref name="taps"/> is [kernel, channels].
+    /// <paramref name="taps"/> is [tapCount, channels].
     /// </summary>
     /// <remarks>Runs <see cref="Ops.CausalDepthwise"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>CausalDepthwiseKernel</c>.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void CausalDepthwise(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu)
+    public void CausalDepthwise(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
     {
         if (input.Typed || history.Typed || taps.Typed || output.Typed)
         {
-            CausalDepthwiseValues(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseValues(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
             return;
         }
 
         if (_kernels is null && _moves is null)
         {
-            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
         else if (ReferenceEquals(_kernels, s_guardedKernels))
         {
-            CausalDepthwiseGuarded(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseGuarded(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
         else
         {
-            CausalDepthwiseRegistered(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseRegistered(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
     }
 
     // CausalDepthwise with a value storage of another type than float32: each one the kernel does not take converted once for the
     // call, counted, and converted back when the kernel changed it.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void CausalDepthwiseValues(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu)
+    private void CausalDepthwiseValues(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
     {
         using var valueConversions = new ValueConversions(this, Ops.CausalDepthwise, OperationIndex.CausalDepthwise);
         var inputValue = valueConversions.In(input);
         var historyValue = valueConversions.In(history);
         var tapsValue = valueConversions.In(taps);
         var outputValue = valueConversions.In(output);
-        CausalDepthwiseRun(inputValue, historyValue, tapsValue, outputValue, batch, steps, channels, kernel, dilation, silu);
+        CausalDepthwiseRun(inputValue, historyValue, tapsValue, outputValue, batch, steps, channels, tapCount, dilation, silu);
         valueConversions.Done();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void CausalDepthwiseRun(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu)
+    private void CausalDepthwiseRun(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
     {
         if (_kernels is null && _moves is null)
         {
-            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
         else if (ReferenceEquals(_kernels, s_guardedKernels))
         {
-            CausalDepthwiseGuarded(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseGuarded(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
         else
         {
-            CausalDepthwiseRegistered(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseRegistered(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void CausalDepthwiseRegistered(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu)
+    private void CausalDepthwiseRegistered(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
     {
         using var operation = EnterOperation();
         if (Kernel(OperationIndex.CausalDepthwise) is OperationKernels.CausalDepthwise kernel)
         {
-            kernel(this, input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            kernel(this, input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
             return;
         }
 
@@ -19987,11 +19987,11 @@ public abstract partial class Backend
         {
             if (RefusedKernelsFallBack)
             {
-                CausalDepthwiseGuarded(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+                CausalDepthwiseGuarded(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
             }
             else
             {
-                CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+                CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
             }
 
             return;
@@ -19999,19 +19999,19 @@ public abstract partial class Backend
 
         if (!OwnsKernel(OperationIndex.CausalDepthwise))
         {
-            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
             return;
         }
 
         var retry = new HostRetry(Ops.CausalDepthwise);
         try
         {
-            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
         catch (DeviceException failure)
         {
             retry.Failed(this, failure);
-            CausalDepthwiseOnHost(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseOnHost(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
         finally
         {
@@ -20021,24 +20021,24 @@ public abstract partial class Backend
 
     // CausalDepthwise on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void CausalDepthwiseGuarded(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu)
+    private void CausalDepthwiseGuarded(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
     {
         try
         {
-            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseKernel(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.CausalDepthwise))
         {
             FellBack(Ops.CausalDepthwise.Name, refused, "the host");
-            CausalDepthwiseOnHost(input, history, taps, output, batch, steps, channels, kernel, dilation, silu);
+            CausalDepthwiseOnHost(input, history, taps, output, batch, steps, channels, tapCount, dilation, silu);
         }
     }
 
     // The host fallback of CausalDepthwise (the default body of CausalDepthwiseKernel), for RetryOnHost.
-    private void CausalDepthwiseOnHost(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation, bool silu)
+    private void CausalDepthwiseOnHost(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu)
     {
         using var h = new HostCall(this, nameof(CausalDepthwise));
-        CpuBackend.Instance.CausalDepthwise(h[input], h[history], h[taps], h[output], batch, steps, channels, kernel, dilation, silu);
+        CpuBackend.Instance.CausalDepthwise(h[input], h[history], h[taps], h[output], batch, steps, channels, tapCount, dilation, silu);
     }
 
     private delegate void MaxPoolBackwardOwn(Storage dy, Storage argmax, Storage dx, int count);

@@ -31,16 +31,16 @@ public abstract partial class Backend
     }
 
     /// <summary>
-    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (kernel - 1 - j) ·
+    /// A causal convolution of each channel over time: output[b, t, c] = Σ_j taps[j, c] · x[b, t - (tapCount - 1 - j) ·
     /// dilation, c], j from 0 (the oldest) in order, through x · sigmoid(x) when <paramref name="silu"/>. The positions
-    /// before <paramref name="input"/> [batch, steps, channels] are <paramref name="history"/> [batch, (kernel - 1) ·
+    /// before <paramref name="input"/> [batch, steps, channels] are <paramref name="history"/> [batch, (tapCount - 1) ·
     /// dilation, channels], which holds the last positions of history and input together afterwards;
-    /// <paramref name="taps"/> is [kernel, channels].
+    /// <paramref name="taps"/> is [tapCount, channels].
     /// </summary>
-    public virtual void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation,
+    public virtual void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation,
         bool silu)
     {
         using var h = new HostCall(this, nameof(CausalDepthwise));
-        CpuBackend.Instance.CausalDepthwise(h[input], h[history], h[taps], h[output], batch, steps, channels, kernel, dilation, silu);
+        CpuBackend.Instance.CausalDepthwise(h[input], h[history], h[taps], h[output], batch, steps, channels, tapCount, dilation, silu);
     }
 }

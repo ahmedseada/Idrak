@@ -162,7 +162,7 @@ internal sealed partial class CpuBackend
         }
     }
 
-    public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int kernel, int dilation,
+    public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation,
         bool silu)
     {
         if (batch == 0 || steps == 0 || channels == 0)
@@ -171,8 +171,8 @@ internal sealed partial class CpuBackend
         }
 
         float[] x = D(input), past = D(history);
-        int before = (kernel - 1) * dilation;
-        RunRows(new CausalDepthwiseRows(x, past, D(taps), D(output), steps, channels, kernel, dilation, silu), batch * steps, 2L * batch * steps * channels * (kernel + (silu ? 8 : 0)));
+        int before = (tapCount - 1) * dilation;
+        RunRows(new CausalDepthwiseRows(x, past, D(taps), D(output), steps, channels, tapCount, dilation, silu), batch * steps, 2L * batch * steps * channels * (tapCount + (silu ? 8 : 0)));
 
         // The last `before` positions of the history and the input together: the history's own that stay move to its front.
         for (int b = 0; before > 0 && b < batch; b++)
@@ -192,21 +192,21 @@ internal sealed partial class CpuBackend
     }
 
     // Rows [start, end) of batch · steps.
-    private readonly struct CausalDepthwiseRows(float[] input, float[] history, float[] taps, float[] output, int steps, int channels, int kernel, int dilation, bool silu)
+    private readonly struct CausalDepthwiseRows(float[] input, float[] history, float[] taps, float[] output, int steps, int channels, int tapCount, int dilation, bool silu)
         : IRangeKernel
     {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Execute(int start, int end)
         {
-            int before = (kernel - 1) * dilation;
+            int before = (tapCount - 1) * dilation;
             for (int row = start; row < end; row++)
             {
                 int b = row / steps, t = row % steps;
                 var y = output.AsSpan(row * channels, channels);
                 y.Clear();
-                for (int j = 0; j < kernel; j++)
+                for (int j = 0; j < tapCount; j++)
                 {
-                    int at = t - (kernel - 1 - j) * dilation;
+                    int at = t - (tapCount - 1 - j) * dilation;
                     var x = at >= 0 ? input.AsSpan((b * steps + at) * channels, channels) : history.AsSpan((b * before + before + at) * channels, channels);
                     MultiplyAdd(taps.AsSpan(j * channels, channels), x, y);
                 }
