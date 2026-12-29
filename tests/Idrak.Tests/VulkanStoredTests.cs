@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Generation;
+using Idrak.Abstraction.Operations;
 using Idrak.Gpu.Vulkan;
 
 // The Vulkan kernels made from element types' programs (VulkanBackend.Stored.cs): every way a product can run, forced, whatever
@@ -18,6 +19,7 @@ internal abstract partial class DesktopTests : Tests
         ("vulkan stored: a weight larger than a storage binding is read in windows of its rows (blocks of 34, 7 and 13 bytes): products both ways, lookups and panels as with one binding, with no host fallback", VulkanStoredWindows),
         ("vulkan stored: expanded and gathered values equal the CPU's bit for bit, subnormal values, scales and results included, with tables kept in the kernel and in storages", VulkanStoredValues),
         ("vulkan stored: attention over a cache kept in a type's blocks, tiled and decoding, with a window and a softcap, equals the float32 cache's", VulkanStoredAttention),
+        ("vulkan stored: a kernel an app registers for one element type runs in place of the generated one, for that type alone, until it is removed", VulkanStoredOwnKernel),
         ("vulkan stored: stored products, lookups and attention recorded in a graph replay with new inputs as they run directly", VulkanStoredGraph),
     ];
 
@@ -333,6 +335,39 @@ internal abstract partial class DesktopTests : Tests
         }
 
         Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+
+    private static void VulkanStoredOwnKernel(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend)
+        {
+            return;
+        }
+
+        const int N = 8, K = 64;
+        var random = new Random(73);
+        ElementType mine = ElementTypes.Get("q4_0"), other = ElementTypes.Get("q8_0");
+        var x = FloatsOn(backend, [.. Enumerable.Range(0, K).Select(_ => random.NextSingle())]);
+        var y = backend.Allocate(N, zeroed: false);
+        Storage[] weights = [.. new[] { mine, other }.Select(t => StoredOn(backend, t, RandomBlocks(t, N * K, random).Bytes, N * K))];
+        float[] Product(Storage weight)
+        {
+            backend.StoredMatMul(x, weight, null, null, y, 1, N, K, default);
+            return Read(backend, y, N);
+        }
+
+        float[][] generated = [.. weights.Select(Product)];
+        using (Kernels.RegisterFor(Ops.StoredMatMul, backend.Kind, [mine], (b, _, _, _, _, output, m, n, _, _) => b.Fill(output, m * n, 7f)))
+        {
+            Check(Product(weights[0]).All(v => v == 7f), $"{device}: the app's kernel for {mine} did not run");
+            Check(SameFloats(generated[1], Product(weights[1]), out _), $"{device}: the app's kernel for {mine} ran for {other}");
+        }
+
+        Check(SameFloats(generated[0], Product(weights[0]), out _), $"{device}: {mine} after the app's kernel was removed");
+        foreach (var storage in weights.Concat([x, y]))
+        {
+            storage.Release();
+        }
     }
 
     private static void VulkanStoredGraph(Device device)

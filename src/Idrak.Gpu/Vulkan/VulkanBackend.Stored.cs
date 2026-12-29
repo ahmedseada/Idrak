@@ -329,7 +329,9 @@ internal sealed partial class VulkanBackend
             storages[count++] = s;
         }
 
-        Dispatch(program.Kernel, groupsX, groupsY, 1, storages[..count], push, offset == 0 ? default : windows[..count]);
+        // The first window of a weight larger than a binding starts at 0 too.
+        bool windowed = offset != 0 || BlockBytes(weight.Length) > MaxStorageBytes;
+        Dispatch(program.Kernel, groupsX, groupsY, 1, storages[..count], push, windowed ? windows[..count] : default);
     }
 
     [InlineArray((int)StoredBindings)]
