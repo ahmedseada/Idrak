@@ -365,6 +365,7 @@ public sealed partial class DecodingContext : IDisposable
 
         if (InStep)
         {
+            mirror.Cancellation = Cancellation;
             mirror.BeginStep(_steps);
         }
 
@@ -505,7 +506,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         int slots = _slots == 0 ? SlotsFor(positions) : (int)Math.Min(Capacity, Math.Max(SlotsFor(positions), 2L * _slots));
-        if (_slots == 0 || !_caches.Values.Any(c => c.Sliding is null))
+        if (_slots == 0 || !_caches.Values.Any(c => c.Sliding is null) && !HasRows)
         {
             _slots = slots;                                              // no cache made yet: the first ones are made at this size
             return false;
@@ -530,6 +531,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         _slots = slots;
+        GrowRows();
         CacheGrowths++;
         _mask?.Dispose();
         _mask = null;
@@ -677,6 +679,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         ForMirrors(m => m.ReorderRows(sources));
+        ReorderStates(sources);
         foreach (var cache in _caches.Values)
         {
             int rows = cache.Keys.Shape[0];
@@ -1116,6 +1119,7 @@ public sealed partial class DecodingContext : IDisposable
             throw new InvalidOperationException($"Decoding past the context capacity ({Capacity}); call Reset and re-feed a shorter window.");
         }
 
+        CheckStates();
         Reserve(Length + steps);                                          // the caches grow before the step, never during it
         Slide(steps);
         _steps = steps;
@@ -1180,6 +1184,7 @@ public sealed partial class DecodingContext : IDisposable
         {
             foreach (var (_, mirror) in mirrors)
             {
+                mirror.Cancellation = Cancellation;                       // whether the step may be withdrawn (StateFor)
                 mirror.BeginStep(steps);
             }
         }
@@ -1218,6 +1223,7 @@ public sealed partial class DecodingContext : IDisposable
     public void CancelStep()
     {
         DropWorkingCaches();
+        WithdrawStepStates();
         ClearStep();
         if (_mirrors is { } mirrors)
         {
@@ -1232,6 +1238,7 @@ public sealed partial class DecodingContext : IDisposable
     public void EndStep(int steps)
     {
         FlushPages(steps);                                                // a paged context's step rows to its pages
+        KeepStepStates();
         Position.AddInPlace(steps);
         foreach (var window in _windows)
         {
@@ -1341,6 +1348,7 @@ public sealed partial class DecodingContext : IDisposable
     public void Reset()
     {
         ReleasePagesFrom(0);
+        RestoreStates(0);
         Position.FillInPlace(0f);
         _rotaryPasses.Clear();
         ApplyRotary(null);
@@ -1360,7 +1368,8 @@ public sealed partial class DecodingContext : IDisposable
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// A sliding window's cache has moved (its first positions are gone), or <paramref name="length"/> falls inside the
-    /// images of a pass that set <see cref="RotaryOffsets"/> (<see cref="SetRotaryOffsets"/>).
+    /// images of a pass that set <see cref="RotaryOffsets"/> (<see cref="SetRotaryOffsets"/>), or a layer keeps a state of
+    /// the whole sequence and none is saved there (<see cref="RestorableTo"/>).
     /// </exception>
     public void Truncate(int length)
     {
@@ -1369,6 +1378,12 @@ public sealed partial class DecodingContext : IDisposable
         if (_windows.Any(w => w.Base > 0))
         {
             throw new InvalidOperationException("A sliding window's cache has moved past the first positions (SlidingWindowSteps); Reset and feed the prompt again.");
+        }
+
+        if (RestorableTo(length) is var restorable && restorable != length)
+        {
+            throw new InvalidOperationException($"A layer keeps a state of the whole sequence, which is at position {Length} and saved at none of {length} "
+                + $"(DecodingContext.SaveStates): go back to {restorable} (RestorableTo) and feed the rest again.");
         }
 
         // The rotary offsets in effect at `length`: those set before every pass whose images start at or after it.
@@ -1386,6 +1401,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         ReleasePagesFrom(length);
+        RestoreStates(length);
         Position.FillInPlace(length);
         foreach (var window in _windows)
         {
@@ -1426,7 +1442,7 @@ public sealed partial class DecodingContext : IDisposable
     }
 
     /// <summary>
-    /// Moves the key/value cache of <paramref name="layer"/> (a layer of a split model moved between devices)
+    /// Moves the key/value cache and the states (<see cref="StateFor"/>) of <paramref name="layer"/> (a layer of a split model moved between devices)
     /// to this context's counterpart on <paramref name="device"/> (this context on its own device; a counterpart made at
     /// the current position when there is none yet), between steps, every slot as it is. Returns the bytes moved: 0 when no
     /// context of this run holds a cache for it, or it is there already.
@@ -1437,12 +1453,12 @@ public sealed partial class DecodingContext : IDisposable
     {
         ArgumentNullException.ThrowIfNull(layer);
         ArgumentNullException.ThrowIfNull(device);
-        DecodingContext? holder = _caches.ContainsKey(layer) ? this : null;
+        DecodingContext? holder = _caches.ContainsKey(layer) || HoldsStatesOf(layer) ? this : null;
         if (holder is null && _mirrors is { } mirrors)
         {
             foreach (var (_, mirror) in mirrors)
             {
-                if (mirror._caches.ContainsKey(layer))
+                if (mirror._caches.ContainsKey(layer) || mirror.HoldsStatesOf(layer))
                 {
                     holder = mirror;
                     break;
@@ -1467,9 +1483,10 @@ public sealed partial class DecodingContext : IDisposable
             throw new InvalidOperationException("A layer's cache moves between steps.");
         }
 
+        long states = MoveStatesTo(owner, to);
         if (!_caches.Remove(owner, out var cache))
         {
-            return 0;
+            return states;
         }
 
         if (cache.Sliding is not null)
@@ -1487,7 +1504,7 @@ public sealed partial class DecodingContext : IDisposable
             to._slots = moved.Capacity;
         }
 
-        return bytes;
+        return bytes + states;
     }
 
     // Applies a change made between steps to the contexts of layers on other devices (On).
@@ -1574,6 +1591,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         _caches.Clear();
+        DisposeStates();
         ReleasePagesFrom(0);
         ClearMemory();
         foreach (var window in _windows)

@@ -106,14 +106,15 @@ public static class AutoWeights
     /// The bytes <paramref name="spec"/>'s weights take in <paramref name="format"/>: float32 4 a weight; bfloat16 2; int8 1
     /// and its scales (1/16 more); int4 about 5 bits. With int8 and int4 the projections and the head are packed and the
     /// token table stays beside them in bfloat16. Any other format or element type counts <see cref="BytesPerWeight"/>, a
-    /// tied table once (the head is the table).
+    /// tied table once (the head is the table). A table read by rows (<see cref="DecoderSpec.TokenTableValues"/>) is not
+    /// counted: it is not held on the device.
     /// </summary>
     /// <exception cref="ArgumentException">Neither a format nor an element type of that name is registered.</exception>
     public static long WeightBytes(DecoderSpec spec, string format)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(format);
-        long parameters = spec.ParameterCount;
+        long parameters = DeviceParameters(spec);
         long table = (long)spec.Vocabulary * spec.Dim;
         long projections = Math.Max(0, parameters - (spec.TieEmbeddings ? table : 2 * table));
         return format switch
@@ -126,16 +127,52 @@ public static class AutoWeights
         };
     }
 
-    // A decoder layer's projections as its build names them, with their shapes and how many there are of each.
+    // The weights a model holds on its device: all but the tables read by rows.
+    private static long DeviceParameters(DecoderSpec spec) => spec.ParameterCount - spec.TokenTableValues;
+
+    // The layers that keep a key and a value per position (the others carry a state: DecoderSpec.StateValues).
+    private static int CachedLayers(DecoderSpec spec) => Enumerable.Range(0, spec.Layers).Count(i => !spec.IsMixerLayer(i));
+
+    // The bytes of a sequence's caches: float32 keys and values of `context` positions, and the layers' states.
+    private static long CacheBytes(DecoderSpec spec, int context) =>
+        (2L * CachedLayers(spec) * spec.KvHeads * spec.HeadDim * Math.Max(1, context) + spec.StateValues) * sizeof(float);
+
+    // A decoder layer's projections as its build names them, with their shapes and how many there are of each. The parts a
+    // registered kind builds name their own: each counts as one projection of its weights.
     private static IEnumerable<(string Name, int Inputs, int Outputs, int Count)> Projections(DecoderSpec spec, int layer, bool expertsOnly = false)
     {
         string p = $"layers.{layer}";
-        if (!expertsOnly)
+        if (!expertsOnly && spec.SequenceMixer is { } mixer && spec.IsMixerLayer(layer))
         {
+            yield return ($"{p}.mixer.qkv", spec.Dim, (int)(SequenceMixers.Get(mixer.Type).ParameterCount(spec, mixer) / spec.Dim), 1);
+        }
+        else if (!expertsOnly)
+        {
+            if (spec.AttentionGate)
+            {
+                yield return ($"{p}.attn.g", spec.Dim, spec.Heads * spec.HeadDim, 1);
+            }
+
+            if (spec.KeySelector is { } selector)
+            {
+                yield return ($"{p}.attn.select.qk", spec.Dim, (int)(KeySelectors.Get(selector.Type).ParameterCount(spec, selector) / spec.Dim), 1);
+            }
+
             yield return ($"{p}.attn.q", spec.Dim, spec.Heads * spec.HeadDim, 1);
             yield return ($"{p}.attn.k", spec.Dim, spec.KvHeads * spec.HeadDim, 1);
             yield return ($"{p}.attn.v", spec.Dim, spec.KvHeads * spec.HeadDim, 1);
             yield return ($"{p}.attn.o", spec.Heads * spec.HeadDim, spec.Dim, 1);
+        }
+
+        if (!expertsOnly && spec.Residual is { } residual)
+        {
+            // Every layer's share of the decoder's connections.
+            yield return ($"{p}.attn_mix.down", spec.Dim, (int)(ResidualConnections.Get(residual.Type).ParameterCount(spec, residual) / spec.Layers / spec.Dim), 1);
+        }
+
+        if (!expertsOnly && spec.TokenMemory is { } memory && spec.HasTokenMemory(layer))
+        {
+            yield return ($"{p}.memory.key", spec.Dim, (int)(TokenMemories.Get(memory.Type).ParameterCount(spec, memory, layer) / spec.Dim), 1);
         }
 
         bool experts = spec.IsExpertLayer(layer);
@@ -161,15 +198,14 @@ public static class AutoWeights
             * BytesPerWeight(types.TypeFor(new StoredUse(p.Name, TypeRoles.Of(p.Name), [p.Inputs, p.Outputs], device, format == "float32" ? null : format)) ?? format));
 
     /// <summary>
-    /// The working memory beside the weights: the key/value caches of <paramref name="context"/> tokens (every layer,
-    /// float32), a step's scores over the vocabulary, and <paramref name="headroom"/> of <paramref name="weightBytes"/>.
+    /// The working memory beside the weights: the key/value caches of <paramref name="context"/> tokens (every attention layer,
+    /// float32) and the states of the layers that carry one, a step's scores over the vocabulary, and <paramref name="headroom"/> of <paramref name="weightBytes"/>.
     /// </summary>
     public static long WorkingBytes(DecoderSpec spec, int context, long weightBytes, double headroom)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        long caches = 2L * spec.Layers * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
         long scores = 2L * spec.Vocabulary * sizeof(float);
-        return caches + scores + (long)(Math.Max(0, headroom) * weightBytes);
+        return CacheBytes(spec, context) + scores + (long)(Math.Max(0, headroom) * weightBytes);
     }
 
     /// <summary>
@@ -209,8 +245,8 @@ public static class AutoWeights
 
         // What would fit: the longest context the smallest format's weights leave room for.
         long free = available!.Value;
-        long perToken = 2L * spec.Layers * spec.KvHeads * spec.HeadDim * sizeof(float);
-        long room = free - smallest.WeightBytes - (long)(Math.Max(0, headroom) * smallest.WeightBytes) - 2L * spec.Vocabulary * sizeof(float);
+        long perToken = 2L * CachedLayers(spec) * spec.KvHeads * spec.HeadDim * sizeof(float);
+        long room = free - smallest.WeightBytes - (long)(Math.Max(0, headroom) * smallest.WeightBytes) - 2L * spec.Vocabulary * sizeof(float) - spec.StateValues * sizeof(float);
         int longest = perToken > 0 && room > 0 ? (int)Math.Min(int.MaxValue, room / perToken) : 0;
         string hint = longest >= 256
             ? $"{smallest.Format} fits with a context of up to {longest} tokens"
@@ -241,7 +277,7 @@ public static class AutoWeights
         ArgumentNullException.ThrowIfNull(device);
         double perWeight = BytesPerWeight(format);
         long table = (long)spec.Vocabulary * spec.Dim;
-        long layerParameters = Math.Max(0, spec.ParameterCount - (spec.TieEmbeddings ? table : 2 * table) - spec.Dim) / Math.Max(1, spec.Layers);
+        long layerParameters = Math.Max(0, DeviceParameters(spec) - (spec.TieEmbeddings ? table : 2 * table) - spec.Dim) / Math.Max(1, spec.Layers);
         long layerBytes = (long)(layerParameters * perWeight);
         long weights = WeightBytes(spec, format);
         long fixedBytes = Math.Max(0, weights - layerBytes * spec.Layers);
@@ -251,7 +287,7 @@ public static class AutoWeights
             weights = layerBytes * spec.Layers + fixedBytes;
         }
 
-        long layerCache = 2L * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
+        long layerCache = CacheBytes(spec, context) / Math.Max(1, spec.Layers);   // the mean layer's, as its weights
         long working = 2L * spec.Vocabulary * sizeof(float) + (long)(Math.Max(0, headroom) * weights);
         return new WeightPlacementRequest(device, spec.Layers, layerBytes, fixedBytes, layerCache, working, available, deviceLayers, device.Backend.Offload is not null);
     }

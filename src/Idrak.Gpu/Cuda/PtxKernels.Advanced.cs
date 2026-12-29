@@ -51,6 +51,7 @@ internal static partial class PtxKernels
         BuildRecurrent(sb);
         BuildPointwise(sb);
         BuildRouting(sb);
+        BuildSequences(sb);
     }
 
     // ------------------------------------------------------------------ element-wise math

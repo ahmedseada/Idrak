@@ -143,7 +143,20 @@ public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadabl
     public string Format => _head?.PackedWeight?.Name ?? Stored?.Name ?? (BFloat16 is null ? "float32" : "bfloat16");
 
     /// <inheritdoc />
-    protected override Tensor ForwardCore(Tensor input) =>
+    protected override Tensor ForwardCore(Tensor input)
+    {
+        if (FeedsTokens)
+        {
+            TokenFeed.Set(input);
+        }
+
+        return Vectors(input);
+    }
+
+    /// <summary>Whether a layer after this one reads the pass's token ids too (a <see cref="Abstraction.Generation.TokenMemory"/>): they are then kept for it (<see cref="TokenFeed"/>).</summary>
+    internal bool FeedsTokens { get; set; }
+
+    private Tensor Vectors(Tensor input) =>
         _head is { } head ? head.PackedWeight is StoredWeight columns ? columns.Lookup(input) : Tensor.EmbeddingLookupColumns(head.BFloat16!, input)
         : Stored is { } table ? table.Lookup(input)
         : BFloat16 is { } h ? Tensor.EmbeddingLookup(h, input) : Weight.EmbeddingLookup(input);

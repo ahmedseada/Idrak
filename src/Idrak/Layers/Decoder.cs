@@ -213,6 +213,51 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <summary>RMS normalization of each key head, or null.</summary>
     public RMSNorm? KeyNorm { get; }
 
+    /// <summary>
+    /// A gate on the heads' results ("g", [dim, heads · head size]): each value is scaled by the sigmoid of this projection of
+    /// the layer's input before the output projection. Null (the default): none. The layer takes ownership.
+    /// </summary>
+    /// <exception cref="ArgumentException">Its sizes are not the query projection's.</exception>
+    public Linear? Gate
+    {
+        get => _gate;
+        init
+        {
+            if (value is not null && (value.InFeatures != Query.InFeatures || value.OutFeatures != Query.OutFeatures))
+            {
+                throw new ArgumentException($"The attention setting Gate maps {value.InFeatures} -> {value.OutFeatures}; the heads take {Query.InFeatures} -> {Query.OutFeatures}.", nameof(Gate));
+            }
+
+            _gate = value;
+            if (value is not null)
+            {
+                value.Name = "g";
+            }
+        }
+    }
+
+    private readonly Linear? _gate;
+
+    /// <summary>
+    /// Chooses the earlier positions each query reads once the sequence is longer than the selector's budget ("select"), or null
+    /// (the default): every one. The scores are then composed under the selector's mask; packed sequences, images and rows of
+    /// different lengths past the budget are refused. The layer takes ownership.
+    /// </summary>
+    public KeySelector? Selector
+    {
+        get => _selector;
+        init
+        {
+            _selector = value;
+            if (value is not null)
+            {
+                value.Name = "select";
+            }
+        }
+    }
+
+    private readonly KeySelector? _selector;
+
     /// <summary>The factor on each query·key product before the softmax (1 / √<see cref="HeadDim"/> unless set).</summary>
     /// <exception cref="ArgumentOutOfRangeException">Not finite and positive.</exception>
     public float ScoreScale
@@ -290,7 +335,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     private bool SlidesIn(Backend backend) => Windowed && WindowKernels && HeadDim <= backend.Capabilities.DecodeAttentionHeadDim;
 
     /// <summary>Whether packed sequences and rows of different lengths can attend through <paramref name="backend"/>'s kernels for this layer.</summary>
-    internal bool SupportsSegmented(Backend backend) => _bias is null && (PlainCausal || WindowKernels) && backend.SupportsSegmentedAttention(HeadDim, Variant);
+    internal bool SupportsSegmented(Backend backend) => _bias is null && _selector is null && (PlainCausal || WindowKernels) && backend.SupportsSegmentedAttention(HeadDim, Variant);
 
     /// <summary>Whether rows of different lengths decoded together (per-row starts) can attend through <paramref name="backend"/>'s kernels for this layer.</summary>
     internal bool SupportsRows(Backend backend) => _bias is null && (PlainCausal || WindowKernels) && backend.SupportsAttentionRows(HeadDim, Variant);
@@ -329,6 +374,16 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             yield return KeyNorm;
         }
 
+        if (_gate is not null)
+        {
+            yield return _gate;
+        }
+
+        if (_selector is not null)
+        {
+            yield return _selector;
+        }
+
         if (_bias is IOwnedPositionBias owned && !SharesPositionBias)
         {
             yield return owned.Module;
@@ -362,6 +417,20 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             return BiasedForward(input, n, t);
         }
 
+        if (_selector is not null && t > _selector.Budget)
+        {
+            if (packing is not null || ImageBlocks.Current is { } selectedImages && selectedImages.AttendsFor(n, t))
+            {
+                throw SelectorRefusal("packed sequences and image blocks");
+            }
+
+            using var choice = _selector.Select(input, null);
+            if (choice is not null)
+            {
+                return SelectedForward(input, n, t, choice);
+            }
+        }
+
         // Images placed on several rotary axes (M-RoPE): each token rotates by its own rows.
         var rotary = Rope is not null ? ImageBlocks.Current?.Rotary(Rope, HeadDim, n, t, input.Device) : null;
         if (ImageBlocks.Current is { } images && images.AttendsFor(n, t))
@@ -378,7 +447,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             var (iq, ik, iv) = Project(input, rotary?.Index ?? packing?.Positions ?? Positions(t), packed: packing is not null || rotary is not null, rotary: rotary);
             var attendedImages = AttendSpans(iq, ik!, iv!, images, offset: 0, rowStarts: null);
             ActivationMemory.Compress(iq, ik!, iv!);
-            return Merge(attendedImages, n, t);
+            return Merge(attendedImages, input);
         }
 
         if (packing is null && !composed && Rope is null && QueryNorm is null && KeyNorm is null && FusedTraining.Enabled && input.Backend.MatrixUnitAttention(HeadDim)
@@ -390,7 +459,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             // [n, t, heads·dim] for the output projection: no head rearrangement either way.
             if (Tensor.CausalAttentionPacked(packed, Heads, KvHeads, HeadDim, scale) is { } attended)
             {
-                return Output.Forward(attended);
+                return Output.Forward(Gated(attended, input));
             }
 
             packed.Dispose();
@@ -405,7 +474,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             var segmented = PackedSequences.CausalAttentionSegmented(q, k, v, packing, KvHeads, scale, Variant)
                 ?? throw new NotSupportedException($"Packed sequences need attention within each sequence, which {input.Device} does not provide for head size {HeadDim}{(PlainCausal ? "" : " with a sliding window or soft-capped scores")} (on CUDA: bfloat16 tensor cores, head size 64 or 128, plain causal attention only).");
             ActivationMemory.Compress(q, k, v);
-            return Merge(segmented, n, t);
+            return Merge(segmented, input);
         }
 
         if ((!composed || WindowKernels) && HeadDim <= input.Backend.Capabilities.TiledAttentionHeadDim)
@@ -414,7 +483,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             // window that masks and a cap go to the kernels with it.
             var attended = Tensor.CausalAttention(q, k, v, positions, t, scale, composed ? Variant : default);
             ActivationMemory.Compress(q, k, v);
-            return Merge(attended, n, t);
+            return Merge(attended, input);
         }
 
         var raw = q.MatMul(k, transposeB: true);                                  // [n·kv, group·t, t]
@@ -433,14 +502,16 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             weights = (raw * scale + CausalMask(t, Group)).Softmax();            // the mask repeated for each group
         }
 
-        return Merge(weights.MatMul(v), n, t);
+        return Merge(weights.MatMul(v), input);
     }
 
     /// <inheritdoc />
     public Tensor ForwardCached(Tensor input, DecodingContext context) => Output.Forward(HeadsCached(input, context));
 
-    // ForwardCached without the output projection: the heads' results side by side, [n, t, heads·d].
-    internal Tensor HeadsCached(Tensor input, DecodingContext context)
+    // ForwardCached without the output projection: the heads' results side by side, [n, t, heads·d], through the gate.
+    internal Tensor HeadsCached(Tensor input, DecodingContext context) => Gated(UngatedHeads(input, context), input);
+
+    private Tensor UngatedHeads(Tensor input, DecodingContext context)
     {
         int n = input.Shape[0], t = input.Shape[1];
         var positions = context.Positions ?? throw new InvalidOperationException("Call DecodingContext.BeginStep first.");
@@ -464,6 +535,25 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             }
 
             return MergeHeads(AttendComposed(bq, cache, context, t, ScoreScale), n, t);
+        }
+
+        // A context that never holds more than the selector's budget reads every position: nothing to choose, nothing kept.
+        KeyChoice? chosen = null;
+        if (_selector is not null && context.Capacity > _selector.Budget)
+        {
+            bool past = context.Length + t > _selector.Budget;
+            if (context.RowStarts is not null)
+            {
+                chosen = past ? throw SelectorRefusal("rows of different lengths") : null;
+            }
+            else if (ImageBlocks.Current is { } selectedImages && selectedImages.AttendsFor(n, t))
+            {
+                throw SelectorRefusal($"image blocks (in a context of more than {_selector.Budget} positions)");
+            }
+            else
+            {
+                chosen = _selector.Select(input, context);
+            }
         }
 
         var rotary = Rope is not null ? ImageBlocks.Current?.Rotary(Rope, HeadDim, n, t, input.Device) : null;
@@ -499,6 +589,15 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         if (k is not null)
         {
             cache.Layout.Write(k, v!, cache, context.PositionOf(cache));
+        }
+
+        if (chosen is not null)
+        {
+            using (chosen)
+            {
+                int filled = context.LengthOf(cache) + t;
+                return MergeHeads(AttendChosen(q, cache.Layout.ExpandPrefix(cache, keys: true, filled), cache.Layout.ExpandPrefix(cache, keys: false, filled), chosen, n, t), n, t);
+            }
         }
 
         // A step being recorded is replayed at later positions, so it takes the window whenever the window can mask (the
@@ -635,7 +734,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             weights = scores.Reshape(n * KvHeads, Group * t, t).Softmax();
         }
 
-        return Merge(weights.MatMul(values!), n, t);
+        return Merge(weights.MatMul(values!), input);
     }
 
     // cap · tanh(scale · scores / cap): the scaled scores, soft-capped.
@@ -711,12 +810,74 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     }
 
     // [n·kv, group·t, d] → [n, t, heads·d] → output projection (query head h = kv · group + g, as the heads were split).
-    private Tensor Merge(Tensor context, int n, int t)
+    private Tensor Merge(Tensor context, Tensor input)
     {
-        var merged = MergeHeads(context, n, t);
+        var merged = Gated(MergeHeads(context, input.Shape[0], input.Shape[1]), input);
         var output = Output.Forward(merged);
         ActivationMemory.Compress(context, merged);                  // read again only by the attention's and projection's backward
         return output;
+    }
+
+    // The heads' results [n, t, heads·d] scaled by the layer's gate, when it has one.
+    private Tensor Gated(Tensor heads, Tensor input) => _gate is null ? heads : heads * _gate.Forward(input).Sigmoid();
+
+    private static NotSupportedException SelectorRefusal(string what) =>
+        new($"An attention layer whose queries choose the positions they read decodes whole sequences past its budget: {what} are not supported there.");
+
+    // A whole pass over the positions a selector chose.
+    private Tensor SelectedForward(Tensor input, int n, int t, KeyChoice choice)
+    {
+        var (q, keys, values) = Project(input, Positions(t));
+        return Merge(AttendChosen(q, keys!, values!, choice, n, t), input);
+    }
+
+    // q [n·kv, group·t, d] over keys and values [n·kv, slots, d], each query over the positions chosen for it: a block of
+    // queries at a time, so the scores and masks held at once stay a piece's size (ComputeResources.WeightPieceBytes) however
+    // long the sequence is. With gradients recorded, all at once: the backward pass keeps every score anyway.
+    private Tensor AttendChosen(Tensor q, Tensor keys, Tensor values, KeyChoice choice, int n, int t)
+    {
+        int block = Autograd.IsEnabled ? t : ComputeResources.WeightPieceRows((long)n * Heads * keys.Shape[1] * sizeof(float), t);
+        if (block >= t)
+        {
+            return AttendUnder(q, keys, values, choice.Mask(0, t, keys.Shape[1]), n, t);
+        }
+
+        var queries = q.Reshape(n * KvHeads, Group, t, HeadDim);
+        var parts = new List<Tensor>();
+        for (int first = 0; first < t; first += block)
+        {
+            int count = Math.Min(block, t - first);
+            using var scope = new TensorScope();
+            var some = queries.Narrow(2, first, count).Reshape(n * KvHeads, Group * count, HeadDim);
+            parts.Add(scope.Keep(AttendUnder(some, keys, values, choice.Mask(first, count, keys.Shape[1]), n, count).Reshape(n * KvHeads, Group, count, HeadDim)));
+        }
+
+        var attended = Tensor.Concat(parts, 2).Reshape(n * KvHeads, Group * t, HeadDim);
+        parts.ForEach(p => p.Dispose());
+        return attended;
+    }
+
+    // q [n·kv, group·t, d] over keys and values [n·kv, slots, d] under a mask [1 or n, t, slots] that holds the causal order too.
+    private Tensor AttendUnder(Tensor q, Tensor keys, Tensor values, Tensor mask, int n, int t)
+    {
+        int slots = keys.Shape[1];
+        var raw = q.MatMul(keys, transposeB: true);
+        float scale = ScoreScale;
+        if (_softcap is { } cap)
+        {
+            (raw, scale) = (Softcap(raw, scale, cap), 1f);
+        }
+
+        // One row's mask serves every head (mask row = query row % t); several rows' are laid out as the scores are.
+        mask = mask.Shape[0] == 1 && !Autograd.IsEnabled ? mask.Reshape(t, slots)
+            : mask.Reshape(mask.Shape[0], 1, t, slots).Expand(mask.Shape[0], Heads, t, slots);
+        if (mask.Rank == 4)
+        {
+            mask = mask.Shape[0] == n ? mask : mask.Reshape(1, Heads * t, slots).Expand(n, Heads * t, slots);
+            mask = mask.Reshape(n * KvHeads, Group * t, slots);
+        }
+
+        return (Autograd.IsEnabled ? (raw * scale + mask).Softmax() : raw.ScaleMaskSoftmax(scale, mask)).MatMul(values);
     }
 
     private Tensor MergeHeads(Tensor context, int n, int t) =>
@@ -810,7 +971,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <inheritdoc />
     public override string ToString() =>
         $"CausalSelfAttention({Heads} heads{(KvHeads != Heads ? $", {KvHeads} kv heads" : "")}, head size {HeadDim}{(Rope is null ? "" : ", rope")}{(QueryNorm is null ? "" : ", qk-norm")}"
-        + $"{(_window is { } w ? $", window {w}" : "")}{(_softcap is { } c ? $", softcap {c}" : "")}{(_bias is null ? "" : ", position bias")})";
+        + $"{(_window is { } w ? $", window {w}" : "")}{(_softcap is { } c ? $", softcap {c}" : "")}{(_bias is null ? "" : ", position bias")}{(_gate is null ? "" : ", gated")}{(_selector is null ? "" : $", keys chosen past {_selector.Budget}")})";
 }
 
 /// <summary>
@@ -966,7 +1127,7 @@ public sealed class FeedForward : Module
 /// any module mapping [batch, time, dim] to itself: a <see cref="Layers.FeedForward"/> (whose fused inference paths the
 /// block uses), a <see cref="MixtureOfExperts"/>, or one of your own.
 /// </summary>
-public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
+public sealed class DecoderBlock : DecoderLayer
 {
     /// <summary>Creates the block from its parts; the block takes ownership.</summary>
     /// <param name="attentionNorm">Normalization before attention ("attn_norm").</param>
@@ -1059,78 +1220,18 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
 
     private bool Dropping => ResidualDropout is { Probability: > 0f } d && d.IsTraining;
 
-    /// <summary>
-    /// The RMS normalization that follows this block (the next block's attention norm, or the final norm), set by
-    /// <see cref="DecoderSpec"/>: when nothing records gradients, the block's last residual addition and that
-    /// normalization run as one kernel and the norm reuses the result.
-    /// </summary>
-    internal RMSNorm? NextNorm { get; set; }
+    internal override Module? FirstNorm => AttentionNorm;
 
     /// <summary>True when attention and the feed-forward block read the same normalized input and are added together.</summary>
     public bool Parallel => FeedForwardNorm is null;
 
     /// <inheritdoc />
     /// <remarks>The attention's query projection's input features.</remarks>
-    public int Width => Attention.Query.InFeatures;
+    public override int Width => Attention.Query.InFeatures;
 
     /// <inheritdoc />
     public override IEnumerable<Module> Children() =>
         new Module?[] { AttentionNorm, Attention, CrossNorm, Cross, FeedForwardNorm, FeedForward, PostAttentionNorm, PostFeedForwardNorm, ResidualDropout }.OfType<Module>();
-
-    /// <summary>
-    /// The device this block computes on when its model is split between devices (<see cref="Models.Abstractions.WeightPlacements"/>: its
-    /// weights were made there, its input is moved there first and its key/value cache is the context's counterpart there,
-    /// <see cref="DecodingContext.On"/>), or null (the default): it computes where its input is.
-    /// </summary>
-    public Device? PlacedOn { get; internal set; }
-
-    // Where the block's output goes when the next part of the model is on another device (the last block of a part), or null.
-    internal Device? OutputTo { get; set; }
-
-    /// <inheritdoc />
-    protected override Tensor ForwardCore(Tensor input) => PlacedOn is null ? Run(input, null) : Placed(input, null);
-
-    /// <inheritdoc />
-    public Tensor ForwardCached(Tensor input, DecodingContext context)
-    {
-        Layers?.Watch(context);                                          // a placement that follows the memory moves layers at its step boundaries
-        return PlacedOn is null ? Run(input, context) : Placed(input, context);
-    }
-
-    // The decoder's layers this block belongs to when they are placed, built lazily or moved (DecoderLayers), or null.
-    internal DecoderLayers? Layers { get; set; }
-
-    // A block of a split model: the activation crosses to its device (and on to the next part's), counted as bus traffic
-    // (OffloadTraffic); the cache is the context's counterpart on its device. Inference only: a crossing is a copy that
-    // records no gradient, and a recorded graph cannot read the activation back.
-    private Tensor Placed(Tensor input, DecodingContext? context)
-    {
-        var device = PlacedOn!;
-        bool crosses = input.Device != device || OutputTo is not null;
-        if (crosses && ComputeGraph.IsCapturing)
-        {
-            throw new NotSupportedException("A decoder split between devices moves its activations between them (through the host), which a recorded graph cannot; the step runs as it is.");
-        }
-
-        if (crosses && Autograd.IsEnabled && input.RequiresGrad)
-        {
-            throw new NotSupportedException($"{Name} computes on {device} apart from the rest of its model (a weight placement split): a split model runs inference; train it on one device.");
-        }
-
-        var output = Run(CrossTo(input, device), context?.On(device));
-        return OutputTo is { } next ? CrossTo(output, next) : output;
-    }
-
-    private static Tensor CrossTo(Tensor x, Device to)
-    {
-        if (x.Device == to)
-        {
-            return x;
-        }
-
-        OffloadTraffic.CountBoundary((long)x.Size * sizeof(float));
-        return x.To(to);
-    }
 
     // Attention, cached when there is a context (the context passed along rather than captured in delegates: no
     // allocation per block and step).
@@ -1138,7 +1239,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
 
     // With a context, the attention's heads without its output projection, which inference then runs together with the
     // residual addition and the next normalization where the device can (few rows, packed weights).
-    private Tensor Run(Tensor input, DecodingContext? context)
+    private protected override Tensor Run(Tensor input, DecodingContext? context)
     {
         var normalized = AttentionNorm.Forward(input);
         using var compressNormalized = new CompressAfter(normalized);

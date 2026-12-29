@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Formats;
@@ -350,6 +351,14 @@ public sealed record PretrainedOptions
     public string? WeightMapping { get; init; }
 
     /// <summary>
+    /// Where the tables a decoder's parts read by rows are held (<see cref="Abstractions.RowTables"/>): "file" (the rows a pass needs are
+    /// read from the checkpoint, which stays open), "memory" (held in host memory, in the type <see cref="WeightTypes"/> names for
+    /// the role "memory", else the file's own), "auto" (in memory when such a type is named, else the file), or one of one's
+    /// own. Null takes <see cref="Abstractions.RowTables.DefaultName"/> (IDRAK_ROW_TABLES; auto).
+    /// </summary>
+    public string? RowTables { get; init; }
+
+    /// <summary>
     /// Whether a split or auto placement moves layers between the device and the CPU at a run's step boundaries as the
     /// device's measured free memory changes (more on the device when memory frees, fewer under pressure):
     /// null takes <see cref="WeightPlacements.DefaultGrow"/> (IDRAK_WEIGHT_GROW; on).
@@ -628,6 +637,7 @@ public sealed class PretrainedModel : IDisposable
 
         // Whether layers read their weights from the file's mapping: looked up before any weight is read.
         var weightMapping = WeightMappings.Get(options.WeightMapping ?? WeightMappings.DefaultName);
+        var rowTables = RowTables.Get(options.RowTables ?? RowTables.DefaultName);
 
         // The experts' placement: where a mixture-of-experts model's experts live, decided before the layers'
         // placement, which then counts only the experts kept on the device.
@@ -686,7 +696,7 @@ public sealed class PretrainedModel : IDisposable
 
         using var adapter = options.MergeAdapter is { } adapterFolder ? new AdapterMerge(adapterFolder) : null;
         var later = options.Deferred ? new LaterStore() : null;
-        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Later = later, Progress = LoadProgress.Of(reader, options.Progress) };
+        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Later = later, Progress = LoadProgress.Of(reader, options.Progress), Reopen = () => format.Open(folder) };
         weights.Progress?.Begin();
         var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         var packedCache = PackedWeightCache.For(options, folder);
@@ -704,7 +714,7 @@ public sealed class PretrainedModel : IDisposable
         var buildWeights = lazyReader is not null ? new CheckpointWeights(lazyReader, architecture) : weights;
         var buildOptions = new DecoderBuildOptions { Device = buildDevice, DeviceLayers = plan is { Split: true } ? plan.DeviceLayers : null,
             LazyLayers = lazy, Experts = expertPlan, LazyExperts = lazy, FollowMemory = follow ? (placement!, placedRequest!) : null, Int8 = options.Int8, BFloat16 = options.BFloat16, Int4 = options.Int4, PackedFormatName = options.PackedFormatName, HeadFormatName = options.HeadFormatName, Types = types, LookupTables = options.LookupTables, MaxPositions = maxPositions, PackedCache = packedCache, KeepPacked = options.KeepPacked ?? WeightStorage.DefaultKeep,
-            WeightMapping = weightMapping, PlacedOn = options.Deferred ? placementTarget : null };
+            WeightMapping = weightMapping, RowTables = rowTables, PlacedOn = options.Deferred ? placementTarget : null };
         long building = Stopwatch.GetTimestamp();
         var fileTime = reader.ReadTime;
         Sequential network;
@@ -724,6 +734,12 @@ public sealed class PretrainedModel : IDisposable
 
         long buildEnded = Stopwatch.GetTimestamp();
         fileTime = reader.ReadTime - fileTime;
+        foreach (var memory in network.Descendants().OfType<HashedNgramMemory>())
+        {
+            var table = memory.Table;
+            notes.Add(string.Create(CultureInfo.InvariantCulture, $"token table: {table.Rows:N0} rows of {table.Width} values, {table.Format}{(table.HeldBytes > 0 ? $" ({AutoWeights.Gigabytes(table.HeldBytes)})" : "")}."));
+        }
+
         PackedWeightCacheUse? cacheUse = null;
         if (packedCache?.Use is { } use && (use.Read > 0 || use.Written > 0 || use.Problem is not null))
         {
@@ -820,6 +836,7 @@ public sealed class PretrainedModel : IDisposable
             WeightStorage.Report(keptWeights, options.Device ?? Abstraction.Device.Default);
         }
         model._lazyReader = lazyReader;
+        model._rowReader = weights.KeptOpen as IDisposable;
         try
         {
             model.RecommendedSampling = Abstraction.Generation.SamplingSettings.Read(folder);
@@ -1787,18 +1804,23 @@ public sealed class PretrainedModel : IDisposable
         _source = null;
         _lazyReader?.Dispose();
         _lazyReader = null;
+        _rowReader?.Dispose();
+        _rowReader = null;
     }
 
     // The checkpoint a lazy load's layers are read from on first use (PretrainedOptions.LazyLayers), open until disposed.
     private IDisposable? _lazyReader;
 
+    // The checkpoint the tables read by rows are read from (RowTables), open until disposed.
+    private IDisposable? _rowReader;
+
     /// <summary>
     /// The decoder layers built so far: every layer, unless the load is lazy (<see cref="PretrainedOptions.LazyLayers"/>),
     /// where a layer is built on its first use.
     /// </summary>
-    public int LayersBuilt => Network.Descendants().Count(m => m is DecoderBlock);
+    public int LayersBuilt => Network.Descendants().Count(m => m is DecoderLayer);
 
     /// <summary>The decoder layers on the device now (<see cref="Placement"/> at load; a placement following the memory moves them at step boundaries), or null when not placed.</summary>
-    public int? DeviceLayersNow => Network.Children().Select(m => m switch { DecoderBlock b => b.Layers, LazyLayer l => l.Layers, _ => null })
+    public int? DeviceLayersNow => Network.Children().Select(m => m switch { DecoderLayer b => b.Layers, LazyLayer l => l.Layers, _ => null })
         .FirstOrDefault(l => l is not null)?.DeviceLayers;
 }

@@ -39,6 +39,16 @@ public interface IWeightSource
     bool ReadRows(string name, IReadOnlyList<int> shape, int first, int count, Span<float> destination) => false;
 
     /// <summary>
+    /// What reads rows of the matrix <paramref name="name"/> [rows, columns] (<paramref name="shape"/>) for as long as the model
+    /// lives, the build over, from any thread (a table read a few rows a token, <c>IRowTable</c>): the function's arguments are
+    /// the first row, how many, and where their values go, as <see cref="ReadRows"/>. Null when the source has not the matrix.
+    /// The default asks <see cref="ReadRows"/> each time, for a source that stays readable.
+    /// </summary>
+    /// <param name="name">The tensor's name.</param>
+    /// <param name="shape">Its shape, [rows, columns].</param>
+    Func<int, int, Span<float>, bool>? RowReader(string name, IReadOnlyList<int> shape) => (first, count, destination) => ReadRows(name, shape, first, count, destination);
+
+    /// <summary>
     /// Reads columns [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the matrix
     /// <paramref name="name"/> [rows, columns] (<paramref name="shape"/>) into <paramref name="destination"/>, each column's
     /// values after another ([<paramref name="count"/>, rows]): the values <see cref="Read"/> gives in those columns. What

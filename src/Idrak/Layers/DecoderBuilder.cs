@@ -9,7 +9,9 @@ namespace Idrak.Layers;
 /// <summary>
 /// Builds the network a <see cref="DecoderSpec"/> (Idrak.Abstraction) describes from Idrak's layers: token embedding,
 /// <see cref="DecoderBlock"/>s (normalization, <see cref="CausalSelfAttention"/>, <see cref="FeedForward"/> or
-/// <see cref="MixtureOfExperts"/>), final normalization and output head, in a <see cref="Sequential"/>.
+/// <see cref="MixtureOfExperts"/>), final normalization and output head, in a <see cref="Sequential"/>. A layer the spec gives a
+/// registered part (<see cref="DecoderPart"/>: a sequence mixer in the place of attention, a token memory, residual
+/// connections of another kind) is a <see cref="ComposedDecoderBlock"/> of what those kinds build.
 /// </summary>
 public static class DecoderBuilder
 {
@@ -33,6 +35,28 @@ public static class DecoderBuilder
             throw new ArgumentException($"ExpertLayers has {expertLayers.Count} entries for {spec.Layers} layers.");
         }
 
+        if (spec.SequenceMixerLayers is { } mixerLayers && mixerLayers.Count != spec.Layers)
+        {
+            throw new ArgumentException($"SequenceMixerLayers has {mixerLayers.Count} entries for {spec.Layers} layers.");
+        }
+
+        if (spec.TokenMemoryLayers is { } memoryLayers && memoryLayers.Count != spec.Layers)
+        {
+            throw new ArgumentException($"TokenMemoryLayers has {memoryLayers.Count} entries for {spec.Layers} layers.");
+        }
+
+        // What flows between the layers: the plain connection keeps the layers it always had, unless an app put its own under that name.
+        var residual = spec.Residual ?? new DecoderPart(ResidualConnections.Plain, []);
+        bool plainResidual = residual.Type.Equals(ResidualConnections.Plain, StringComparison.OrdinalIgnoreCase);
+        var connections = ResidualConnections.Get(residual.Type);
+        bool connected = !plainResidual || ResidualConnections.Origin(residual.Type) != Overrides.Library;
+        bool Composed(int i) => connected || spec.IsMixerLayer(i) || spec.HasTokenMemory(i);
+        if ((spec.ParallelBlocks || spec.PostNorms || spec.Dropout > 0f) && Enumerable.Range(0, spec.Layers).Any(Composed))
+        {
+            throw new ArgumentException("A decoder with a sequence mixer, a token memory or residual connections of another kind has one norm before each branch and no dropout: "
+                + "ParallelBlocks, PostNorms and Dropout go with attention layers alone.");
+        }
+
         if (spec.Experts < 0 || spec.Experts > 0 && (spec.ExpertsPerToken < 1 || spec.ExpertsPerToken > spec.Experts))
         {
             throw new ArgumentException($"{spec.ExpertsPerToken} experts per token of {spec.Experts}: each token goes to between 1 and {spec.Experts}.");
@@ -51,6 +75,7 @@ public static class DecoderBuilder
         bool inLayer = false, cpuLayer = false;
         var random = new Random(options.Seed);
         var created = new List<Module>();
+        var norms = new Module?[spec.Layers];                            // each layer's attention norm, when a lazy build makes it first
         Linear? head = null;
         try
         {
@@ -245,6 +270,35 @@ public static class DecoderBuilder
                     : LayerNorm.FromWeights(gain, Tensor($"{name}.bias", [features], () => new float[features]), spec.NormEpsilon);
             }
 
+            // A small projection kept in float32 whatever the build's format.
+            Linear Exact(string name, int inputs, int outputs) => Linear.FromWeights(Tensor($"{name}.weight", [inputs, outputs],
+                () => Initial(inputs * outputs, MathF.Sqrt(6f / (inputs + outputs)))));
+
+            // A table a part reads by rows: a new model's drawn, a checkpoint's held as the options say (RowTables).
+            IRowTable RowTable(string name, IReadOnlyList<int> partRows, int width)
+            {
+                long rows = partRows.Sum(r => (long)r);
+                if (weights is null)
+                {
+                    return new Models.RowTableKinds.DrawnRows(Uniform(checked((int)(rows * width)), 0.02f), width);
+                }
+
+                string? type = Picked(name, checked((int)rows), width, null);
+                return (options.RowTables ?? RowTables.Get(RowTables.DefaultName))
+                    .Open(new RowTableRequest(weights, name, partRows, width, type is not null && TypeRules.IsFloat32(type) ? null : type));
+            }
+
+            // What a registered kind builds its part with, its weights named under `prefix`.
+            PartBuilder Part(DecoderPart part, int layer, string prefix) => new(spec, part, layer, device, maxPositions, prefix)
+            {
+                MakeProjection = (name, inputs, outputs, exact) => exact ? Exact(name, inputs, outputs) : Projection(name, inputs, outputs, bias: false),
+                MakeParameter = Tensor,
+                // A lazy build made each layer's first norm already.
+                MakeNormalization = (name, features) => layer >= 0 && norms[layer] is { } made && name == $"layers.{layer}.attn_norm" ? made : Normalization(name, features),
+                MakeTable = RowTable,
+                Draw = Uniform,
+            };
+
             // The table's float values: drawn now for a random build (so the draws keep their order), read when first needed
             // from weights (a frozen build with a bfloat16 head or table may never need them).
             float[]? embeddingValues = weights is null
@@ -349,6 +403,7 @@ public static class DecoderBuilder
                 Embedding.FromWeights(embeddingValues is null && weights is not null ? Trainable(weights, "embed.weight", [spec.Vocabulary, spec.Dim], device)
                     : Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
             embedding.Name = "embed";
+            embedding.FeedsTokens = spec.TokenMemory is not null;
             created.Add(embedding);
             if (embedding.BFloat16 is not null)
             {
@@ -372,6 +427,12 @@ public static class DecoderBuilder
                 created.Add(new Dropout(spec.Dropout, new Random(random.Next())) { Name = "embed_drop" });
             }
 
+            if (connected && connections.Enter(Part(residual, -1, "enter")) is { } enter)
+            {
+                enter.Name = "enter";
+                created.Add(enter);
+            }
+
             if (options.LazyLayers && weights is null)
             {
                 throw new ArgumentException("A lazy build (LazyLayers) reads each layer's weights on its first use: give the weights.", nameof(options));
@@ -379,8 +440,7 @@ public static class DecoderBuilder
 
             // Layer i made on `on`; its attention norm made already (a lazy build makes the norms at once: the block before
             // reads its successor's), else first, as before.
-            var norms = new Module?[spec.Layers];
-            DecoderBlock MakeBlock(int i, Device on)
+            DecoderLayer MakeBlock(int i, Device on)
             {
                 var outer = device;
                 var (outerInLayer, outerCpuLayer) = (inLayer, cpuLayer);
@@ -395,11 +455,15 @@ public static class DecoderBuilder
                 }
             }
 
-            DecoderBlock MakeBlockOn(int i)
+            DecoderLayer MakeBlockOn(int i)
             {
                 string p = $"layers.{i}";
-                var attentionNorm = norms[i] ?? Normalization($"{p}.attn_norm", spec.Dim);
-                var attention = new CausalSelfAttention(
+                bool composed = Composed(i);
+                var memory = spec.HasTokenMemory(i) ? TokenMemories.Get(spec.TokenMemory!.Type).Build(Part(spec.TokenMemory, i, $"{p}.memory")) : null;
+                var mixing = composed ? connections.Connect(Part(residual, i, $"{p}.{(plainResidual ? "attn_norm" : "attn_mix")}")) : null;
+                var attentionNorm = composed ? null : norms[i] ?? Normalization($"{p}.attn_norm", spec.Dim);
+                var mixer = spec.IsMixerLayer(i) ? SequenceMixers.Get(spec.SequenceMixer!.Type).Build(Part(spec.SequenceMixer, i, $"{p}.mixer")) : null;
+                var attention = mixer is not null ? null : new CausalSelfAttention(
                     Projection($"{p}.attn.q", spec.Dim, spec.Heads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.k", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.v", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
@@ -411,8 +475,11 @@ public static class DecoderBuilder
                     SlidingWindow = spec.IsWindowed(i) ? spec.SlidingWindow : null,
                     ScoreScale = spec.AttentionScale ?? 1f / MathF.Sqrt(spec.HeadDim),
                     ScoreSoftcap = spec.AttentionSoftcap,
+                    Gate = spec.AttentionGate ? Projection($"{p}.attn.g", spec.Dim, spec.Heads * spec.HeadDim, spec.QkvBias) : null,
+                    Selector = spec.KeySelector is { } selector ? KeySelectors.Get(selector.Type).Build(Part(selector, i, $"{p}.attn.select")) : null,
                 };
-                var feedForwardNorm = spec.ParallelBlocks ? null : Normalization($"{p}.mlp_norm", spec.Dim);
+                var feeding = composed ? connections.Connect(Part(residual, i, $"{p}.{(plainResidual ? "mlp_norm" : "mlp_mix")}")) : null;
+                var feedForwardNorm = composed || spec.ParallelBlocks ? null : Normalization($"{p}.mlp_norm", spec.Dim);
                 FeedForward Dense(string name, int hidden) => new(
                     spec.Gated ? Projection($"{name}.gate", spec.Dim, hidden, spec.FeedForwardBias) : null,
                     Projection($"{name}.up", spec.Dim, hidden, spec.FeedForwardBias),
@@ -479,7 +546,12 @@ public static class DecoderBuilder
                 }
 
                 Module feedForward = spec.IsExpertLayer(i) ? Mixture() : Dense($"{p}.mlp", spec.FfDim);
-                return new DecoderBlock(attentionNorm, attention, feedForwardNorm, feedForward,
+                if (composed)
+                {
+                    return new ComposedDecoderBlock(mixing!, attention, mixer, feeding!, feedForward, connections.Width(spec, residual), memory) { Name = p };
+                }
+
+                return new DecoderBlock(attentionNorm!, attention!, feedForwardNorm, feedForward,
                     spec.PostNorms ? Normalization($"{p}.post_attn_norm", spec.Dim) : null,
                     spec.PostNorms ? Normalization($"{p}.post_mlp_norm", spec.Dim) : null,
                     spec.Dropout > 0f ? new Dropout(spec.Dropout, new Random(random.Next())) : null) { Name = p };
@@ -493,7 +565,7 @@ public static class DecoderBuilder
                 {
                     var outer = device;
                     device = Target(i);
-                    norms[i] = Normalization($"layers.{i}.attn_norm", spec.Dim);
+                    norms[i] = plainResidual && !spec.HasTokenMemory(i) ? Normalization($"layers.{i}.attn_norm", spec.Dim) : null;
                     device = outer;
                     slots[i] = new LazyLayer(i) { Name = $"layers.{i}" };
                 }
@@ -506,8 +578,9 @@ public static class DecoderBuilder
             }
 
             device = mainDevice;                                         // the final norm and the head: on the device
-            var norm = Normalization("norm", spec.Dim);
-            norm.Name = "norm";
+            string last = plainResidual ? "norm" : "leave";
+            var norm = connected ? connections.Leave(Part(residual, -1, last)) : Normalization(last, spec.Dim);
+            norm.Name = last;
             created.Add(norm);
             // A float tied head reads the embedding table in place; packed tied heads were made with the embedding.
             head ??= spec.TieEmbeddings
@@ -536,7 +609,7 @@ public static class DecoderBuilder
             bool managed = split || options.LazyLayers || layers.Follows is not null;
             if (!managed)
             {
-                foreach (var block in slots.OfType<DecoderBlock>())
+                foreach (var block in slots.OfType<DecoderLayer>())
                 {
                     block.Layers = null;                                  // nothing moves or builds later
                 }
@@ -557,6 +630,42 @@ public static class DecoderBuilder
 
             throw;
         }
+    }
+
+    // A registered kind's view of the build: each weight under the part's prefix, made by the build's own functions.
+    private sealed class PartBuilder(DecoderSpec spec, DecoderPart part, int layer, Device device, int maxPositions, string prefix) : IDecoderPartBuilder
+    {
+        public required Func<string, int, int, bool, Module> MakeProjection { get; init; }
+
+        public required Func<string, int[], Func<float[]>, Tensor> MakeParameter { get; init; }
+
+        public required Func<string, int, Module> MakeNormalization { get; init; }
+
+        public required Func<string, IReadOnlyList<int>, int, IRowTable> MakeTable { get; init; }
+
+        public required Func<int, float, float[]> Draw { get; init; }
+
+        public DecoderSpec Spec => spec;
+
+        public DecoderPart Part => part;
+
+        public int Layer => layer;
+
+        public Device Device => device;
+
+        public int MaxPositions => maxPositions;
+
+        public Module Projection(string name, int inputs, int outputs, bool exact = false) => MakeProjection(Full(name), inputs, outputs, exact);
+
+        public Tensor Parameter(string name, int[] shape, Func<float[]> initial) => MakeParameter(Full(name), shape, initial);
+
+        public Module Normalization(string name, int features) => MakeNormalization(Full(name), features);
+
+        public IRowTable Table(string name, IReadOnlyList<int> partRows, int width) => MakeTable(Full(name), partRows, width);
+
+        public float[] Uniform(int count, float bound) => Draw(count, bound);
+
+        private string Full(string name) => string.IsNullOrEmpty(name) ? prefix : $"{prefix}.{name}";
     }
 
     private static float[] Transpose(float[] values, int rows, int columns) => HostParallel.Transpose(values, rows, columns);

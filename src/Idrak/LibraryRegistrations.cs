@@ -12,7 +12,8 @@ namespace Idrak;
 /// (with the devices, which Idrak.Gpu registers right after) and the model sources loading a pretrained model asks
 /// (folder, store, .gguf), the sample sources csv, tokens and npy, the loaded model's advisor ("pretrained model" in
 /// <see cref="SettingAdvisors"/>), the 8-bit AdamW ("adamw8bit" in <see cref="OptimizerKinds"/>), and ggml's block formats
-/// (q4_0, q4_k, ... in <see cref="ElementTypes"/>).
+/// (q4_0, q4_k, ... in <see cref="ElementTypes"/>) and the parts decoders are made of (<see cref="SequenceMixers"/>,
+/// <see cref="ResidualConnections"/>, <see cref="TokenMemories"/>, <see cref="KeySelectors"/>).
 /// <c>LibraryDefaults.Ensure</c> (in Idrak.Abstraction) calls <see cref="RegisterFor"/> once per
 /// registry, before that registry is first used, so an application pays only for the registries it uses. The registries
 /// that live here (layer types, graph operations, network-builder steps, ONNX translators, checkpoint formats, GGUF
@@ -29,6 +30,10 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(SettingAdvisors)] = () => SettingAdvisors.Register(new Models.PretrainedModelAdvisor()),   // a loaded model's weights
         [typeof(OptimizerKinds)] = () => OptimizerKinds.Register(new Optimizers.AdamW8BitKind()),        // after adamw and adam, before sgd
         [typeof(ElementTypes)] = Models.GgufElementTypes.RegisterAll,             // ggml's block formats
+        [typeof(SequenceMixers)] = Layers.DecoderPartKinds.RegisterMixers,        // the parts of decoders: gated-delta
+        [typeof(ResidualConnections)] = Layers.DecoderPartKinds.RegisterConnections,   // add, hyper
+        [typeof(TokenMemories)] = Layers.DecoderPartKinds.RegisterMemories,       // hashed-ngrams
+        [typeof(KeySelectors)] = Layers.DecoderPartKinds.RegisterSelectors,       // compressed-top-k
     };
 
     public void RegisterFor(Type registry)
