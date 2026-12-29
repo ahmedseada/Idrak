@@ -251,6 +251,9 @@ public sealed partial class DecodingContext : IDisposable
     // step was recorded at (a step recorded before a growth reads freed caches: ReplayStep refuses it).
     private int _slots;
     private readonly ConditionalWeakTable<ComputeGraph, StrongBox<int>> _recordedAt = new();
+    private int _reserved;                                                  // how many times the slots changed: a recording holds for the slots it was made with
+    private int _furthestOffset;                                            // the largest rotary offset set so far (0: none above)
+    private readonly List<Tensor> _shorterIotas = [];                       // a recorded step may still read them
     private bool _grow = DefaultGrowCaches;
     private int _growthStart = DefaultGrowthStart;
 
@@ -471,6 +474,14 @@ public sealed partial class DecodingContext : IDisposable
     /// <summary>The slots the caches of the context's capacity hold now: 0 before the first step, <see cref="Capacity"/> when they do not grow.</summary>
     public int CacheSlots => _slots;
 
+    /// <summary>
+    /// One past the largest position the open step's tokens stand at (with <see cref="RotaryOffsets"/>, are rotated by), and those
+    /// of every replay of its recording: once a later step may pass it, the recording is made again (<see cref="IsCurrent"/>).
+    /// What a layer that looks positions up in a table of its own (rotary rows) must hold; such a table grows with it instead of
+    /// being made for every position a model allows.
+    /// </summary>
+    public int PositionReach => Math.Max(_slots, Length + _steps) + _furthestOffset;
+
     /// <summary>How many times the caches grew (<see cref="GrowCaches"/>); a step recorded before a growth is recorded again.</summary>
     public int CacheGrowths { get; private set; }
 
@@ -509,6 +520,7 @@ public sealed partial class DecodingContext : IDisposable
         if (_slots == 0 || !_caches.Values.Any(c => c.Sliding is null) && !HasRows)
         {
             _slots = slots;                                              // no cache made yet: the first ones are made at this size
+            _reserved++;                                                 // what a layer made for the slots (rotary rows) is made longer
             return false;
         }
 
@@ -533,20 +545,22 @@ public sealed partial class DecodingContext : IDisposable
         _slots = slots;
         GrowRows();
         CacheGrowths++;
+        _reserved++;
         _mask?.Dispose();
         _mask = null;
         return true;
     }
 
     /// <summary>
-    /// Whether <paramref name="graph"/>, a step recorded on this context (<see cref="CaptureStep"/>), still reads its caches:
-    /// false once they grew since (<see cref="Reserve"/>), when it is recorded again; always true for a step that is re-run
+    /// Whether <paramref name="graph"/>, a step recorded on this context (<see cref="CaptureStep"/>), still reads its caches and
+    /// what its layers made for their slots (rotary rows): false once those changed since (<see cref="Reserve"/>;
+    /// <see cref="CacheSlots"/>), when it is recorded again; always true for a step that is re-run
     /// at each replay (a device without graphs: <see cref="ComputeGraph.IsRecorded"/> false), which grows them itself.
     /// </summary>
     public bool IsCurrent(ComputeGraph graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
-        return !graph.IsRecorded || _recordedAt.TryGetValue(graph, out var at) && at.Value == CacheGrowths;   // a step re-run (no device graph) reads them anew
+        return !graph.IsRecorded || _recordedAt.TryGetValue(graph, out var at) && at.Value == _reserved;   // a step re-run (no device graph) reads them anew
     }
 
     /// <summary>Device memory used by the key/value caches created so far, in bytes.</summary>
@@ -1034,6 +1048,12 @@ public sealed partial class DecodingContext : IDisposable
     private void ApplyRotary(int[]? offsets)
     {
         _rotary = offsets;
+        if (offsets is not null && offsets.Max() is var furthest && furthest > _furthestOffset)
+        {
+            _furthestOffset = furthest;                                      // past what a recorded step's tables hold: recorded again
+            _reserved++;
+        }
+
         if (offsets is not null && offsets.All(o => o == offsets[0]))
         {
             _rotaryOffset ??= Tensor.Persistent([0f], [1], Device, requiresGrad: false);
@@ -1166,8 +1186,16 @@ public sealed partial class DecodingContext : IDisposable
         {
             if (_iota is null || _iota.Size < steps)
             {
-                _iota?.Dispose();
-                _iota = Tensor.Persistent([.. Enumerable.Range(0, Capacity).Select(i => (float)i)], [Capacity], Device, requiresGrad: false);
+                if (_iota is not null)
+                {
+                    _shorterIotas.Add(_iota);
+                }
+
+                int count = Math.Max(steps, (int)Math.Min(Capacity, System.Numerics.BitOperations.RoundUpToPowerOf2((uint)steps)));      // the longest step's, not the capacity's
+                using (Device.Backend.LongLivedAllocations())
+                {
+                    _iota = Tensor.Persistent([.. Enumerable.Range(0, count).Select(i => (float)i)], [count], Device, requiresGrad: false);
+                }
             }
 
             var positions = _iota.Narrow(0, 0, steps);
@@ -1286,7 +1314,7 @@ public sealed partial class DecodingContext : IDisposable
         var graph = ComputeGraph.Capture(Device, step, "a decoding step");
         Length = length;   // recording does not execute the step
         ClearStep();
-        _recordedAt.AddOrUpdate(graph, new StrongBox<int>(CacheGrowths));
+        _recordedAt.AddOrUpdate(graph, new StrongBox<int>(_reserved));
         return graph;
     }
 
@@ -1601,6 +1629,8 @@ public sealed partial class DecodingContext : IDisposable
 
         _windows.Clear();
         _iota?.Dispose();
+        _shorterIotas.ForEach(i => i.Dispose());
+        _shorterIotas.Clear();
         _rotaryOffset?.Dispose();
         _rowStarts?.Dispose();
         _rowPositions?.Dispose();

@@ -782,6 +782,7 @@ internal abstract partial class Tests
             var trainable = reloaded.Network.TrainableParameters().ToList();
             Check(loaded > 0 && trainable.Count == adapters.Count && trainable.All(adapters.Contains),
                 $"after LoadAdapter only the adapters train ({trainable.Count} trainable tensors, {adapters.Count} adapter tensors; before, every weight trained)");
+            _ = FineTuner.Evaluate(reloaded, sequences);                      // what the layers make on their first pass (rotary rows) is not counted below
             long held = ComputeResources.GetMemoryUsage(device).InUse;
             using (var session = new FineTuningSession(reloaded, options, totalSteps: 1))
             {

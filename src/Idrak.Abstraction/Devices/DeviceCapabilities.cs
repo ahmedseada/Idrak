@@ -337,7 +337,8 @@ public interface ILongLivedAllocations
     /// <summary>
     /// Until the result is disposed, this thread's allocations on the device are long-lived: the device may place them
     /// together (CUDA: blocks the driver would round up to its page are taken from shared chunks,
-    /// <see cref="ComputeResources.GpuChunkBytes"/>, so the rounding is paid once a chunk). Scopes nest.
+    /// <see cref="ComputeResources.GpuChunkBytes"/>, so the rounding is paid once a chunk). One made while a graph is recorded
+    /// never takes a block the recording freed, which every replay writes again. Scopes nest.
     /// </summary>
     IDisposable LongLivedAllocations();
 }

@@ -886,7 +886,6 @@ public sealed class Idrak.Layers.ComposedDecoderBlock : Idrak.Layers.Abstraction
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Module> Children()
   public override int Width { get; }
   public override string ToString()
-  public override void Dispose()
 
 public sealed class Idrak.Layers.CompressedKeySelector : Idrak.Abstraction.Generation.KeySelector, Idrak.Layers.Abstractions.IHostRoundTrip
   public CompressedKeySelector(Idrak.Abstraction.Module projection, Idrak.Abstraction.Module queryNorm, Idrak.Abstraction.Module keyNorm, int heads, int size, int budget, int ratio, Idrak.Abstraction.Generation.RopeSettings? rope, int ropeSize, int maxPositions, Idrak.Abstraction.Device device)

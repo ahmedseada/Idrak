@@ -121,17 +121,5 @@ public sealed class ComposedDecoderBlock : DecoderLayer
     }
 
     /// <inheritdoc />
-    public override void Dispose()
-    {
-        // Each part frees what it holds besides its weights (a table, tables shared by the layers).
-        foreach (var part in Children())
-        {
-            part.Dispose();
-        }
-
-        base.Dispose();
-    }
-
-    /// <inheritdoc />
     public override string ToString() => $"ComposedDecoderBlock({(Memory is null ? "" : "memory, ")}{(Mixer is null ? "attention" : "mixer")})";
 }

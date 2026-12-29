@@ -855,8 +855,8 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>
     /// Until the result is disposed, this thread's allocations on the device are long-lived (weights, attention caches):
-    /// the device may place them together (<see cref="ILongLivedAllocations"/>). Null on devices that place every block
-    /// alike. Scopes nest.
+    /// the device may place them together, and never where a graph being recorded writes at each replay
+    /// (<see cref="ILongLivedAllocations"/>). Null on devices that place every block alike. Scopes nest.
     /// </summary>
     public IDisposable? LongLivedAllocations() => _longLived?.LongLivedAllocations();
 

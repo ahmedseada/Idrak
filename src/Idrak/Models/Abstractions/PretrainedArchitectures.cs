@@ -336,7 +336,7 @@ public sealed record DecoderBuildOptions
     /// </summary>
     public float? InitStd { get; init; }
 
-    /// <summary>Longest sequence the model will see (the rotary tables' size); the spec's <see cref="DecoderSpec.MaxPositions"/> when null.</summary>
+    /// <summary>Longest sequence the model will see (the rotary tables grow up to it); the spec's <see cref="DecoderSpec.MaxPositions"/> when null.</summary>
     public int? MaxPositions { get; init; }
 
     /// <summary>Seed for random initialization (when no weights are given).</summary>

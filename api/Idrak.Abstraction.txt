@@ -4537,6 +4537,7 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public int Length { get; }
   public int LengthOf(Idrak.Abstraction.Generation.KeyValueCache cache)
   public int PageCount { get; }
+  public int PositionReach { get; }
   public int RestorableTo(int length)
   public int SlidingWindowSteps { get; set; }
   public int SlotsFor(int positions)

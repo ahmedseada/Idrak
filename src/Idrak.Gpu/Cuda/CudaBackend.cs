@@ -644,7 +644,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         int capacity = length;
         lock (_pool)
         {
-            if (_captureFree is not null && _captureFree.TryGetValue(length, out var captured) && captured.Count > 0)
+            if (_captureFree is not null && t_longLived == 0 && _captureFree.TryGetValue(length, out var captured) && captured.Count > 0)
             {
                 // Reuse a block freed earlier in this capture: stream order keeps the recorded uses apart.
                 pointer = captured.Pop();

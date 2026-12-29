@@ -618,7 +618,8 @@ internal abstract partial class Tests
     {
         if (device.Backend is not CudaBackend cuda)
         {
-            Check(device.Backend.LongLivedAllocations() is null, "a device that places every block alike has no long-lived scope");
+            using var scope = device.Backend.LongLivedAllocations();
+            Check(scope is not null == (device.Backend is ILongLivedAllocations), "a device that places every block alike has no long-lived scope");
             return;
         }
 

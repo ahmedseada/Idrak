@@ -205,7 +205,7 @@ public sealed record PretrainedOptions
     /// </summary>
     public string? PackedCacheFolder { get; init; }
 
-    /// <summary>Longest sequence to support (sizes the rotary tables); the model's maximum when null.</summary>
+    /// <summary>Longest sequence to support; the model's maximum when null (nothing is made for it ahead: rotary tables and caches grow with the positions used).</summary>
     public int? MaxPositions { get; init; }
 
     /// <summary>The architecture to use instead of the one named in config.json.</summary>

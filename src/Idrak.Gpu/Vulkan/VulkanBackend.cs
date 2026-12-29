@@ -699,7 +699,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         return s.Block ?? throw new InvalidOperationException("The storage was evicted (Backend.Evict); restore it first.");
     }
 
-    public override Storage Allocate(int length, bool zeroed) => AllocateBlock(length, zeroed, kept: false);
+    public override Storage Allocate(int length, bool zeroed) => AllocateBlock(length, zeroed, kept: t_longLived > 0);
 
     // A storage the backend keeps: never a block a graph being recorded has freed, which every replay of it writes again.
     private Storage AllocateKept(int length) => AllocateBlock(length, zeroed: false, kept: true);

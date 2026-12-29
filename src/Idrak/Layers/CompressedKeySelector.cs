@@ -24,7 +24,7 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
     private readonly Module _projection, _queryNorm, _keyNorm;
     private readonly RopeSettings? _rope;
     private readonly int _heads, _size, _ropeSize, _maxPositions;
-    private Tensor? _cos, _sin;
+    private RopeTable? _turns;
 
     /// <summary>Creates the selector from its parts, which it takes ownership of.</summary>
     /// <param name="projection">"qk": [dim] → [(heads + 1) · size], the query heads' values, then the key's.</param>
@@ -55,11 +55,12 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
         (projection.Name, queryNorm.Name, keyNorm.Name) = ("qk", "q_norm", "k_norm");
         if (rope is not null)
         {
-            (_cos, _sin) = RopeTables.Acquire(rope, ropeSize, maxPositions, device);
-            if (2 * _cos.Shape[1] > size)
+            _turns = RopeTable.Acquire(rope, ropeSize, device);
+            if (2 * _turns.Half > size)
             {
-                RopeTables.Release(rope, ropeSize, maxPositions, device);
-                throw new ArgumentException($"The rotary embedding turns {2 * _cos.Shape[1]} values of a head; the selector's have {size}.", nameof(size));
+                int turned = 2 * _turns.Half;
+                _turns.Release();
+                throw new ArgumentException($"The rotary embedding turns {turned} values of a head; the selector's have {size}.", nameof(size));
             }
         }
     }
@@ -132,10 +133,10 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
             return x;
         }
 
-        int steps = x.Shape[1];
-        if (first + (steps - 1) * stride >= _maxPositions)
+        int steps = x.Shape[1], last = first + (steps - 1) * stride;
+        if (last >= _maxPositions)
         {
-            throw new ArgumentException($"Position {first + (steps - 1) * stride} is past the {_maxPositions} the model was built for.");
+            throw new ArgumentException($"Position {last} is past the {_maxPositions} the model was built for.");
         }
 
         var positions = new float[steps];
@@ -144,7 +145,8 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
             positions[i] = first + i * stride;
         }
 
-        return x.Rope(_cos!, _sin!, Tensor.From(positions, [steps], x.Device), _cos!.Shape[1], _rope.Interleaved);
+        var (cos, sin) = _turns!.Rows(last + 1, _maxPositions);
+        return x.Rope(cos, sin, Tensor.From(positions, [steps], x.Device), _turns.Half, _rope.Interleaved);
     }
 
     // The runs each query reads, chosen when its mask is asked for.
@@ -267,22 +269,18 @@ public sealed class CompressedKeySelector : KeySelector, IHostRoundTrip
     protected override void MoveTo(Device device)
     {
         base.MoveTo(device);
-        if (_rope is not null && _cos!.Device != device)
+        if (_turns is not null && _turns.Device != device)
         {
-            RopeTables.Release(_rope, _ropeSize, _maxPositions, _cos.Device);
-            (_cos, _sin) = RopeTables.Acquire(_rope, _ropeSize, _maxPositions, device);
+            _turns.Release();
+            _turns = RopeTable.Acquire(_rope!, _ropeSize, device);
         }
     }
 
     /// <inheritdoc />
     public override void Dispose()
     {
-        if (_rope is not null && _cos is not null)
-        {
-            RopeTables.Release(_rope, _ropeSize, _maxPositions, _cos.Device);
-            _cos = _sin = null;
-        }
-
+        _turns?.Release();
+        _turns = null;
         base.Dispose();
     }
 
