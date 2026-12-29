@@ -1190,7 +1190,7 @@ public static class SafeTensorsWriter
     /// <paramref name="type"/> when it is float32, float16 or bfloat16).
     /// </summary>
     /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>).</exception>
-    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes the type, or it holds no weights.</exception>
     public static void Write(string path, IEnumerable<(string Name, int[] Shape, float[] Values)> tensors, ElementType type,
         IReadOnlyDictionary<string, string>? metadata = null, SafeTensorType rest = SafeTensorType.F32) => Write(path, Produced(tensors), type, metadata, rest);
 
@@ -1200,7 +1200,7 @@ public static class SafeTensorsWriter
     /// <paramref name="type"/> when it is float32, float16 or bfloat16).
     /// </summary>
     /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>).</exception>
-    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes the type, or it holds no weights.</exception>
     public static void Write(string path, IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> tensors, ElementType type,
         IReadOnlyDictionary<string, string>? metadata = null, SafeTensorType rest = SafeTensorType.F32)
     {
@@ -1215,7 +1215,7 @@ public static class SafeTensorsWriter
     /// decoder, holds weights (a float or block type, or a signed integer type) and has a dtype registered as weights.
     /// </summary>
     /// <exception cref="NotRegisteredException">No dtype is registered for the type.</exception>
-    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes the type, or it holds no weights.</exception>
     public static SafeTensorDType DTypeOf(ElementType type)
     {
         ArgumentNullException.ThrowIfNull(type);

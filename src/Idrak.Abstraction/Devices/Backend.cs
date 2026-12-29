@@ -687,7 +687,8 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         {
             LazyInitializer.EnsureInitialized(ref _hostCallsByOperation, static () => new(StringComparer.Ordinal)).AddOrUpdate(operation, 1, static (_, n) => n + 1);
             string? why = written is null || written.Encoder is not null ? null
-                : BlockWriters.For(written) is { } method ? $"{written.Name} is written by '{method.Name}', a method on the CPU" : $"{written.Name} has no {nameof(ElementType.Encoder)}, the program a device writes it with";
+                : BlockWriters.For(written, BlockWriters.StepEffort) is { } method ? $"{written.Name} is written by '{method.Name}', which makes no program for devices within {BlockWriters.ProgramSize} instructions"
+                : $"{written.Name} has no {nameof(ElementType.Encoder)}, the program a device writes it with";
             if (LazyInitializer.EnsureInitialized(ref _hostFallbacksReported, static () => new(StringComparer.Ordinal)).TryAdd(why is null ? operation : $"{operation}: {why}", true))
             {
                 // once per operation, while someone listens; with why the kernels are off when they all are

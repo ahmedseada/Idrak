@@ -27,7 +27,7 @@ internal abstract partial class DesktopTests : Tests
         ("type uses: the built-in floats' encoders give their conversions' codes bit for bit (subnormals, rounding ties, saturation, NaN)", BuiltInEncoders),
         ("type uses: a type an app defines (8 values in 7 bytes with a scale) as the weights, key/value cache, experts and tied embedding of a tiny model generates the text of the float32 values decoded from it, in a fraction of their memory", AppTypeModels),
         ("type uses: experts kept in an app's type and placed apart move in that type and give the resident experts' outputs bit for bit", AppTypeExpertCache),
-        ("type uses: names take any type (a cache of one or two types, weight rules, optimizer moments, gradient compression, plain integers scaled), and a type without an encoder is refused naming it and the missing part", TypeNames),
+        ("type uses: names take any type (a cache of one or two types, weight rules, optimizer moments, gradient compression, plain integers scaled), and a type nothing can write is refused naming it, what in it cannot be written and the missing part", TypeNames),
         ("type uses: activations held in an app's type give the gradients of their decoded values bit for bit; vectors held in it search as their decoded values, also after saving", TypedActivationsAndVectors),
         ("type uses: Adam's moments in bfloat16 follow float32 AdamW within its rounding, in an app's type they still train, and their state saves and loads unchanged", StoredOptimizerMoments),
         ("type uses: SGD's momentum in bfloat16 follows float32 SGD within its rounding, in an app's type it still trains, and its state saves and loads unchanged", StoredSgdMomentum),
@@ -38,7 +38,7 @@ internal abstract partial class DesktopTests : Tests
         ("type uses: a pipeline of 2 stages over a deferred model whose one table, in an app's type, serves the lookup and the head: both stages hold it, each reads only its own weights, and the last gives the whole model's outputs bit for bit", TypedPipeline),
         ("type uses: activations held in an app's type record a training step where the device writes and reads the type itself, else the trace names the type and why; recorded and ordinary steps train alike", TypedActivationGraphs),
         ("type uses: on the device, a decoding step over a cache in an app's type and int4, a tied head and a lookup in q4_k and the app's type, and Adam's step with moments in them, against float32 (measured)", TypeSpeed),
-        ("type uses: the cache, experts, embeddings and optimizer moments in int4, q4_k (kept as read: no encoder, so refused where values are written) and an app's type take their types' share of float32's memory", TypeMemory),
+        ("type uses: the cache, experts, embeddings and optimizer moments in int4, q4_k and an app's type take their types' share of float32's memory", TypeMemory),
     ];
 
     // Each row of `dim` values through the type: filled up to whole blocks with zeros, encoded and decoded.
@@ -255,10 +255,7 @@ internal abstract partial class DesktopTests : Tests
         }
 
         var type = TinyScaled();
-        var readOnly = new ElementType
-        {
-            Name = "made_up_read_only", Summary = "decoded only", BlockSize = 8, BlockBits = 56, IsFloat = true, IsSigned = true, Decoder = type.Decoder,
-        };
+        var readOnly = UnwritableTypes()[0].Type;
         ElementTypes.Register(type);
         ElementTypes.Register(readOnly);
         try
@@ -296,10 +293,10 @@ internal abstract partial class DesktopTests : Tests
 
             Check(ReferenceEquals(ActivationMemory.Choose(type.Name, compress: true), type) && ActivationMemory.Choose(null, compress: false) is null, "activations: a type by name, none without compressing");
 
-            ThrowsNaming<NotSupportedException>(() => KeyValueLayouts.Get(readOnly.Name), "a cache of a type without an encoder", readOnly.Name, "Encoder");
-            ThrowsNaming<NotSupportedException>(() => PackedWeightFormats.Pack(PackedWeightFormats.Get(readOnly.Name), new float[64], 8, 8, Device.Cpu), "weights re-encoded in a type without an encoder", readOnly.Name, "Encoder");
-            ThrowsNaming<NotSupportedException>(() => OptimizerKinds.Get($"adam/{readOnly.Name}"), "moments in a type without an encoder", readOnly.Name, "Encoder");
-            ThrowsNaming<NotSupportedException>(() => _ = new VectorIndex(8, VectorMetric.Dot, readOnly), "vectors in a type without an encoder", readOnly.Name, "Encoder");
+            ThrowsNaming<NotSupportedException>(() => KeyValueLayouts.Get(readOnly.Name), "a cache of a type nothing writes", readOnly.Name, "Encoder");
+            ThrowsNaming<NotSupportedException>(() => PackedWeightFormats.Pack(PackedWeightFormats.Get(readOnly.Name), new float[128], 16, 8, Device.Cpu), "weights re-encoded in a type nothing writes", readOnly.Name, "Encoder");
+            ThrowsNaming<NotSupportedException>(() => OptimizerKinds.Get($"adam/{readOnly.Name}"), "moments in a type nothing writes", readOnly.Name, "Encoder");
+            ThrowsNaming<NotSupportedException>(() => _ = new VectorIndex(8, VectorMetric.Dot, readOnly), "vectors in a type nothing writes", readOnly.Name, "Encoder");
         }
         finally
         {
@@ -1055,9 +1052,7 @@ internal abstract partial class DesktopTests : Tests
             // The tied head (512 -> 32000) for one token, and a lookup of 64 ids from its table.
             const int Dim = 512, Vocabulary = 32000;
             var q4k = ElementTypes.Get("q4_k");
-            StoredWeight Stored(ElementType type) => type.FromFloat32 is not null
-                ? StoredWeight.Encode(type, Floats(Dim * Vocabulary, 0.1f), Dim, Vocabulary, device)
-                : StoredWeight.FromStored(type, new byte[checked((int)(Vocabulary * type.ByteCount(Dim)))], Dim, Vocabulary, null, device);
+            StoredWeight Stored(ElementType type) => StoredWeight.Encode(type, Floats(Dim * Vocabulary, 0.1f), Dim, Vocabulary, device);
             using var x = Tensor.From(Floats(Dim, 1f), [1, Dim], device);
             using var ids = Tensor.From([.. Enumerable.Range(0, 64).Select(_ => (float)random.Next(Vocabulary))], [1, 64], device);
             using var plainHead = new Linear(Dim, Vocabulary, bias: false, device: device, random: new Random(5));
@@ -1099,9 +1094,7 @@ internal abstract partial class DesktopTests : Tests
             double floatAdam = AdamStep(ps => new AdamW(ps, 1e-3f));
             Console.WriteLine(Line("an AdamW step over 2^20 values, by moments' type", floatAdam,
                 [("bfloat16", AdamStep(ps => new StoredAdam(ps, ElementType.BFloat16, 1e-3f))), (int4.Name, AdamStep(ps => new StoredAdam(ps, int4, 1e-3f))),
-                 (app.Name, AdamStep(ps => new StoredAdam(ps, app, 1e-3f)))]));
-            using var refused = Tensor.Persistent(new float[1 << 12], [1 << 12], device, requiresGrad: true);
-            ThrowsNaming<NotSupportedException>(() => new StoredAdam([refused], q4k).Dispose(), "q4_k moments", "q4_k", "Encoder");
+                 (q4k.Name, AdamStep(ps => new StoredAdam(ps, q4k, 1e-3f))), (app.Name, AdamStep(ps => new StoredAdam(ps, app, 1e-3f)))]));
         }
         finally
         {
@@ -1122,10 +1115,10 @@ internal abstract partial class DesktopTests : Tests
         try
         {
             var types = new[] { ElementTypes.Get("int4"), ElementTypes.Get("q4_k"), app };
-            const int KvHeads = 8, Positions = 1024, HeadDim = 128, Dim = 512, Hidden = 1024, Experts = 8, Vocabulary = 32000, Moments = 1 << 20;
-            var rows = new List<(string Use, long Float32, long?[] Typed)>();
+            const int KvHeads = 8, Positions = 512, HeadDim = 256, Dim = 512, Hidden = 1024, Experts = 8, Vocabulary = 32000, Moments = 1 << 20;
+            var rows = new List<(string Use, long Float32, long[] Typed)>();
 
-            // The cache of one layer: keys and values of 8 heads over 1024 positions of 128.
+            // The cache of one layer: keys and values of 8 heads over 512 positions of 256, a whole block of each type.
             long Cache(IKeyValueLayout layout)
             {
                 using var cache = new KeyValueCache(KvHeads, Positions, HeadDim, Device.Cpu, layout);
@@ -1133,10 +1126,9 @@ internal abstract partial class DesktopTests : Tests
             }
 
             rows.Add(("key/value cache", Cache(KeyValueLayouts.For(KeyValueFormat.Float32)),
-                [.. types.Select(t => t.FromFloat32 is null ? (long?)null : Cache(KeyValueLayouts.For(t)))]));
-            ThrowsNaming<NotSupportedException>(() => KeyValueLayouts.For(types[1]), "a cache of a type with no encoder", "q4_k", "Encoder");
+                [.. types.Select(t => Cache(KeyValueLayouts.For(t)))]));
 
-            // A matrix of `inputs` x `outputs` as the type stores it (a checkpoint's own bytes for a type with no encoder).
+            // A matrix of `inputs` x `outputs` as the type stores it.
             long Matrix(ElementType type, int inputs, int outputs)
             {
                 var stored = TypeUses.For(type, "weights", written: false);
@@ -1145,8 +1137,8 @@ internal abstract partial class DesktopTests : Tests
             }
 
             rows.Add(("experts (8 of 512 -> 1024 -> 512)", Experts * 3L * 4 * Dim * Hidden,
-                [.. types.Select(t => (long?)(Experts * (2 * Matrix(t, Dim, Hidden) + Matrix(t, Hidden, Dim))))]));
-            rows.Add(("embedding table (32000 x 512, one copy with a tied head)", 4L * Vocabulary * Dim, [.. types.Select(t => (long?)Matrix(t, Dim, Vocabulary))]));
+                [.. types.Select(t => (Experts * (2 * Matrix(t, Dim, Hidden) + Matrix(t, Hidden, Dim))))]));
+            rows.Add(("embedding table (32000 x 512, one copy with a tied head)", 4L * Vocabulary * Dim, [.. types.Select(t => Matrix(t, Dim, Vocabulary))]));
 
             // A lookup of 64 ids from each table, warm: what reading a stored table costs a step (rows decoded as read).
             var random = new Random(3);
@@ -1243,23 +1235,19 @@ internal abstract partial class DesktopTests : Tests
                 return optimizer switch { StoredAdam a => a.StateBytes, StoredSgd s => s.StateBytes, _ => 0 };
             }
 
-            rows.Add(("Adam's moments (2^20 values)", 8L * Moments, [.. types.Select(t => t.FromFloat32 is null ? (long?)null : State(ps => new StoredAdam(ps, t)))]));
-            rows.Add(("SGD's momentum (2^20 values)", 4L * Moments, [.. types.Select(t => t.FromFloat32 is null ? (long?)null : State(ps => new StoredSgd(ps, t)))]));
-            using (var one = Tensor.Persistent(new float[8], [8], Device.Cpu, requiresGrad: true))
-            {
-                ThrowsNaming<NotSupportedException>(() => new StoredAdam([one], types[1]), "moments in a type with no encoder", "q4_k", "Encoder");
-            }
+            rows.Add(("Adam's moments (2^20 values)", 8L * Moments, [.. types.Select(t => State(ps => new StoredAdam(ps, t)))]));
+            rows.Add(("SGD's momentum (2^20 values)", 4L * Moments, [.. types.Select(t => State(ps => new StoredSgd(ps, t)))]));
 
             Console.WriteLine($"    {"use",-58} {"float32",12} {string.Join(" ", types.Select(t => $"{TypeUses.For(t, "weights", written: false).Name,18}"))}");
             foreach (var (use, plain, typed) in rows)
             {
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"    {use,-58} {plain,12:N0} {string.Join(" ", typed.Select(b => b is { } v ? $"{v,11:N0} {100.0 * v / plain,5:F1}%" : $"{"refused",18}"))}"));
+                    $"    {use,-58} {plain,12:N0} {string.Join(" ", typed.Select(b => $"{b,11:N0} {100.0 * b / plain,5:F1}%"))}"));
                 for (int i = 0; i < types.Length; i++)
                 {
                     var stored = TypeUses.For(types[i], "weights", written: false);
                     double share = stored.BitsPerValue / 32.0, most = share * 1.1 + (use.Contains("moment", StringComparison.Ordinal) ? 0.02 : 0.005);
-                    Check(typed[i] is not { } bytes || bytes <= plain * most, $"{use} as {stored.Name}: {typed[i]} bytes against {plain} as float32 ({100 * share:F1}% expected)");
+                    Check(typed[i] <= plain * most, $"{use} as {stored.Name}: {typed[i]} bytes against {plain} as float32 ({100 * share:F1}% expected)");
                 }
             }
         }

@@ -267,7 +267,7 @@ internal abstract partial class DesktopTests : Tests
         var q4k = ElementTypes.Get("q4_k");
         var q40 = ElementTypes.Get("Q4_0");
         Check(q4k.Describe() == "q4_k (4.5 bits a value, blocks of 256)" && q4k.ByteCount(512) == 288 && q4k.Scales is { PerBlock: 8, ZeroPoints: true }
-              && q4k.IsBlock && q4k.FromFloat32 is null, $"q4_k: {q4k.Describe()}, {q4k.Scales}");
+              && q4k.IsBlock && q4k.FromFloat32 is not null, $"q4_k: {q4k.Describe()}, {q4k.Scales}");
         Check(q40.BitsPerValue == 4.5 && q40.Scales is { PerBlock: 1, ZeroPoints: false, Type: "float16" } && ElementTypes.Get("q8_0").BitsPerValue == 8.5,
             $"q4_0 and q8_0: {q40.Describe()}");
         Check(ThrowsWith<ArgumentException>(() => q4k.ByteCount(100), "whole blocks"), "a block format takes whole blocks");
@@ -283,8 +283,13 @@ internal abstract partial class DesktopTests : Tests
         var viaGguf = new float[32];
         q40.Decode(block, viaType);
         GgufTypes.Get(2).Dequantize(block, viaGguf);
-        Check(viaType.SequenceEqual(viaGguf) && ThrowsWith<NotSupportedException>(() => q4k.Encode(new float[256], new byte[144]), "no conversion from float32"),
-            "q4_0 decodes as its GGUF type; q4_k, which says no way to write it, is refused where values are encoded");
+        var written = new byte[144];
+        var stepped = Enumerable.Range(0, 256).Select(i => (i % 16 - 8) * 0.25f).ToArray();
+        var reread = new float[256];
+        q4k.Encode(stepped, written);
+        q4k.Decode(written, reread);
+        Check(viaType.SequenceEqual(viaGguf) && stepped.Zip(reread).All(p => MathF.Abs(p.First - p.Second) < 0.02f),
+            $"q4_0 decodes as its GGUF type; q4_k, which says no way to write it, is written by the general method: off by {stepped.Zip(reread).Max(p => MathF.Abs(p.First - p.Second))}");
     }
 
     private static void ElementTypeChoosing(Device device)

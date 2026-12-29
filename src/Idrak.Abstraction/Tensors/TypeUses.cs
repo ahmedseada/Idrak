@@ -41,8 +41,7 @@ public static class TypeUses
         }
 
         return !written || type.FromFloat32 is not null ? type
-            : throw new NotSupportedException($"The element type {type.Name} cannot store {use}: it has no {nameof(ElementType.Encoder)} or {nameof(ElementType.Writer)} (nor {nameof(ElementType.FromFloat32)}), "
-                + $"and no general method writes it ({nameof(BlockWriters)}, '{BlockWriters.Generic}'), so values cannot be written in it.");
+            : throw new NotSupportedException($"The element type {type.Name} cannot store {use}: {BlockWriters.Refusal(type)}");
     }
 
     /// <summary>
@@ -50,8 +49,8 @@ public static class TypeUses
     /// kernels from the type's <see cref="ElementType.Decoder"/> and it has none (and no kernel is registered for the type): the
     /// message names the type and the device. A device that makes no such kernels runs the use's
     /// <paramref name="operations"/> on the host, counted, so nothing is refused there. Nor is a type only the CPU can write
-    /// (it has no <see cref="ElementType.Encoder"/>, or a method chosen by name comes before it): the device reads it and the
-    /// host writes it, counted and named (<see cref="Diagnostics.HostFallback"/>).
+    /// (it has no program devices write it with: <see cref="ElementType.Encoder"/>): the device reads it and the host writes it,
+    /// counted and named (<see cref="Diagnostics.HostFallback"/>).
     /// </summary>
     /// <exception cref="NotSupportedException">The type cannot hold the values, or has no program the device reads it with.</exception>
     public static void Check(ElementType type, Device device, string use, bool written, params ReadOnlySpan<Operation> operations)

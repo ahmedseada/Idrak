@@ -231,9 +231,11 @@ public sealed partial class StoredWeight
         HostParallel.For(count, Grain(filled), (from, to) =>
         {
             float[]? padded = filled == inputs ? null : ArrayPool<float>.Shared.Rent(filled);
-            for (int r = from; r < to; r++)
+            int together = padded is null ? Math.Max(1, (1 << 16) / inputs) : 1;   // whole rows, stored one after another
+            for (int r = from; r < to; r += together)
             {
-                var row = new ReadOnlySpan<float>(source + (long)r * inputs, inputs);
+                int rows = Math.Min(together, to - r);
+                var row = new ReadOnlySpan<float>(source + (long)r * inputs, rows * inputs);
                 if (padded is not null)
                 {
                     row.CopyTo(padded);
@@ -241,7 +243,7 @@ public sealed partial class StoredWeight
                     row = padded.AsSpan(0, filled);
                 }
 
-                type.Encode(row, new Span<byte>((byte*)target + (long)(first + r) * rowBytes, rowBytes));
+                type.Encode(row, new Span<byte>((byte*)target + (long)(first + r) * rowBytes, rows * rowBytes));
             }
 
             if (padded is not null)

@@ -53,7 +53,7 @@ public static class ModuleFiles
     /// them. Values are rounded to the type; they are float32 again after <see cref="Load(Module, string)"/>, which needs
     /// the type registered under its name. Packed weights are always stored as they are.
     /// </summary>
-    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes the type, or it holds no weights.</exception>
     /// <exception cref="NotRegisteredException">The type is not registered in <see cref="ElementTypes"/>: its file could not be loaded.</exception>
     public static void Save(this Module module, string path, ElementType type, WeightFormat rest = WeightFormat.Float32)
     {
@@ -63,7 +63,7 @@ public static class ModuleFiles
     }
 
     /// <summary>Writes the module to <paramref name="stream"/> as <see cref="Save(Module, string, ElementType, WeightFormat)"/> writes a file; the stream stays open.</summary>
-    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes the type, or it holds no weights.</exception>
     /// <exception cref="NotRegisteredException">The type is not registered in <see cref="ElementTypes"/>: its file could not be loaded.</exception>
     public static void Save(this Module module, Stream stream, ElementType type, WeightFormat rest = WeightFormat.Float32)
     {

@@ -68,6 +68,7 @@ internal static class GgufElementTypes
         Scales = ReferenceEquals(type, GgufTypes.Default(id)) ? Scales.GetValueOrDefault(type.Name) : null,   // an app's layout is its own
         Decoder = GgufDecoders.Find(id, type),
         Encoder = GgufEncoders.Find(id, type),
+        QuickWriting = true,                                                    // where it has one
         ToFloat32 = type.Dequantize,
     };
 

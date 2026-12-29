@@ -46,8 +46,7 @@ internal static class WeightEncoding
     {
         if (type.FromFloat32 is null)
         {
-            throw new NotSupportedException($"The element type {type.Name} has no encoder (ElementType.Encoder, ElementType.Writer or ElementType.FromFloat32), and no general method writes it "
-                + $"(BlockWriters, '{BlockWriters.Generic}'): weights are read in it, not saved.");
+            throw new NotSupportedException($"Weights are read in the element type {type.Name}, not saved: {BlockWriters.Refusal(type)}");
         }
 
         if (type.ToFloat32 is null)

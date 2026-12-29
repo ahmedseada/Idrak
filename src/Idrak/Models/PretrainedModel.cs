@@ -1635,7 +1635,7 @@ public sealed class PretrainedModel : IDisposable
     /// folder loads back with the type registered, its weights kept as stored where the device multiplies them.
     /// </summary>
     /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>).</exception>
-    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes the type, or it holds no weights.</exception>
     public void SaveHuggingFace(string folder, ElementType type, SafeTensorType rest = SafeTensorType.F32, IReadOnlyDictionary<string, Tensor>? vision = null,
         Func<StoredTensor, float[]>? values = null)
     {

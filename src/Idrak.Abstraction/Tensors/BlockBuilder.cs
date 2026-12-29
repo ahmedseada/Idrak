@@ -153,6 +153,12 @@ public sealed class BlockBuilder
 
     internal BlockKind KindOf(int id) => _code[id].Kind;
 
+    // Programs made by a method rather than written by hand may grow past use: from this many instructions on the making stops.
+    internal int MostInstructions { get; init; } = int.MaxValue;
+
+    // A constant's bits (a truth value as 1 or 0), or null for what follows from the block.
+    internal int? Known(BlockValue value) => Constant(value.Id);
+
     /// <summary>An integer constant.</summary>
     public BlockValue Int(int value) => new(this, Add(BlockOp.Constant, BlockKind.Int, value: value, known: ((uint)value, value == 0 ? 32 : BitOperations.TrailingZeroCount(value))));
 
@@ -232,13 +238,7 @@ public sealed class BlockBuilder
             _tables.Add(table);
         }
 
-        uint max = 0;
-        foreach (int word in table.Words)
-        {
-            max = Math.Max(max, (uint)word);
-        }
-
-        return new(this, Add(BlockOp.Table, table.Kind, index.Id, value: number, known: (max, 0)));
+        return new(this, Add(BlockOp.Table, table.Kind, index.Id, value: number, known: (table.Largest, 0)));
     }
 
     /// <summary><paramref name="a"/> where <paramref name="condition"/> holds, else <paramref name="b"/>.</summary>
@@ -459,6 +459,11 @@ public sealed class BlockBuilder
 
         bool perBlock = op != BlockOp.Index && (a < 0 || _code[a].PerBlock) && (b < 0 || _code[b].PerBlock) && (c < 0 || _code[c].PerBlock);
         id = _code.Count;
+        if (id >= MostInstructions)
+        {
+            throw new ProgramTooLongException();
+        }
+
         _code.Add(new BlockInstruction(op, kind, a, b, c, value, alignment, perBlock));
         _known.Add(known ?? (uint.MaxValue, 0));
         _ids[key] = id;

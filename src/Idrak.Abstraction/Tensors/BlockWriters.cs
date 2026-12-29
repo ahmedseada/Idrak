@@ -31,6 +31,19 @@ public interface IBlockWriter : IKind
     /// <param name="effort">How hard to search: 0 for the first guess, 1 for the method's own steps, more for finer ones.</param>
     /// <param name="destination">The blocks' bytes: every one is written.</param>
     void Write(ElementType type, ReadOnlySpan<float> values, ReadOnlySpan<float> weights, int effort, Span<byte> destination);
+
+    /// <summary>
+    /// Why it cannot write <paramref name="type"/>, as the end of a sentence about the type ("its offset is ..."): what a refusal
+    /// tells the user. Null for a type it <see cref="Writes"/>, or when it does not say.
+    /// </summary>
+    string? Refusal(ElementType type) => null;
+
+    /// <summary>
+    /// The program that writes the same bytes for <paramref name="type"/> on devices, without weights at
+    /// <paramref name="effort"/>, so a device writes its caches there. Null (the default) when it has none: the CPU then writes
+    /// the type for every device, counted and named.
+    /// </summary>
+    BlockProgram? Program(ElementType type, int effort) => null;
 }
 
 /// <summary>What a <see cref="BlockWriter"/> does: <see cref="IBlockWriter.Write"/>'s arguments.</summary>
@@ -70,17 +83,28 @@ public sealed class BlockWriter(string name, string summary, BlockWrite write, F
 /// <summary>
 /// The general methods of storing values in element types (<see cref="IBlockWriter"/>), by name. How a type is written is the
 /// type's own to say (<see cref="ElementType.Encoder"/>, <see cref="ElementType.Writer"/>, <see cref="ElementType.FromFloat32"/>);
-/// one that says nothing is written by the method registered as <see cref="Generic"/>, so models are saved, merged and converted
-/// in it and caches kept in it with nothing more to declare. Before both comes what the user chose by name: <see cref="Choice"/>
-/// (IDRAK_BLOCK_WRITERS).
+/// one that says nothing is written by the method registered as <see cref="Generic"/> (the library's is a
+/// <see cref="GeneralBlockWriter"/>), so models are saved, merged and converted in it and caches kept in it with nothing more to
+/// declare. Before both comes what the user chose by name: <see cref="Choice"/> (IDRAK_BLOCK_WRITERS).
+/// <para>
+/// How hard a method searches follows from what a write is for. Weights stored to stay (saved, merged, converted, packed at
+/// load) are written once and read for long: <see cref="Effort"/>. Caches, activations and optimizer state are written at every
+/// step: <see cref="StepEffort"/>.
+/// </para>
 /// </summary>
 public static class BlockWriters
 {
     /// <summary>The variable naming the methods types are written with: "IDRAK_BLOCK_WRITERS" (<see cref="Choice"/>).</summary>
     public const string EnvironmentVariable = "IDRAK_BLOCK_WRITERS";
 
-    /// <summary>The variable saying how hard the methods search: "IDRAK_BLOCK_EFFORT" (<see cref="Effort"/>).</summary>
+    /// <summary>The variable saying how hard the methods search for what is stored to stay: "IDRAK_BLOCK_EFFORT" (<see cref="Effort"/>).</summary>
     public const string EffortVariable = "IDRAK_BLOCK_EFFORT";
+
+    /// <summary>The variable saying how hard they search for what is written at every step: "IDRAK_BLOCK_STEP_EFFORT" (<see cref="StepEffort"/>).</summary>
+    public const string StepEffortVariable = "IDRAK_BLOCK_STEP_EFFORT";
+
+    /// <summary>The variable bounding the programs devices write with: "IDRAK_BLOCK_PROGRAM_SIZE" (<see cref="ProgramSize"/>).</summary>
+    public const string ProgramSizeVariable = "IDRAK_BLOCK_PROGRAM_SIZE";
 
     /// <summary>The name of the method that writes every type with no writing of its own: "generic".</summary>
     public const string Generic = "generic";
@@ -90,6 +114,8 @@ public static class BlockWriters
 
     private static readonly KindTable<IBlockWriter> Table = new(nameof(BlockWriters), "Block writer", "add it with BlockWriters.Register", comparer: StringComparer.OrdinalIgnoreCase,
         unguarded: "a method decides which bytes a weight is stored as: another would store others than asked");
+
+    static BlockWriters() => Table.RegisterDefault(new GeneralBlockWriter());
 
     /// <summary>
     /// Registers <paramref name="writer"/> under its <see cref="IKind.Name"/> (names ignore case): one named
@@ -135,18 +161,41 @@ public static class BlockWriters
     /// (<see cref="ElementType.Writer"/>), else the one registered as <see cref="Generic"/>. Null when the type's own program or
     /// conversion writes it, or nothing does (<see cref="ElementType.FromFloat32"/> is then null too).
     /// </summary>
+    /// <param name="type">The type.</param>
+    /// <param name="effort">How hard is searched, which a type with a quick form of its own goes by (<see cref="ElementType.QuickWriting"/>); <see cref="Effort"/> when null.</param>
     /// <exception cref="NotRegisteredException">The method chosen for it is not registered.</exception>
     /// <exception cref="NotSupportedException">The method chosen for this type by its name does not write it.</exception>
-    public static IBlockWriter? For(ElementType type)
+    public static IBlockWriter? For(ElementType type, int? effort = null)
     {
         ArgumentNullException.ThrowIfNull(type);
-        return type.WrittenBy;
+        ArgumentOutOfRangeException.ThrowIfNegative(effort ?? 0, nameof(effort));
+        return type.WrittenBy(effort ?? Effort);
+    }
+
+    /// <summary>
+    /// Why no values can be stored in <paramref name="type"/> now, as a sentence for a refusal ("it has no ..., and the 'generic'
+    /// method cannot write it: ..."), or null when something writes it.
+    /// </summary>
+    public static string? Refusal(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (type.FromFloat32 is not null)
+        {
+            return null;
+        }
+
+        const string Own = $"it has no {nameof(ElementType.Encoder)}, {nameof(ElementType.Writer)} or {nameof(ElementType.FromFloat32)}";
+        return Rules.Now is { Text: { } text } rules && None.Equals(rules.For(type.Name) ?? rules.Every, StringComparison.OrdinalIgnoreCase)
+            ? $"{Own}, and {nameof(BlockWriters)}.{nameof(Choice)} ({EnvironmentVariable}) is \"{text}\", which has no method write it."
+            : Table.Find(Generic) is not { } generic ? $"{Own}, and no method is registered as '{Generic}' ({nameof(BlockWriters)})."
+            : $"{Own}, and the '{generic.Name}' method cannot write it: {(generic.Refusal(type) ?? "it does not say why").TrimEnd('.')}.";
     }
 
     /// <summary>
     /// The methods chosen, or null to leave each type to itself: a method's name for every type it writes ("mine"), or for one
     /// type ("q4_k=mine"), several parted by semicolons. The method chosen comes before the type's own writing, on every device:
-    /// a method runs on the CPU, so a device writes the type there. A plain integer type's name stands for its scaled forms too
+    /// one that makes no program for devices (<see cref="IBlockWriter.Program"/>) writes the type on the CPU for them all. A plain
+    /// integer type's name stands for its scaled forms too
     /// ("int4=mine" for int4_x32: <see cref="ScaledTypes"/>). A choice for every type leaves the types that hold whole numbers or
     /// every float32 to themselves, as there is nothing to choose in storing one. "none" is no method: the type is stored as it
     /// says itself, or not at all. IDRAK_BLOCK_WRITERS unless set.
@@ -169,19 +218,14 @@ public static class BlockWriters
     }
 
     /// <summary>
-    /// How hard a method searches when a call does not say: 0 for its first guess (the fastest), 1 for the method's own steps
-    /// (the default), more for finer ones. IDRAK_BLOCK_EFFORT unless set.
+    /// How hard a method searches for the bytes of what is stored to stay (weights saved, merged, converted or packed at load), and
+    /// wherever a call does not say: 0 for its first guess (the fastest), 1 for the method's own steps (the default), more for finer
+    /// ones. IDRAK_BLOCK_EFFORT unless set.
     /// </summary>
     /// <exception cref="ArgumentException">The variable is not a whole number of 0 or more.</exception>
     public static int Effort
     {
-        get
-        {
-            int effort = s_effort;
-            return effort >= 0 ? effort : s_effort = Environment.GetEnvironmentVariable(EffortVariable) is not { } text || string.IsNullOrWhiteSpace(text) ? 1
-                : int.TryParse(text, NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite, CultureInfo.InvariantCulture, out int given) ? given
-                : throw new ArgumentException($"{EffortVariable} is '{text}': a whole number, 0 for a method's first guess, 1 for its own search, more for a finer one.");
-        }
+        get => s_effort is >= 0 and int effort ? effort : s_effort = Whole(EffortVariable, 1, EffortMeaning);
         set
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
@@ -189,7 +233,47 @@ public static class BlockWriters
         }
     }
 
-    private static volatile int s_effort = -1;                                 // not read yet
+    /// <summary>
+    /// How hard a method searches for the bytes of what is written at every step: caches, activations, gradient codes and optimizer
+    /// state. 0 (the default) for its first guess, which a device can run too (<see cref="IBlockWriter.Program"/>). A finer search
+    /// makes a longer program: past <see cref="ProgramSize"/> the CPU writes the type for the device.
+    /// IDRAK_BLOCK_STEP_EFFORT unless set.
+    /// </summary>
+    /// <exception cref="ArgumentException">The variable is not a whole number of 0 or more.</exception>
+    public static int StepEffort
+    {
+        get => s_stepEffort is >= 0 and int effort ? effort : s_stepEffort = Whole(StepEffortVariable, 0, EffortMeaning);
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            s_stepEffort = value;
+        }
+    }
+
+    /// <summary>
+    /// The instructions a program made to write a type on devices may have (<see cref="IBlockWriter.Program"/>): a longer one is
+    /// not made, and the CPU writes the type for the device, counted and named. 16384 by default, which every type takes whose
+    /// values are not looked up several at a time; 0 for no such program. IDRAK_BLOCK_PROGRAM_SIZE unless set.
+    /// </summary>
+    /// <exception cref="ArgumentException">The variable is not a whole number of 0 or more.</exception>
+    public static int ProgramSize
+    {
+        get => s_programSize is >= 0 and int size ? size : s_programSize = Whole(ProgramSizeVariable, 1 << 14, "the most instructions of a program devices write a type with, 0 for none.");
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            s_programSize = value;
+        }
+    }
+
+    private const string EffortMeaning = "a whole number, 0 for a method's first guess, 1 for its own search, more for a finer one.";
+
+    private static volatile int s_effort = -1, s_stepEffort = -1, s_programSize = -1;   // not read yet
+
+    private static int Whole(string variable, int otherwise, string meaning) =>
+        Environment.GetEnvironmentVariable(variable) is not { } text || string.IsNullOrWhiteSpace(text) ? otherwise
+        : int.TryParse(text, NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite, CultureInfo.InvariantCulture, out int given) ? given
+        : throw new ArgumentException($"{variable} is '{text}': {meaning}");
 
     // The method the user chose for `type`; `method` is null for "none". False when nothing was chosen for it.
     internal static bool Chosen(ElementType type, bool own, out IBlockWriter? method)
