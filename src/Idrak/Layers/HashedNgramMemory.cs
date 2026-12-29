@@ -19,7 +19,7 @@ namespace Idrak.Layers;
 /// row padded on the left starts at its own first token, as if nothing were before it.
 /// </para>
 /// </summary>
-public sealed class HashedNgramMemory : TokenMemory, INamedWeights, IHostRoundTrip
+public sealed class HashedNgramMemory : TokenMemory, INamedWeights, INamedTables, IHostRoundTrip
 {
     // The smallest agreement a stream's gate is computed from.
     private const float LeastAgreement = 1e-6f;
@@ -66,6 +66,9 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, IHostRoundTr
 
     /// <summary>The table the rows are read from.</summary>
     public IRowTable Table { get; }
+
+    /// <summary>The rows of each part the table is stored in ("table.i.weight"), in order; one part unless said otherwise.</summary>
+    public IReadOnlyList<int> TableParts { get => field ?? [checked((int)Ngrams.Rows)]; init; }
 
     /// <summary>Positions the convolution reads: a step's own and those before it, <see cref="HashedNgrams.Longest"/> apart.</summary>
     public int Kernel => _taps.Shape[0];
@@ -173,6 +176,17 @@ public sealed class HashedNgramMemory : TokenMemory, INamedWeights, IHostRoundTr
         [("key_norm", _keyGain), ("flow_norm", _flowGain), ("taps_norm", _inputGain), ("taps", _taps)];
 
     /// <inheritdoc />
+    IEnumerable<NamedTablePart> INamedTables.NamedTables()
+    {
+        long first = 0;
+        for (int i = 0; i < TableParts.Count; i++)
+        {
+            yield return new NamedTablePart(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"table.{i}.weight"), Table, first, TableParts[i]);
+            first += TableParts[i];
+        }
+    }
+
+    /// <inheritdoc />
     public override void Dispose()
     {
         Table.Dispose();
@@ -246,6 +260,10 @@ public sealed class HashedNgrams
 
     /// <summary>Rows of the table, its rounding included.</summary>
     public long Rows { get; }
+
+    // What a run is hashed with, as a checkpoint may keep it beside the table: the multipliers of its tokens, and each head's
+    // number of rows and first row.
+    internal (long[] Multipliers, long[] Sizes, long[] Offsets) Hashes => (_multipliers, _sizes, _offsets);
 
     /// <summary>
     /// The rows of each position of a run of tokens after its first <see cref="Longest"/> - 1, which are the ones before it (the

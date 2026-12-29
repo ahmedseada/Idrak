@@ -12,7 +12,7 @@ scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.
 | Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced |
 |---|---|---|---|---|---|
 | `Idrak.Abstraction` | 218 | 28 | 77 | 323 | 0 |
-| `Idrak` | 61 | 7 | 26 | 94 | 0 |
+| `Idrak` | 64 | 7 | 26 | 97 | 0 |
 | `Idrak.Gpu` | 7 | 0 | 1 | 8 | 0 |
 | `Idrak.Imaging` | 0 | 0 | 0 | 0 | 0 |
 | `Idrak.Text` | 25 | 0 | 13 | 38 | 0 |
@@ -176,12 +176,12 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Diagnostics.SettingAdvisors` | registry | public | — |  | cluster, image reader, pretrained model | Idrak, Network, Text | Abstraction |
 | `Idrak.Abstraction.ElementTypes` | registry | public | Backend, Device |  | bfloat16, bool, float16, float32, float64, float8_e4m3, float8_e5m2, int16, +32 | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Formats.CheckpointFormats` | registry | public | — |  | gguf, pytorch, safetensors | Audio, Idrak, Vision | Abstraction |
-| `Idrak.Abstraction.Formats.IBFloat16TensorStore` | interface | public | — | RenamedTensorStore, SafeTensorsReader |  | Idrak | Abstraction |
+| `Idrak.Abstraction.Formats.IBFloat16TensorStore` | interface | public | — | RenamedTensorStore, SafeTensorsReader, SlicedTensorStore |  | Idrak | Abstraction |
 | `Idrak.Abstraction.Formats.ICheckpointFormat` | interface | public | — | CheckpointFormats.GuardedFormat, GgufCheckpointFormat, PyTorchCheckpointFormat, SafeTensorsCheckpointFormat |  | Abstraction, Audio, Idrak, Vision | Abstraction |
 | `Idrak.Abstraction.Formats.IModelSource` | interface | public | — | HuggingFaceModels.HubSource, ModelSource.DelegateModelSource, ModelSources.GuardedSource |  | Abstraction, Data, Idrak | Abstraction |
 | `Idrak.Abstraction.Formats.INetworkParts` | interface | public | — | NetworkParts.DecoderParts |  | Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Formats.IOnnxRuntimeLoader` | interface | public | Module | LibraryRegistrations.OnnxRuntimeLoader |  | Onnx.Runtime | Abstraction |
-| `Idrak.Abstraction.Formats.ITensorStore` | interface | public | — | GgufModel.GgufTensors, PyTorchCheckpointReader, RenamedTensorStore, SafeTensorsReader, TensorDictionary, VisionTransformerEncoder.OwnTensors |  | Abstraction, Audio, Audio.Plugins, Idrak, Reinforcement, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.Formats.ITensorStore` | interface | public | — | GgufModel.GgufTensors, PyTorchCheckpointReader, RenamedTensorStore, SafeTensorsReader, SlicedTensorStore, TensorDictionary, +1 |  | Abstraction, Audio, Audio.Plugins, Idrak, Reinforcement, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Formats.ModelSources` | registry | public | — |  | folder, gguf, huggingface, store | Data, Idrak | Abstraction |
 | `Idrak.Abstraction.Formats.OnnxRuntimeLoaders` | registry | public | — |  | onnxruntime | Onnx.Runtime | Abstraction |
 | `Idrak.Abstraction.Generation.AttentionPositionBias` | abstract class | public | Device, Module, Tensor | BucketedPositionBias, RelativePositionBias |  | Text.Plugins | Abstraction |
@@ -388,6 +388,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Layers.Abstractions.ILayerType` | interface | public | Device, Module | LayerTypes.FunctionType<T>, LayerTypes.GuardedType |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.ILayerType<T>` | interface | public | Device | LayerTypes.FunctionType<T> |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.INamedLambda` | interface | public | — | Lambda |  | Idrak | Idrak |
+| `Idrak.Layers.Abstractions.INamedTables` | interface | public | — | HashedNgramMemory |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.INamedWeights` | interface | public | Tensor | Embedding, GatedDeltaMixer, HashedNgramMemory, HyperConnection, LayerNorm, Linear, +2 |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.INetworkBuilder` | interface | public | Device, Module, Tensor | NetworkBuilder |  | Idrak | Idrak |
 | `Idrak.Layers.Abstractions.INetworkOp` | interface | public | — | NetworkOps.FunctionOp |  | Idrak | Idrak |
@@ -411,7 +412,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.GgufPreTokenizers` | registry | public | — |  | default, gpt-2, gpt2 | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.GgufTokenizers` | registry | public | — |  | bert, gpt2, llama, t5 | Idrak | Idrak |
 | `Idrak.Models.Abstractions.GgufTypes` | registry | public | — |  | — | Idrak | Idrak |
-| `Idrak.Models.Abstractions.ICheckpointFittedArchitecture` | interface | public | — | GemmaArchitectures.Gemma3VisionLanguageDecoder, LlavaText.Decoder, QwenTextDecoder.Decoder |  | Idrak, Text.Plugins, Vision.Plugins | Idrak |
+| `Idrak.Models.Abstractions.ICheckpointFittedArchitecture` | interface | public | — | GemmaArchitectures.Gemma3VisionLanguageDecoder, LlavaText.Decoder, QwenHybridDecoder, QwenTextDecoder.Decoder |  | Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IConfigWritingArchitecture` | interface | public | — | IdrakAudioLanguageFamily.TextDecoderArchitecture, IdrakVisionPlugin.TextDecoderArchitecture, PretrainedFamilies.CommonDecoderWithConfig |  | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IEncoderHeadKind` | interface | public | — | EncoderHeads.BuiltInKind |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IExpertPlacement` | interface | public | — | ExpertPlacements.AutoPlacement, ExpertPlacements.OffloadPlacement, ExpertPlacements.ResidentPlacement |  | Idrak | Idrak |
@@ -419,15 +420,17 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.IGgufChatTemplate` | interface | public | — | GgufChatTemplate |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IGgufTokenizer` | interface | public | — | GgufTokenizerFormats.Converter |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IGgufType` | interface | public | — | GgufFile.BuiltInType, GgufType.BlockwiseType, GgufType.ProgramType, GgufTypes.GuardedType |  | Idrak | Idrak |
-| `Idrak.Models.Abstractions.IMappedTensorStore` | interface | public | — | GgufModel.GgufTensors, SafeTensorsReader |  | Idrak | Idrak |
+| `Idrak.Models.Abstractions.IMappedTensorStore` | interface | public | — | GgufModel.GgufTensors, SafeTensorsReader, SlicedTensorStore |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.INetworkBuildingArchitecture` | interface | public | Module | — |  | Idrak | Idrak |
+| `Idrak.Models.Abstractions.IPartlyReadArchitecture` | interface | public | — | QwenHybridDecoder |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IPreTokenizer` | interface | public | — | TokenizerComponents.GuardedPreTokenizer, TokenizerComponents.PreTokenizer |  | Idrak | Idrak |
-| `Idrak.Models.Abstractions.IPretrainedArchitecture` | interface | public | — | GemmaArchitectures.Gemma3VisionLanguageDecoder, IdrakAudioLanguageFamily.TextDecoderArchitecture, IdrakVisionPlugin.TextDecoderArchitecture, LlavaText.Decoder, PretrainedFamilies.CommonDecoder, PretrainedFamilies.CommonDecoderWithConfig, +2 |  | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
+| `Idrak.Models.Abstractions.IPretrainedArchitecture` | interface | public | — | GemmaArchitectures.Gemma3VisionLanguageDecoder, IdrakAudioLanguageFamily.TextDecoderArchitecture, IdrakVisionPlugin.TextDecoderArchitecture, LlavaText.Decoder, PretrainedFamilies.CommonDecoder, PretrainedFamilies.CommonDecoderWithConfig, +3 |  | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IPretrainedEncoderFamily` | interface | public | — | BertFamily, T5EncoderFamily |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily` | interface | public | — | T5Seq2SeqFamily |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IRawTensorStore` | interface | public | — | SafeTensorsReader |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IRowTableKind` | interface | public | — | RowTableKinds.Auto, RowTableKinds.FromFile, RowTableKinds.InMemory |  | Idrak | Idrak |
-| `Idrak.Models.Abstractions.IStoredWeightStore` | interface | public | — | GgufModel.GgufTensors, SafeTensorsReader |  | Idrak | Idrak |
+| `Idrak.Models.Abstractions.ISlicedArchitecture` | interface | public | — | QwenHybridDecoder |  | Idrak, Text.Plugins | Idrak |
+| `Idrak.Models.Abstractions.IStoredWeightStore` | interface | public | — | GgufModel.GgufTensors, SafeTensorsReader, SlicedTensorStore |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.ITokenizerCompanionFiles` | interface | public | — | UnigramTokenizer |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.ITokenizerComponentKind<T>` | interface | public | — | TokenizerComponents.BuiltInKind<T>, TokenizerComponents.GuardedKind<T> |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.ITokenizerDecoder` | interface | public | — | TokenizerComponents.Decoder, TokenizerComponents.GuardedDecoder |  | Idrak | Idrak |
@@ -440,7 +443,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.IWeightMapping` | interface | public | — | WeightMappings.CopyIntoMemory, WeightMappings.MapInPlace |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IWeightPlacement` | interface | public | — | WeightPlacements.AutoPlacement, WeightPlacements.DevicePlacement, WeightPlacements.SplitPlacement, WeightPlacements.StreamPlacement |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IWeightSource` | interface | public | Device | CheckpointWeights |  | Idrak | Idrak |
-| `Idrak.Models.Abstractions.PretrainedArchitecture` | abstract class | public | — | GemmaArchitectures.Gemma3VisionLanguageDecoder, IdrakAudioLanguageFamily.TextDecoderArchitecture, IdrakVisionPlugin.TextDecoderArchitecture, LlavaText.Decoder, PretrainedFamilies.CommonDecoder, PretrainedFamilies.CommonDecoderWithConfig, +2 |  | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
+| `Idrak.Models.Abstractions.PretrainedArchitecture` | abstract class | public | — | GemmaArchitectures.Gemma3VisionLanguageDecoder, IdrakAudioLanguageFamily.TextDecoderArchitecture, IdrakVisionPlugin.TextDecoderArchitecture, LlavaText.Decoder, PretrainedFamilies.CommonDecoder, PretrainedFamilies.CommonDecoderWithConfig, +3 |  | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.PretrainedArchitectures` | registry | public | — |  | — | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.PretrainedEncoders` | registry | public | — |  | — | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.PretrainedSeq2Seq` | registry | public | — |  | — | Idrak, Text.Plugins | Idrak |

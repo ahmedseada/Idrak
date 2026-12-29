@@ -10,7 +10,9 @@ using Idrak.Abstraction.Plugins;
     Idrak.Text.Plugins.Gemma.GemmaPlugin.GemmaForCausalLM, Idrak.Text.Plugins.Gemma.GemmaPlugin.Gemma2ForCausalLM, Idrak.Text.Plugins.Gemma.GemmaPlugin.Gemma3ForCausalLM,
     Idrak.Text.Plugins.Gemma.GemmaPlugin.Gemma3ForConditionalGeneration, Idrak.Text.Plugins.Llama.LlamaPlugin.LlamaForCausalLM,
     Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen2ForCausalLM, Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen3ForCausalLM, Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen2MoeForCausalLM,
-    Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen3MoeForCausalLM, Idrak.Text.Plugins.Mistral.MistralPlugin.MistralForCausalLM, Idrak.Text.Plugins.Mistral.MistralPlugin.MixtralForCausalLM)]
+    Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen3MoeForCausalLM, Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen35ForConditionalGeneration, Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen35ForCausalLM,
+    Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen35MoeForConditionalGeneration, Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen35MoeForCausalLM,
+    Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen4MoeForConditionalGeneration, Idrak.Text.Plugins.Qwen.QwenPlugin.Qwen4MoeForCausalLM, Idrak.Text.Plugins.Mistral.MistralPlugin.MistralForCausalLM, Idrak.Text.Plugins.Mistral.MistralPlugin.MixtralForCausalLM)]
 
 namespace Idrak.Text.Plugins;
 

@@ -9,7 +9,8 @@ namespace Idrak.Text.Plugins.Qwen;
 /// <summary>
 /// How the Qwen family is read: Qwen2 (<see cref="Qwen2()"/>, query, key and value biases) and Qwen3
 /// (<see cref="Qwen3()"/>, q/k norm) on the common configuration keys and checkpoint names, their mixtures of experts
-/// (<see cref="Qwen2Moe()"/>, <see cref="Qwen3Moe()"/>, <see cref="MoeTensorName"/>), their GGUF mappings
+/// (<see cref="Qwen2Moe()"/>, <see cref="Qwen3Moe()"/>, <see cref="MoeTensorName"/>), Qwen3.5 (<see cref="Qwen35()"/>,
+/// <see cref="Qwen35Moe()"/>) and Qwen4 (<see cref="Qwen4Moe()"/>), whose layers are mostly linear attentions, their GGUF mappings
 /// (<see cref="Gguf"/>) and the split pattern of their GGUF pre-tokenizers (<see cref="SplitPattern"/>, llama.cpp's
 /// llama-vocab.cpp).
 /// </summary>
@@ -29,6 +30,23 @@ public static class QwenArchitectures
 
     /// <summary>Qwen3MoeForCausalLM: the experts' keys (<see cref="PretrainedFamilies.ExpertSpec"/>, not renormalized unless norm_topk_prob says so) with q/k norm.</summary>
     public static IPretrainedArchitecture Qwen3Moe() => PretrainedFamilies.Architecture((config, notes) => PretrainedFamilies.ExpertSpec(config, notes, normalizeTopK: false) with { QkNorm = true }, MoeTensorName);
+
+    /// <summary>
+    /// Qwen3.5's text model (Qwen3_5ForConditionalGeneration, Qwen3_5ForCausalLM): gated linear attentions with an attention of
+    /// gated output in every few layers, and a feed-forward block in each. A checkpoint's vision tower and multi-token prediction
+    /// layers are left unread, with a note.
+    /// </summary>
+    public static IPretrainedArchitecture Qwen35() => new QwenHybridDecoder(QwenHybridDecoder.Family.Qwen35);
+
+    /// <summary>Qwen3.5's mixture of experts (Qwen3_5MoeForConditionalGeneration, Qwen3_5MoeForCausalLM): <see cref="Qwen35()"/> with experts and a gated shared one in each layer.</summary>
+    public static IPretrainedArchitecture Qwen35Moe() => new QwenHybridDecoder(QwenHybridDecoder.Family.Qwen35Moe);
+
+    /// <summary>
+    /// Qwen4's mixture of experts (Qwen4MoeForConditionalGeneration, Qwen4MoeForCausalLM): <see cref="Qwen35Moe()"/>'s layers over
+    /// several residual streams (hyper connections), a table of n-gram vectors read by rows (<see cref="RowTables"/>), and
+    /// attentions that read the keys an index chooses within a budget.
+    /// </summary>
+    public static IPretrainedArchitecture Qwen4Moe() => new QwenHybridDecoder(QwenHybridDecoder.Family.Qwen4Moe);
 
     /// <summary>
     /// llama.cpp's architecture names and their mappings: "qwen2", "qwen3" (no interleaved query and key rows), "qwen2moe"

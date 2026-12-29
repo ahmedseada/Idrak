@@ -113,22 +113,22 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         ReadTimed(_files[entry.File].SafeFileHandle, destination, entry.Offset + offset);
     }
 
-    // A matrix's bytes in its file: float32 as stored (on a little-endian machine), or a type kept as stored
-    // (F8, I8 with its scale: StoredTypeOf), each a contiguous range of whole rows.
+    // A matrix's bytes in its file, or a stack's: float32 as stored (on a little-endian machine), or a type kept as stored
+    // (F8, I8 with its scale: SlicedTypeOf), each a contiguous range of whole rows.
     StoredLocation? IMappedTensorStore.Locate(string name, out string? why)
     {
         why = null;
-        if (!_tensors.TryGetValue(name, out var info) || info.Shape.Length != 2)
+        if (!_tensors.TryGetValue(name, out var info) || info.Shape.Length < 2)
         {
             why = "not a matrix of the checkpoint";
             return null;
         }
 
-        var type = info.Type == SafeTensorType.F32 ? (BitConverter.IsLittleEndian ? ElementType.Float32 : null) : ((IStoredWeightStore)this).StoredTypeOf(name);
+        var type = info.Type == SafeTensorType.F32 ? (BitConverter.IsLittleEndian ? ElementType.Float32 : null) : ((IStoredWeightStore)this).SlicedTypeOf(name);
         if (type is null || info.Length != type.ByteCount(info.Count))
         {
             why = info.Type == SafeTensorType.F32 ? "float32 stored little-endian, on a machine of the other byte order"
-                : !info.IsPlain && !WeightEncoding.WholeRows(info.ElementType, info.Shape[1]) ? $"stored as {info.DType}, whose blocks run across its rows of {info.Shape[1]} values (widened at load)"
+                : !info.IsPlain && !WeightEncoding.WholeRows(info.ElementType, info.Shape[^1]) ? $"stored as {info.DType}, whose blocks run across its rows of {info.Shape[^1]} values (widened at load)"
                 : $"stored as {info.DType}, computed in float32 (widened at load)";
             return null;
         }
@@ -180,6 +180,46 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
 
         var (scales, zeros) = ScalesOf(scaling);
         return new Idrak.Abstraction.Formats.StoredScaling(scales, zeros, scaling.Layout);
+    }
+
+    // The rows of a tensor of two or more dimensions, whatever its scales' layout: SliceScalingOf lays them out for a slice.
+    ElementType? IStoredWeightStore.SlicedTypeOf(string name) =>
+        _tensors.TryGetValue(name, out var info) && info.Shape.Length >= 2 && !info.IsPlain && WeightEncoding.WholeRows(info.ElementType, info.Shape[^1]) ? info.ElementType : null;
+
+    // Blocks wherever the rows end: the bytes alone say the values, so none with a scale beside it.
+    ElementType? IStoredWeightStore.BlockTypeOf(string name) =>
+        _tensors.TryGetValue(name, out var info) && !info.IsPlain && !_scalings.ContainsKey(name) ? info.ElementType : null;
+
+    bool IStoredWeightStore.ReadStoredValues(string name, long first, Span<byte> destination)
+    {
+        var store = (IStoredWeightStore)this;
+        if ((store.SlicedTypeOf(name) ?? store.BlockTypeOf(name)) is not { } type || _tensors[name] is not { } info)
+        {
+            return false;
+        }
+
+        // Whole blocks that end at a byte: every whole row of them does.
+        int unit = WeightEncoding.Unit(type);
+        long start = type.ByteCount(first);
+        if (first < 0 || first % unit != 0 || destination.Length % type.ByteCount(unit) != 0 || start > info.Length - destination.Length)
+        {
+            return false;
+        }
+
+        ReadTimed(_files[info.File].SafeFileHandle, destination, info.Offset + start);
+        return true;
+    }
+
+    Idrak.Abstraction.Formats.StoredScaling? IStoredWeightStore.SliceScalingOf(TensorSlice slice)
+    {
+        ArgumentNullException.ThrowIfNull(slice);
+        if (!_scalings.TryGetValue(slice.Stored, out var scaling))
+        {
+            return null;
+        }
+
+        var (scales, zeros) = ScalesOf(scaling);
+        return scaling.For(slice, scales, zeros);
     }
 
     int[] ITensorStore.ShapeOf(string name) => _tensors[name].Shape;
@@ -383,6 +423,53 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         }
 
         return true;
+    }
+
+    /// <inheritdoc cref="ITensorStore.ReadValues"/>
+    /// <exception cref="ArgumentOutOfRangeException">Values the tensor does not have.</exception>
+    public bool ReadValues(string name, long first, Span<float> destination)
+    {
+        var info = _tensors.TryGetValue(name, out var t) ? t : throw Missing(name);
+        CheckValues(info, first, destination.Length);
+        if (!info.IsPlain)
+        {
+            ReadTyped(info, first, destination);
+            return true;
+        }
+
+        int width = info.BytesPerValue;
+        var handle = _files[info.File].SafeFileHandle;
+        if (info.Type == SafeTensorType.F32 && BitConverter.IsLittleEndian)
+        {
+            ReadTimed(handle, MemoryMarshal.AsBytes(destination), info.Offset + first * width);
+            return true;
+        }
+
+        const int ChunkValues = 1 << 22;                                            // 8 MB of 16-bit values
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Max(1, Math.Min(destination.Length, ChunkValues) * width));
+        try
+        {
+            for (int at = 0; at < destination.Length; at += ChunkValues)
+            {
+                int n = Math.Min(ChunkValues, destination.Length - at);
+                ReadTimed(handle, buffer.AsSpan(0, n * width), info.Offset + (first + at) * width);
+                Widen(buffer.AsSpan(0, n * width), info.Type, destination.Slice(at, n));
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        return true;
+    }
+
+    private static void CheckValues(SafeTensorInfo info, long first, int count)
+    {
+        if (first < 0 || first > info.Count - count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(first), first, $"{count} values from there of '{info.Name}' [{string.Join(", ", info.Shape)}].");
+        }
     }
 
     /// <inheritdoc cref="ITensorStore.IdentityOf"/>
@@ -664,7 +751,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
 
     /// <inheritdoc cref="IBFloat16TensorStore.ReadBFloat16Rows"/>
     /// <exception cref="ArgumentException">The tensor is not a matrix, the rows are not its own, or the destination does not hold just them.</exception>
-    public unsafe bool ReadBFloat16Rows(string name, int first, int count, Span<ushort> destination)
+    public bool ReadBFloat16Rows(string name, int first, int count, Span<ushort> destination)
     {
         var info = _tensors.TryGetValue(name, out var t) ? t : throw new KeyNotFoundException($"No tensor named '{name}'.");
         if (info.Type != SafeTensorType.BF16 || !BitConverter.IsLittleEndian)
@@ -686,7 +773,29 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
             throw new ArgumentException($"{destination.Length} values are not {count} rows of {columns}.", nameof(destination));
         }
 
-        ReadTimed(_files[info.File].SafeFileHandle, MemoryMarshal.AsBytes(destination), info.Offset + (long)first * columns * sizeof(ushort));
+        ReadBits(info, (long)first * columns, destination);
+        return true;
+    }
+
+    /// <inheritdoc cref="IBFloat16TensorStore.ReadBFloat16Values"/>
+    /// <exception cref="ArgumentOutOfRangeException">Values the tensor does not have.</exception>
+    public bool ReadBFloat16Values(string name, long first, Span<ushort> destination)
+    {
+        var info = _tensors.TryGetValue(name, out var t) ? t : throw new KeyNotFoundException($"No tensor named '{name}'.");
+        if (info.Type != SafeTensorType.BF16 || !BitConverter.IsLittleEndian)
+        {
+            return false;
+        }
+
+        CheckValues(info, first, destination.Length);
+        ReadBits(info, first, destination);
+        return true;
+    }
+
+    // A bfloat16 tensor's values from `first` on, straight into the destination, a NaN made quiet there (CopyStoredBits).
+    private unsafe void ReadBits(SafeTensorInfo info, long first, Span<ushort> destination)
+    {
+        ReadTimed(_files[info.File].SafeFileHandle, MemoryMarshal.AsBytes(destination), info.Offset + first * sizeof(ushort));
         fixed (ushort* read = destination)
         {
             nint values = (nint)read;
@@ -696,8 +805,6 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
                 BFloat16Weight.CopyStoredBits(bits, bits);
             });
         }
-
-        return true;
     }
 
     /// <summary>The time spent reading tensor bytes from the files so far (all threads together).</summary>
@@ -708,7 +815,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
     // n stored rows of `columns` bfloat16 values from the start of buffer, stored rows first.. of the tensor, into the
     // result: as its rows first.. (each at its stride), or transposed, as columns first.. of every result row. Every value
     // goes through CopyStoredBits (a NaN made quiet, as rounding its float32 copy does), in parallel over rows or columns.
-    private static unsafe void PlaceBFloat16(byte[] buffer, int n, int columns, ushort* result, int first, int stride, bool transposed)
+    internal static unsafe void PlaceBFloat16(byte[] buffer, int n, int columns, ushort* result, int first, int stride, bool transposed)
     {
         if (!transposed)
         {
@@ -882,6 +989,39 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
                 nint at = (nint)pinned;                                       // the workers cannot capture the span
                 HostParallel.For(count, 1 << 16, (lo, hi) => Part(first + lo, new Span<float>((float*)at + lo, hi - lo), s, z));
             }
+        }
+
+        // The scales of the rows a slice takes, as those of a matrix: the grid's own where the slice's rows fall into its blocks
+        // as a matrix's do (one run from a block's start), else each row given the scales it takes.
+        public Idrak.Abstraction.Formats.StoredScaling For(TensorSlice slice, float[] s, float[]? z)
+        {
+            int taken = slice.Shape[0], across = layout.Blocks.ScaleColumns, blockRows = layout.Blocks.BlockRows;
+            long Of(int row)
+            {
+                long at = slice.RowOf(row);
+                return at / rows * layout.ScalesPerMatrix + at % rows / blockRows * across;
+            }
+
+            bool whole = true;
+            for (int r = 1; r < taken && whole; r++)
+            {
+                whole = Of(r) == Of(0) + (long)(r / blockRows) * across;
+            }
+
+            var blocks = whole ? layout.Blocks : layout.Blocks with { BlockRows = 1 };
+            int lines = whole ? (Math.Max(1, taken) + blockRows - 1) / blockRows : taken;
+            float[] Taken(float[] from)
+            {
+                var values = new float[lines * across];
+                for (int line = 0; line < lines; line++)
+                {
+                    from.AsSpan((int)Of(whole ? line * blockRows : line), across).CopyTo(values.AsSpan(line * across));
+                }
+
+                return values;
+            }
+
+            return new Idrak.Abstraction.Formats.StoredScaling(Taken(s), z is null ? null : Taken(z), blocks);
         }
 
         private void Part(long first, Span<float> values, float[] s, float[]? z)

@@ -34,13 +34,13 @@ public interface IRowTableKind : IKind
 /// other weight together, and no pass reads more than its tokens' rows. The library registers <see cref="File"/> (the rows
 /// read from the checkpoint as they are asked for, in whatever type it stores them; the operating system's cache keeps what
 /// was read), <see cref="Memory"/> (the table held in host memory, in the type a policy names, else the file's own) and
-/// <see cref="Auto"/> (the default: in memory when a policy names a type for it, else from the file). A build takes the way
+/// <see cref="Auto"/> (the default: in memory when a policy names a type its file does not store it in, else from the file). A build takes the way
 /// from its options, else <see cref="EnvironmentVariable"/> (IDRAK_ROW_TABLES), else <see cref="Auto"/>; a name nobody
 /// registered is refused with "not registered".
 /// </summary>
 public static class RowTables
 {
-    /// <summary>In memory when a type is named for the table, else from the file.</summary>
+    /// <summary>In memory when a type is named for the table that its file does not store it in, else from the file.</summary>
     public const string Auto = "auto";
 
     /// <summary>Rows read from the checkpoint as they are asked for.</summary>

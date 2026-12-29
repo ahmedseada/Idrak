@@ -130,10 +130,19 @@ Llama 3's chat template for a GGUF file without one whose vocabulary holds `<|st
 ### Qwen (`Idrak.Text.Plugins.Qwen`)
 
 `QwenPlugin.Register()` registers `Qwen2ForCausalLM` (query, key and value biases), `Qwen3ForCausalLM` (q/k norms),
-`Qwen2MoeForCausalLM` and `Qwen3MoeForCausalLM` (experts, a gated shared expert; `QwenArchitectures.MoeTensorName`) in
-`PretrainedArchitectures`, llama.cpp's `qwen2`, `qwen3`, `qwen2moe` and `qwen3moe` in `GgufArchitectures`, the GGUF
+`Qwen2MoeForCausalLM` and `Qwen3MoeForCausalLM` (experts, a gated shared expert; `QwenArchitectures.MoeTensorName`), and
+the text models of Qwen3.5 and Qwen4 (below) in `PretrainedArchitectures`, llama.cpp's `qwen2`, `qwen3`, `qwen2moe` and `qwen3moe` in `GgufArchitectures`, the GGUF
 pre-tokenizer names `qwen2`, `qwen35`, `megrez` and `hunyuan`, and the XML tool-call format `qwen3-coder` in
 `ToolCallFormats`. The vision-language Qwen models are `Idrak.Vision.Plugins`'.
+
+Qwen3.5 (`Qwen3_5ForConditionalGeneration`, `Qwen3_5MoeForConditionalGeneration`) and Qwen4
+(`Qwen4MoeForConditionalGeneration`), and their `ForCausalLM` names, are read as text models: gated linear attentions
+with an attention of gated output in every few layers. The vision tower (`model.visual.*`) and the multi-token
+prediction layers (`mtp.*`) are left unread, and the model's notes say so. Qwen4 adds hyper connections (several
+residual streams), attentions that read the keys an index chooses within a budget, and an n-gram table read a few rows
+a token. Every weight may be stored in any registered element type: an expert is read from its rows of the layer's
+stacked tensor alone, and the n-gram table stays in its file unless another type is named for it or `IDRAK_ROW_TABLES`
+says `memory`.
 
 ### Mistral (`Idrak.Text.Plugins.Mistral`)
 

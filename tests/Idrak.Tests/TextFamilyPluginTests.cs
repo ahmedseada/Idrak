@@ -187,7 +187,7 @@ internal abstract partial class DesktopTests : Tests
                       && QwenPlugin.PreTokenizers.All(n => GgufPreTokenizers.TryGet(n, out string? p) && p == QwenArchitectures.SplitPattern)
                       && Formats.Origin(QwenPlugin.ToolCallFormat) == assembly && Formats.Names.Count(n => n == QwenPlugin.ToolCallFormat) == 1
                       && GgufArchitectures.Get("qwen3moe") is { HuggingFace: QwenPlugin.Qwen3MoeForCausalLM, NormalizeTopK: true },
-                    "Register (twice) adds the four architectures, the four GGUF mappings, the pre-tokenizer names and the tool-call format once");
+                    "Register (twice) adds the architectures, the four GGUF mappings, the pre-tokenizer names and the tool-call format once");
                 using (var model = PretrainedModel.Load(TestData("gguf/tiny-qwen3-q8-hf"), new PretrainedOptions { Device = Device.Cpu }))
                 {
                     Check(ReferenceEquals(model.Architecture, PretrainedArchitectures.Get(QwenPlugin.Qwen3ForCausalLM)) && model.Spec.QkNorm, "the folder loads with the family (q/k norm)");

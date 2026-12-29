@@ -113,6 +113,23 @@ public interface ITensorStore : IDisposable
     bool ReadPart(string name, int axis, int first, int count, Span<float> destination) => axis == 0 && ReadRows(name, first, count, destination);
 
     /// <summary>
+    /// Reads the values from index <paramref name="first"/> of the tensor <paramref name="name"/> (counted row-major, whatever
+    /// its dimensions) as float32 values, as many as <paramref name="destination"/> holds, as <see cref="Read"/> gives them: so
+    /// one matrix of a stack of them is read without the others. Returns false, having written nothing, when the store cannot
+    /// read these alone: the caller reads the tensor whole. The default reads what is whole rows of the first dimension
+    /// (<see cref="ReadRows(string, int, int, Span{float})"/>).
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="first">The index of the first value.</param>
+    /// <param name="destination">Exactly the values wanted.</param>
+    bool ReadValues(string name, long first, Span<float> destination)
+    {
+        var shape = ShapeOf(name);
+        long row = shape.Length == 0 ? 0 : shape.Skip(1).Aggregate(1L, (n, d) => n * d);
+        return row > 0 && first % row == 0 && destination.Length % row == 0 && ReadRows(name, checked((int)(first / row)), (int)(destination.Length / row), destination);
+    }
+
+    /// <summary>
     /// A text that changes whenever the stored values of the tensor <paramref name="name"/> may change (the file holding it,
     /// its size and time of change, the tensor's place and type in it), for caches of what is made from it (packed weights);
     /// null when the store cannot say (the default), and nothing made from the tensor is cached.
@@ -163,4 +180,17 @@ public interface IBFloat16TensorStore : ITensorStore
     /// <param name="count">The rows.</param>
     /// <param name="destination">Exactly the rows' values.</param>
     bool ReadBFloat16Rows(string name, int first, int count, Span<ushort> destination) => false;
+
+    /// <summary>
+    /// Copies the values from index <paramref name="first"/> of the tensor <paramref name="name"/> (counted row-major, whatever
+    /// its dimensions), stored as bfloat16, as <see cref="ReadBFloat16"/> copies them: what
+    /// <see cref="ITensorStore.ReadValues"/> does for float32. False, having written nothing, when the store does not hold these
+    /// bits or cannot read them alone; the default reads whole rows of a matrix (<see cref="ReadBFloat16Rows"/>).
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="first">The index of the first value.</param>
+    /// <param name="destination">Exactly the values wanted.</param>
+    bool ReadBFloat16Values(string name, long first, Span<ushort> destination) =>
+        ShapeOf(name) is [_, > 0 and var columns] && first % columns == 0 && destination.Length % columns == 0
+        && ReadBFloat16Rows(name, checked((int)(first / columns)), destination.Length / columns, destination);
 }

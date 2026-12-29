@@ -24,7 +24,7 @@ public sealed record StoredLocation(string File, long Offset, long Length, Eleme
 public interface IMappedTensorStore : Abstraction.Formats.ITensorStore
 {
     /// <summary>
-    /// Where the 2-D tensor <paramref name="name"/>'s stored bytes lie, as its reads give it; null, with
+    /// Where the bytes of the tensor <paramref name="name"/> lie, a matrix or a stack of matrices, as its reads give it; null, with
     /// <paramref name="why"/> for people, when the file does not hold it so (its rows put back in another order on reading,
     /// a value added on reading, a type with no widening, float32 bytes on a machine of the other byte order).
     /// </summary>
