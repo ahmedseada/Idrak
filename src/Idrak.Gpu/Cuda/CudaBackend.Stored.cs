@@ -132,7 +132,13 @@ internal sealed unsafe partial class CudaBackend
         }
 
         StoredFunction(first, format);
-        _storedCandidates.GetOrAdd(key, _ => Task.Run(() => CompileStored(format, kernels)));
+        // Started only once it is the one kept: the backend's release waits for every task there is.
+        var task = new Task(() => CompileStored(format, kernels), TaskCreationOptions.DenyChildAttach);
+        if (_storedCandidates.TryAdd(key, task))
+        {
+            task.Start(TaskScheduler.Default);
+        }
+
         return false;
     }
 
@@ -470,7 +476,8 @@ internal sealed unsafe partial class CudaBackend
 
     // The fp8 product: its kernel reads both operands as bytes with a scale a line, so the weights are decoded and rounded a
     // slice of outputs at a time (never the whole matrix), each slice a product of its own over the same rounded x: enough
-    // outputs that its tiles give every multiprocessor a block, and no more than stay in the L2 cache. What it gives is the float32 weights' fp8 product: a scale belongs to one output.
+    // outputs that its tiles give every multiprocessor a block, and no more than stay in the L2 cache. What it gives is the
+    // float32 weights' fp8 product: a scale belongs to one output.
     private void StoredEightBit(in StoredOperand w, Storage x, Storage y, int m, int outputs, int inner, bool transposed)
     {
         const int Tile = PtxKernels.TensorTile;

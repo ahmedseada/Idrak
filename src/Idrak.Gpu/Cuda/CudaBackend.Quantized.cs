@@ -946,6 +946,13 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             splits = Math.Clamp(forced, 1, 64);
             minChunk = DecodeMinChunk ?? 1;
         }
+        else if (attention.Kernel != 0 && attention.Wide is null && rows >= ResidentRows)
+        {
+            // A long prompt over a cache of an element type's own: its rows alone are more blocks than the device runs at a
+            // time, so parts would only wait behind each other. One split, as every measurement there chose (after seconds of
+            // launches that each take milliseconds).
+            splits = 1;
+        }
         else
         {
             // Once both are known, they are read without allocating (no candidate arrays, no closures).
@@ -972,6 +979,9 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
 
         RunDecode(attention, counters, splits, minChunk, P(position));
     }
+
+    // The blocks of attention's row kernels the device holds at once.
+    private long ResidentRows => (long)Math.Max(1, _limits.Multiprocessors) * Math.Max(1, _limits.MaxThreadsPerMultiprocessor / PtxKernels.RowThreads);
 
     // Split counts decoding attention is measured with: SplitCounts up to `limit`, and the formula's choice in order.
     private static int DecodeSplitCandidates(int limit, int formula, Span<int> values)
