@@ -18,6 +18,9 @@ internal sealed partial class VulkanBackend
     /// <summary>A width must be at least this much faster (10%) than the formula's to replace it.</summary>
     private const double WidthMargin = 0.9;
 
+    /// <summary>How many times each width is timed, in turns.</summary>
+    private const int WidthRounds = 5;
+
     /// <summary>How the width was chosen: "formula" (one candidate), "measured", "cached" or "override".</summary>
     public string WidthChoice { get; private set; } = "formula";
 
@@ -55,7 +58,7 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        string key = $"width3/{formula}";
+        string key = $"width4/{formula}";
         var cached = CachedChoices();
         if (cached.TryGetValue(key, out string? text) && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stored)
             && candidates.Contains(stored))
@@ -142,26 +145,25 @@ internal sealed partial class VulkanBackend
 
             var times = new double[candidates.Count, parts.Count];
             var refusedAt = new bool[candidates.Count];
-            for (int i = 0; i < candidates.Count; i++)
+            for (int round = 0; round < WidthRounds; round++)
             {
-                SetWidth(candidates[i]);
-                for (int p = 0; p < parts.Count; p++)
+                // The widths take turns and each keeps its best time: work of another program, or a clock still rising, during
+                // one of them would decide a choice that is kept for good.
+                for (int i = 0; i < candidates.Count; i++)
                 {
-                    var part = parts[p];
-                    part();                                                // builds the pipelines
-                    var runs = new double[3];
-                    for (int r = 0; r < runs.Length; r++)
+                    SetWidth(candidates[i]);
+                    for (int p = 0; p < parts.Count; p++)
                     {
-                        runs[r] = TimeRuns(0, 1, _ => part());
+                        var part = parts[p];
+                        part();                                            // builds the pipelines, and wakes the device
+                        double time = Math.Max(TimeRuns(0, 1, _ => part()), 1e-6);
+                        times[i, p] = round == 0 ? time : Math.Min(times[i, p], time);
                     }
 
-                    Array.Sort(runs);
-                    times[i, p] = Math.Max(runs[1], 1e-6);
+                    // A width at which the driver refused a kernel (its work ran another variant or on the host) is not a
+                    // candidate: what it timed is not that width (VulkanBackend.Refusals.cs).
+                    refusedAt[i] |= _anyRefused && _refused.Values.Any(r => r.Width == candidates[i]);
                 }
-
-                // A width at which the driver refused a kernel (its work ran another variant or on the host) is not a
-                // candidate: what it timed is not that width (VulkanBackend.Refusals.cs).
-                refusedAt[i] = _anyRefused && _refused.Values.Any(r => r.Width == candidates[i]);
             }
 
             if (refusedAt.Any(r => r) && !refusedAt.All(r => r))           // refused at every width: it tells the widths nothing apart
