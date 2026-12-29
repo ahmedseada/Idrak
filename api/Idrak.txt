@@ -1935,6 +1935,12 @@ public interface Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily
   public Idrak.Abstraction.Generation.ISeq2SeqModel Build(Idrak.Models.Abstractions.PretrainedCheckpoint checkpoint)
   public string Name { get; }
 
+public interface Idrak.Models.Abstractions.IRawTensorStore : Idrak.Abstraction.Formats.ITensorStore, System.IDisposable
+  public (Idrak.Models.Abstractions.SafeTensorDType, System.Collections.Generic.IReadOnlyList<int>) RawOf(string name)
+  public System.Collections.Generic.IReadOnlyCollection<string> RawNames { get; }
+  public string? RawOwner(string name)
+  public void ReadRaw(string name, long offset, System.Span<byte> destination)
+
 public interface Idrak.Models.Abstractions.IRowTableKind : Idrak.Abstraction.IKind
   public Idrak.Abstraction.Generation.IRowTable Open(Idrak.Models.Abstractions.RowTableRequest request)
 
@@ -2491,6 +2497,17 @@ public sealed class Idrak.Models.BpeTokenizer : Idrak.Abstraction.Generation.IPr
   public void Save(string path)
   public void WriteTo(System.IO.Stream stream)
 
+public static class Idrak.Models.CheckpointConversion
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Models.ConvertedTensor> Convert(string source, string folder, Idrak.Abstraction.Generation.ITypePolicy types, System.Action<Idrak.Models.ConvertedTensor, long, long>? written = null)
+
+public sealed record Idrak.Models.ConvertedTensor : System.IEquatable<Idrak.Models.ConvertedTensor>
+  public ConvertedTensor(string Name, System.Collections.Generic.IReadOnlyList<int> Shape, Idrak.Abstraction.ElementType? From, Idrak.Abstraction.ElementType To, Idrak.Abstraction.ElementType? Asked)
+  public Idrak.Abstraction.ElementType To { get; init; }
+  public Idrak.Abstraction.ElementType? Asked { get; init; }
+  public Idrak.Abstraction.ElementType? From { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Shape { get; init; }
+  public string Name { get; init; }
+
 public sealed record Idrak.Models.CreateOptions : System.IEquatable<Idrak.Models.CreateOptions>
   public CreateOptions()
   public Idrak.Abstraction.Device? Device { get; init; }
@@ -2824,7 +2841,7 @@ public enum Idrak.Models.SafeTensorType : int
   I8 = 5
   Other = 6
 
-public sealed class Idrak.Models.SafeTensorsReader : Idrak.Abstraction.Formats.IBFloat16TensorStore, Idrak.Abstraction.Formats.ITensorStore, Idrak.Models.Abstractions.IMappedTensorStore, Idrak.Models.Abstractions.IStoredWeightStore, System.IDisposable
+public sealed class Idrak.Models.SafeTensorsReader : Idrak.Abstraction.Formats.IBFloat16TensorStore, Idrak.Abstraction.Formats.ITensorStore, Idrak.Models.Abstractions.IMappedTensorStore, Idrak.Models.Abstractions.IRawTensorStore, Idrak.Models.Abstractions.IStoredWeightStore, System.IDisposable
   public System.Collections.Generic.Dictionary<string, string> Metadata { get; }
   public System.Collections.Generic.IReadOnlyDictionary<string, Idrak.Models.SafeTensorInfo> Tensors { get; }
   public System.Collections.Generic.IReadOnlyDictionary<string, string> LeftOut { get; }
@@ -2846,6 +2863,7 @@ public sealed class Idrak.Models.SafeTensorsReader : Idrak.Abstraction.Formats.I
 public static class Idrak.Models.SafeTensorsWriter
   public static Idrak.Models.Abstractions.SafeTensorDType DTypeOf(Idrak.Abstraction.ElementType type)
   public static Idrak.Models.Abstractions.SafeTensorDType DTypeOf(Idrak.Abstraction.ElementType type, System.Collections.Generic.IReadOnlyList<Idrak.Models.Abstractions.SavedTensor> tensors)
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.ElementType> Write(string path, System.Collections.Generic.IReadOnlyList<Idrak.Models.Abstractions.SavedTensor> tensors, System.Func<Idrak.Models.Abstractions.SavedTensor, (Idrak.Abstraction.ElementType?, bool)> typeOf, System.Collections.Generic.IReadOnlyDictionary<string, string>? metadata = null, string? scales = null, System.Action<Idrak.Models.Abstractions.SavedTensor, Idrak.Abstraction.ElementType, long, long>? written = null)
   public static void Write(string path, System.Collections.Generic.IEnumerable<(string, int[], float[])> tensors, Idrak.Abstraction.ElementType type, System.Collections.Generic.IReadOnlyDictionary<string, string>? metadata = null, Idrak.Models.SafeTensorType rest = (Idrak.Models.SafeTensorType)0)
   public static void Write(string path, System.Collections.Generic.IEnumerable<(string, int[], float[])> tensors, Idrak.Models.SafeTensorType type = (Idrak.Models.SafeTensorType)2, System.Collections.Generic.IReadOnlyDictionary<string, string>? metadata = null)
   public static void Write(string path, System.Collections.Generic.IReadOnlyList<(string, int[], System.Func<float[]>)> tensors, Idrak.Abstraction.ElementType type, System.Collections.Generic.IReadOnlyDictionary<string, string>? metadata = null, Idrak.Models.SafeTensorType rest = (Idrak.Models.SafeTensorType)0)

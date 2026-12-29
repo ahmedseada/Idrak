@@ -107,6 +107,9 @@ public abstract class SavedTensor
     // Whether an adapter is folded into the values, so the stored bytes of the weight no longer hold it.
     internal virtual bool Changed => false;
 
+    /// <summary>The dtype it is stored in where its bytes are copied as they are, whatever they hold.</summary>
+    internal virtual SafeTensorDType? Stored => null;
+
     /// <summary>Called when the tensor has been written: lets go of what it read whole. Does nothing by default.</summary>
     public virtual void Release()
     {
@@ -429,8 +432,7 @@ public abstract class SavedTensor
         public override void ReadStoredRows(int first, int count, Span<byte> destination)
         {
             var type = StoredType ?? throw new NotSupportedException($"'{stored}' is not stored in a type whose bytes are handed out.");
-            long rowBytes = type.ByteCount(Columns);
-            Check(first, count, destination.Length, count * rowBytes);
+            Check(first, count, destination.Length, type.ByteCount((long)count * Columns));
             if (_stored is null && _bytes!.ReadStoredRows(stored, first, count, destination))
             {
                 return;
@@ -438,11 +440,11 @@ public abstract class SavedTensor
 
             if (_stored is null)                                            // a store that hands out whole tensors only
             {
-                var whole = new byte[checked((int)(Rows * rowBytes))];
+                var whole = new byte[checked((int)type.ByteCount((long)Rows * Columns))];
                 _stored = _bytes!.ReadStored(stored, whole) ? whole : throw new InvalidDataException($"The stored bytes of '{stored}' could not be read.");
             }
 
-            _stored.AsSpan(checked((int)(first * rowBytes)), destination.Length).CopyTo(destination);
+            _stored.AsSpan(checked((int)type.ByteCount((long)first * Columns)), destination.Length).CopyTo(destination);
         }
 
         public override ReadOnlySpan<float> RowsInPlace(int first, int count) => _values is { } read ? read.AsSpan(checked(first * Columns), checked(count * Columns)) : default;

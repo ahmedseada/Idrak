@@ -45,6 +45,28 @@ public static class TypeRoles
             : name.Contains(".attn", StringComparison.Ordinal) || name.Contains(".mixer.", StringComparison.Ordinal) ? Attention
             : name.StartsWith(Embedding, StringComparison.Ordinal) ? Embedding : name.StartsWith(Head, StringComparison.Ordinal) ? Head : FeedForward;
     }
+
+    /// <summary>
+    /// The role the name of a checkpoint's tensor tells, whatever family wrote it: a part of the name between its dots that ends
+    /// in "experts", "embed", "embedding" or "embeddings" (or begins with "embed_"), "attn" or "attention", or "head". The last
+    /// such part decides; any other name is "mlp". A rule by the tensor's own name says it exactly.
+    /// </summary>
+    public static string OfStored(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        string role = FeedForward;
+        foreach (var part in name.AsSpan().Split('.'))
+        {
+            var word = name.AsSpan()[part];
+            role = word.EndsWith("experts", StringComparison.Ordinal) ? Experts
+                : word.StartsWith("embed_", StringComparison.Ordinal) || word.EndsWith("embed", StringComparison.Ordinal) || word.EndsWith("embedding", StringComparison.Ordinal)
+                    || word.EndsWith("embeddings", StringComparison.Ordinal) ? Embedding
+                : word.EndsWith("attn", StringComparison.Ordinal) || word.EndsWith("attention", StringComparison.Ordinal) ? Attention
+                : word.EndsWith("head", StringComparison.Ordinal) ? Head : role;
+        }
+
+        return role;
+    }
 }
 
 /// <summary>

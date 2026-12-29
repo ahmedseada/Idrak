@@ -5958,6 +5958,7 @@ public static class Idrak.Abstraction.Generation.TypeRoles
   public const string Head = "head"
   public const string Memory = "memory"
   public static string Of(string name)
+  public static string OfStored(string name)
 
 public sealed class Idrak.Abstraction.Generation.TypeRules : Idrak.Abstraction.Generation.ITypePolicy, Idrak.Abstraction.IKind
   public override string ToString()

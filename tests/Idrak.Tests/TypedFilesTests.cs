@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using Idrak;
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Operations;
+using Idrak.Cli;
 using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
@@ -27,8 +28,92 @@ internal abstract partial class DesktopTests : Tests
         ("typed files: saving, copying and loading a large matrix hold a few pieces of it, never a second copy", d => { CpuOnly(d); TypedPieces(); }),
         ("typed files: a tensor of any type read into the caller's memory, as stored or transposed, holds the values its arrays hold, from safetensors and GGUF, in any piece size; a layer built from a checkpoint on the CPU holds its weights once", d => { CpuOnly(d); ReadsInPlace(); }),
         ("typed files: idrak create --dtype writes a new model's matrices in a type an app registered, the values the float32 one rounds to and the rest unchanged, and the model runs; a type that is only read is refused before anything is written", d => { CpuOnly(d); CreatesTyped(); }),
+        ("typed files: a checkpoint of any family converts with a type for each part: stacked experts, tables whose blocks run across rows, weights with scales; what no rule names is copied byte for byte, in any piece size", d => { CpuOnly(d); ConvertsByParts(); }),
         ("typed files: a kernel registered for a type (Kernels.RegisterFor) runs for the calls of that type alone, of a weight or of a key/value cache, the device's own for the others, and is what a load asks before it keeps such weights", d => { CpuOnly(d); KernelsForTypes(); }),
     ];
+
+    // A checkpoint of no known family: stacked experts, a table of rows shorter than a block, weights with a scale, a norm and a buffer.
+    private static void ConvertsByParts()
+    {
+        var random = new Random(61);
+        string folder = TempFolder(), small = Path.Combine(folder, "small"), again = Path.Combine(folder, "again"), source = Path.Combine(folder, "source");
+        var app = new ElementType
+        {
+            Name = "made_up_parts", Summary = "64 values of four levels and a half scale", BlockSize = 64, BlockBits = 18 * 8, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(64, 18, (b, i) => ((((b.Byte((i >> 2) + 2) >> ((i & 3) << 1)) & 3) << 1) - 3).ToFloat() * b.Half(0)),
+        };
+        ElementTypes.Register(app);
+        try
+        {
+            Directory.CreateDirectory(source);
+            byte[] BFloat16Of(int count)
+            {
+                var bytes = new byte[count * 2];
+                ElementType.BFloat16.Encode(Noise(random, count), bytes);
+                return bytes;
+            }
+
+            byte[] position = [.. Enumerable.Range(0, 7 * 8).Select(i => (byte)i)], codes = [.. Enumerable.Range(0, 6 * 64).Select(_ => (byte)random.Next(256))];
+            byte[] stack = BFloat16Of(3 * 4 * 128), table = BFloat16Of(10 * 32), odd = BFloat16Of(3 * 50), norm = MemoryMarshal.AsBytes(Noise(random, 128).AsSpan()).ToArray();
+            byte[] scales = MemoryMarshal.AsBytes(Noise(random, 6).Select(MathF.Abs).ToArray().AsSpan()).ToArray(), kept = [.. codes.Reverse()];
+            WriteRaw(Path.Combine(source, "model.safetensors"), ("net.0.mlp.experts.up_proj", "BF16", [3, 4, 128], stack), ("net.0.word_embedding.weight", "BF16", [10, 32], table),
+                ("net.0.mlp.odd.weight", "BF16", [3, 50], odd), ("net.0.norm.weight", "F32", [128], norm), ("net.position_ids", "I64", [7], position),
+                ("net.0.mlp.scaled.weight", "I8", [6, 64], codes), ("net.0.mlp.scaled.weight_scale", "F32", [6, 1], scales),
+                ("net.1.mlp.scaled.weight", "I8", [6, 64], kept), ("net.1.mlp.scaled.weight_scale", "F32", [6, 1], scales));
+            File.WriteAllText(Path.Combine(source, "config.json"), """{"architectures":["NobodyKnowsThis"],"quantization_config":{"quant_method":"compressed-tensors"}}""");
+            foreach (long piece in new[] { 1L, 700, 1 << 20 })
+            {
+                WithPieces(piece, () =>
+                {
+                    var parts = CheckpointConversion.Convert(source, small, TypePolicies.Get("net.0.*=made_up_parts; experts=q4_0; net.0.norm*=bfloat16")).ToDictionary(t => t.Name);
+                    string Types(string name) => $"{parts[name].From?.Name} {parts[name].To.Name} {parts[name].Asked?.Name}";
+                    Check(Types("net.0.mlp.experts.up_proj") == "bfloat16 q4_0 q4_0" && Types("net.0.word_embedding.weight") == "bfloat16 made_up_parts made_up_parts"
+                        && Types("net.0.mlp.odd.weight") == "bfloat16 bfloat16 made_up_parts" && Types("net.0.norm.weight") == "float32 bfloat16 bfloat16" && Types("net.position_ids") == "int64 int64 "
+                        && Types("net.0.mlp.scaled.weight") == "int8 made_up_parts made_up_parts" && Types("net.1.mlp.scaled.weight") == "int8 int8 " && !parts.ContainsKey("net.0.mlp.scaled.weight_scale")
+                        && parts.Count == 8, $"the types of the parts: {string.Join("; ", parts.Keys.Select(n => $"{n}: {Types(n)}"))}");
+                });
+                using ITensorStore before = SafeTensorsReader.Open(source), after = SafeTensorsReader.Open(small);
+                foreach (var (name, type) in new[] { ("net.0.mlp.experts.up_proj", ElementTypes.Get("q4_0")), ("net.0.word_embedding.weight", app), ("net.0.mlp.scaled.weight", app), ("net.0.norm.weight", ElementType.BFloat16),
+                    ("net.0.mlp.odd.weight", ElementType.BFloat16), ("net.1.mlp.scaled.weight", ElementType.Float32) })
+                {
+                    float[] wanted = Rounded(type, before.Read(name)), given = after.Read(name);
+                    Check(before.ShapeOf(name).AsSpan().SequenceEqual(after.ShapeOf(name)) && SameFloats(wanted, given, out _), $"{name} in {type.Name}, pieces of {piece} bytes: not the values the type rounds to");
+                }
+
+                IRawTensorStore from = (IRawTensorStore)before, to = (IRawTensorStore)after;
+                byte[] Raw(IRawTensorStore store, string name)
+                {
+                    var (type, shape) = store.RawOf(name);
+                    var bytes = new byte[type.Type.ByteCount(shape.Aggregate(1L, (a, b) => a * b))];
+                    store.ReadRaw(name, 0, bytes);
+                    return bytes;
+                }
+
+                foreach (string name in new[] { "net.0.mlp.odd.weight", "net.position_ids", "net.1.mlp.scaled.weight", "net.1.mlp.scaled.weight_scale" })
+                {
+                    Check(Raw(from, name).AsSpan().SequenceEqual(Raw(to, name)), $"{name}: not copied unchanged");
+                }
+
+                // Converted once more with a rule for nothing in it: every byte again, the table whose blocks run across its rows too.
+                WithPieces(piece, () => CheckpointConversion.Convert(small, again, TypePolicies.Get("nothing=float32")));
+                using IRawTensorStore copied = SafeTensorsReader.Open(again);
+                Check(to.RawNames.Order().SequenceEqual(copied.RawNames.Order()) && to.RawNames.All(n => Raw(to, n).AsSpan().SequenceEqual(Raw(copied, n))), $"pieces of {piece} bytes: a copy differs");
+            }
+
+            Check(File.ReadAllText(Path.Combine(small, "config.json")).Contains("quantization_config"), "the config no longer describes the weights kept with their scales");
+            var output = new StringWriter();
+            string cli = Path.Combine(folder, "cli");
+            Check(CommandLine.Run(["convert", source, cli, "--type", "experts=made_up_parts"], output, output) == 0 && output.ToString().Contains("bfloat16 to made_up_parts"), output.ToString());
+            using ITensorStore written = SafeTensorsReader.Open(cli);
+            using ITensorStore original = SafeTensorsReader.Open(source);
+            Check(SameFloats(Rounded(app, original.Read("net.0.mlp.experts.up_proj")), written.Read("net.0.mlp.experts.up_proj"), out _), "idrak convert wrote other values than the type rounds to");
+        }
+        finally
+        {
+            ElementTypes.Unregister(app.Name);
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     // 3 values in 7 bytes: a shared power of two, then 16-bit codes across the byte boundaries.
     private static ElementType SharedExponent(bool encodes = true) => new()

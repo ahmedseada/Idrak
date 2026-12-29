@@ -1696,27 +1696,8 @@ public sealed class PretrainedModel : IDisposable
         var partTensors = _partTensors.Values.SelectMany(owned => owned).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name =>
             _parts.TryGetValue(name, out var kept) ? SavedTensor.From(name, kept.Shape, () => kept.Values) : SavedTensor.From(name, source!, name)).ToList();
         WriteTensors(folder, matrices, type, [.. visionTensors, .. partTensors], values);
-        string target = Path.GetFullPath(folder);
         // The config's description of quantized weights goes with them: plain floats are described by none.
-        bool plain = matrices is null || WeightEncoding.PlainFormat(matrices) is not null;
-        foreach (string file in Directory.GetFiles(Folder))
-        {
-            string name = Path.GetFileName(file);
-            bool metadata = name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && name != "model.safetensors.index.json"
-                || name.EndsWith(".jinja", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".model", StringComparison.OrdinalIgnoreCase)
-                || name is "merges.txt" or "vocab.txt";
-            string destination = Path.Combine(target, name);
-            if (metadata && !name.StartsWith("adapter_", StringComparison.Ordinal)
-                && !string.Equals(Path.GetFullPath(file), destination, StringComparison.Ordinal))
-            {
-                File.Copy(file, destination, overwrite: true);
-            }
-
-            if (plain && name == "config.json" && JsonNode.Parse(File.ReadAllText(file)) is JsonObject described && described.Remove("quantization_config"))
-            {
-                File.WriteAllText(destination, described.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-            }
-        }
+        CheckpointConversion.CopyBeside(Folder, folder, plain: matrices is null || WeightEncoding.PlainFormat(matrices) is not null);
     }
 
     // model.safetensors of the network (LoRA merged), each weight under its checkpoint name and layout.

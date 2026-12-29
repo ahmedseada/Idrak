@@ -34,6 +34,30 @@ internal static class WeightEncoding
     // Whether a tensor of `shape` is saved in `type`: a matrix whose rows are whole blocks. Others stay in a float format.
     public static bool Stores(ElementType type, ReadOnlySpan<int> shape) => shape.Length == 2 && shape[0] > 0 && shape[1] > 0 && WholeRows(type, shape[1]);
 
+    // Whether a tensor a rule names is saved in `type`: also a stack of matrices, its rows whole blocks, and a table, which is
+    // read by rows of values, with blocks that run across its rows. A type that needs scales beside it takes matrices alone.
+    public static bool StoresNamed(ElementType type, ReadOnlySpan<int> shape, bool scaled, bool table)
+    {
+        if (Stores(type, shape) || scaled || shape.Length is not (2 or 3) || shape.Contains(0))
+        {
+            return Stores(type, shape);
+        }
+
+        return WholeRows(type, shape[^1]) || table && shape.Length == 2 && UnitRows(type, shape[1]) is var unit && shape[0] % unit == 0;
+    }
+
+    // The fewest rows of `columns` values that are whole blocks on whole bytes.
+    public static int UnitRows(ElementType type, int columns)
+    {
+        int unit = 1;
+        while (!WholeRows(type, checked(unit * columns)))
+        {
+            unit++;                                                       // at most the values of a block on whole bytes
+        }
+
+        return unit;
+    }
+
     // Whether matrices of the type are saved with a scale per row (integers, whose codes alone hold no fractions).
     public static bool TakesRowScales(ElementType type) => type is { IsInteger: true, BlockSize: 1 };
 
@@ -105,14 +129,16 @@ internal static class WeightEncoding
 
     // The rows of a piece: where that is more than a packed format's group, a whole number of them, so a merge or an expansion
     // is asked for parts of the same sizes from one piece to the next and finds the memory of the last.
-    private static int PieceRows(int columns, int rows)
+    private static int PieceRows(int columns, int rows, int unit = 1)
     {
         int piece = ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows);
-        return piece >= rows || piece <= Int4Weight.GroupSize ? piece : piece - piece % Int4Weight.GroupSize;
+        piece = piece >= rows || piece <= Int4Weight.GroupSize ? piece : piece - piece % Int4Weight.GroupSize;
+        return unit == 1 || piece >= rows ? piece : Math.Max(unit, piece - piece % unit);
     }
 
     // Every row of a tensor a piece at a time, in place where its values lie in host memory, else through one pooled buffer.
-    private static void ReadPieces(SavedTensor tensor, Piece take)
+    // `unit`: a piece is whole multiples of so many rows.
+    private static void ReadPieces(SavedTensor tensor, Piece take, int unit = 1)
     {
         int rows = tensor.Rows, columns = tensor.Columns;
         if (rows == 0 || columns == 0)
@@ -120,7 +146,7 @@ internal static class WeightEncoding
             return;
         }
 
-        int piece = PieceRows(columns, rows);
+        int piece = PieceRows(columns, rows, unit);
         float[]? buffer = null;
         try
         {
@@ -217,7 +243,7 @@ internal static class WeightEncoding
             }
 
             file.Write(bytes, length);
-        });
+        }, tensor.Rows > 1 ? UnitRows(type, Math.Max(1, columns)) : 1);
     }
 
     // The transpose of a matrix as `type` (whole bytes a value) to the file, a piece of the matrix's rows at a time: each is a
@@ -271,11 +297,13 @@ internal static class WeightEncoding
     // A tensor's stored bytes to the file as they are, a piece of rows at a time.
     public static void Copy(PieceWriter file, SavedTensor tensor)
     {
-        long rowBytes = tensor.StoredType!.ByteCount(tensor.Columns);
-        int rows = tensor.Rows, piece = ComputeResources.WeightPieceRows(rowBytes, rows);
+        int rows = tensor.Rows, columns = tensor.Columns, unit = rows > 1 && columns > 0 ? UnitRows(tensor.StoredType!, columns) : 1;
+        long unitBytes = tensor.StoredType!.ByteCount((long)unit * columns), rowBytes = Math.Max(columns == 0 ? 0 : 1, unitBytes / unit);
+        int piece = ComputeResources.WeightPieceRows(rowBytes, rows);
+        piece = piece >= rows ? piece : Math.Max(unit, piece - piece % unit);
         for (int first = 0; first < rows && rowBytes > 0; first += piece)
         {
-            int n = Math.Min(piece, rows - first), length = checked((int)(n * rowBytes));
+            int n = Math.Min(piece, rows - first), length = checked((int)tensor.StoredType!.ByteCount((long)n * columns));
             byte[] bytes = file.Rent(length);
             try
             {
