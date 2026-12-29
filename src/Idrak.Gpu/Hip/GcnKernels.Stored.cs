@@ -1384,16 +1384,42 @@ internal static partial class GcnKernels
     /// <summary>
     /// Rows of floats into a cache's blocks: a lane takes one of <paramref name="encoder"/>'s blocks (the type's, joined until
     /// they end on a word) and writes its words. <paramref name="ragged"/>: a row does not fill its last block, or its last
-    /// word: values past the row are 0, words past it left alone, the last word's spare bytes 0. <paramref name="keepAll"/>: the
-    /// block's values all held in registers (else read again where they are used).
+    /// word: values past the row are 0, words past it left alone, the last word's spare bytes 0. <paramref name="held"/>: where the
+    /// block's values are between their uses; in local memory (<see cref="StoredHeld.Local"/>) with <paramref name="threads"/> threads a
+    /// block (a power of two up to a wave), so that the block's <paramref name="localMemory"/> bytes hold more for each.
     /// </summary>
-    internal static GcnKernelSource StoredWrite(BlockProgram encoder, bool ragged, bool keepAll)
+    internal static GcnKernelSource StoredWrite(BlockProgram encoder, bool ragged, StoredHeld held, int threads = StoredWave, int localMemory = int.MaxValue)
+    {
+        var kernel = StoredWriteText(encoder, ragged, held, threads);
+
+        // What does not fit there either stays as it is, for the assembler to refuse with what ran out.
+        return held == StoredHeld.Local ? GcnSpill.Fit(kernel, MostAlive, "%v1", threads, localMemory) ?? kernel : kernel;
+    }
+
+    /// <summary>Where a long block's values are while a kernel encodes it.</summary>
+    internal enum StoredHeld : byte
+    {
+        /// <summary>All in registers, read before anything else.</summary>
+        All,
+
+        /// <summary>Read again, with what follows from them in a few steps, where they are used again.</summary>
+        Again,
+
+        /// <summary>That, and what still does not fit the registers in local memory.</summary>
+        Local,
+    }
+
+    // The vector registers alive at once in a kernel that puts others in local memory: some of the 256 are left, since a read
+    // takes none that another of its block wrote.
+    private const int MostAlive = 200;
+
+    private static GcnKernelSource StoredWriteText(BlockProgram encoder, bool ragged, StoredHeld held, int threads)
     {
         int words = encoder.Lanes, values = encoder.BlockValues;
         var w = new ProductWriter("stored_kv_write");
-        w.Head(StoredWriteArguments, StoredWave);
+        w.Head(StoredWriteArguments, threads);
         string item = w.V(), last = w.S(), t = w.S(), dim = w.Scalar("dim"), bits = w.S(), at = w.V(), position = w.S();
-        w.L($"s_lshl_b32 {t}, {w.GroupX}, 6");
+        w.L($"s_lshl_b32 {t}, {w.GroupX}, {BitOperations.Log2((uint)threads)}");
         w.L($"s_sub_u32 {last}, {w.Scalar("total")}, 1");
         w.L($"v_add_u32_e32 {item}, {t}, {w.Tid}");
         w.L($"v_min_u32_e32 {item}, {last}, {item}                 ; the lanes past the last item do it again");
@@ -1435,6 +1461,17 @@ internal static partial class GcnKernels
                 return value;
             };
         }
+        else if (held == StoredHeld.Local)
+        {
+            // A register at a time: four together find no place among the many that hold a value.
+            emitter.ReadValue = v =>
+            {
+                string offset = w.V(), value = w.V();
+                w.L($"v_add_u32_e32 {offset}, {4 * v}, {source}");
+                w.L($"global_load_dword {value}, {offset}, {w.Pointer("source")}");
+                return value;
+            };
+        }
 
         string cache = w.Pointer("cache"), saved = w.SPair(), lastWord = w.S();
         w.L($"s_sub_u32 {lastWord}, {w.Scalar("words")}, 1");
@@ -1472,7 +1509,7 @@ internal static partial class GcnKernels
                 return;
             }
 
-            int run = words - words % 4;
+            int run = held == StoredHeld.Local ? 0 : words - words % 4;
             if (e >= run)
             {
                 w.L($"global_store_dword {target}, {value}, {Cached(e)}");
@@ -1485,7 +1522,7 @@ internal static partial class GcnKernels
             {
                 w.L($"global_store_dwordx4 {target}, %v[{four}:{four + 3}], {Cached(e - 3)}");
             }
-        }, keepAll: keepAll);
+        }, keepAll: held == StoredHeld.All);
         w.L($"s_endpgm");
         return w.Source();
     }
