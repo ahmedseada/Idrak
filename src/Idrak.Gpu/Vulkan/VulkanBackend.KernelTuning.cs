@@ -146,6 +146,16 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
+    /// <summary>Tests: <paramref name="variant"/> at the device's width as <paramref name="key"/>'s choice, as an earlier run's file would give it.</summary>
+    internal void TakeChoice(VulkanTuneKey key, int variant)
+    {
+        lock (_tuned)
+        {
+            _tuningLoaded = true;
+            _tuned[key] = WithWidth(Width, variant);
+        }
+    }
+
     /// <summary>Forgets the choices known in this process (tests); the stored file is left as is.</summary>
     internal void ForgetTuning()
     {

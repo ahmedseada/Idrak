@@ -11,8 +11,9 @@ namespace Idrak.Gpu.Vulkan;
 // and subgroups in compute, and among its matrix shapes one with 16-bit float operands, 32-bit float sums and subgroup
 // scope that the kernels tile (VulkanKernels.CoopShapeUsable), those features are enabled when the device is created and
 // the cooperative-matrix products (VulkanKernels.Coop.cs, as precise as the float32 kernels) join the candidates of the
-// float32 product and of the prompt-sized packed products: measured on the device like every other candidate, used only
-// where faster. Of several such shapes, the one with the most multiply-adds per operation (ties: the device's order). A
+// float32 product and of the prompt-sized packed products of at least a block of rows and columns (FillsMatrixBlock: they
+// add in another order than the other kernels, which a decoding step keeps): measured on the device like every other
+// candidate, used only where faster. Of several such shapes, the one with the most multiply-adds per operation (ties: the device's order). A
 // kernel the driver rejects is dropped. Devices without cooperative matrices, and IDRAK_VULKAN_MATRIX=0, keep every
 // product as it was.
 //
