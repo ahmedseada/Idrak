@@ -357,13 +357,15 @@ internal sealed partial class KernelBuilder
     /// <summary>a · b + c (fused where the device fuses).</summary>
     public Val Fma(Val a, Val b, Val c) => Ext(Glsl.Fma, a, b, c);
 
+    // The operation that made x rounds on its own, never contracted with another.
+    internal void RoundAlone(Val x) => _m.Decorate(x.Id, Decoration.NoContraction);
+
     /// <summary>a + b rounded on its own: never contracted with the multiplication that made b (NoContraction), so every
     /// kernel that adds the same terms in the same order gets the same bits, whatever its driver fuses.</summary>
     public Val AddRounded(Val a, Val b)
     {
         Expect(a, ScalarKind.Float);
         var sum = a + b;
-        _m.Decorate(sum.Id, Decoration.NoContraction);
         return sum;
     }
 
@@ -373,7 +375,6 @@ internal sealed partial class KernelBuilder
     {
         Expect(a, ScalarKind.Float);
         var product = a * b;
-        _m.Decorate(product.Id, Decoration.NoContraction);
         return product;
     }
 
@@ -382,7 +383,6 @@ internal sealed partial class KernelBuilder
     {
         Expect(a, ScalarKind.Float);
         var difference = a - b;
-        _m.Decorate(difference.Id, Decoration.NoContraction);
         return difference;
     }
 
@@ -391,7 +391,6 @@ internal sealed partial class KernelBuilder
     {
         Expect(a, ScalarKind.Float);
         var quotient = a / b;
-        _m.Decorate(quotient.Id, Decoration.NoContraction);
         return quotient;
     }
 
@@ -769,7 +768,16 @@ internal readonly struct Val
             ScalarKind.Int => signed,
             _ => throw new InvalidOperationException("SPIR-V kernel: arithmetic on a boolean."),
         };
-        return a.Builder.Op(op, a.Kind, a, b);
+        var result = a.Builder.Op(op, a.Kind, a, b);
+        if (a.Kind == ScalarKind.Float)
+        {
+            // Each operation rounds on its own. A driver may otherwise fuse a multiplication into the addition it feeds, and
+            // decide so kernel by kernel: two kernels of one formula would differ in the last bits (a checkpoint's recompute
+            // from its first pass, one split from another). A kernel that wants the fused form asks for it (Fma).
+            a.Builder.RoundAlone(result);
+        }
+
+        return result;
     }
 
     private static Val Compare(Val a, Val b, SpirvOp signed, SpirvOp unsigned, SpirvOp floating)
