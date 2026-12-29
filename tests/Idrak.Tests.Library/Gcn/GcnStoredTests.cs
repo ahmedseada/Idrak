@@ -36,17 +36,30 @@ internal abstract partial class Tests
         ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word, blocks of 2,400 bytes, more values alive at once than registers), leaves the other positions alone, and expands to the CPU's values", AlsoInexact(GcnStoredCache)),
         ("gcn kernels: stored: attention over a stored cache equals attention_decode_f32's and attention_tiled_r2/r4/r8_f32's over the expanded cache bit for bit (a window, a soft-cap, two splits merged)", AlsoInexact(GcnStoredAttention)),
         ("gcn kernels: stored: kernels are made once for a program and its shape whatever the type's name, tables kept once, more lanes than the registers hold halved until they fit, the settings obeyed, and a type past every register refused without a failure", GcnStoredPlans),
+        ("gcn kernels: stored: a later start on the same device takes every kernel, choice and refusal from what the first kept, writing and assembling none, with the same results; kernels gone, answers spoiled or other settings are worked out anew", GcnStoredLaterStart),
         ("gcn kernels: stored: a type whose program takes more registers than the GPU has is refused before it is kept: a GGUF model loads it as float32, its summary naming the device and the type, with no stored operation through the host; the file's own type is kept there", GcnStoredRefusedAtLoad),
         ("hip: the kernel set's image declares every kernel within the launch's argument bytes (the experts' about a kilobyte)", HipKernelSetLayouts),
     ];
 
     private static readonly GcnIsaVersion[] StoredIsas = [GcnIsaVersion.Parse("gfx90c"), GcnIsaVersion.Parse("gfx906"), GcnIsaVersion.Parse("gfx1030"), GcnIsaVersion.Parse("gfx1100")];
 
+    // What a device keeps on disk between starts: its answers, and its code objects by name.
+    private sealed class StoredKept
+    {
+        public Dictionary<string, string> Answers { get; } = new(StringComparer.Ordinal);
+
+        public Dictionary<string, object> Kernels { get; } = new(StringComparer.Ordinal);
+    }
+
     // The interpreter as the stored kernels' device: each kernel assembled for one CPU, its printed text read back to the
     // same bytes, and each launch run in a wave order and a block order of its own.
-    private sealed class StoredInterpreter(GcnIsaVersion isa, bool alignedOnly = false, int localMemory = 65536) : IGcnStoredHost
+    private sealed class StoredInterpreter(GcnIsaVersion isa, bool alignedOnly = false, int localMemory = 65536, StoredKept? kept = null) : IGcnStoredHost
     {
         private ulong _seed;
+        private int _fitted;
+
+        /// <summary>Kernels assembled only to tell whether they fit.</summary>
+        public int Fitted => _fitted;
 
         public GcnMemory Memory { get; } = new();
 
@@ -71,7 +84,31 @@ internal abstract partial class Tests
             return Memory.Map<int>("tables", words);
         }
 
-        public object? Load(GcnKernelSource kernel, out char exhausted)
+        public string? Recall(string key) => kept?.Answers.GetValueOrDefault(key);
+
+        public void Remember(string key, string answer)
+        {
+            if (kept is not null)
+            {
+                kept.Answers[key] = answer;
+            }
+        }
+
+        public object? LoadKept(string name) => kept?.Kernels.GetValueOrDefault(name);
+
+        public object? Load(GcnKernelSource kernel, out char exhausted, out string? name)
+        {
+            object? made = Load(kernel, out exhausted);
+            name = made is null || kept is null ? null : $"5 {kept.Kernels.Count} {kernel.Name}";
+            if (name is not null)
+            {
+                kept!.Kernels[name] = made!;
+            }
+
+            return made;
+        }
+
+        private object? Load(GcnKernelSource kernel, out char exhausted)
         {
             exhausted = default;
             var target = KernelTarget(isa);
@@ -101,6 +138,7 @@ internal abstract partial class Tests
 
         public bool Fits(GcnKernelSource kernel)
         {
+            Interlocked.Increment(ref _fitted);
             using var asm = new GcnAssembler(KernelTarget(isa), isa);
             try
             {
@@ -843,6 +881,92 @@ internal abstract partial class Tests
 
     // ---- The planner -------------------------------------------------------------------------------------------------
 
+    internal static void GcnStoredLaterStart(Device device)
+    {
+        _ = device;
+        var isa = StoredIsas[0];
+        ElementType[] types =
+        [
+            StoredMadeUp.First(t => t.Name == "made_up_5bit"), StoredMadeUp.First(t => t.LaneDecoder is not null),                 // tables; a lane decoder
+            ElementTypes.All.First(t => t.Decoder is { BlockValues: >= 256 }), ElementTypes.All.First(t => t.Encoder is { BlockValues: >= 16 and <= 96 }),
+            StoredBetter(256),                                                                                                       // an encoder refused twice before it fits
+        ];
+
+        // Every choice made and everything written by a start of its own.
+        (List<string> Choices, List<byte[]> Results) Start(StoredInterpreter host, GcnStoredSettings settings)
+        {
+            var random = new Random(71);
+            var kernels = new GcnStoredKernels(host, settings);
+            var (choices, results) = (new List<string>(), new List<byte[]>());
+            foreach (var type in types)
+            {
+                const int N = 3;
+                int k = StoredRow(type, 64);
+                var matrix = new GcnStoredMatrix(type, StoredMap(host, type, StoredBlocks(type, N * k, random).Bytes), 0, 0, N, k, default);
+                choices.Add($"{type}: supported {kernels.Supports(type)}");
+                foreach (int m in (int[])[1, 8, 40])
+                {
+                    var (candidates, usual) = kernels.ProductLanes(matrix, m, false);
+                    choices.Add($"{type}, {m} rows: {usual} of {string.Join(' ', candidates)}");
+                    ulong x = host.Memory.Map<float>("x", RowsRandom(random, m * k, 1f)), y = host.Memory.Map("y", 4 * m * N);
+                    foreach (int choice in m == 1 ? [0, .. candidates] : (int[])[0])
+                    {
+                        Check(kernels.Product(x, matrix, y, m, false, choice), $"{type}, {m} rows, {choice}: no product");
+                        results.Add(host.Memory.Read<byte>(y, 4 * m * N));
+                    }
+                }
+
+                if (type.Encoder is not null)
+                {
+                    int bytes = 4 * type.RowWords(k);
+                    ulong cache = host.Memory.Map("cache", bytes);
+                    Check(kernels.Write(type, host.Memory.Map<float>("source", RowsRandom(random, k, 1f)), cache, host.Memory.Map<float>("position", [0f]), 1, 1, 1, k), $"{type}: not written");
+                    results.Add(host.Memory.Read<byte>(cache, bytes));
+                }
+            }
+
+            return (choices, results);
+        }
+
+        void Same((List<string> Choices, List<byte[]> Results) first, (List<string> Choices, List<byte[]> Results) then, string what)
+        {
+            Check(first.Choices.SequenceEqual(then.Choices), $"{what}: other choices:\n{string.Join('\n', then.Choices)}\nnot\n{string.Join('\n', first.Choices)}");
+            Check(first.Results.Zip(then.Results).All(r => r.First.AsSpan().SequenceEqual(r.Second)), $"{what}: other results");
+        }
+
+        var kept = new StoredKept();
+        var one = new StoredInterpreter(isa, kept: kept);
+        var made = Start(one, new());
+        Check(one.Loads.Any(l => l.Exhausted != default) && one.Fitted > 0, "nothing was refused: the start shows less than it should");
+
+        var two = new StoredInterpreter(isa, kept: kept);
+        Same(made, Start(two, new()), "a later start");
+        Check(two.Loads.Count == 0 && two.Fitted == 0, $"a later start assembled {two.Fitted} to tell and wrote {string.Join(", ", two.Loads)}");
+
+        // Its code objects gone: written again, what was refused not.
+        kept.Kernels.Clear();
+        var three = new StoredInterpreter(isa, kept: kept);
+        Same(made, Start(three, new()), "the kernels gone");
+        Check(three.Loads.Count == one.Loads.Count(l => l.Exhausted == default) && three.Loads.All(l => l.Exhausted == default) && three.Fitted == 0,
+            $"the kernels gone: {string.Join(", ", three.Loads)}");
+
+        // Other settings ask other questions.
+        var set = new GcnStoredSettings { Lanes = 4 };
+        Same(Start(new(isa), set), Start(new(isa, kept: kept), set), "other settings");
+
+        // Answers that say nothing, or a step no program has: worked out as if there were none.
+        foreach (string answer in (string[])["", "x y", "3 0", "64 9", "1073741824 0", "refused", "99999999999 1"])
+        {
+            var spoiled = new StoredKept();
+            foreach (string key in kept.Answers.Keys)
+            {
+                spoiled.Answers[key] = answer;
+            }
+
+            Same(made, Start(new(isa, kept: spoiled), new()), $"the answers all '{answer}'");
+        }
+    }
+
     internal static void GcnStoredPlans(Device device)
     {
         _ = device;
@@ -946,7 +1070,8 @@ internal abstract partial class Tests
         foreach (var (held, fits) in ((int, bool)[])[(60, true), (300, false)])
         {
             var wide = Wide(held);
-            var registers = new StoredInterpreter(isa);
+            var kept = new StoredKept();
+            var registers = new StoredInterpreter(isa, kept: kept);
             var planned = new GcnStoredKernels(registers, new() { Lanes = 8 });
             var (wideBytes, wideValues) = StoredBlocks(wide, 3 * 16, random, finite: false);
             float[] wx = RowsRandom(random, 16, 1e-6f);
@@ -956,6 +1081,12 @@ internal abstract partial class Tests
             Check(registers.Loads.Any(l => l.Exhausted == 'v'), $"{held} registers a value at 8 lanes fit: {string.Join(", ", registers.Loads)}");
             int loads = registers.Loads.Count;
             Check(planned.Supports(wide) == fits && planned.Supports(wide) == fits && registers.Loads.Count == loads, $"{held} registers a value: supported is {!fits}, or a kernel was loaded to tell");
+
+            // A later start knows both without assembling anything.
+            var later = new StoredInterpreter(isa, kept: kept);
+            var known = new GcnStoredKernels(later, new() { Lanes = 8 });
+            Check(known.Supports(wide) == fits && known.Product(later.Memory.Map<float>("x", wx), new(wide, StoredMap(later, wide, wideBytes), 0, 0, 3, 16, default), later.Memory.Map("y", 4 * 3), 1, false) == fits
+                  && later.Loads.Count == 0 && later.Fitted == 0, $"{held} registers a value, a later start: {later.Fitted} assembled to tell, {string.Join(", ", later.Loads)}");
             if (made)
             {
                 StoredSame(registers.Memory.Read<float>(wy, 3), FloatProductOf(isa, wx, StoredTransposed(wideValues, 3, 16), 1, 3, 16, false), wide.Name);
