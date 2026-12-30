@@ -106,6 +106,7 @@ namespace Idrak.Gpu.Hip;
 //
 // "element-wise" launches as GcnKernels.Pointwise's (blocks of 256, about one per 1,024 elements, within the grid and
 // 2^29 work-items: HipBackend.PointwiseBlocks); "or fewer": the kernel walks its rows, blocks or positions grid-stride.
+// The causal convolution's kernels are written and tabled in GcnKernels.Sequences.cs.
 // The counts stay below 2^30 (byte offsets are 32-bit). Optional storages are passed as another valid pointer with
 // their flag bit clear, as CUDA passes them; the kernels never touch them.
 internal static partial class GcnKernels
@@ -178,6 +179,9 @@ internal static partial class GcnKernels
         GroupReduceFinal(),
         GroupScaleShift(),
         SoftplusDecay(),
+        CausalDepthwise(),
+        CausalStep(),
+        CausalHistory(),
         WeightNorm(),
         WeightNormBackward(),
         .. TrainingAttention(),

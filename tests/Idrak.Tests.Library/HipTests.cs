@@ -1104,6 +1104,25 @@ internal abstract partial class Tests
             }
 
             Both("softplus decay", [Values(40 * 64), Values(64), Values(64)], [40 * 64], (k, s) => k.SoftplusDecay(s[0], s[1], s[2], s[3], 40, 64), 1e-3f, wired: true);
+            foreach (var (steps, keyDim, valueDim, keyRun) in new[] { (1, 32, 70, 2), (6, 40, 9, 1), (3, GcnKernels.DeltaKeysHeld + 10, 65, 2) })
+            {
+                const int Rows = 2, KeyHeads = 2, Heads = 4;
+                float size = 1f / MathF.Sqrt(keyDim);
+                Both($"gated delta of {steps} steps over memories of {keyDim} x {valueDim}",
+                    [Values(Rows * steps * KeyHeads * keyDim, -size, size), Values(Rows * steps * KeyHeads * keyDim, -size, size), Values(Rows * steps * Heads * valueDim),
+                        Values(Rows * steps * Heads, 0.2f, 1f), Values(Rows * steps * Heads, 0.2f, 1f)],
+                    [Rows * Heads * keyDim * valueDim, Rows * steps * Heads * valueDim],
+                    (k, s) => k.GatedDelta(s[0], s[1], s[2], s[3], s[4], s[5], s[6], Rows, steps, KeyHeads, Heads, keyDim, valueDim, keyRun), wired: true);
+            }
+
+            foreach (var (steps, taps, dilation) in new[] { (9, 4, 1), (2, 3, 2), (1, 4, 1), (1, 1, 1) })
+            {
+                const int Rows = 3, Channels = 90;
+                Both($"causal convolution of {steps} steps, {taps} taps {dilation} apart", [Values(Rows * steps * Channels), Values(taps * Channels)],
+                    [Math.Max(1, Rows * (taps - 1) * dilation * Channels), Rows * steps * Channels],
+                    (k, s) => k.CausalDepthwise(s[0], s[2], s[1], s[3], Rows, steps, Channels, taps, dilation, silu: steps != 2), wired: true);
+            }
+
             Both("weight norm", [Values(5, 0.5f, 2f), Values(5 * 300)], [5 * 300], (k, s) => k.WeightNorm(s[0], s[1], s[2], 5, 300), 1e-3f, wired: true);
             Both("weight norm gradient", [Values(5, 0.5f, 2f), Values(5 * 300), Values(5 * 300)], [5, 5 * 300],
                 (k, s) => k.WeightNormBackward(s[0], s[1], s[2], s[3], s[4], 5, 300), 1e-3f, wired: true);

@@ -37,6 +37,8 @@ internal abstract partial class Tests
         ("gcn kernels: training: norm_stats_f32 and group_reduce_f32 (one block a group), and norm_stats_part_f32 + norm_stats_final_f32 and group_reduce_part_f32 + group_reduce_final_f32 (groups of three chunks merged in chunk order) equal the CPU's statistics, the same bits on two grids and wave orders", AlsoInexact(GcnTrainingGroupStats)),
         ("gcn kernels: training: attn_bwd_d_f32, attn_bwd_kv_f32 and attn_bwd_q_f32 equal the CPU's gradients of tiled attention over a cache (heads of 37, 64 and 300; plain, a window, a soft-cap, both), dk and dv summed without atomics, the same bits on two grids and wave orders", GcnTrainingAttentionTiled),
         ("gcn kernels: training: attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32 equal the CPU's gradients of attention over key ranges (grouped heads, two tables, an empty range, a soft-cap) and, after segment_spans_f32, over packed sequences (a window), the same bits on two grids and wave orders", GcnTrainingAttentionSpans),
+        ("gcn kernels: sequences: the gated linear attention's recurrence (gated_delta_K, a kernel for each key size) equals the CPU's bit for bit for gfx90c, gfx906, gfx1030 and gfx1100: key sizes of 1 to 100, 128 and up to 300, the memory's columns in registers and in memory, heads sharing keys together and in turns, whole runs, one step at a time and part of the units; the same bits on two grids and wave orders and with loads landing as a device's", GcnSequenceDelta),
+        ("gcn kernels: sequences: causal_depthwise_f32 and causal_history_f32 (1 to 11 taps, up to 7 apart, runs shorter and longer than the history, with and without SiLU) equal the CPU's, the history bit for bit; causal_step_f32 gives their bits for a single step; the same bits on two grids and wave orders", GcnSequenceConvolution),
         ("gcn kernels: training: counts: the interpreter's instructions, memory instructions, waits and barriers per element of the attention backward passes (a causal cache and causal ranges) and the column sums, printed", GcnTrainingCounts),
     ];
 
@@ -154,8 +156,8 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = GcnKernels.Training.Select(k => k.Name).ToArray();
-        Check(names.Length == 59 && names.Distinct().Count() == names.Length,
-            $"59 training kernels (gated_act_bwd_bf16_f32 and maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32 among them), each once ({names.Length}): {string.Join(", ", names)}");
+        Check(names.Length == 62 && names.Distinct().Count() == names.Length,
+            $"62 training kernels (gated_act_bwd_bf16_f32 and maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32 among them), each once ({names.Length}): {string.Join(", ", names)}");
         foreach (string name in names)
         {
             Check(GcnKernels.All.Count(k => k.Name == name) == 1, $"GcnKernels.All lists {name} once");
