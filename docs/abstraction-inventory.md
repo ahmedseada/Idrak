@@ -717,7 +717,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `CpuBackend` | 153 of 170 |
 | `CudaBackend` | 158 of 170 |
 | `DeferredBackend` | 11 of 170 |
-| `HipBackend` | 153 of 170 |
+| `HipBackend` | 155 of 170 |
 | `VulkanBackend` | 147 of 170 |
 
 | Operation | Kind | Cpu | Cuda | Deferred | Hip | Vulkan |
@@ -763,7 +763,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `BoxIouLossBackwardKernel(7)` | virtual | ✓ |  |  |  |  |
 | `BoxIouLossKernel(6)` | virtual | ✓ |  |  |  |  |
 | `BroadcastAxisKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
-| `CausalDepthwiseKernel(10)` | virtual | ✓ | ✓ |  |  | ✓ |
+| `CausalDepthwiseKernel(10)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `ClampBackwardKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `ClampKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `ClassMatchKernel(6)` | virtual | ✓ | ✓ |  | ✓ |  |
@@ -798,7 +798,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `GatedActivationBackwardPackedKernel(8)` | virtual | ✓ | ✓ |  | ✓ |  |
 | `GatedActivationKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatedActivationPackedKernel(9)` | virtual | ✓ | ✓ |  | ✓ |  |
-| `GatedDeltaKernel(14)` | virtual | ✓ | ✓ |  |  | ✓ |
+| `GatedDeltaKernel(14)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatedGroupSumKernel(7)` | virtual | ✓ | ✓ |  |  | ✓ |
 | `GatherBFloat16ColumnsKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatherBFloat16Kernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
