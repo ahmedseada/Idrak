@@ -42,6 +42,16 @@ public interface IGraphCaptureBackend
 
     /// <summary>Frees a graph returned by <see cref="EndCapture"/>.</summary>
     void DestroyGraph(IntPtr executable, IntPtr graph);
+
+    /// <summary>
+    /// Takes over a graph returned by <see cref="EndCapture"/> that nothing holds any more and nobody destroyed, with the
+    /// blocks it owns: nothing replays it again. Called on the garbage collector's thread, so it neither waits nor throws: the
+    /// device notes the graph and, at a point of its own where it may wait, destroys it (<see cref="DestroyGraph"/>) and
+    /// releases <paramref name="owned"/>. Default: nothing, and the graph and its blocks stay until the process ends.
+    /// </summary>
+    void AbandonGraph(IntPtr executable, IntPtr graph, List<Storage> owned)
+    {
+    }
 }
 
 /// <summary>Timing every kernel a device runs (<c>Idrak.Diagnostics.GpuProfiler</c>).</summary>

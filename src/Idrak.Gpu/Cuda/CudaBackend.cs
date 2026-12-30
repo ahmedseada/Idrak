@@ -894,6 +894,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             return;                                                        // nothing is cached once disposed
         }
 
+        DestroyAbandonedGraphs();                                          // their blocks go to the cache, then with it
+
         // With the work stream held: another thread's recording ends first (a synchronize issued during it would end the
         // recording with CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED and fail here); the recording thread's own call returns.
         MakeCurrent();

@@ -11,7 +11,8 @@ namespace Idrak.Gpu.Cuda;
 //
 // - Moving: a storage moves by an asynchronous copy on the work stream and a swap of its address; the old block goes back
 //   to its pool, where stream order keeps it from being reused before the copy has read it. Moving is refused while a
-//   recorded graph exists (graphs hold raw addresses) or one is being recorded.
+//   recorded graph exists (graphs hold raw addresses) or one is being recorded; a graph the collector found dropped is
+//   destroyed as the move begins.
 // - Cold first: allocations that found the GPU full and went to system memory are counted; at the next step boundary
 //   (Rebalance, called by Optimizer.ZeroGrad) that many bytes of cold storages (optimizer state, then frozen weights,
 //   largest first) move out instead, so the next step's activations fit on the GPU. Moving happens at step boundaries;
@@ -78,8 +79,26 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         _awayCount = _away.Count;
     }
 
-    // A move of live storages (Backend.BeginMove): Began false when it may not run now. Disposing it ends the move.
-    private Moving Move(bool wait, bool lookupTablesOnly = false) => new(this, BeginMove(wait, lookupTablesOnly));
+    // A move of live storages (Backend.BeginMove): Began false when it may not run now. Disposing it ends the move. Graphs
+    // nothing holds any more go first: a generator dropped with its recorded step must not keep every tensor where it is.
+    private Moving Move(bool wait, bool lookupTablesOnly = false)
+    {
+        var move = new Moving(this, BeginMove(wait, lookupTablesOnly));
+        if (move.Began)
+        {
+            try
+            {
+                DestroyAbandonedGraphs();
+            }
+            catch
+            {
+                move.Dispose();
+                throw;
+            }
+        }
+
+        return move;
+    }
 
     private readonly struct Moving(CudaBackend backend, bool began) : IDisposable
     {

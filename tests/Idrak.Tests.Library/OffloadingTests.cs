@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak;
+using Idrak.Generation;
 using Idrak.Gpu.Cuda;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
@@ -15,6 +16,7 @@ internal abstract partial class Tests
     [
         ("offloading: HostOptimizer (AdamW, Adam, SGD with momentum, run on the CPU) gives the weights of the same optimizer on the device, with and without clipping", HostOptimizerMatches),
         ("offloading: a tensor moved to system memory and back keeps its values; nothing moves while a recorded graph exists", OffloadMoves),
+        ("offloading: a generator dropped with its recorded step (ReuseDecoding, no ReleaseCache) does not keep the device's tensors where they are: once collected, its graph is destroyed at the next move, the next recording or the release of cached memory, its memory is given back, and the replays it queued finish first", DroppedGraphsLetGo),
         ("offloading: layers whose weights live in system memory give the same outputs and gradients, their weights staged on the GPU (forward and backward, the next layer prefetched) and back home after", OffloadStaging),
         ("offloading: a decoder whose base weights (float32 and int8) live in system memory gives the same outputs and LoRA gradients through its fused products (q/k/v, gate/up, down), staged as groups", OffloadDecoder),
         ("offloading: training with a full GPU moves optimizer state out first (then frozen weights), gives the weights of an ordinary run, and brings tensors back when memory frees up", OffloadColdFirst),
@@ -161,6 +163,114 @@ internal abstract partial class Tests
     }
 
     internal static IMemoryOffload? OffloadOf(Device device) => device.Backend.Offload;
+
+    // A recorded graph holds raw addresses, so nothing moves while one exists. One dropped without Dispose is found by the
+    // collector and destroyed by the device at a point of its own: before a move, before a recording, or with the cached memory.
+    internal static void DroppedGraphsLetGo(Device device)
+    {
+        if (!device.Backend.SupportsGraphs)
+        {
+            return;                                                              // a step is run again, nothing is recorded
+        }
+
+        int Live() => device.Backend switch
+        {
+            CudaBackend cuda => cuda.LiveGraphs,
+            Idrak.Gpu.Vulkan.VulkanBackend vulkan => vulkan.LiveGraphs,
+            _ => throw new NotSupportedException($"{device}: how many recorded graphs it holds"),
+        };
+        static void Collect()
+        {
+            for (int i = 0; i < 2; i++)                                          // what the first one's finalizers let go too
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+
+        var (model, tokenizer) = TinyLanguageModel(device, context: 64);
+        using var _ = model;
+        var options = new GenerationOptions { Seed = 3, NumPredict = 12, Temperature = 0.8f, TopK = 0, NumCtx = 64 };
+
+        // Methods of their own, so that no local of this one still holds what they dropped.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        string DropGenerator()
+        {
+            var generator = new TextGenerator(model, tokenizer, 64) { KeepCache = false, ReuseDecoding = true };
+            string text = generator.Generate("the fox", options).Text;
+            Check(generator.HeldDecoding.Step is { IsRecorded: true }, "the generator keeps its recorded step");
+            return text;
+        }
+
+        var values = Enumerable.Range(0, 300_001).Select(i => (float)Math.Sin(i)).ToArray();
+        using var input = Tensor.From(values, [values.Length], device);
+        using var output = Tensor.Zeros([values.Length], device);
+        void Scale() => input.Backend.Affine(input.Storage, output.Storage, values.Length, 3f, 0f);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        void DropReplayed()
+        {
+            var graph = ComputeGraph.Capture(device, Scale);
+            Check(graph.IsRecorded, $"the graph is recorded: {graph.FailureReason}");
+            for (int i = 0; i < 50; i++)
+            {
+                graph.Replay();
+            }
+        }
+
+        // The first generator leaves what the model and the device make once; then the graphs and the memory to come back to.
+        string first = DropGenerator();
+        Collect();
+        device.Backend.ReleaseCachedMemory();
+        int held = Live();
+        long inUse = ComputeResources.GetMemoryUsage(device).InUse;
+
+        // Released with the cached memory: the graph and what it owned.
+        Check(DropGenerator() == first, "the same text");
+        Check(Live() == held + 1, $"the dropped generator's graph is there until it is collected: {Live()} graphs, {held} before");
+        Collect();
+        device.Backend.ReleaseCachedMemory();
+        Check(Live() == held, $"destroyed with the cached memory: {Live()} graphs, {held} before");
+        long after = ComputeResources.GetMemoryUsage(device).InUse;
+        Check(after <= inUse, $"its memory is given back: {after} bytes in use, {inUse} before");
+
+        // The next recording destroys it first.
+        Check(DropGenerator() == first, "the same text");
+        Collect();
+        using (var graph = ComputeGraph.Capture(device, Scale))
+        {
+            Check(Live() == held + 1, $"destroyed by the next recording: {Live()} graphs with it, {held} before");
+            graph.Replay();
+            AssertClose([.. values.Select(v => 3f * v)], output.ToArray(), 1e-6f, "the next recording's result");
+        }
+
+        // The next move: the tensor really moves. The replays the graph queued before end first.
+        if (OffloadOf(device) is { } offload)
+        {
+            Check(DropGenerator() == first, "the same text");
+            Collect();
+            Check(offload.MoveToHost(input.Storage, keep: true) && offload.IsOffloaded(input.Storage),
+                $"a tensor moves once the dropped generator is collected ({Live()} graphs, {held} held by another test before this one)");
+            Check(Live() == 0, $"the move destroyed the graph: {Live()} left");
+            AssertClose(values, input.ToArray(), 0f, "values in system memory");
+            Check(offload.MoveToDevice(input.Storage) && !offload.IsOffloaded(input.Storage), "and back");
+        }
+
+        output.Load(new float[values.Length]);
+        DropReplayed();
+        Collect();
+        if (OffloadOf(device) is { } moving)
+        {
+            Check(moving.MoveToHost(output.Storage, keep: false), "the output of a dropped graph's replays moves");
+        }
+        else
+        {
+            device.Backend.ReleaseCachedMemory();
+        }
+
+        Check(Live() == held, $"{Live()} graphs, {held} before");
+        AssertClose([.. values.Select(v => 3f * v)], output.ToArray(), 1e-6f, "the replays queued before finished first");
+    }
 
     internal static void OffloadMoves(Device device)
     {

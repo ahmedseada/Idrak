@@ -104,6 +104,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
                 throw new InvalidOperationException("A graph is already being recorded on this device.");
             }
 
+            DestroyAbandonedGraphs();                                      // recordings dropped one after another do not add up
             Submit();                                                      // what was queued before runs on its own
             var batch = new Batch { Recording = true, Number = _recording };
             batch.Commands = BeginSecondary();
@@ -229,6 +230,35 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
 
         handle.Free();
         Interlocked.Decrement(ref _liveGraphs);
+    }
+
+    private readonly AbandonedGraphs _abandonedGraphs = new();
+
+    void IGraphCaptureBackend.AbandonGraph(IntPtr executable, IntPtr graph, List<Storage> owned) => _abandonedGraphs.Add(executable, graph, owned);
+
+    // Destroys the graphs the collector handed over and gives their blocks back: before the next recording and when cached
+    // memory is released. Nothing replays them any more; DestroyGraph waits for the replays they queued. Not from inside a
+    // recording, whose commands that wait would submit.
+    private void DestroyAbandonedGraphs()
+    {
+        if (!_abandonedGraphs.Any || IsDisposed)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_capture is not null)
+            {
+                return;
+            }
+
+            foreach (var (executable, graph, owned) in _abandonedGraphs.Take())
+            {
+                ((IGraphCaptureBackend)this).DestroyGraph(executable, graph);
+                owned.ForEach(o => o.Release());
+            }
+        }
     }
 
     /// <summary>The commands and descriptor sets of a recorded graph (for tests and diagnostics).</summary>
