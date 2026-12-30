@@ -213,60 +213,53 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
         }
 
         // The splits' parts (the old form: also a pair's, which its finish reads); the counters for the last blocks.
-        var part = count > 1 || finishing && !lastBlock ? Allocate(products.Length * count * m * nmax, zeroed: false) : null;
+        using var part = count > 1 || finishing && !lastBlock ? Scratch(products.Length * count * m * nmax) : default;    // reused in stream order
         ulong counters = lastBlock && finishing ? P(Counters(GcnKernels.MultiGemvProducts * columnBlocks)) : 0UL;
-        try
+        Span<ulong> values = stackalloc ulong[11 + 5 * GcnKernels.MultiGemvProducts];
+        (values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7], values[8]) =
+            (P(x), part.Address, U(m), U(k), U(chunk), U(count), counters, U(columnBlocks), U(nmax));
+        double flops = 0;
+        for (int j = 0; j < GcnKernels.MultiGemvProducts; j++)
         {
-            Span<ulong> values = stackalloc ulong[11 + 5 * GcnKernels.MultiGemvProducts];
-            (values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7], values[8]) =
-                (P(x), part is null ? 0UL : P(part), U(m), U(k), U(chunk), U(count), counters, U(columnBlocks), U(nmax));
-            double flops = 0;
+            var product = products[j < products.Length ? j : 0];
+            values[9 + 5 * j] = P(product.Packed);
+            values[10 + 5 * j] = product.Scales is null ? 0UL : P(product.Scales);
+            values[11 + 5 * j] = P(product.Output);
+            values[12 + 5 * j] = product.Bias is null ? 0UL : P(product.Bias);
+            values[13 + 5 * j] = j < products.Length ? U(product.Columns) : 0UL;
+            flops += j < products.Length ? 2.0 * m * product.Columns * k : 0;
+        }
+
+        (values[^2], values[^1]) = (pair && lastBlock ? U(activation + 1) : 0UL, pair && lastBlock ? P(hidden!) : 0UL);
+        if (Profiling)
+        {
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture,
+                $"{function.Name} {m}x{string.Join('+', products.ToArray().Select(p => p.Columns))}x{k}{(count > 1 ? $" split {count}" : "")}{(pair && lastBlock ? " pair" : "")}{(counters != 0 ? " (last block)" : "")}"),
+                flops + (pair && lastBlock ? Cost("gemv_multi_finish_f32", 1).Flops * m * nmax : 0));
+        }
+
+        LaunchProduct(function, columnBlocks, count, products.Length, values);
+        if (finish is not null)
+        {
+            Span<ulong> finishing2 = stackalloc ulong[6 + 4 * GcnKernels.MultiGemvProducts];
+            (finishing2[0], finishing2[1], finishing2[2], finishing2[3], finishing2[4], finishing2[5]) =
+                (part.Address, hidden is null ? 0UL : P(hidden), U(count), U(m), U(nmax), pair ? U(activation + 1) : 0UL);
             for (int j = 0; j < GcnKernels.MultiGemvProducts; j++)
             {
                 var product = products[j < products.Length ? j : 0];
-                values[9 + 5 * j] = P(product.Packed);
-                values[10 + 5 * j] = product.Scales is null ? 0UL : P(product.Scales);
-                values[11 + 5 * j] = P(product.Output);
-                values[12 + 5 * j] = product.Bias is null ? 0UL : P(product.Bias);
-                values[13 + 5 * j] = j < products.Length ? U(product.Columns) : 0UL;
-                flops += j < products.Length ? 2.0 * m * product.Columns * k : 0;
+                finishing2[6 + 4 * j] = weights == Weights.Int8 ? P(product.Scales!) : 0UL;           // int4's group scales are in the product
+                finishing2[7 + 4 * j] = P(product.Output);
+                finishing2[8 + 4 * j] = product.Bias is null ? 0UL : P(product.Bias);
+                finishing2[9 + 4 * j] = j < products.Length ? U(product.Columns) : 0UL;
             }
 
-            (values[^2], values[^1]) = (pair && lastBlock ? U(activation + 1) : 0UL, pair && lastBlock ? P(hidden!) : 0UL);
             if (Profiling)
             {
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture,
-                    $"{function.Name} {m}x{string.Join('+', products.ToArray().Select(p => p.Columns))}x{k}{(count > 1 ? $" split {count}" : "")}{(pair && lastBlock ? " pair" : "")}{(counters != 0 ? " (last block)" : "")}"),
-                    flops + (pair && lastBlock ? Cost("gemv_multi_finish_f32", 1).Flops * m * nmax : 0));
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{finish.Name} {m}x{nmax}{(pair ? " pair" : "")} split {count}"),
+                    Cost(finish.Name, count).Flops * m * nmax * products.Length);
             }
 
-            LaunchProduct(function, columnBlocks, count, products.Length, values);
-            if (finish is not null)
-            {
-                Span<ulong> finishing2 = stackalloc ulong[6 + 4 * GcnKernels.MultiGemvProducts];
-                (finishing2[0], finishing2[1], finishing2[2], finishing2[3], finishing2[4], finishing2[5]) =
-                    (P(part!), hidden is null ? 0UL : P(hidden), U(count), U(m), U(nmax), pair ? U(activation + 1) : 0UL);
-                for (int j = 0; j < GcnKernels.MultiGemvProducts; j++)
-                {
-                    var product = products[j < products.Length ? j : 0];
-                    finishing2[6 + 4 * j] = weights == Weights.Int8 ? P(product.Scales!) : 0UL;           // int4's group scales are in the product
-                    finishing2[7 + 4 * j] = P(product.Output);
-                    finishing2[8 + 4 * j] = product.Bias is null ? 0UL : P(product.Bias);
-                    finishing2[9 + 4 * j] = j < products.Length ? U(product.Columns) : 0UL;
-                }
-
-                if (Profiling)
-                {
-                    LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{finish.Name} {m}x{nmax}{(pair ? " pair" : "")} split {count}"),
-                        Cost(finish.Name, count).Flops * m * nmax * products.Length);
-                }
-
-                LaunchProduct(finish, (int)PointwiseBlocks((long)m * nmax), pair ? 1 : products.Length, 1, finishing2);
-            }
-        }
-        finally
-        {
-            part?.Release();                                                     // reused in stream order
+            LaunchProduct(finish, (int)PointwiseBlocks((long)m * nmax), pair ? 1 : products.Length, 1, finishing2);
         }
 
         return true;
@@ -331,18 +324,13 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
         using (EnterOperation())
         {
             // The gradient of attention over the same ranges (attn_spans_bwd_kv_f32, attn_spans_bwd_q_f32).
-            if (AttentionBackwardKernel("attn_spans_bwd_kv_f32", dim) is not null && SegmentRanges(starts, heads, headsPerRow, rowsPerHead, steps, dim, variant) is var (begins, stops))
+            if (AttentionBackwardKernel("attn_spans_bwd_kv_f32", dim) is not null)
             {
-                try
+                using var ranges = SegmentRanges(starts, heads, headsPerRow, rowsPerHead, steps, dim, variant, out ulong stops);
+                if (ranges.Address != 0 && SpansBackward(q, keys, values, ranges.Address, stops, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, heads, headsPerRow,
+                        rowsPerHead, steps, dim, scale, variant.Softcap))          // the window is in the ranges
                 {
-                    AttentionSpansBackwardKernel(q, keys, values, begins, stops, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, heads, headsPerRow, rowsPerHead, steps,
-                        dim, scale, new AttentionVariant(0, variant.Softcap));     // the window is in the ranges
                     return true;
-                }
-                finally
-                {
-                    begins.Release();                                            // reused in stream order
-                    stops.Release();
                 }
             }
         }
@@ -352,30 +340,31 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
     }
 
     // Each row's range of keys over packed sequences, written on the device (segment_spans_f32) for the kernels over key
-    // ranges, the caller's to release; null when they cannot take the attention.
-    private (Storage Begins, Storage Ends)? SegmentRanges(Storage starts, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, AttentionVariant variant)
+    // ranges, in one block the caller gives back in stream order: the rows' first keys, then from `ends` on where their keys
+    // end. No block when the kernels cannot take the attention.
+    private ScratchBlock SegmentRanges(Storage starts, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, AttentionVariant variant, out ulong ends)
     {
+        ends = 0;
         long count = heads > 0 && headsPerRow > 0 ? (long)heads / headsPerRow * rowsPerHead : 0;
         if (count <= 0 || heads % headsPerRow != 0 || steps <= 0 || !ShapeFits(count, (long)heads * rowsPerHead * dim, (long)heads * steps * dim)
             || ShapeKernel("segment_spans_f32") is not { } spans)
         {
-            return null;
+            return default;
         }
 
-        var begins = Allocate((int)count, zeroed: false);
-        var ends = Allocate((int)count, zeroed: false);
+        var ranges = Scratch(2 * (int)count);
         try
         {
-            LaunchShape(spans, (int)count, 0, P(starts), P(begins), P(ends), U(rowsPerHead), U(steps), U(Math.Max(0, variant.Window)), U((int)count));
+            ends = ranges.Address + (ulong)count * sizeof(float);
+            LaunchShape(spans, (int)count, 0, P(starts), ranges.Address, ends, U(rowsPerHead), U(steps), U(Math.Max(0, variant.Window)), U((int)count));
         }
         catch
         {
-            begins.Release();
-            ends.Release();
+            ranges.Dispose();
             throw;
         }
 
-        return (begins, ends);
+        return ranges;
     }
 
     // Packed sequences on the device: each row's range of keys, then attention over those ranges with the keys and values
@@ -383,21 +372,15 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
     private bool Segmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, int heads, int headsPerRow, int rowsPerHead, int steps,
         int dim, float scale, AttentionVariant variant)
     {
-        if (AttentionKernel("attention_spans_f32", dim) is null || SegmentRanges(starts, heads, headsPerRow, rowsPerHead, steps, dim, variant) is not var (begins, ends))
+        if (AttentionKernel("attention_spans_f32", dim) is null)
         {
             return false;
         }
 
-        try
-        {
-            return SpanAttention(P(q), P(keys), P(values), begins, ends, y, logSumExp, 1, heads, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant.Softcap,
-                (0, rowsPerHead * dim, dim), (0, steps * dim, dim), (0, rowsPerHead * dim, dim));
-        }
-        finally
-        {
-            begins.Release();                                                    // reused in stream order
-            ends.Release();
-        }
+        using var ranges = SegmentRanges(starts, heads, headsPerRow, rowsPerHead, steps, dim, variant, out ulong ends);
+        return ranges.Address != 0
+               && SpanAttention(P(q), P(keys), P(values), ranges.Address, ends, y, logSumExp, 1, heads, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant.Softcap,
+                   (0, rowsPerHead * dim, dim), (0, steps * dim, dim), (0, rowsPerHead * dim, dim));
     }
 
     // ---- The rows of decoding ---------------------------------------------------------------------------------------
@@ -600,74 +583,64 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
             return false;
         }
 
-        var candidateScores = Allocate(rows * slots, zeroed: false);
-        var candidateIds = Allocate(rows * slots, zeroed: false);
-        var flags = Allocate(rows * blocks, zeroed: false);                       // every block writes its own
-        var parts = greedy ? Allocate(rows * blocks * 3, zeroed: false) : null;
-        try
+        using var candidateScores = Scratch(rows * slots);                       // these four reused in stream order
+        using var candidateIds = Scratch(rows * slots);
+        using var flags = Scratch(rows * blocks);                                // every block writes its own
+        using var parts = greedy ? Scratch(rows * blocks * 3) : default;
+        Span<ulong> first = stackalloc ulong[21];
+        int at = 0;
+        first[at++] = P(logits);
+        first[at++] = candidateScores.Address;
+        first[at++] = candidateIds.Address;
+        first[at++] = flags.Address;
+        if (greedy)
         {
-            Span<ulong> first = stackalloc ulong[21];
-            int at = 0;
-            first[at++] = P(logits);
-            first[at++] = P(candidateScores);
-            first[at++] = P(candidateIds);
-            first[at++] = P(flags);
-            if (parts is not null)
-            {
-                first[at++] = P(parts);
-                first[at++] = P(ids);
-                first[at++] = P(stats);
-                first[at++] = P(step);
-                first[at++] = lastBlock ? P(Counters(rows)) : 0UL;
-            }
-
-            (first[at], first[at + 1], first[at + 2], first[at + 3], first[at + 4], first[at + 5]) =
-                (settings.Vocabulary, settings.RowStride, settings.RowOffset, F(settings.InverseTemperature), settings.TopK, U(blocks));
-            at += 6;
-            if (parts is not null)
-            {
-                (first[at], first[at + 1], first[at + 2], first[at + 3], first[at + 4]) = (F(settings.TopP), F(settings.LogMinP), settings.Seed, settings.Rows, U(slots));
-                at += 5;
-            }
-
-            first[at++] = U(rows * blocks);
-            if (lastBlock)
-            {
-                if (Profiling)
-                {
-                    LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{stage.Name} {rows * blocks}x{GcnKernels.CandidateSlice} (last block samples)"),
-                        Cost(stage.Name, topK).Flops * rows * (double)blocks * GcnKernels.CandidateSlice + Cost(sampler.Name).Flops * rows * (double)slots);
-                }
-
-                LaunchKernel(stage, (uint)Math.Min(rows * blocks, DeviceLimits.MaxGridDimX), 1, first[..at]);
-                return true;
-            }
-
-            LaunchRows(stage, rows * blocks, GcnKernels.CandidateSlice, Cost(stage.Name, topK).Flops, first[..at]);
-
-            Span<ulong> second = stackalloc ulong[19];
-            at = 0;
-            (second[0], second[1], second[2], second[3], second[4], second[5], second[6]) =
-                (P(logits), P(ids), P(stats), P(step), P(candidateScores), P(candidateIds), P(flags));
-            at = 7;
-            if (parts is not null)
-            {
-                second[at++] = P(parts);
-            }
-
-            SamplerValues(second[at..], settings);
-            at += 9;
-            second[at++] = U(slots);
-            second[at++] = U(rows);
-            LaunchRows(sampler, rows, slots, Cost(sampler.Name).Flops, second[..at]);
+            first[at++] = parts.Address;
+            first[at++] = P(ids);
+            first[at++] = P(stats);
+            first[at++] = P(step);
+            first[at++] = lastBlock ? P(Counters(rows)) : 0UL;
         }
-        finally
+
+        (first[at], first[at + 1], first[at + 2], first[at + 3], first[at + 4], first[at + 5]) =
+            (settings.Vocabulary, settings.RowStride, settings.RowOffset, F(settings.InverseTemperature), settings.TopK, U(blocks));
+        at += 6;
+        if (greedy)
         {
-            candidateScores.Release();                                       // reused in stream order
-            candidateIds.Release();
-            flags.Release();
-            parts?.Release();
+            (first[at], first[at + 1], first[at + 2], first[at + 3], first[at + 4]) = (F(settings.TopP), F(settings.LogMinP), settings.Seed, settings.Rows, U(slots));
+            at += 5;
         }
+
+        first[at++] = U(rows * blocks);
+        if (lastBlock)
+        {
+            if (Profiling)
+            {
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{stage.Name} {rows * blocks}x{GcnKernels.CandidateSlice} (last block samples)"),
+                    Cost(stage.Name, topK).Flops * rows * (double)blocks * GcnKernels.CandidateSlice + Cost(sampler.Name).Flops * rows * (double)slots);
+            }
+
+            LaunchKernel(stage, (uint)Math.Min(rows * blocks, DeviceLimits.MaxGridDimX), 1, first[..at]);
+            return true;
+        }
+
+        LaunchRows(stage, rows * blocks, GcnKernels.CandidateSlice, Cost(stage.Name, topK).Flops, first[..at]);
+
+        Span<ulong> second = stackalloc ulong[19];
+        at = 0;
+        (second[0], second[1], second[2], second[3], second[4], second[5], second[6]) =
+            (P(logits), P(ids), P(stats), P(step), candidateScores.Address, candidateIds.Address, flags.Address);
+        at = 7;
+        if (greedy)
+        {
+            second[at++] = parts.Address;
+        }
+
+        SamplerValues(second[at..], settings);
+        at += 9;
+        second[at++] = U(slots);
+        second[at++] = U(rows);
+        LaunchRows(sampler, rows, slots, Cost(sampler.Name).Flops, second[..at]);
 
         return true;
     }

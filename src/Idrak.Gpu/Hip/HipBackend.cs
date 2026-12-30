@@ -53,7 +53,10 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     // A separate backend of the device (a simulated cluster's devices carved from one GPU): its own stream, pool
     // and cap. HIP has no host offloading, so the cap is hard.
-    internal static HipBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => new(Probe.Value.Devices[ordinal], options);
+    internal static HipBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => CreateSeparate(Probe.Value.Devices[ordinal], options);
+
+    // The same on a device given (a test's, which answers the runtime's calls itself).
+    internal static HipBackend CreateSeparate(HipDevice device, SeparateBackendOptions options) => new(device, options);
 
     // Whether this is a separate backend (CreateSeparate), which its caller disposes; the device's own lives for the process.
     private readonly bool _separate;
@@ -251,11 +254,23 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     public override Storage Allocate(int length, bool zeroed)
     {
+        ulong pointer = TakeBlock(length, out int capacity);
+        if (zeroed && length > 0)
+        {
+            Check(hipMemsetD32Async(pointer, 0, (nuint)length, _stream), nameof(hipMemsetD32Async));
+        }
+
+        return new HipStorage(this, pointer, length, capacity);
+    }
+
+    // The address of a block of at least `length` floats, `capacity` of them: a cached one, else new device memory.
+    private ulong TakeBlock(int length, out int capacity)
+    {
         MakeCurrent();
         long bytes = BlockBytes(length);
         bool releaseCache = _memory.MustReleaseCacheFor(bytes);              // throws when over the in-use limit
         ulong pointer = 0;
-        int capacity = length;
+        capacity = length;
         lock (_pool)
         {
             if (TakeCached(length, out capacity) is var cached && cached != 0)
@@ -276,12 +291,33 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             _memory.Allocated(bytes);
         }
 
-        if (zeroed && length > 0)
-        {
-            Check(hipMemsetD32Async(pointer, 0, (nuint)length, _stream), nameof(hipMemsetD32Async));
-        }
+        return pointer;
+    }
 
-        return new HipStorage(this, pointer, length, capacity);
+    /// <summary>
+    /// A block of the pool that one operation writes and reads within the work it queues (a split product's partial sums):
+    /// its address until it is disposed, when the pool takes it back; work queued later, which may get the same block, runs
+    /// after it. It is no <see cref="Storage"/>, so an operation of every decoding step makes no object for it.
+    /// </summary>
+    private readonly ref struct ScratchBlock(HipBackend owner, ulong address, int capacity)
+    {
+        /// <summary>The block's address; 0 where none was taken (the default).</summary>
+        public ulong Address => address;
+
+        public void Dispose()
+        {
+            if (address != 0)
+            {
+                owner.ReturnBlock(address, capacity);
+            }
+        }
+    }
+
+    // A block of at least `length` floats, what it holds unknown, for a `using`.
+    private ScratchBlock Scratch(int length)
+    {
+        ulong address = TakeBlock(length, out int capacity);
+        return new ScratchBlock(this, address, capacity);
     }
 
     // A cached block for `length` floats: the exact length, else the smallest cached length at most 25% longer (varying
@@ -361,7 +397,11 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     public override void Return(Storage storage)
     {
         var s = (HipStorage)storage;
-        long bytes = BlockBytes(s.Capacity);
+        ReturnBlock(s.Pointer, s.Capacity);
+    }
+
+    private void ReturnBlock(ulong pointer, int capacity)
+    {
         lock (_pool)
         {
             if (IsDisposed)
@@ -369,19 +409,19 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 return;                                                    // the dispose freed the block: nothing to keep
             }
 
-            if (s.Pointer != 0)
+            if (pointer != 0)
             {
-                if (!_pool.TryGetValue(s.Capacity, out var bucket))
+                if (!_pool.TryGetValue(capacity, out var bucket))
                 {
-                    _pool[s.Capacity] = bucket = new Stack<ulong>();
+                    _pool[capacity] = bucket = new Stack<ulong>();
                 }
 
-                bucket.Push(s.Pointer);
-                _poolSizes.Add(s.Capacity);
+                bucket.Push(pointer);
+                _poolSizes.Add(capacity);
             }
         }
 
-        _memory.Returned(bytes);
+        _memory.Returned(BlockBytes(capacity));
     }
 
     protected override void Detach(Storage storage) => ((HipStorage)storage).Pointer = 0;

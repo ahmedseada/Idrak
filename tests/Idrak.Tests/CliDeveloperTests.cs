@@ -255,13 +255,14 @@ internal abstract partial class DesktopTests : Tests
 
         Check(DevJson("kernels", "-d", name, "--source", "registered", "-j")["operations"]!.AsArray().Count == 0, "removed again");
 
-        // The kernels of the outside plug-ins (tests/Idrak.PluginTests): "plug-in" rows, registered on the CPU, Vulkan and
-        // CUDA (HIP takes them through the host fallback: plug-ins ship no HIP kernels until GcnKernel lands).
+        // The kernels of the outside plug-ins (tests/Idrak.PluginTests): "plug-in" rows. The unpacking and the row scaling have
+        // kernels for the CPU, Vulkan, CUDA, and HIP where a registered GCN family writes for the device's target; elsewhere
+        // their defaults run. Softplus has one for the CPU only: every other device composes it.
         using (Idrak.PluginTests.PluginKernels.Install())
         {
             var rows = DevJson("kernels", "-d", name, "-j")["operations"]!.AsArray()
                 .Where(o => (bool)o!["plugin"]!).ToDictionary(o => (string)o!["name"]!, o => (string)o!["kernel"]!);
-            bool own = device.Backend.Kind is "cpu" or "vulkan" or "cuda";
+            bool own = device.Backend.Kind is "cpu" or "vulkan" or "cuda" || Idrak.PluginTests.PluginKernels.RunsGcn(device.Backend);
             Check(rows.GetValueOrDefault("Outside.UnpackPairs") == (own ? "registered" : "host") && rows.GetValueOrDefault("Outside.ScaleRows") == (own ? "registered" : "composed")
                   && rows.GetValueOrDefault("Outside.Softplus") == (device.Type == DeviceType.Cpu ? "registered" : "composed"), $"plug-in rows: {string.Join(", ", rows)}");
             var (code, output, _) = DevRun("kernels", "-d", name, "--source", "registered");

@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using static Idrak.Gpu.Hip.HipRuntime;
 
 namespace Idrak.Gpu.Hip;
@@ -95,6 +97,32 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
     /// the profile reports the rate. Call it only when <see cref="Profiling"/>, right before the launch.
     /// </summary>
     internal static void LabelNextLaunch(string label, double flops) => (t_profileLabel, t_profileFlops) = (label, flops);
+
+    /// <summary>
+    /// A launch's shape for its label ("8x1024"): written while a profile runs, "" otherwise, so a call no profile times
+    /// makes no text.
+    /// </summary>
+    private string ProfileText([InterpolatedStringHandlerArgument("")] ref ProfileTextHandler text) => text.Written();
+
+    /// <summary>The text of <see cref="ProfileText"/>: while no profile runs nothing in it is evaluated.</summary>
+    [InterpolatedStringHandler]
+    private ref struct ProfileTextHandler
+    {
+        private readonly bool _profiling;
+        private DefaultInterpolatedStringHandler _text;
+
+        public ProfileTextHandler(int literalLength, int formattedCount, HipBackend backend, out bool profiling)
+        {
+            _profiling = profiling = backend.Profiling;
+            _text = profiling ? new DefaultInterpolatedStringHandler(literalLength, formattedCount, CultureInfo.InvariantCulture) : default;
+        }
+
+        public void AppendLiteral(string value) => _text.AppendLiteral(value);
+
+        public void AppendFormatted<T>(T value) => _text.AppendFormatted(value);
+
+        public string Written() => _profiling ? _text.ToStringAndClear() : "";
+    }
 
     /// <summary>
     /// Queues <paramref name="function"/> with its kernel arguments in <paramref name="extra"/> (hipModuleLaunchKernel's

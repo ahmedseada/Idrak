@@ -155,32 +155,25 @@ internal sealed unsafe partial class HipBackend
         }
 
         // Chunks of rows in parallel (grid y); several chunks' sums are added in chunk order by fold_chunks_f32.
-        var partials = chunks > 1 ? Allocate(2 * chunks * cols, zeroed: false) : null;
-        try
+        using var partials = chunks > 1 ? Scratch(2 * chunks * cols) : default;  // reused in stream order
+        if (Profiling)
         {
-            if (Profiling)
-            {
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{parameters.Name} {rows}x{cols}"), Cost(parameters.Name).Flops * rows * cols);
-            }
-
-            LaunchKernel(parameters, BlocksFor(cols, parameters.Block), (uint)chunks,
-                P(x), P(dy), P(stats), dgamma is null ? 0UL : P(dgamma), dbeta is null ? 0UL : P(dbeta), partials is null ? P(x) : P(partials), U(rows), U(cols), U(ParameterChunk));
-            if (partials is not null)
-            {
-                if (dgamma is not null)
-                {
-                    Fold(fold, P(partials), P(dgamma), cols, chunks);
-                }
-
-                if (dbeta is not null)
-                {
-                    Fold(fold, P(partials) + (ulong)chunks * (ulong)cols * sizeof(float), P(dbeta), cols, chunks);
-                }
-            }
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{parameters.Name} {rows}x{cols}"), Cost(parameters.Name).Flops * rows * cols);
         }
-        finally
+
+        LaunchKernel(parameters, BlocksFor(cols, parameters.Block), (uint)chunks,
+            P(x), P(dy), P(stats), dgamma is null ? 0UL : P(dgamma), dbeta is null ? 0UL : P(dbeta), chunks > 1 ? partials.Address : P(x), U(rows), U(cols), U(ParameterChunk));
+        if (chunks > 1)
         {
-            partials?.Release();                                                 // reused in stream order
+            if (dgamma is not null)
+            {
+                Fold(fold, partials.Address, P(dgamma), cols, chunks);
+            }
+
+            if (dbeta is not null)
+            {
+                Fold(fold, partials.Address + (ulong)chunks * (ulong)cols * sizeof(float), P(dbeta), cols, chunks);
+            }
         }
     }
 

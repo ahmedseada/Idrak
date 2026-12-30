@@ -88,8 +88,7 @@ internal sealed unsafe partial class HipBackend
     }
 
     // A geometry's shape for the profile: channels, image, window, stride, dilation, images.
-    private static string ConvolutionShape(in ConvGeometry g) =>
-        string.Create(CultureInfo.InvariantCulture, $"{g.C}x{g.H}x{g.W} k{g.KH}x{g.KW} s{g.SH}x{g.SW} d{g.DH}x{g.DW} n{g.N}");
+    private string ConvolutionShape(in ConvGeometry g) => ProfileText($"{g.C}x{g.H}x{g.W} k{g.KH}x{g.KW} s{g.SH}x{g.SW} d{g.DH}x{g.DW} n{g.N}");
 
     // The image's elements and the output's, as longs.
     private static long InputCount(in ConvGeometry g) => (long)g.N * g.C * g.H * g.W;
@@ -194,7 +193,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        LaunchOutputs(f, n, string.Create(CultureInfo.InvariantCulture, $"{planes}x{height}x{width}->{outHeight}x{outWidth}"), n * Math.Max(1, xTaps + yTaps),
+        LaunchOutputs(f, n, ResizedShape(planes, height, width, outHeight, outWidth), n * Math.Max(1, xTaps + yTaps),
             P(x), P(coefficients), P(values), P(y), U(planes), U(Math.Max(channels, 1)), U(height), U(width), U(outHeight), U(outWidth), U(xTaps), U(yTaps),
             U(bytes ? 1 : 0), U((int)n));
     }
@@ -209,7 +208,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        LaunchOutputs(f, n, string.Create(CultureInfo.InvariantCulture, $"{planes}x{height}x{width}->{outHeight}x{outWidth}"), n, P(x), P(y), U(planes), U(height),
+        LaunchOutputs(f, n, ResizedShape(planes, height, width, outHeight, outWidth), n, P(x), P(y), U(planes), U(height),
             U(width), U(outHeight), U(outWidth), U(mode == InterpolationMode.Nearest ? 0 : 1), U(alignCorners ? 1 : 0), F(scaleHeight), F(scaleWidth), U((int)n));
     }
 
@@ -223,7 +222,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        LaunchOutputs(f, n, string.Create(CultureInfo.InvariantCulture, $"{planes}x{height}x{width}<-{outHeight}x{outWidth}"), n, P(dy), P(dx), U(planes), U(height),
+        LaunchOutputs(f, n, ProfileText($"{planes}x{height}x{width}<-{outHeight}x{outWidth}"), n, P(dy), P(dx), U(planes), U(height),
             U(width), U(outHeight), U(outWidth), U(mode == InterpolationMode.Nearest ? 0 : 1), U(alignCorners ? 1 : 0), F(scaleHeight), F(scaleWidth), U((int)n));
     }
 
@@ -232,8 +231,9 @@ internal sealed unsafe partial class HipBackend
         (long)(outHeight + 1) * (height + 1) <= int.MaxValue && (long)(outWidth + 1) * (width + 1) <= int.MaxValue
         && KernelSizes([(long)planes * height * width, (long)planes * outHeight * outWidth], [height, width, outHeight, outWidth]);
 
-    private static string AdaptiveShape(int planes, int height, int width, int outHeight, int outWidth) =>
-        string.Create(CultureInfo.InvariantCulture, $"{planes}x{height}x{width}->{outHeight}x{outWidth}");
+    // A resampling's shape for the profile: planes, the image, the output.
+    private string ResizedShape(int planes, int height, int width, int outHeight, int outWidth) =>
+        ProfileText($"{planes}x{height}x{width}->{outHeight}x{outWidth}");
 
     public override void AdaptiveAvgPoolKernel(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth)
     {
@@ -244,7 +244,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         int n = planes * outHeight * outWidth;
-        LaunchOutputs(f, n, AdaptiveShape(planes, height, width, outHeight, outWidth), (long)planes * height * width, P(x), P(y), U(planes), U(height), U(width),
+        LaunchOutputs(f, n, ResizedShape(planes, height, width, outHeight, outWidth), (long)planes * height * width, P(x), P(y), U(planes), U(height), U(width),
             U(outHeight), U(outWidth), U(n));
     }
 
@@ -257,7 +257,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         int n = planes * height * width;
-        LaunchOutputs(f, n, AdaptiveShape(planes, height, width, outHeight, outWidth), n, P(dy), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
+        LaunchOutputs(f, n, ResizedShape(planes, height, width, outHeight, outWidth), n, P(dy), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
     }
 
     public override void AdaptiveMaxPoolKernel(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
@@ -269,7 +269,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         int n = planes * outHeight * outWidth;
-        LaunchOutputs(f, n, AdaptiveShape(planes, height, width, outHeight, outWidth), (long)planes * height * width, P(x), P(y), P(argmax), U(planes), U(height),
+        LaunchOutputs(f, n, ResizedShape(planes, height, width, outHeight, outWidth), (long)planes * height * width, P(x), P(y), P(argmax), U(planes), U(height),
             U(width), U(outHeight), U(outWidth), U(n));
     }
 
@@ -283,29 +283,33 @@ internal sealed unsafe partial class HipBackend
         }
 
         int n = planes * height * width;
-        LaunchOutputs(f, n, AdaptiveShape(planes, height, width, outHeight, outWidth), n, P(dy), P(argmax), P(dx), U(planes), U(height), U(width), U(outHeight),
+        LaunchOutputs(f, n, ResizedShape(planes, height, width, outHeight, outWidth), n, P(dy), P(argmax), P(dx), U(planes), U(height), U(width), U(outHeight),
             U(outWidth), U(n));
     }
 
     // ---- Convolution ---------------------------------------------------------------------------------------------------
 
-    // The 18 geometry values every depthwise kernel takes after its pointers (CUDA's order), then n where it takes one.
-    private static ulong[] ConvolutionValues(in ConvGeometry g, int filters, int groups, int flags, int n, int pointers, ReadOnlySpan<ulong> buffers)
+    // The most values a convolution kernel takes: four pointers, the 18 of the geometry, and n.
+    private const int ConvMostValues = 4 + 18 + 1;
+
+    // A convolution kernel's arguments, written to `into` (ConvMostValues long): its pointers, the 18 geometry values every
+    // one takes after them (CUDA's order, the splits of a weight gradient's sum last), then n where it takes one.
+    private static ReadOnlySpan<ulong> ConvolutionValues(Span<ulong> into, ReadOnlySpan<ulong> pointers, in ConvGeometry g, int filters, int groups, int flags, int splits = 1,
+        int n = -1)
     {
-        var values = new ulong[pointers + 18 + (n >= 0 ? 1 : 0)];
-        buffers.CopyTo(values);
-        int[] geometry = [g.N, g.C, g.H, g.W, g.KH, g.KW, g.SH, g.SW, g.PH, g.PW, g.OH, g.OW, g.DH, g.DW, filters, groups, flags, 1];
-        for (int i = 0; i < geometry.Length; i++)
+        pointers.CopyTo(into);
+        int count = pointers.Length;
+        foreach (int value in (ReadOnlySpan<int>)[g.N, g.C, g.H, g.W, g.KH, g.KW, g.SH, g.SW, g.PH, g.PW, g.OH, g.OW, g.DH, g.DW, filters, groups, flags, splits])
         {
-            values[pointers + i] = (uint)geometry[i];
+            into[count++] = (uint)value;
         }
 
         if (n >= 0)
         {
-            values[^1] = (uint)n;
+            into[count++] = (uint)n;
         }
 
-        return values;
+        return into[..count];
     }
 
     // Whether the depthwise kernels take this convolution: one channel a group (CUDA's ConvolutionShapes.Depthwise), whole
@@ -342,51 +346,73 @@ internal sealed unsafe partial class HipBackend
             (long)filters * (g.PatchSize / groups) * 64], [g.OW, g.OH, g.W, g.H, g.KH, g.KW, g.SH, g.SW]);
 
     // The kernel of an implicit variant for a pass.
-    private static string ImplicitName(int pass, int variant) => (pass switch
+    private static string ImplicitName(int pass, int variant) => (pass, variant) switch
     {
-        ConvolutionShapes.Forward => "conv_fwd",
-        ConvolutionShapes.Input => "conv_bwd_input",
-        _ => "conv_bwd_weight",
-    }) + (variant == ConvBlocked ? "_f32" : "_tile_f32");
+        (ConvolutionShapes.Forward, ConvBlocked) => "conv_fwd_f32",
+        (ConvolutionShapes.Forward, _) => "conv_fwd_tile_f32",
+        (ConvolutionShapes.Input, ConvBlocked) => "conv_bwd_input_f32",
+        (ConvolutionShapes.Input, _) => "conv_bwd_input_tile_f32",
+        (_, ConvBlocked) => "conv_bwd_weight_f32",
+        _ => "conv_bwd_weight_tile_f32",
+    };
 
     // The weight gradient's split counts (CUDA's ConvWeightSplits: ConvolutionShapes.SplitCounts, and 256 and 1,024 where
     // each split keeps at least 256 positions and the partial sums take no more memory than the input), within the kernels'
-    // byte offsets.
-    private static int[] ConvWeightSplits(in ConvGeometry g, int filters, int groups)
+    // byte offsets. Written to `into` (ConvMostSplits long): a pass asks them on every call (rule 77).
+    private static ReadOnlySpan<int> ConvWeightSplits(in ConvGeometry g, int filters, int groups, Span<int> into)
     {
         long positions = (long)g.N * g.OH * g.OW, count = (long)filters * (g.PatchSize / groups), input = InputCount(g);
-        var splits = new List<int>(ConvolutionShapes.SplitCounts(positions));
-        foreach (int s in (ReadOnlySpan<int>)[256, 1024])
+        int tried = 0;
+        foreach (int s in ConvolutionShapes.SplitChoices)
         {
-            if (positions / s >= 256 && s * count <= input)
+            if (ConvolutionShapes.SplitTried(s, positions) && (s == 1 || s * count < GcnKernels.PointwiseMostElements))
             {
-                splits.Add(s);
+                into[tried++] = s;
             }
         }
 
-        splits.RemoveAll(s => s > 1 && s * count >= GcnKernels.PointwiseMostElements);
-        return [.. splits];
+        foreach (int s in ConvMoreSplits)
+        {
+            if (positions / s >= 256 && s * count <= input && s * count < GcnKernels.PointwiseMostElements)
+            {
+                into[tried++] = s;
+            }
+        }
+
+        return into[..tried];
     }
 
+    private static ReadOnlySpan<int> ConvMoreSplits => [256, 1024];
+
+    // The most split counts (ConvWeightSplits), and candidates (ConvCandidates): the composed path, both tiles at each count.
+    private const int ConvMostSplits = 6, ConvMostCandidates = 1 + 2 * ConvMostSplits;
+
     // CUDA's candidates of a pass: the composed path where its patches fit (half the memory the device reports free), the
-    // implicit products on both tiles where their grid fits the device's (the weight gradient at each split count).
-    private int[] ConvCandidates(int pass, in ConvGeometry g, int filters, int groups)
+    // implicit products on both tiles where their grid fits the device's (the weight gradient at each split count). Written
+    // to `into` (ConvMostCandidates long).
+    private ReadOnlySpan<int> ConvCandidates(int pass, in ConvGeometry g, int filters, int groups, Span<int> into)
     {
-        var candidates = new List<int>();
+        int count = 0;
         long patches = (long)g.Positions * g.PatchSize;
         if (patches <= int.MaxValue && 4 * patches <= (((IMemoryReport)this).AvailableMemory() ?? long.MaxValue) / 2)
         {
-            candidates.Add(ConvComposed);
+            into[count++] = ConvComposed;
         }
 
         if (!ImplicitFits(in g, filters, groups) || DeviceLimits.MaxGridDimZ <= 0)
         {
-            return [.. candidates];
+            return into[..count];
         }
 
         var (rows, columns, _) = ImplicitProduct(pass, in g, filters, groups);
-        int[] splits = pass == ConvolutionShapes.Weight && PointwiseKernel("conv_split_reduce_f32", (long)filters * (g.PatchSize / groups)) is not null
-            ? ConvWeightSplits(in g, filters, groups) : [1];
+        Span<int> room = stackalloc int[ConvMostSplits];
+        room[0] = 1;
+        ReadOnlySpan<int> splits = room[..1];
+        if (pass == ConvolutionShapes.Weight && PointwiseKernel("conv_split_reduce_f32", (long)filters * (g.PatchSize / groups)) is not null)
+        {
+            splits = ConvWeightSplits(in g, filters, groups, room);
+        }
+
         foreach (int variant in (ReadOnlySpan<int>)[ConvTile, ConvBlocked])
         {
             int edge = variant == ConvBlocked ? GcnKernels.ConvBlockedEdge : GcnKernels.ConvTileEdge;
@@ -398,39 +424,44 @@ internal sealed unsafe partial class HipBackend
 
             foreach (int s in splits)
             {
-                candidates.Add(variant | System.Numerics.BitOperations.Log2((uint)s) << 4);
+                into[count++] = variant | System.Numerics.BitOperations.Log2((uint)s) << 4;
             }
         }
 
-        return [.. candidates];
+        return into[..count];
     }
 
     // CUDA's formula among the candidates: the composed path for a product of fewer rows than a quarter of the small tile
     // (most of every tile's work-items idle), else the 64 × 64 tiles when they would be at least half full, with the most
     // splits that leave each at least 4,096 positions.
-    private static int ConvFormula(int pass, in ConvGeometry g, int filters, int groups, int[] candidates)
+    private static int ConvFormula(int pass, in ConvGeometry g, int filters, int groups, ReadOnlySpan<int> candidates)
     {
         var (rows, columns, _) = ImplicitProduct(pass, in g, filters, groups);
-        if (rows * 4 < GcnKernels.ConvTileEdge && Array.IndexOf(candidates, ConvComposed) >= 0)
+        if (rows * 4 < GcnKernels.ConvTileEdge && candidates.Contains(ConvComposed))
         {
             return ConvComposed;
         }
 
-        int most = 1;
-        long positions = (long)g.N * g.OH * g.OW;
-        foreach (int s in pass == ConvolutionShapes.Weight ? ConvWeightSplits(in g, filters, groups) : [1])
+        int splitBits = 0;
+        if (pass == ConvolutionShapes.Weight)
         {
-            if (s == 1 || positions / s >= 4096)
+            int most = 1;
+            long positions = (long)g.N * g.OH * g.OW;
+            foreach (int s in ConvWeightSplits(in g, filters, groups, stackalloc int[ConvMostSplits]))
             {
-                most = Math.Max(most, s);
+                if (s == 1 || positions / s >= 4096)
+                {
+                    most = Math.Max(most, s);
+                }
             }
+
+            splitBits = System.Numerics.BitOperations.Log2((uint)most) << 4;
         }
 
-        int splitBits = pass == ConvolutionShapes.Weight ? System.Numerics.BitOperations.Log2((uint)most) << 4 : 0;
         int variant = rows >= GcnKernels.ConvBlockedEdge / 2 && columns >= GcnKernels.ConvBlockedEdge / 2 ? ConvBlocked : ConvTile;
         foreach (int v in (ReadOnlySpan<int>)[variant | splitBits, variant, ConvTile | splitBits, ConvTile, ConvComposed])
         {
-            if (Array.IndexOf(candidates, v) >= 0)
+            if (candidates.Contains(v))
             {
                 return v;
             }
@@ -439,18 +470,29 @@ internal sealed unsafe partial class HipBackend
         return candidates.Length > 0 ? candidates[0] : ConvComposed;
     }
 
-    // The path of one pass for this shape: forced, measured once and kept in HIP's tuning table (the candidates write
-    // `output`, or zeroed scratch where the pass adds to its output), or the formula's.
-    private int ConvChoice(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation, int outputLength, Action<int, Storage> run, bool writesOutput,
-        Storage output)
+    // The path of one pass for this shape among `candidates`: forced, the one HIP's tuning table keeps, or the formula's;
+    // with `measure`, the pass's caller times the candidates (MeasureConvolution...) under `key` first, the choice given being
+    // their default.
+    private int ConvChoice(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation, ReadOnlySpan<int> candidates, out TuneKey key, out bool measure)
     {
-        var candidates = ConvCandidates(pass, in g, filters, groups);
+        (key, measure) = (default, false);
         int fallback = ConvFormula(pass, in g, filters, groups, candidates);
         if (ConvolutionPath is int forced)
         {
-            int at = Array.FindIndex(candidates, c => (c & 15) == forced && (ConvolutionSplits is not int s || 1 << ((c >> 4) & 15) == s));
-            at = at >= 0 ? at : Array.FindIndex(candidates, c => (c & 15) == forced);
-            return at >= 0 ? candidates[at] : fallback;
+            int path = -1;
+            foreach (int c in candidates)
+            {
+                if ((c & 15) == forced)
+                {
+                    path = path < 0 ? c : path;                                  // the path's first, unless one has the splits asked for
+                    if (ConvolutionSplits is not int s || 1 << ((c >> 4) & 15) == s)
+                    {
+                        return c;
+                    }
+                }
+            }
+
+            return path >= 0 ? path : fallback;
         }
 
         if (!ConvolutionShapes.Key(in g, filters, groups, out var shape) || candidates.Length <= 1)
@@ -458,21 +500,37 @@ internal sealed unsafe partial class HipBackend
             return candidates.Length == 1 ? candidates[0] : fallback;
         }
 
-        var key = new TuneKey(TuneOp.Convolution, ConvolutionShapes.Variant(pass, activation, groups), shape.A, shape.B, shape.C, shape.D, shape.E, shape.F);
-        if (!Autotune || Tuning.TryKnown(key, candidates, fallback, out _) || !CanMeasure)
-        {
-            return Tune(key, candidates, fallback, _ => { });                    // the known choice, else the formula
-        }
+        key = new TuneKey(TuneOp.Convolution, ConvolutionShapes.Variant(pass, activation, groups), shape.A, shape.B, shape.C, shape.D, shape.E, shape.F);
+        measure = !TryTuned(key, candidates, fallback, out int choice);
+        return choice;
+    }
 
-        if (writesOutput)
-        {
-            return Tune(key, candidates, fallback, c => run(c, output));
-        }
+    // The three passes' candidates timed: a convolution writes its output (which the chosen path writes again); a gradient
+    // adds to its own, so its candidates add to zeroed scratch. Apart from the passes, whose every call would otherwise make
+    // the object the lambda holds its parameters in.
+    private int MeasureConvolution(TuneKey key, int[] candidates, int fallback, Storage x, Storage weight, Storage? bias, Storage y, ConvGeometry g, int filters, int groups,
+        ConvActivation activation) =>
+        Tune(key, candidates, fallback, c => RunConvolution(c, x, weight, bias, y, g, filters, groups, activation));
 
-        var scratch = Allocate(outputLength, zeroed: true);
+    private int MeasureConvolutionInput(TuneKey key, int[] candidates, int fallback, Storage dy, Storage weight, int length, ConvGeometry g, int filters, int groups)
+    {
+        var scratch = Allocate(length, zeroed: true);
         try
         {
-            return Tune(key, candidates, fallback, c => run(c, scratch));
+            return Tune(key, candidates, fallback, c => RunConvolutionInput(c, dy, weight, scratch, g, filters, groups));
+        }
+        finally
+        {
+            scratch.Release();
+        }
+    }
+
+    private int MeasureConvolutionWeight(TuneKey key, int[] candidates, int fallback, Storage x, Storage dy, int length, ConvGeometry g, int filters, int groups)
+    {
+        var scratch = Allocate(length, zeroed: true);
+        try
+        {
+            return Tune(key, candidates, fallback, c => RunConvolutionWeight(c, x, dy, scratch, g, filters, groups));
         }
         finally
         {
@@ -502,28 +560,25 @@ internal sealed unsafe partial class HipBackend
         LaunchProduct(f, (columns + edge - 1) / edge, (rows + edge - 1) / edge, Math.Clamp(batch, 1, DeviceLimits.MaxGridDimZ), values);
     }
 
-    // The 18 geometry values after `buffers`, with flags and splits.
-    private static ulong[] ImplicitValues(in ConvGeometry g, int filters, int groups, int flags, int splits, ReadOnlySpan<ulong> buffers)
-    {
-        var values = ConvolutionValues(g, filters, groups, flags, -1, buffers.Length, buffers);
-        values[^1] = (uint)splits;
-        return values;
-    }
-
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
         if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_f32") is not { } f)
         {
-            var geometry = g;
-            int choice = ConvChoice(ConvolutionShapes.Forward, in g, filters, groups, activation, y.Length,
-                (c, output) => RunConvolution(c, x, weight, bias, output, geometry, filters, groups, activation), writesOutput: true, y);
+            var candidates = ConvCandidates(ConvolutionShapes.Forward, in g, filters, groups, stackalloc int[ConvMostCandidates]);
+            int choice = ConvChoice(ConvolutionShapes.Forward, in g, filters, groups, activation, candidates, out var key, out bool measure);
+            if (measure)
+            {
+                choice = MeasureConvolution(key, candidates.ToArray(), choice, x, weight, bias, y, g, filters, groups, activation);
+            }
+
             RunConvolution(choice, x, weight, bias, y, g, filters, groups, activation);
             return;
         }
 
         int flags = (bias is null ? 0 : 1) | (int)activation << 1;
         long n = OutputCount(g, filters);
-        LaunchOutputs(f, n, ConvolutionShape(g), n * g.KH * g.KW, ConvolutionValues(g, filters, groups, flags, (int)n, 4, [P(x), P(weight), bias is null ? P(weight) : P(bias), P(y)]));
+        LaunchOutputs(f, n, ConvolutionShape(g), n * g.KH * g.KW,
+            ConvolutionValues(stackalloc ulong[ConvMostValues], [P(x), P(weight), bias is null ? P(weight) : P(bias), P(y)], g, filters, groups, flags, n: (int)n));
     }
 
     private void RunConvolution(int choice, Storage x, Storage weight, Storage? bias, Storage y, ConvGeometry g, int filters, int groups, ConvActivation activation)
@@ -536,22 +591,27 @@ internal sealed unsafe partial class HipBackend
 
         int flags = (bias is null ? 0 : 1) | (int)activation << 1;
         LaunchImplicit(choice & 15, ConvolutionShapes.Forward, in g, filters, groups, g.N * groups,
-            ImplicitValues(g, filters, groups, flags, 1, [P(x), P(weight), bias is null ? P(weight) : P(bias), P(y)]));
+            ConvolutionValues(stackalloc ulong[ConvMostValues], [P(x), P(weight), bias is null ? P(weight) : P(bias), P(y)], g, filters, groups, flags));
     }
 
     public override void ConvolutionBackwardInputKernel(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
     {
         if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_bwd_input_f32") is not { } f)
         {
-            var geometry = g;
-            int choice = ConvChoice(ConvolutionShapes.Input, in g, filters, groups, ConvActivation.None, dx.Length,
-                (c, output) => RunConvolutionInput(c, dy, weight, output, geometry, filters, groups), writesOutput: false, dx);
+            var candidates = ConvCandidates(ConvolutionShapes.Input, in g, filters, groups, stackalloc int[ConvMostCandidates]);
+            int choice = ConvChoice(ConvolutionShapes.Input, in g, filters, groups, ConvActivation.None, candidates, out var key, out bool measure);
+            if (measure)
+            {
+                choice = MeasureConvolutionInput(key, candidates.ToArray(), choice, dy, weight, dx.Length, g, filters, groups);
+            }
+
             RunConvolutionInput(choice, dy, weight, dx, g, filters, groups);
             return;
         }
 
         long n = InputCount(g);
-        LaunchOutputs(f, n, ConvolutionShape(g), n * (filters / g.C) * g.KH * g.KW, ConvolutionValues(g, filters, groups, 0, (int)n, 3, [P(dy), P(weight), P(dx)]));
+        LaunchOutputs(f, n, ConvolutionShape(g), n * (filters / g.C) * g.KH * g.KW,
+            ConvolutionValues(stackalloc ulong[ConvMostValues], [P(dy), P(weight), P(dx)], g, filters, groups, 0, n: (int)n));
     }
 
     private void RunConvolutionInput(int choice, Storage dy, Storage weight, Storage dx, ConvGeometry g, int filters, int groups)
@@ -562,16 +622,21 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        LaunchImplicit(choice & 15, ConvolutionShapes.Input, in g, filters, groups, g.N * groups, ImplicitValues(g, filters, groups, 0, 1, [P(dy), P(weight), P(dx)]));
+        LaunchImplicit(choice & 15, ConvolutionShapes.Input, in g, filters, groups, g.N * groups,
+            ConvolutionValues(stackalloc ulong[ConvMostValues], [P(dy), P(weight), P(dx)], g, filters, groups, 0));
     }
 
     public override void ConvolutionBackwardWeightKernel(Storage x, Storage dy, Storage dweight, in ConvGeometry g, int filters, int groups)
     {
         if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_bwd_weight_f32") is not { } f)
         {
-            var geometry = g;
-            int choice = ConvChoice(ConvolutionShapes.Weight, in g, filters, groups, ConvActivation.None, dweight.Length,
-                (c, output) => RunConvolutionWeight(c, x, dy, output, geometry, filters, groups), writesOutput: false, dweight);
+            var candidates = ConvCandidates(ConvolutionShapes.Weight, in g, filters, groups, stackalloc int[ConvMostCandidates]);
+            int choice = ConvChoice(ConvolutionShapes.Weight, in g, filters, groups, ConvActivation.None, candidates, out var key, out bool measure);
+            if (measure)
+            {
+                choice = MeasureConvolutionWeight(key, candidates.ToArray(), choice, x, dy, dweight.Length, g, filters, groups);
+            }
+
             RunConvolutionWeight(choice, x, dy, dweight, g, filters, groups);
             return;
         }
@@ -582,7 +647,7 @@ internal sealed unsafe partial class HipBackend
             LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{f.Name} {ConvolutionShape(g)}"), Cost(f.Name).Flops * weights * ((double)g.N * g.OH * g.OW));
         }
 
-        LaunchKernel(f, GridFor(weights), 1, ConvolutionValues(g, filters, groups, 0, -1, 3, [P(x), P(dy), P(dweight)]));
+        LaunchKernel(f, GridFor(weights), 1, ConvolutionValues(stackalloc ulong[ConvMostValues], [P(x), P(dy), P(dweight)], g, filters, groups, 0));
     }
 
     // The weight gradient on an implicit product: one split adds to dweight; several write their partial sums to a
@@ -599,25 +664,20 @@ internal sealed unsafe partial class HipBackend
         int splits = 1 << ((choice >> 4) & 15), count = filters * (g.PatchSize / groups);
         if (splits == 1)
         {
-            LaunchImplicit(variant, ConvolutionShapes.Weight, in g, filters, groups, groups, ImplicitValues(g, filters, groups, 0, 1, [P(x), P(dy), P(dweight), P(dweight)]));
+            LaunchImplicit(variant, ConvolutionShapes.Weight, in g, filters, groups, groups,
+                ConvolutionValues(stackalloc ulong[ConvMostValues], [P(x), P(dy), P(dweight), P(dweight)], g, filters, groups, 0));
             return;
         }
 
-        var part = Allocate(splits * count, zeroed: false);
-        try
+        using var part = Scratch(splits * count);                                // reused in stream order
+        LaunchImplicit(variant, ConvolutionShapes.Weight, in g, filters, groups, groups * splits,
+            ConvolutionValues(stackalloc ulong[ConvMostValues], [P(x), P(dy), P(dweight), part.Address], g, filters, groups, 0, splits));
+        var reduce = PointwiseKernel("conv_split_reduce_f32", count)!;
+        if (Profiling)
         {
-            LaunchImplicit(variant, ConvolutionShapes.Weight, in g, filters, groups, groups * splits, ImplicitValues(g, filters, groups, 0, splits, [P(x), P(dy), P(dweight), P(part)]));
-            var reduce = PointwiseKernel("conv_split_reduce_f32", count)!;
-            if (Profiling)
-            {
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{reduce.Name} {count}x{splits}"), (double)count * splits);
-            }
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{reduce.Name} {count}x{splits}"), (double)count * splits);
+        }
 
-            LaunchKernel(reduce, PointwiseBlocks(count), 1, P(part), P(dweight), U(count), U(splits), U(count));
-        }
-        finally
-        {
-            part.Release();                                                    // reused in stream order
-        }
+        LaunchKernel(reduce, PointwiseBlocks(count), 1, part.Address, P(dweight), U(count), U(splits), U(count));
     }
 }

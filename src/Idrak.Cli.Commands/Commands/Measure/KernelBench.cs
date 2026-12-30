@@ -17,8 +17,9 @@ namespace Idrak.Cli.Commands.Measure;
 /// <param name="Settled">Whether the warm-up settled before its budget (a kernel benchmark), or null.</param>
 /// <param name="ColdJitMs">The time the JIT spent compiling during the first call, in ms (a kernel benchmark), or null.</param>
 /// <param name="ColdJitMethods">The methods the JIT compiled during the first call (a kernel benchmark), or null.</param>
+/// <param name="Host">What the measurement ran on the host, its cold and warm-up calls included for a kernel benchmark; null for a value no run gives (memory).</param>
 internal sealed record BenchResult(string Name, double Value, string Unit, bool HigherIsBetter, string? Note = null, double? Cold = null,
-    int? WarmupCalls = null, bool? Settled = null, double? ColdJitMs = null, long? ColdJitMethods = null);
+    int? WarmupCalls = null, bool? Settled = null, double? ColdJitMs = null, long? ColdJitMethods = null, HostWork? Host = null);
 
 /// <summary>
 /// The kernel benchmarks of <c>idrak bench</c> without a model, through the library's public tensor API on any device:
@@ -34,11 +35,15 @@ internal static class KernelBench
     /// <summary>The benchmark names <c>--kernels</c> accepts.</summary>
     public static readonly string[] Names = ["matmul", "gemv", "attention"];
 
-    /// <summary>Runs the chosen benchmarks on <paramref name="device"/>; <paramref name="small"/> uses small shapes (slow devices, quick checks).</summary>
+    /// <summary>
+    /// Runs the chosen benchmarks on <paramref name="device"/>; <paramref name="small"/> uses small shapes (slow devices, quick
+    /// checks). <paramref name="watch"/> counts what each measurement runs on the host (<see cref="BenchResult.Host"/>).
+    /// </summary>
     public static List<BenchResult> Run(Device device, IReadOnlyCollection<string> kernels, int repeats, bool small, IReadOnlyList<string> packedFormats,
-        BenchSettle settle, Action<string>? progress = null, Action<BenchResult>? measured = null)
+        BenchSettle settle, HostWatch watch, Action<string>? progress = null, Action<BenchResult>? measured = null)
     {
         var results = new List<BenchResult>();
+        HostWork? host = null;                                           // of the last measurement timed
         var random = new Random(5);
         float[] Values(long n)
         {
@@ -69,10 +74,10 @@ internal static class KernelBench
                 BenchResult Rate(string name, BenchTime time) => new(name, flops / (time.Micros * 1e3), "GFLOP/s", true,
                     string.Create(CultureInfo.InvariantCulture, $"{time.Micros / 1000:F2} ms"), flops / (time.ColdMicros * 1e3), time.WarmupCalls, time.Settled,
                     time.ColdJitMilliseconds, time.ColdJitMethods);
-                Add(Rate($"matmul {size}x{size}x{size} float32", Time(device, Product, repeats, settle)));
+                Add(Rate($"matmul {size}x{size}x{size} float32", Timed(Product)));
                 using (MixedPrecision.BFloat16())
                 {
-                    Add(Rate($"matmul {size}x{size}x{size} mixed bfloat16", Time(device, Product, repeats, settle)));
+                    Add(Rate($"matmul {size}x{size}x{size} mixed bfloat16", Timed(Product)));
                 }
             }
         }
@@ -97,12 +102,12 @@ internal static class KernelBench
                     progress?.Invoke($"gemv {format} {k}x{n}");
                     using var packed = PackedWeightFormats.Pack(format, weights, k, n, device);
                     var time = packed is IKernelPackedWeight kernel
-                        ? Time(device, () => PackedProduct(kernel, x, y), repeats, settle)
-                        : Time(device, () =>
+                        ? Timed(() => PackedProduct(kernel, x, y))
+                        : Timed(() =>
                         {
                             using var scope = new TensorScope();
                             packed.MatMul(x);
-                        }, repeats, settle);
+                        });
                     Add(new BenchResult($"gemv {format} 1x{k} -> {n}", time.Micros, "µs", false,
                         string.Create(CultureInfo.InvariantCulture, $"{packed.Bytes / (time.Micros * 1e3):F1} GB/s of weights, {time.AllocatedBytes:F0} B allocated a call"),
                         time.ColdMicros, time.WarmupCalls, time.Settled, time.ColdJitMilliseconds, time.ColdJitMethods));
@@ -128,7 +133,7 @@ internal static class KernelBench
                         Cached(layer, fill, context);
                     }
 
-                    var time = Time(device, () => Cached(layer, step, context), repeats, settle, () => context.Truncate(length));
+                    var time = Timed(() => Cached(layer, step, context), () => context.Truncate(length));
                     Add(new BenchResult($"attention decode step {format} cache, {length} positions (dim {dim}, {heads} heads)", time.Micros, "µs", false,
                         null, time.ColdMicros, time.WarmupCalls, time.Settled, time.ColdJitMilliseconds, time.ColdJitMethods));
                 }
@@ -137,8 +142,17 @@ internal static class KernelBench
 
         return results;
 
+        BenchTime Timed(Action run, Action? between = null)
+        {
+            var before = watch.Now();
+            var time = Time(device, run, repeats, settle, between);
+            host = watch.Since(before);
+            return time;
+        }
+
         void Add(BenchResult result)
         {
+            result = result with { Host = host };
             results.Add(result);
             measured?.Invoke(result);
         }

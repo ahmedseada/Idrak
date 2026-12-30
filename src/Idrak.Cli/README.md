@@ -596,7 +596,9 @@ measurement's first call (`Cold`, what a first token pays) apart from its warm v
 timed calls after a warm-up that runs rounds until the last few agree within a few percent and the JIT compiles
 nothing more, within a budget (`--warmup`, `--warmup-calls`, `--settle`, `--settle-rounds`, `--warmup-round` and
 their `IDRAK_BENCH_*` variables). Saved results record the timing method, and `--compare` says when a saved run was
-timed another way.
+timed another way. When a device's own kernels are unavailable, every operation runs on the host and the numbers are the
+CPU's: the results say so, with the reason `idrak devices` gives, and name the operations each measurement ran on the
+host (`kernels_unavailable`, `host_fallbacks` and `host_operations` in the JSON and in saved results).
 
 | Command | What it does |
 |---|---|

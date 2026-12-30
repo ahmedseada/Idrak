@@ -314,6 +314,21 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
+    // After a measurement at the start, its storages released: their blocks and pages given back, and the staging buffer its
+    // copies went through, so a device that then runs nothing holds nothing.
+    private void ReleaseMeasured()
+    {
+        ReleaseCachedMemory();
+        lock (_gate)
+        {
+            if (_staging is not null)
+            {
+                DestroyBlock(_staging);
+                _staging = null;
+            }
+        }
+    }
+
     // Measures every candidate in turn (each in use while measured): Rounds rounds after a warm-up, each an upload and a
     // download of a few-MiB storage and Runs element-wise additions over three such storages (two read, one
     // written), timed from the host with the device drained before and after; medians count. A candidate whose memory
@@ -387,15 +402,9 @@ internal sealed unsafe partial class VulkanBackend
                     storage.Release();
                 }
 
-                ReleaseCachedMemory();
+                ReleaseMeasured();
                 lock (_gate)
                 {
-                    if (_staging is not null)
-                    {
-                        DestroyBlock(_staging);
-                        _staging = null;
-                    }
-
                     (Dispatches, Submissions, Barriers) = (0, 0, 0);
                 }
             }

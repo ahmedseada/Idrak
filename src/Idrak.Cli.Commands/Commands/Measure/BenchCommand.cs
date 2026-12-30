@@ -18,7 +18,8 @@ namespace Idrak.Cli.Commands.Measure;
 /// one table. <c>--save NAME</c> keeps the results under the cache folder and <c>--compare NAME</c> shows the change.
 /// The kernel benchmarks report each measurement's first call (cold) apart from its warm value, the median of the
 /// timed calls after a warm-up that settles (<see cref="BenchTiming"/>; <c>--warmup</c>, <c>--settle</c> and their
-/// variables).
+/// variables). A device whose own kernels are unavailable, and every operation a measurement ran on the host, are named in
+/// the text and the JSON (<see cref="HostWatch"/>): the numbers are then the CPU's, wholly or in part.
 /// </summary>
 internal sealed class BenchCommand : Command
 {
@@ -36,7 +37,9 @@ internal sealed class BenchCommand : Command
         "With MODEL (a Hugging Face id, a folder, a GGUF file or an alias): prompt and generation tokens per second,\n" +
         "GFLOP/s (2 x parameters per token) and the memory used on the device. Without one: the kernel benchmarks,\n" +
         "each with its first call (Cold: what a first token pays) apart from its warm value: the median of the timed\n" +
-        "calls after a warm-up that runs rounds until the last few agree and the JIT has nothing left to compile.\n\n" +
+        "calls after a warm-up that runs rounds until the last few agree and the JIT has nothing left to compile.\n" +
+        "When a device's own kernels are unavailable, or a measurement ran operations on the host (the CPU), the\n" +
+        "results say so and name them (JSON: kernels_unavailable, host_fallbacks, host_operations).\n\n" +
         "Options:\n" +
         "  -w, --weights FORMAT  int8, int4, bf16 or a registered packed format (the model's weights; the gemv kernels)\n" +
         "      --head-weights F  the output head's format beside -w (bf16: the checkpoint's own scores, less memory, slower)\n" +
@@ -161,6 +164,8 @@ internal sealed class BenchCommand : Command
 
         var all = new List<(string Label, BenchResult Result)>();
         var runsJson = new JsonArray();
+        var hostNotes = new List<string>();                              // what ran on the host, said after the table too
+        var onHost = new HashSet<string>(StringComparer.Ordinal);        // the runs whose device ran no kernel of its own
         int failed = 0;
         foreach (var run in runs)
         {
@@ -169,8 +174,10 @@ internal sealed class BenchCommand : Command
             try
             {
                 runDocument["device_name"] = run.Device.Name;
-                var results = model is null ? BenchKernels(context, run, runDocument) : BenchModel(context, model, run, runDocument);
+                using var watch = new HostWatch(run.Device);
+                var results = model is null ? BenchKernels(context, run, runDocument, watch) : BenchModel(context, model, run, runDocument, watch);
                 all.AddRange(results.Select(r => (label, r)));
+                HostWorkOf(run.Device, label, watch.Unavailable, results, runDocument, hostNotes, onHost);
                 runDocument["results"] = new JsonArray([.. results.Select(r => (JsonNode)ToJson(r, label))]);
             }
             catch (Exception e) when (runs.Count > 1 && e is not (UsageException or OutOfMemoryException))
@@ -200,7 +207,7 @@ internal sealed class BenchCommand : Command
         {
             document["runs"] = runsJson;
             document["results"] = new JsonArray([.. all.Select(p => (JsonNode)ToJson(p.Result, p.Label))]);
-            WritePivot(context, runs.Select(r => r.Label(manyDevices, matrix)).ToList(), all);
+            WritePivot(context, runs.Select(r => r.Label(manyDevices, matrix)).ToList(), all, onHost);
         }
         else
         {
@@ -208,13 +215,18 @@ internal sealed class BenchCommand : Command
             if (all.Any(p => p.Result.Cold is not null))
             {
                 context.Table(["Measurement", "Value", "Unit", "Cold", "Detail"],
-                    all.Select(p => (IReadOnlyList<string>)[p.Result.Name, Format(p.Result.Value), p.Result.Unit, p.Result.Cold is { } cold ? Format(cold) : "", p.Result.Note ?? ""]));
+                    all.Select(p => (IReadOnlyList<string>)[p.Result.Name, Format(p.Result.Value), p.Result.Unit, p.Result.Cold is { } cold ? Format(cold) : "", Detail(p.Result)]));
             }
             else
             {
                 context.Table(["Measurement", "Value", "Unit", "Detail"],
-                    all.Select(p => (IReadOnlyList<string>)[p.Result.Name, Format(p.Result.Value), p.Result.Unit, p.Result.Note ?? ""]));
+                    all.Select(p => (IReadOnlyList<string>)[p.Result.Name, Format(p.Result.Value), p.Result.Unit, Detail(p.Result)]));
             }
+        }
+
+        foreach (string note in hostNotes)
+        {
+            context.Write(note);
         }
 
         if (saved is not null)
@@ -234,6 +246,48 @@ internal sealed class BenchCommand : Command
         context.WriteJson(document);
         return failed == runs.Count ? ExitCodes.Failed : ExitCodes.Ok;
     }
+
+    // What a run's device ran on the host: the notes of its text and the run's JSON, whether its kernels were unavailable as a
+    // whole (then every number is the host's) or only some operations fell back.
+    private static void HostWorkOf(Device device, string label, string? unavailable, List<BenchResult> results, JsonObject document, List<string> notes, HashSet<string> onHost)
+    {
+        // Results of the same runs (a model's prompt and generation) share one count.
+        var work = HostWork.Sum(results.Select(r => r.Host).OfType<HostWork>().Distinct(ReferenceEqualityComparer.Instance).Cast<HostWork>());
+        document["kernels_unavailable"] = unavailable;
+        document["host_fallbacks"] = work.Calls;
+        document["host_operations"] = OperationsJson(work);
+        if (unavailable is not null)
+        {
+            onHost.Add(label);
+            notes.Add(KernelsUnavailable(device, unavailable));
+        }
+
+        if (work.Calls > 0)
+        {
+            notes.Add(Messages.T("{0}: {1} operation calls ran on the host while it was measured, their operands copied to the CPU and back: {2}", device, work.Calls,
+                string.Join(", ", work.Operations.Select(o => $"{o.Key} ({o.Value.ToString(CultureInfo.InvariantCulture)})"))));
+        }
+    }
+
+    // Says early that the runs under way are the host's, once, beside the note after the table. Not before the first call:
+    // asking may load the device's kernels, which belongs to the first (cold) measurement.
+    private static void WarnUnavailable(CommandContext context, Device device, HostWatch watch)
+    {
+        if (watch.FirstUnavailable() is { } reason)
+        {
+            context.Write("  " + KernelsUnavailable(device, reason));
+        }
+    }
+
+    private static string KernelsUnavailable(Device device, string reason) =>
+        Messages.T("{0}'s kernels are unavailable: {1}; every operation runs on the host, so these numbers are the CPU's, not {0}'s", device, reason);
+
+    private static JsonObject? OperationsJson(HostWork? work) =>
+        work is null or { Operations.Count: 0 } ? null : new JsonObject(work.Operations.Select(o => KeyValuePair.Create(o.Key, (JsonNode?)o.Value)));
+
+    // A result's detail in the table, with the operations its measurement ran on the host.
+    private static string Detail(BenchResult result) => result.Host is not { Operations.Count: > 0 } host ? result.Note ?? ""
+        : (result.Note is { Length: > 0 } note ? note + "; " : "") + Messages.T("on the host: {0}", string.Join(", ", host.Operations.Select(o => o.Key)));
 
     // The devices (--devices or the context's device) times, with --matrix, the weight and KV formats.
     private static List<BenchRun> Runs(CommandContext context, string? model)
@@ -271,7 +325,7 @@ internal sealed class BenchCommand : Command
     }
 
     // Loads the model on the run's device, then times the prompt and the generation (median of the runs) and reads the device's memory.
-    private static List<BenchResult> BenchModel(CommandContext context, string name, BenchRun run, JsonObject document)
+    private static List<BenchResult> BenchModel(CommandContext context, string name, BenchRun run, JsonObject document, HostWatch watch)
     {
         var choice = ModelChoices.Choose(context, name);
         if (context.Flag("--matrix"))
@@ -308,9 +362,11 @@ internal sealed class BenchCommand : Command
         context.Write(string.Create(CultureInfo.InvariantCulture, $"{choice.Model} on {device} ({device.Name}): {model.Spec.ParameterCount / 1e6:F1}M parameters, weights {choice.Weights ?? "as stored"}, KV cache {kv}"));
         context.Write($"  prompt {promptTokens} tokens, {tokens} generated, {repeats} run(s) after a warm-up");
         generator.Generate(prompt, options with { NumPredict = Math.Min(4, tokens) });     // warm-up: kernels built, choices measured
+        WarnUnavailable(context, device, watch);
         var prompts = new List<double>();
         var generated = new List<double>();
         int measuredPrompt = 0, measuredGenerated = 0;
+        var hostBefore = watch.Now();                                   // the timed runs' fallbacks, not the warm-up's
         using var progress = new ProgressLine(context, $"runs on {device}", repeats);
         for (int i = 0; i < repeats; i++)
         {
@@ -325,9 +381,10 @@ internal sealed class BenchCommand : Command
         }
 
         progress.Clear();
+        var host = watch.Since(hostBefore);
 
         var drafted = context.Option("--draft") is { } draftName
-            ? BenchDraft(context, draftName, run, generator, prompt, options, Median(generated), repeats, promptTokens + tokens + 1, document)
+            ? BenchDraft(context, draftName, run, generator, prompt, options, Median(generated), repeats, promptTokens + tokens + 1, document, watch)
             : [];
 
         var memory = ComputeResources.GetMemoryUsage(device);
@@ -357,10 +414,10 @@ internal sealed class BenchCommand : Command
         };
         return
         [
-            new BenchResult("prompt", promptRate, "tokens/s", true, $"{measuredPrompt} tokens"),
-            new BenchResult("generation", generationRate, "tokens/s", true, $"{measuredGenerated} tokens"),
-            new BenchResult("prompt GFLOP/s", promptRate * flopsPerToken / 1e9, "GFLOP/s", true, "2 x parameters per token"),
-            new BenchResult("generation GFLOP/s", generationRate * flopsPerToken / 1e9, "GFLOP/s", true, "2 x parameters per token"),
+            new BenchResult("prompt", promptRate, "tokens/s", true, $"{measuredPrompt} tokens", Host: host),
+            new BenchResult("generation", generationRate, "tokens/s", true, $"{measuredGenerated} tokens", Host: host),
+            new BenchResult("prompt GFLOP/s", promptRate * flopsPerToken / 1e9, "GFLOP/s", true, "2 x parameters per token", Host: host),
+            new BenchResult("generation GFLOP/s", generationRate * flopsPerToken / 1e9, "GFLOP/s", true, "2 x parameters per token", Host: host),
             new BenchResult("weights memory", weights / 1048576.0, "MiB", false, "on the device after loading"),
             new BenchResult("memory in use", memory.InUse / 1048576.0, "MiB", false,
                 memory.Limit is { } limit ? string.Create(CultureInfo.InvariantCulture, $"of {limit / 1048576.0:F0} MiB") : "after the runs"),
@@ -421,7 +478,7 @@ internal sealed class BenchCommand : Command
     // apart (Cold: the draft's kernels and its first prompt pass), then the median of the runs, the share of its tokens the
     // target kept, and whether the greedy tokens are the target's own (rule 71: they must be).
     private static List<BenchResult> BenchDraft(CommandContext context, string name, BenchRun run, Idrak.Generation.TextGenerator target, string prompt,
-        GenerationOptions options, double without, int repeats, int contextLength, JsonObject document)
+        GenerationOptions options, double without, int repeats, int contextLength, JsonObject document, HostWatch watch)
     {
         var choice = ModelChoices.Choose(context, name);
         if (context.Flag("--matrix"))
@@ -446,6 +503,7 @@ internal sealed class BenchCommand : Command
         var with = options with { Draft = draft, DraftTokens = draftTokens, ReturnTokens = true };
         context.Write(string.Create(CultureInfo.InvariantCulture, $"  draft {choice.Model}: {model.Spec.ParameterCount / 1e6:F1}M parameters, {(draftTokens > 0 ? $"{draftTokens} tokens a round" : "rounds adapted to the acceptance")}"));
         var alone = target.Stream(prompt, options with { ReturnTokens = true }).Last().Tokens!.Reply;
+        var hostBefore = watch.Now();
         var cold = target.Stream(prompt, with).Last();
         var rates = new List<double>();
         GenerationStats last = cold.Stats!;
@@ -464,6 +522,7 @@ internal sealed class BenchCommand : Command
         }
 
         progress.Clear();
+        var host = watch.Since(hostBefore);                             // the cold run's too: its rate is reported as well
         double rate = Median(rates);
         document["draft"] = new JsonObject
         {
@@ -474,15 +533,16 @@ internal sealed class BenchCommand : Command
         };
         return
         [
-            new BenchResult("generation with draft", rate, "tokens/s", true, $"{last.GeneratedTokens} tokens, {choice.Model} drafting", Cold: cold.Stats!.TokensPerSecond),
-            new BenchResult("draft speed-up", without > 0 ? rate / without : 0, "x", true, "over generation without the draft"),
+            new BenchResult("generation with draft", rate, "tokens/s", true, $"{last.GeneratedTokens} tokens, {choice.Model} drafting", Cold: cold.Stats!.TokensPerSecond,
+                Host: host),
+            new BenchResult("draft speed-up", without > 0 ? rate / without : 0, "x", true, "over generation without the draft", Host: host),
             new BenchResult("draft acceptance", 100 * last.DraftAcceptance, "%", true,
                 string.Create(CultureInfo.InvariantCulture, $"{last.DraftAccepted} of {last.DraftTokens} proposals, {last.DraftRounds} rounds")),
             new BenchResult("draft same tokens", same ? 1 : 0, same ? "yes" : "NO", true, "greedy tokens with the draft equal those without it"),
         ];
     }
 
-    private static List<BenchResult> BenchKernels(CommandContext context, BenchRun run, JsonObject document)
+    private static List<BenchResult> BenchKernels(CommandContext context, BenchRun run, JsonObject document, HostWatch watch)
     {
         var kernels = (context.Option("--kernels") ?? string.Join(',', KernelBench.Names))
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(k => k.ToLowerInvariant()).ToList();
@@ -506,7 +566,7 @@ internal sealed class BenchCommand : Command
         List<BenchResult> results;
         using (var progress = new ProgressLine(context, "kernels"))
         {
-            results = KernelBench.Run(device, kernels, repeats, small, formats, settle, step =>
+            results = KernelBench.Run(device, kernels, repeats, small, formats, settle, watch, step =>
             {
                 progress.Erase();
                 context.Detail($"  {step}");
@@ -515,6 +575,7 @@ internal sealed class BenchCommand : Command
             }, result =>
             {
                 progress.Erase();
+                WarnUnavailable(context, device, watch);
                 // The JIT's share of the first call: .NET compiling the call's path, apart from the device's work.
                 string jit = result.ColdJitMs is { } jitMs
                     ? Messages.T(" ({0} ms of it compiling {1} methods)", Format(jitMs), result.ColdJitMethods ?? 0)
@@ -588,9 +649,11 @@ internal sealed class BenchCommand : Command
         : string.Create(CultureInfo.InvariantCulture, $"{time.TotalMilliseconds:0.##}ms");
 
     // Several runs in one table: one row per measurement and a column per run (kernels on a few devices), or one row
-    // per run and a column per measurement (a model's few measurements over many devices and formats).
-    private static void WritePivot(CommandContext context, List<string> labels, List<(string Label, BenchResult Result)> all)
+    // per run and a column per measurement (a model's few measurements over many devices and formats). A run in `onHost` is
+    // marked in its heading: its device ran no kernel of its own.
+    private static void WritePivot(CommandContext context, List<string> labels, List<(string Label, BenchResult Result)> all, HashSet<string> onHost)
     {
+        string Shown(string label) => onHost.Contains(label) ? Messages.T("{0} (on the host)", label) : label;
         var names = all.Select(p => (p.Result.Name, p.Result.Unit)).Distinct().ToList();
         var byKey = all.GroupBy(p => (p.Label, p.Result.Name)).ToDictionary(g => g.Key, g => g.First().Result);
         bool cold = all.Any(p => p.Result.Cold is not null);                 // kernels: each run's cold value beside its warm one
@@ -599,25 +662,27 @@ internal sealed class BenchCommand : Command
         context.Write("");
         if (names.Count >= labels.Count)
         {
-            context.Table(["Measurement", "Unit", .. labels.SelectMany(l => cold ? new[] { l, $"{l} cold" } : [l])],
+            context.Table(["Measurement", "Unit", .. labels.Select(Shown).SelectMany(l => cold ? new[] { l, $"{l} cold" } : [l])],
                 names.Select(n => (IReadOnlyList<string>)[n.Name, n.Unit, .. labels.SelectMany(l => Cells(l, n.Name))]));
         }
         else
         {
             context.Table(["Run", .. names.SelectMany(n => cold ? new[] { $"{n.Name} ({n.Unit})", $"{n.Name} cold ({n.Unit})" } : [$"{n.Name} ({n.Unit})"])],
-                labels.Select(l => (IReadOnlyList<string>)[l, .. names.SelectMany(n => Cells(l, n.Name))]));
+                labels.Select(l => (IReadOnlyList<string>)[Shown(l), .. names.SelectMany(n => Cells(l, n.Name))]));
         }
     }
 
     // The change of every result that the saved run also has (matched by run label and name), as a table and as JSON.
     // Kernel results saved by the same timing method compare warm with warm and cold with cold; results saved before
-    // the method was recorded (the mean after one warm-up call) still compare, with a note that the method changed.
+    // the method was recorded (the mean after one warm-up call) still compare, with a note that the method changed; so do
+    // results of a device whose kernels were unavailable then, with a note that they are the host's.
     private static JsonObject Compare(CommandContext context, string name, JsonObject saved, List<(string Label, BenchResult Result)> results, string? timing)
     {
         var before = (saved["results"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(r => r["name"] is not null && r["value"] is not null)
             .GroupBy(r => Key((string?)r["run"] ?? "", (string)r["name"]!))
-            .ToDictionary(g => g.Key, g => (Value: (double)g.First()["value"]!, Cold: g.First()["cold"] is JsonValue c && c.TryGetValue(out double cold) ? cold : (double?)null));
+            .ToDictionary(g => g.Key, g => (Value: (double)g.First()["value"]!, Cold: g.First()["cold"] is JsonValue c && c.TryGetValue(out double cold) ? cold : (double?)null,
+                Host: g.First()["host_fallbacks"] is JsonValue h && h.TryGetValue(out long host) ? host : (long?)null));
         string? savedTiming = (string?)saved["timing"] ?? ((string?)saved["kind"] == "kernels" ? "mean-after-one-warmup" : null);
         bool sameTiming = savedTiming == timing;
         var rows = new JsonArray();
@@ -650,6 +715,8 @@ internal sealed class BenchCommand : Command
                 ["cold"] = r.Cold,
                 ["saved_cold"] = old.Cold,
                 ["cold_change"] = coldChange,
+                ["host_fallbacks"] = r.Host?.Calls,
+                ["saved_host_fallbacks"] = old.Host,
             });
             table.Add([shown, Format(r.Value), Format(old.Value), r.Unit, Change(change, better), Change(coldChange, coldBetter)]);
         }
@@ -658,6 +725,16 @@ internal sealed class BenchCommand : Command
         if (!sameTiming && timing is not null)
         {
             context.Write(Messages.T("  '{0}' was timed another way ({1}, now {2}): a change includes the method's", name, savedTiming ?? "unknown", timing));
+        }
+
+        // One run keeps its reason at the top, several each their own.
+        var unavailable = new JsonObject();
+        foreach (var run in (saved["runs"] as JsonArray)?.OfType<JsonObject>() ?? [saved])
+        {
+            if ((string?)run["kernels_unavailable"] is { } reason && (string?)run["device"] is { } device && unavailable.TryAdd(device, reason))
+            {
+                context.Write(Messages.T("  '{0}' was measured while {1}'s kernels were unavailable ({2}): its numbers there are the CPU's", name, device, reason));
+            }
         }
 
         if (table.Count == 0)
@@ -672,7 +749,8 @@ internal sealed class BenchCommand : Command
 
         return new JsonObject
         {
-            ["name"] = name, ["date"] = saved["date"]?.DeepClone(), ["timing"] = savedTiming, ["same_timing"] = sameTiming, ["results"] = rows,
+            ["name"] = name, ["date"] = saved["date"]?.DeepClone(), ["timing"] = savedTiming, ["same_timing"] = sameTiming,
+            ["saved_kernels_unavailable"] = unavailable.Count > 0 ? unavailable : null, ["results"] = rows,
         };
     }
 
@@ -742,6 +820,8 @@ internal sealed class BenchCommand : Command
         ["cold_jit_methods"] = r.ColdJitMethods,
         ["warmup_calls"] = r.WarmupCalls,
         ["settled"] = r.Settled,
+        ["host_fallbacks"] = r.Host?.Calls,
+        ["host_operations"] = OperationsJson(r.Host),
     };
 
     private static string Format(double value) => value.ToString(Math.Abs(value) >= 100 ? "F0" : Math.Abs(value) >= 10 ? "F1" : "F2", CultureInfo.InvariantCulture);

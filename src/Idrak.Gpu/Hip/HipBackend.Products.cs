@@ -330,7 +330,7 @@ internal sealed unsafe partial class HipBackend
         int blocks = (int)((words + GcnKernels.PackedGemvWords - 1) / GcnKernels.PackedGemvWords);
         var (depth, wanted) = tail.Residual is not null
             ? (GcnKernels.PackedGemvDefaultDepth, GemvSplitCount(DeviceLimits.ComputeUnits, blocks, k, ForcedGemvSplits))
-            : PackedChoice(format, variant, m, n, k, blocks, (d, s) => PackedFewRowsWith(format, x, packed, scales, y, m, n, k, variant, up, default, d, s));
+            : PackedChoice(format, variant, x, packed, scales, y, m, n, k, up, blocks);
         return PackedFewRowsWith(format, x, packed, scales, y, m, n, k, variant, up, tail, depth, wanted);
     }
 
@@ -361,63 +361,56 @@ internal sealed unsafe partial class HipBackend
         }
 
         bool scaled = format == Weights.Int8;
-        var part = count > 1 ? Allocate(count * m * n, zeroed: false) : null;
+        using var part = count > 1 ? Scratch(count * m * n) : default;           // the pool reuses it after the queued launches
         ulong counters = lastBlock && (count > 1 || addNorm) ? P(Counters(columnBlocks + 1)) : 0UL;
-        try
+        if (Profiling)
         {
+            string form = counters != 0 ? " (last block)" : "";
+            double flops = 2.0 * m * n * k + (kernel == GcnKernels.PackedGemvVariant.AddNorm ? Cost("gemv_addnorm_f32", 1).Flops * m * n : 0);
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{name} {m}x{n}x{k}{(count > 1 ? $" split {count}" : "")}{form}"), flops);
+        }
+
+        ulong scaleAddress = format is Weights.Int8 or Weights.Int4 ? P(scales!) : 0UL;
+        ulong partAddress = count > 1 ? part.Address : P(y);
+        if (kernel == GcnKernels.PackedGemvVariant.AddNorm)
+        {
+            LaunchProduct(function, columnBlocks, count, 1, P(x), P(packed), scaleAddress, P(y), partAddress, U(m), U(n), U(k), (ulong)words, U(chunk), U(count),
+                counters, P(tail.Residual!), P(tail.Sum!), P(tail.Gain!), P(tail.Normalized!), tail.YGain is null ? 0UL : P(tail.YGain), F(tail.Eps), F(tail.Offset),
+                F(tail.YEps), F(tail.YOffset), tail.YGain is null ? 0UL : 1UL);
+        }
+        else if (up is null)
+        {
+            LaunchProduct(function, columnBlocks, count, 1, P(x), P(packed), scaleAddress, P(y), partAddress, U(m), U(n), U(k), (ulong)words, U(chunk), U(count),
+                counters);
+        }
+        else
+        {
+            LaunchProduct(function, columnBlocks, count, 1, P(x), P(packed), scaleAddress, P(y), partAddress, U(m), U(n), U(k), (ulong)words, U(chunk), U(count),
+                counters, P(up));
+        }
+
+        if (normalizing is not null)
+        {
+            // The splits' sums in split order (int8 scaled), or y itself, then the residual and the norms, a block a row.
             if (Profiling)
             {
-                string form = counters != 0 ? " (last block)" : "";
-                double flops = 2.0 * m * n * k + (kernel == GcnKernels.PackedGemvVariant.AddNorm ? Cost("gemv_addnorm_f32", 1).Flops * m * n : 0);
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{name} {m}x{n}x{k}{(count > 1 ? $" split {count}" : "")}{form}"), flops);
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"gemv_addnorm_f32 {m}x{n}{(count > 1 ? $" split {count}" : "")}"),
+                    Cost("gemv_addnorm_f32", count).Flops * m * n);
             }
 
-            ulong scaleAddress = format is Weights.Int8 or Weights.Int4 ? P(scales!) : 0UL;
-            ulong partAddress = part is null ? P(y) : P(part);
-            if (kernel == GcnKernels.PackedGemvVariant.AddNorm)
-            {
-                LaunchProduct(function, columnBlocks, count, 1, P(x), P(packed), scaleAddress, P(y), partAddress, U(m), U(n), U(k), (ulong)words, U(chunk), U(count),
-                    counters, P(tail.Residual!), P(tail.Sum!), P(tail.Gain!), P(tail.Normalized!), tail.YGain is null ? 0UL : P(tail.YGain), F(tail.Eps), F(tail.Offset),
-                    F(tail.YEps), F(tail.YOffset), tail.YGain is null ? 0UL : 1UL);
-            }
-            else if (up is null)
-            {
-                LaunchProduct(function, columnBlocks, count, 1, P(x), P(packed), scaleAddress, P(y), partAddress, U(m), U(n), U(k), (ulong)words, U(chunk), U(count),
-                    counters);
-            }
-            else
-            {
-                LaunchProduct(function, columnBlocks, count, 1, P(x), P(packed), scaleAddress, P(y), partAddress, U(m), U(n), U(k), (ulong)words, U(chunk), U(count),
-                    counters, P(up));
-            }
-
-            if (normalizing is not null)
-            {
-                // The splits' sums in split order (int8 scaled), or y itself, then the residual and the norms, a block a row.
-                if (Profiling)
-                {
-                    LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"gemv_addnorm_f32 {m}x{n}{(count > 1 ? $" split {count}" : "")}"),
-                        Cost("gemv_addnorm_f32", count).Flops * m * n);
-                }
-
-                LaunchKernel(normalizing, (uint)Math.Min(m, DeviceLimits.MaxGridDimX), 1, part is null ? P(y) : P(part), part is not null && scaled ? P(scales!) : 0UL, P(y),
-                    P(tail.Residual!), P(tail.Sum!), P(tail.Gain!), P(tail.Normalized!), tail.YGain is null ? 0UL : P(tail.YGain), U(n), U(count), U(m * n),
-                    F(tail.Eps), F(tail.Offset), F(tail.YEps), F(tail.YOffset), tail.YGain is null ? 0UL : 1UL, U(m));
-            }
-            else if (finish is not null)
-            {
-                int size = m * n;
-                if (Profiling)
-                {
-                    LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"int8_gemv_finish_f32 {m}x{n} split {count}"), (double)count * size);
-                }
-
-                LaunchProduct(finish, (int)PointwiseBlocks(size), 1, 1, P(part!), scaled ? P(scales!) : 0UL, P(y), U(n), U(size), U(count), U(size));
-            }
+            LaunchKernel(normalizing, (uint)Math.Min(m, DeviceLimits.MaxGridDimX), 1, partAddress, count > 1 && scaled ? P(scales!) : 0UL, P(y),
+                P(tail.Residual!), P(tail.Sum!), P(tail.Gain!), P(tail.Normalized!), tail.YGain is null ? 0UL : P(tail.YGain), U(n), U(count), U(m * n),
+                F(tail.Eps), F(tail.Offset), F(tail.YEps), F(tail.YOffset), tail.YGain is null ? 0UL : 1UL, U(m));
         }
-        finally
+        else if (finish is not null)
         {
-            part?.Release();                                                     // the pool reuses it after the queued launches
+            int size = m * n;
+            if (Profiling)
+            {
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"int8_gemv_finish_f32 {m}x{n} split {count}"), (double)count * size);
+            }
+
+            LaunchProduct(finish, (int)PointwiseBlocks(size), 1, 1, partAddress, scaled ? P(scales!) : 0UL, P(y), U(n), U(size), U(count), U(size));
         }
 
         return true;
