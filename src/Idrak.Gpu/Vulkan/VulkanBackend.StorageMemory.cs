@@ -27,8 +27,8 @@ internal enum StorageMemory
 // use, and which one its kernels read fastest is the device's own matter: an integrated GPU (measured on a laptop APU)
 // read its device-local carve-out at 39 GB/s in an element-wise kernel but host-cached (snooped) system memory at 27,
 // while that cached memory took uploads twice as fast. So the valid candidates (StorageCandidates) are each measured
-// when the backend starts: a few-MiB element-wise kernel's bandwidth on the device, and upload and download bandwidth on
-// the host, medians of rounds after a warm-up. The cost model (ChooseStorage) favors the device's reads, since decoding
+// when the backend starts: an element-wise kernel's bandwidth on the device over more memory than its caches hold, and upload
+// and download bandwidth on the host, the best of several turns. The cost model (ChooseStorage) favors the device's reads, since decoding
 // is bound by the device reading weights while each weight is uploaded once: the candidate the kernel runs fastest on,
 // unless another runs within 3% of it (TuneMargin) and uploads faster. The choice and the measured numbers are cached
 // with the other runtime choices (VulkanBackend.Tuning.cs: per device, driver and power source).
@@ -329,90 +329,119 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // Measures every candidate in turn (each in use while measured): Rounds rounds after a warm-up, each an upload and a
-    // download of a few-MiB storage and Runs element-wise additions over three such storages (two read, one
-    // written), timed from the host with the device drained before and after; medians count. A candidate whose memory
-    // runs out is left out. Staging over a memory type a mapped candidate also measured reuses its device number (the
-    // kernel reads the same memory). Leaves no storage, page or staging buffer behind, and resets the dispatch counters.
+    // Measures the candidates in turns (each in use while measured), every other one in the opposite order, and keeps the best
+    // numbers of each, until the device's two best of every candidate agree (TuneMargin) or StorageTurns are over: a device that
+    // raises its clocks as it works, or another program at work during some of them, favors none. Leaves no storage, page or
+    // staging buffer behind, and resets the dispatch counters.
     private List<StorageTiming> MeasureStorage()
     {
-        const int Length = 1 << 20, Rounds = 5, Runs = 8;          // 4 MiB storages
         using var quiet = DeviceException.Handled();                // a candidate that fails is left out
-        var data = new float[Length];
-        for (int i = 0; i < Length; i++)
+        var data = new float[StorageProbe];
+        for (int i = 0; i < data.Length; i++)
         {
             data[i] = i % 1000 * 1e-3f;
         }
 
-        var timings = new List<StorageTiming>();
-        var deviceByType = new Dictionary<int, double>();
-        var order = _storageCandidates.Where(c => c.Kind != StorageMemory.Staging).Concat(_storageCandidates.Where(c => c.Kind == StorageMemory.Staging));
-        foreach (var candidate in order)
+        var best = new Dictionary<StorageMemory, StorageTiming>();
+        var next = new Dictionary<StorageMemory, double>();         // the second best device number
+        StorageCandidate[] order = [.. _storageCandidates.Where(c => c.Kind != StorageMemory.Staging), .. _storageCandidates.Where(c => c.Kind == StorageMemory.Staging)];
+        for (int turn = 0; turn < StorageTurns && (turn < 2 || best.Values.Any(t => next.GetValueOrDefault(t.Kind) < TuneMargin * t.Device)); turn++)
         {
-            UseStorage(candidate);
-            Storage[] s = [];
-            try
+            foreach (var candidate in turn % 2 == 0 ? order : [.. Enumerable.Reverse(order)])
             {
-                s = [Allocate(Length, zeroed: false), Allocate(Length, zeroed: false), Allocate(Length, zeroed: false)];
-                List<double> device = [], upload = [], download = [];
-                bool reuse = deviceByType.TryGetValue(candidate.Type, out double known);
-                for (int round = -1; round < Rounds; round++)                // round -1 warms up, untimed
+                if (MeasureStorage(candidate, data) is not { } timing)
                 {
-                    Synchronize();
-                    long start = Stopwatch.GetTimestamp();
-                    Upload(data, s[0]);
-                    Synchronize();
-                    upload.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
-                    Upload(data, s[1]);
-                    if (!reuse)
-                    {
-                        Synchronize();
-                        start = Stopwatch.GetTimestamp();
-                        for (int d = 0; d < Runs; d++)
-                        {
-                            Binary(BinaryOp.Add, s[0], s[1], s[2], Length);
-                        }
-
-                        Synchronize();
-                        device.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
-                    }
-
-                    start = Stopwatch.GetTimestamp();
-                    Download(s[2], data);
-                    download.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
-                    if (round < 0)
-                    {
-                        (device, upload, download) = ([], [], []);
-                    }
+                    continue;
                 }
 
-                const double Bytes = (double)Length * sizeof(float), Giga = 1e9;
-                double deviceRate = reuse ? known : 3 * Bytes * Runs / Math.Max(Median(device), 1e-9) / Giga;
-                deviceByType.TryAdd(candidate.Type, deviceRate);
-                timings.Add(new StorageTiming(candidate.Kind, Math.Round(deviceRate, 2), Math.Round(Bytes / Math.Max(Median(upload), 1e-9) / Giga, 2),
-                    Math.Round(Bytes / Math.Max(Median(download), 1e-9) / Giga, 2)));
-            }
-            catch (Exception ex) when (ex is ResourceLimitExceededException or VulkanException)
-            {
-            }
-            finally
-            {
-                foreach (var storage in s)
+                if (best.TryGetValue(candidate.Kind, out var known))
                 {
-                    storage.Release();
+                    next[candidate.Kind] = Math.Max(next.GetValueOrDefault(candidate.Kind), Math.Min(known.Device, timing.Device));
+                    timing = new(candidate.Kind, Math.Max(known.Device, timing.Device), Math.Max(known.Upload, timing.Upload), Math.Max(known.Download, timing.Download));
                 }
 
-                ReleaseMeasured();
-                lock (_gate)
-                {
-                    (Dispatches, Submissions, Barriers) = (0, 0, 0);
-                }
+                best[candidate.Kind] = timing;
             }
         }
 
-        // In candidate order (the cost model breaks ties by it).
-        timings.Sort((a, b) => a.Kind.CompareTo(b.Kind));
-        return timings;
+        // The kernel reads one memory type alike, however the host reaches it (staging over a type also mapped).
+        foreach (var type in _storageCandidates.Where(c => best.ContainsKey(c.Kind)).GroupBy(c => c.Type))
+        {
+            double device = type.Max(c => best[c.Kind].Device);
+            foreach (var candidate in type)
+            {
+                best[candidate.Kind] = best[candidate.Kind] with { Device = device };
+            }
+        }
+
+        return [.. best.Values.OrderBy(t => t.Kind)];               // in candidate order (the cost model breaks ties by it)
+    }
+
+    // The values of each of the three storages a candidate is measured with (16 MiB): weights take hundreds of MiB, and what
+    // a memory costs beyond the device's caches and the reach of its address translation does not show in a few.
+    private const int StorageProbe = 4 << 20;
+
+    // The turns of a candidate at most.
+    private const int StorageTurns = 8;
+
+    // One turn of a candidate: rounds after a warm-up, each an upload and a download of a storage and Runs element-wise additions
+    // over three (two read, one written), timed from the host with the device drained before and after; the fastest count. Null
+    // when its memory runs out.
+    private StorageTiming? MeasureStorage(StorageCandidate candidate, float[] data)
+    {
+        const int Rounds = 2, Runs = 8;
+        UseStorage(candidate);
+        Storage[] s = [];
+        try
+        {
+            s = [Allocate(data.Length, zeroed: false), Allocate(data.Length, zeroed: false), Allocate(data.Length, zeroed: false)];
+            Upload(data, s[1]);
+            List<double> device = [], upload = [], download = [];
+            for (int round = -1; round < Rounds; round++)                    // round -1 warms up, untimed
+            {
+                Synchronize();
+                long start = Stopwatch.GetTimestamp();
+                Upload(data, s[0]);
+                Synchronize();
+                upload.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
+                start = Stopwatch.GetTimestamp();
+                for (int d = 0; d < Runs; d++)
+                {
+                    Binary(BinaryOp.Add, s[0], s[1], s[2], data.Length);
+                }
+
+                Synchronize();
+                device.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
+                start = Stopwatch.GetTimestamp();
+                Download(s[2], data);
+                download.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
+                if (round < 0)
+                {
+                    (device, upload, download) = ([], [], []);
+                }
+            }
+
+            double bytes = (double)data.Length * sizeof(float);
+            double Rate(double moved, List<double> seconds) => Math.Round(moved / Math.Max(seconds.Min(), 1e-9) / 1e9, 2);
+            return new(candidate.Kind, Rate(3 * bytes * Runs, device), Rate(bytes, upload), Rate(bytes, download));
+        }
+        catch (Exception ex) when (ex is ResourceLimitExceededException or VulkanException)
+        {
+            return null;
+        }
+        finally
+        {
+            foreach (var storage in s)
+            {
+                storage.Release();
+            }
+
+            ReleaseMeasured();
+            lock (_gate)
+            {
+                (Dispatches, Submissions, Barriers) = (0, 0, 0);
+            }
+        }
     }
 
     /// <summary>The storage memory and how it was chosen, with the measured numbers (benchmark headers).</summary>
