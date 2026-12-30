@@ -9,8 +9,8 @@ namespace Idrak.Cli.Commands;
 
 /// <summary>
 /// <c>idrak quantize MODEL -w FORMAT</c>: packs the model's weights in a registered packed format on the chosen device,
-/// reports the size against float32 and a quick quality check (perplexity of a short text in both), and with
-/// <c>--out DIR</c> writes the packed weights.
+/// reports the size against float32 and a quick quality check (perplexity of a short text in both). With
+/// <c>--out DIR</c> it writes the model in that format as a folder every command loads, and measures that folder.
 /// </summary>
 internal sealed class QuantizeCommand : Command
 {
@@ -26,7 +26,8 @@ internal sealed class QuantizeCommand : Command
 
         Options:
           -w, --weights F  int8, int4, bf16 or any registered packed format (plug-ins add more with --plugin)
-          -o, --out DIR    write the packed weights (weights.bin), the config and tokenizer files, and quantize.json
+          -o, --out DIR    write the model in that format as a folder every command loads (model.safetensors, config,
+                           tokenizer, quantize.json with the numbers); the size and perplexity are then that folder's
               --text FILE  the text the perplexity is measured on (default a short built-in paragraph)
               --tokens N   at most N tokens of it (default 256)
           -f, --force      write into a folder that is not empty
@@ -36,9 +37,7 @@ internal sealed class QuantizeCommand : Command
           idrak quantize Qwen/Qwen3-0.6B -w int4
           idrak quantize ./model -w int8 -o ./model-int8 -d vulkan:0
 
-        Gap: the library packs weights while it loads a checkpoint and has no loader for packed weights yet, so
-        chat, run and serve pack at load time (-w FORMAT gives the same weights); weights.bin is the packed module
-        as Module.Save writes it, for Module.Load into a model loaded with the same format.
+        Convert writes such a folder too, a piece at a time and in a type for each part, but measures nothing.
         """;
 
     public override IReadOnlyCollection<string> ValueOptions => ["--weights", "--out", "--text", "--tokens"];
@@ -54,6 +53,7 @@ internal sealed class QuantizeCommand : Command
             ?? throw new UsageException("Missing -w FORMAT (int8, int4, bf16 or a registered packed format).");
         _ = MemoryCommand.BytesPerValue(format);                                  // an unknown format is a usage error before loading
         string? output = context.Option("--out");
+        var written = output is null ? null : ModelWork.ParseType("--weights", format, copies: true);
         if (output is not null)
         {
             ModelWork.CheckOutput(context, output);
@@ -72,14 +72,23 @@ internal sealed class QuantizeCommand : Command
         long floatBytes;
         double floatPerplexity;
         int[] tokens;
-        using (var reference = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, null, null, null, null), autoWeights: false))
+        using (var reference = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, null, null, null, null), autoWeights: false, keepPacked: false))
         {
             tokens = ModelWork.CheckTokens(context, reference, limit);
             floatBytes = ModelWork.Bytes(reference.Network);
             floatPerplexity = ModelWork.Perplexity(reference, tokens);
         }
 
-        using var packed = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, format, null, null, null));
+        if (output is not null)
+        {
+            using var model = ModelWork.LoadToSave(context, local.Folder, null, out _);
+            ModelWork.SaveHuggingFace(context, model, output, written!);
+        }
+
+        // What was written: a file's bf16 and f16 weights are held as asked, those of any other type in the file's own. Without
+        // a folder, the weights packed while they load.
+        bool asked = output is null || ReferenceEquals(written, ElementType.BFloat16) || ReferenceEquals(written, ElementType.Float16);
+        using var packed = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(output ?? local.Folder, asked ? format : null, null, null, null), autoWeights: false);
         long packedBytes = ModelWork.Bytes(packed.Network);
         double packedPerplexity = ModelWork.Perplexity(packed, tokens);
         double change = (packedPerplexity / floatPerplexity - 1) * 100;
@@ -94,18 +103,6 @@ internal sealed class QuantizeCommand : Command
 
         if (output is not null)
         {
-            Directory.CreateDirectory(output);
-            packed.Network.Save(Path.Combine(output, "weights.bin"));
-            foreach (string file in Directory.GetFiles(local.Folder))
-            {
-                string fileName = Path.GetFileName(file);
-                if ((fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || fileName.EndsWith(".jinja", StringComparison.OrdinalIgnoreCase))
-                    && fileName is not ("gguf.json" or "model.safetensors.index.json"))
-                {
-                    File.Copy(file, Path.Combine(output, fileName), overwrite: true);
-                }
-            }
-
             File.WriteAllText(Path.Combine(output, "quantize.json"), new JsonObject
             {
                 ["source"] = local.File ?? local.Folder,
@@ -115,7 +112,7 @@ internal sealed class QuantizeCommand : Command
                 ["floatPerplexity"] = floatPerplexity,
                 ["tokens"] = tokens.Length,
             }.ToJsonString(CommandContext.JsonOutput));
-            context.Write($"Wrote {output} (weights.bin, config and tokenizer files, quantize.json).");
+            context.Write($"Wrote {output}, {Units.Bytes(ModelCache.FolderBytes(output))}: idrak run {output}");
         }
 
         context.WriteJson(new JsonObject

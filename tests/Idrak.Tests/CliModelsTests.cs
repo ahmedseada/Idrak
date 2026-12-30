@@ -248,8 +248,22 @@ internal abstract partial class DesktopTests : Tests
             var q = ModelsJson(["quantize", hf, "-w", "int4", "-o", Path.Combine(folder, "q4"), .. c]);
             double ppl = (double)q["perplexity"]!, reference = (double)q["floatPerplexity"]!;
             Check((long)q["bytes"]! < (long)q["floatBytes"]! / 2 && double.IsFinite(ppl) && Math.Abs(ppl / reference - 1) < 0.25
-                  && File.Exists(Path.Combine(folder, "q4", "weights.bin")) && File.Exists(Path.Combine(folder, "q4", "quantize.json")), $"quantize: {q}");
+                  && File.Exists(Path.Combine(folder, "q4", "model.safetensors")) && File.Exists(Path.Combine(folder, "q4", "quantize.json")), $"quantize: {q}");
             Check(ModelsCli(["quantize", hf, "-w", "int4", "-o", Path.Combine(folder, "q4"), .. c]).Code == 2, "a non-empty output needs --force");
+
+            // What it writes is a model like any other, and its size is that of the type, whichever type.
+            using (var model = PretrainedModel.Load(Path.Combine(folder, "q4"), new PretrainedOptions { Device = device }))
+            {
+                Check(model.Tokenizer is not null, "the quantized folder loads");
+            }
+
+            var again = ModelsJson(["quantize", hf, "-w", "q8_0", "-o", Path.Combine(folder, "q8"), .. c]);
+            var held = ModelsJson(["quantize", hf, "-w", "q8_0", .. c]);
+            foreach (var q8 in new[] { again, held })
+            {
+                Check((long)q8["bytes"]! < (long)q8["floatBytes"]! / 2 && Math.Abs((double)q8["perplexity"]! / reference - 1) < 0.05, $"quantize to a file format's type: {q8}");
+            }
+
             Check(ModelsJson(["quantize", hf, "-w", "int8", "--dry-run", .. c])["dryRun"]!.GetValue<bool>(), "quantize --dry-run");
             Check(ModelsCli(["quantize", hf, .. c]).Code == 2, "quantize needs -w");
 

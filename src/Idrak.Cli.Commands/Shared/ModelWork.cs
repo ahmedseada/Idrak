@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Devices;
 using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
@@ -18,16 +19,16 @@ internal static class ModelWork
         + "Each step looks at the tokens so far, scores every word in the vocabulary and picks the next one. "
         + "Smaller weight formats save memory and time, and a short check like this one shows how much quality they cost.";
 
-    /// <summary>Bytes the model's parameters and buffers take on its device (packed weights at their packed size; tied tensors once).</summary>
+    /// <summary>Bytes the model's parameters and buffers take on its devices, each in the type it is held in (tied tensors once).</summary>
     public static long Bytes(Module network)
     {
-        var seen = new HashSet<Tensor>(ReferenceEqualityComparer.Instance);
+        var seen = new HashSet<Storage>(ReferenceEqualityComparer.Instance);
         long bytes = 0;
         foreach (var tensor in network.Parameters().Concat(network.Buffers()))
         {
-            if (seen.Add(tensor))
+            if (seen.Add(tensor.Storage))
             {
-                bytes += tensor.Size * 4L;
+                bytes += tensor.Storage.ByteLength;
             }
         }
 
