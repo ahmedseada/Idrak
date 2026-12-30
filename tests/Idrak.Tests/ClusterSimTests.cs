@@ -403,6 +403,9 @@ internal abstract partial class DesktopTests : Tests
             return;
         }
 
+        var named = MachineFacts.Gather().Devices.Select(d => d.Device).ToList();
+        Check(named.Contains("cpu") && !named.Exists(d => d.StartsWith("deferred", StringComparison.Ordinal)),
+            $"a machine's devices are those a rank can run on, not the deferred one: {string.Join(", ", named)}");
         var builder = new TopologyBuilder(ClusterFacts);
         var asked = new List<TopologyQuestion>();
         string[] answers = ["3", "", "", "mini", "old", "cuda:0,cuda:0", "", "", "", "", "", "6GB", "", "", "", ""];
@@ -477,7 +480,9 @@ internal abstract partial class DesktopTests : Tests
             Terminal.TestInput = new StringReader(answers);
             try
             {
-                (exit, output, error) = Cli("cluster", "init", "-o", Path.Combine(folder, "coloured.json"), "--color", "always");
+                // NO_COLOR wins over --color always: the shell the tests run in may set it.
+                WithVariables(new Dictionary<string, string?> { ["NO_COLOR"] = null }, () =>
+                    (exit, output, error) = Cli("cluster", "init", "-o", Path.Combine(folder, "coloured.json"), "--color", "always"));
             }
             finally
             {

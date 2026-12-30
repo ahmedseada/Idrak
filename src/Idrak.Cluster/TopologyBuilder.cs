@@ -73,8 +73,9 @@ public sealed record MachineFacts(string HostName, string? Address, string? Adap
         }
 
         // A device a backend does not list because another backend drives its card (vulkan:0 beside cuda:0) is still a
-        // device a rank can name: it is listed with its twin's memory (the same UUID), without starting a backend for it.
-        foreach (var provider in DeviceProviders.All.Where(p => p.Name != SimulatedDevices.Kind))
+        // device a rank can name: it is listed with its twin's memory (the same UUID), without starting a backend for it. No
+        // rank runs on the deferred device, which holds no values.
+        foreach (var provider in DeviceProviders.All.Where(p => p.Name is not (SimulatedDevices.Kind or DeferredTensors.Kind)))
         {
             for (int i = 0; i < provider.Count; i++)
             {
