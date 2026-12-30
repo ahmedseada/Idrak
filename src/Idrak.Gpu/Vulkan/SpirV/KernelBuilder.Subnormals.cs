@@ -37,17 +37,105 @@ internal sealed partial class KernelBuilder
 
         if (any is { } some)
         {
-            If(some, () =>
-            {
-                for (int i = 0; i < products.Length; i++)
-                {
-                    products[i].V = MulBits(left[i], right[i], products[i].V);
-                }
-            });
+            If(some, () => Each(products, v => MulExact(v[0], v[1]), left, right));
         }
 
         return [.. products.Select(p => p.V)];
     }
+
+    /// <summary>a[i] − b, each rounded alone, subnormals kept: one test for all of them.</summary>
+    public Val[] SubKept(ReadOnlySpan<Val> a, Val b)
+    {
+        var left = a.ToArray();
+        var minus = (b.AsUInt() ^ UInt(SignBit)).AsFloat();
+        var sums = new Var[left.Length];
+        Val? any = null;
+        for (int i = 0; i < sums.Length; i++)
+        {
+            sums[i] = Local(AddRounded(left[i], minus));
+
+            // Both small (AddKept); two zeros are the device's own, and frequent (a code of 0 beside a zero point of 0).
+            var lost = Small(left[i]) & ((left[i].AsUInt() | b.AsUInt()) << 1).Ne(UInt(0));
+            any = any is { } known ? known | lost : lost;
+        }
+
+        if (any is { } some)
+        {
+            If(some & Small(b), () => Each(sums, v => Select(Small(v[0]), Lower(AddRounded(Raise(v[0]), Raise(minus))), AddRounded(v[0], minus)), left));
+        }
+
+        return [.. sums.Select(s => s.V)];
+    }
+
+    /// <summary>a · b rounded alone, subnormals kept, without a branch: for one that is almost never taken (<see cref="Guarded"/>).</summary>
+    public Val MulExact(Val a, Val b) => MulBits(a, b, MulRounded(a, b));
+
+    /// <summary>
+    /// values[i] where <paramref name="plain"/>, one test for all, tells the device's own operations gave them right; else
+    /// <paramref name="exact"/> of the i-th of every input, worked out again behind a branch.
+    /// </summary>
+    public Val[] Guarded(Val[] values, Val plain, Func<Val[], Val> exact, params Val[][] inputs)
+    {
+        Var[] results = [.. values.Select(Local)];
+        If(!plain, () => Each(results, exact, inputs));
+        return [.. results.Select(r => r.V)];
+    }
+
+    // The arrays of a loop over values (Each) by their length: one set for all loops, none within another.
+    private readonly Dictionary<int, List<SharedArray>> _each = [];
+
+    // results[i] = work(the i-th of every input), for a branch almost never taken: from a few values on as a loop over arrays,
+    // its work once in the kernel. The work once a value is most of such a kernel's operations, and a driver takes seconds to
+    // compile what never runs. An input that is one value throughout is read as it is.
+    private void Each(Var[] results, Func<Val[], Val> work, params Val[][] inputs)
+    {
+        int count = results.Length;
+        if (count < 4)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                results[i].V = work([.. inputs.Select(input => input[i])]);
+            }
+
+            return;
+        }
+
+        if (!_each.TryGetValue(count, out var arrays))
+        {
+            _each[count] = arrays = [LocalArray(count)];
+        }
+
+        var held = new SharedArray?[inputs.Length];
+        for (int j = 0, used = 1; j < inputs.Length; j++)
+        {
+            if (inputs[j].All(v => v.Id == inputs[j][0].Id))
+            {
+                continue;
+            }
+
+            if (used == arrays.Count)
+            {
+                arrays.Add(LocalArray(count));
+            }
+
+            var array = arrays[used++];
+            held[j] = array;
+            for (int i = 0; i < count; i++)
+            {
+                array[Int(i)] = inputs[j][i];
+            }
+        }
+
+        var found = arrays[0];
+        For(Int(0), Int(count), i => found[i] = work([.. inputs.Select((input, j) => held[j] is { } array ? array[i] : input[0])]));
+        for (int i = 0; i < count; i++)
+        {
+            results[i].V = found[Int(i)];
+        }
+    }
+
+    // |x| below 2^-100: from there on, a subnormal is less than half a unit of the other operand of a sum and changes nothing.
+    private Val Small(Val x) => (x.AsUInt() & UInt(MagnitudeBits)) < UInt(27u << 23);
 
     /// <summary>a · b rounded alone, subnormals kept.</summary>
     public Val MulKept(Val a, Val b) => MulKept([a], [b])[0];
@@ -103,8 +191,7 @@ internal sealed partial class KernelBuilder
 
         // From 2^-100 on, a subnormal operand is less than half a unit of the other and changes nothing; below it, both are
         // brought 2^64 up, where the sum rounds the same way, and the result back down.
-        var small = UInt(27u << 23);
-        If(((a.AsUInt() & UInt(MagnitudeBits)) < small) & ((b.AsUInt() & UInt(MagnitudeBits)) < small), () => sum.V = Lower(AddRounded(Raise(a), Raise(b))));
+        If(Small(a) & Small(b), () => sum.V = Lower(AddRounded(Raise(a), Raise(b))));
         return sum.V;
     }
 

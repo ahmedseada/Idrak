@@ -46,8 +46,9 @@ internal sealed partial class VulkanBackend
     internal static long? StoredPanelBytes { get; set; } = BytesSetting("IDRAK_VULKAN_STORED_PANEL_BYTES");
 
     /// <summary>
-    /// The most parts a gradient through stored weights adds each of its sums in (<see cref="StoredWay.Split"/>): the result is
-    /// then the float32 product's to rounding. IDRAK_VULKAN_STORED_PARTS sets it for a process (1: never split, the float32
+    /// The most parts a product of few rows with stored weights, or a gradient through them, adds each of its sums in
+    /// (<see cref="StoredWay.Split"/>): the result is then the float32 product's to rounding, a product's the same bits for any
+    /// number above 1. IDRAK_VULKAN_STORED_PARTS sets it for a process (1: never split, the float32
     /// product's order and bits); by default the number is measured, not splitting among the choices.
     /// </summary>
     internal static int? StoredParts { get; set; } = IntSetting("IDRAK_VULKAN_STORED_PARTS");
@@ -89,23 +90,24 @@ internal sealed partial class VulkanBackend
         /// <summary>The weights expanded a bounded panel of outputs at a time for the float32 product.</summary>
         Panels,
 
-        /// <summary>A transposed product (a gradient) whose sums the invocations of a workgroup add in parts: the float32 product's to rounding, in an order of its own.</summary>
+        /// <summary>A product or a transposed one (a gradient) of few rows whose sums the invocations of a workgroup add in parts: the float32 product's to rounding, in an order of its own.</summary>
         Split,
     }
 
     /// <summary>
     /// A choice of a stored product: how, at which width, the rows of x an invocation takes (Direct), the terms staged a step
-    /// (Tile) or the parts of a sum (Split), the values decoded at a time, and whether the kernel holds the type's small tables
-    /// itself (Direct, Split).
+    /// (Tile) or the parts of a sum (Split), the values decoded at a time, whether the kernel holds the type's small tables
+    /// itself (Direct, Split), and the outputs an invocation of a product in parts adds side by side.
     /// </summary>
-    internal readonly record struct StoredChoice(StoredWay Way, int Width, int Rows = 1, int Depth = 0, int Lanes = 1, bool Inside = false)
+    internal readonly record struct StoredChoice(StoredWay Way, int Width, int Rows = 1, int Depth = 0, int Lanes = 1, bool Inside = false, int Columns = 1)
     {
         // The choice as the tuning keeps it: bits 0 to 1 how, 2 to 5 log2 of the rows, 6 to 9 of the depth, 10 to 13 of the
-        // lanes, 14 whether the tables are inside.
-        public int Encoded => WithWidth(Width, (int)Way | Log(Rows) << 2 | Log(Depth) << 6 | Log(Lanes) << 10 | (Inside ? 1 << 14 : 0));
+        // lanes, 14 whether the tables are inside, 15 to 17 of the columns.
+        public int Encoded => WithWidth(Width, (int)Way | Log(Rows) << 2 | Log(Depth) << 6 | Log(Lanes) << 10 | (Inside ? 1 << 14 : 0) | Log(Columns) << 15);
 
         public static StoredChoice Of(int encoded) =>
-            new((StoredWay)(encoded & 3), WidthOf(encoded), 1 << (encoded >> 2 & 15), 1 << (encoded >> 6 & 15), 1 << (encoded >> 10 & 15), (encoded & 1 << 14) != 0);
+            new((StoredWay)(encoded & 3), WidthOf(encoded), 1 << (encoded >> 2 & 15), 1 << (encoded >> 6 & 15), 1 << (encoded >> 10 & 15), (encoded & 1 << 14) != 0,
+                1 << (encoded >> 15 & 7));
 
         private static int Log(int value) => System.Numerics.BitOperations.Log2((uint)Math.Max(1, value));
     }
@@ -444,8 +446,9 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        int product = FloatChoice(shape, x, weight, scales, zeros);
-        bool ordered = MatOrdered(product);
+        bool sums = Sums(shape);
+        int product = sums && StoredProduct is null ? 0 : FloatChoice(shape, x, weight, scales, zeros);      // only panels run it
+        bool ordered = sums || MatOrdered(product);
         StoredChoice choice;
         if (StoredProduct is { } forced && (ordered || forced.Way == StoredWay.Panels) && StoredValid(forced, shape))
         {
@@ -459,9 +462,10 @@ internal sealed partial class VulkanBackend
         {
             var layout = shape.Layout ?? default;
             var key = new VulkanTuneKey(VulkanTuneOp.Stored, shape.Format.Id, TuneSizes.Class(shape.M), shape.N, shape.K,
-                (shape.Transposed ? 16 : 0) | (scales is null ? 0 : 2) | (zeros is null ? 0 : 4) | (TablesMeasured(shape) ? 8 : 0) | (StoredParts is null || !shape.Transposed ? 0 : 32) | (ordered ? 0 : 64), layout.BlockColumns, layout.ScaleColumns == 1 ? 1 : 0);
+                (shape.Transposed ? StoredTransposed : 0) | (scales is null ? 0 : 2) | (zeros is null ? 0 : 4) | (TablesMeasured(shape) ? 8 : 0) | (StoredParts is null ? 0 : 32) | (ordered ? 0 : 64), layout.BlockColumns, layout.ScaleColumns == 1 ? 1 : 0);
             choice = StoredFormula(shape, ordered);
-            if (TryTuned(key, out int known) && StoredValid(StoredChoice.Of(known), shape) && (ordered || StoredChoice.Of(known).Way is StoredWay.Split or StoredWay.Panels))
+            if (TryTuned(key, out int known) && StoredValid(StoredChoice.Of(known), shape) && (ordered || StoredChoice.Of(known).Way is StoredWay.Split or StoredWay.Panels)
+                && (shape.Transposed || StoredChoice.Of(known).Way == StoredWay.Split == sums))
             {
                 choice = StoredChoice.Of(known);
             }
@@ -474,6 +478,9 @@ internal sealed partial class VulkanBackend
         RunStoredProduct(choice, shape, product, x, weight, scales, zeros, y);
     }
 
+    // The flag of a transposed product's key.
+    private const int StoredTransposed = 16;
+
     // Measures a stored product's candidates on a scratch output, apart from the operation so its usual calls make no closure.
     private StoredChoice MeasureStored(VulkanTuneKey key, StoredShape shape, StoredChoice fallback, bool ordered, int product, Storage x, Storage weight, Storage? scales, Storage? zeros, Storage y)
     {
@@ -482,9 +489,66 @@ internal sealed partial class VulkanBackend
             (c, s) => RunStoredProduct(StoredChoice.Of(c), shape, product, x, weight, scales, zeros, s[0])));
     }
 
-    // Whether a product's sums may be added in parts: a gradient's of rows that fill less than two tiles, unless one order is
-    // asked for (StoredParts).
-    private bool Splits(in StoredShape shape) => shape.Transposed && StoredParts is not <= 1 && shape.M < 2 * VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
+    // Whether a product's sums are added in parts, unless one order is asked for (StoredParts): a gradient's may be, of rows
+    // that fill less than two tiles; a product's of few rows always are, so its bits never depend on what was measured.
+    private bool Splits(in StoredShape shape) =>
+        StoredParts is not <= 1 && shape.M < (shape.Transposed ? 2 * VulkanKernels.MatPer * VulkanKernels.MatSide(Width) : FewRows);
+
+    private bool Sums(in StoredShape shape) => !shape.Transposed && Splits(shape);
+
+    // The rows of x from which on a product adds in tiles, each output in one chain.
+    private const int FewRows = 16;
+
+    // The outputs from which on a product of few rows is worth its largest candidate's kernel.
+    private const int ManyOutputs = 4096;
+
+    // The values of a unit of a product in parts, the same for every choice (VulkanKernels.StoredSums): about 32 of a row of k.
+    private static int SumUnit(StoredFormat format, int k)
+    {
+        const int Values = 32;
+        var program = format.Program(Values, k)!;
+        int steps = Values / program.Lanes;
+        while (!VulkanKernels.StepsFit(program, steps, k))
+        {
+            steps /= 2;
+        }
+
+        return steps * program.Lanes;
+    }
+
+    // The program of a product whose outputs `parts` invocations share, giving `lanes` values at a time at most, and how often
+    // a pass takes it (0: rows of k are no whole passes).
+    private static (BlockProgram Program, int Steps) SumPass(StoredFormat format, int k, int parts, int lanes)
+    {
+        int taken = VulkanKernels.StoredSumCount / parts * SumUnit(format, k);
+        for (; ; lanes /= 2)
+        {
+            var program = format.Program(lanes, k)!;
+            if (taken % program.Lanes == 0 && VulkanKernels.StepsFit(program, taken / program.Lanes, k) && k % taken == 0)
+            {
+                return (program, taken / program.Lanes);
+            }
+
+            if (lanes <= 1)
+            {
+                return (program, 0);
+            }
+        }
+    }
+
+    // A product of few rows whose outputs `parts` invocations share, each taking `columns` of them (fewer for several rows: an
+    // invocation holds sums for every row and output) and `lanes` values at a time at most: no more than share a scale, where
+    // several do, or one output where few do, whose scales are most of the kernel.
+    private static StoredChoice SumsOf(in StoredShape shape, int width, int parts, int columns, int lanes = StoredFormat.MaxLanes, bool inside = false)
+    {
+        int rows = StoredRowsFor(shape.M);
+        if (shape.Layout is { ScaleColumns: > 1, BlockColumns: var share })
+        {
+            (lanes, columns) = (share & -share) is >= 8 and var together ? (Math.Min(lanes, together), columns) : (lanes, 1);
+        }
+
+        return new(StoredWay.Split, width, rows, parts, SumPass(shape.Format, shape.K, parts, lanes).Program.Lanes, inside, Math.Max(1, Math.Min(columns, 8 / rows)));
+    }
 
     // A gradient of m rows in `parts` parts at most, its invocations each holding `sums` sums at most (as many as the type's
     // program gives values at a time, for each row).
@@ -495,11 +559,16 @@ internal sealed partial class VulkanBackend
             shape.Format.Program(Math.Max(1, sums / rows), shape.K)!.Lanes, inside);
     }
 
-    // Formula: an invocation an output while the rows of x fill less than half a tile, else tiles, at the device's width. A
-    // gradient's sums in parts: more of them for one row, which has fewer invocations. Beside a float32 kernel of another order
-    // (not `ordered`): its panels, or parts.
+    // Formula: few rows in parts; else an invocation an output while the rows of x fill less than half a tile, then tiles, at the
+    // device's width. A gradient's sums in parts: more of them for one row, which has fewer invocations. Beside a float32 kernel
+    // of another order (not `ordered`): its panels, or parts.
     private StoredChoice StoredFormula(in StoredShape shape, bool ordered)
     {
+        if (Sums(shape))
+        {
+            return SumPass(shape.Format, shape.K, 8, StoredFormat.MaxLanes).Steps > 0 ? SumsOf(shape, Width, 8, 4) : SumsOf(shape, Width, VulkanKernels.StoredSumCount, 4);
+        }
+
         if (!ordered)
         {
             return new(StoredWay.Panels, Width);
@@ -543,6 +612,32 @@ internal sealed partial class VulkanBackend
         var all = new List<StoredChoice>();
         int edge = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
         bool splits = Splits(shape);
+        if (Sums(shape))
+        {
+            // Many invocations an output keep the device busy where outputs are few, outputs side by side share x's values where
+            // they are many. All add in one order, and nothing else is tried beside them. Few candidates: each is a kernel the
+            // driver builds first, and the type's small tables are tried inside the kernel in the first of a width alone.
+            foreach (int width in CandidateWidths.Where(w => w <= Width).OrderByDescending(w => w).Take(2))
+            {
+                all.Add(SumsOf(shape, width, 8, 4));
+                if (TablesMeasured(shape))
+                {
+                    all.Add(SumsOf(shape, width, 8, 4, inside: true));
+                }
+
+                all.Add(SumsOf(shape, width, 16, 8, 32));
+            }
+
+            // Half the invocations with twice the sums: the largest kernel to build, which many outputs alone repay.
+            if (shape.N >= ManyOutputs)
+            {
+                all.Add(SumsOf(shape, Width, 8, 8, 32));
+            }
+
+            var few = shape;
+            return all.Where(c => StoredValid(c, few));
+        }
+
         if (splits)
         {
             // Values decoded together share a block's work, parts keep the device busy; the sums an invocation holds are its registers.
@@ -616,7 +711,8 @@ internal sealed partial class VulkanBackend
             case StoredWay.Panels:
                 return PanelsFit(shape);
             case StoredWay.Split:
-                return shape.Transposed && choice.Rows is >= 1 and <= 8 && choice.Depth > 1 && choice.Depth <= Math.Min(choice.Width, StoredParts ?? int.MaxValue);
+                return choice.Rows is >= 1 and <= 8 && choice.Depth > 1 && (shape.Transposed ? choice.Depth <= Math.Min(choice.Width, StoredParts ?? int.MaxValue)
+                    : choice.Depth <= VulkanKernels.StoredSumCount && SumPass(shape.Format, shape.K, choice.Depth, choice.Lanes).Steps > 0);
             default:
                 return false;
         }
@@ -636,18 +732,21 @@ internal sealed partial class VulkanBackend
         int side = VulkanKernels.MatSide(choice.Width), edge = VulkanKernels.MatPer * side;
         // A tile's values fall on every invocation; a transposed product keeps its lanes' sums in registers, for each row.
         int lanes = tile ? Math.Max(1, choice.Depth * edge / (side * side)) : transposed ? Math.Min(choice.Lanes, Math.Max(1, 64 / choice.Rows)) : choice.Lanes;
-        var program = format.Program(lanes, k)!;
-        var form = split ? VulkanKernels.StoredForm.TransposedSplit : (tile, transposed) switch
+        bool sums = split && !transposed;
+        var (program, steps) = sums ? SumPass(format, k, choice.Depth, choice.Lanes) : (format.Program(lanes, k)!, 1);
+        var form = split ? transposed ? VulkanKernels.StoredForm.TransposedSplit : VulkanKernels.StoredForm.Split : (tile, transposed) switch
         {
             (false, false) => VulkanKernels.StoredForm.Direct,
             (false, true) => VulkanKernels.StoredForm.TransposedDirect,
             (true, false) => VulkanKernels.StoredForm.Tile,
             _ => VulkanKernels.StoredForm.TransposedTile,
         };
-        // The sums of every invocation the parts of a split product meet by: as many at a time as workgroup memory holds.
-        int staged = split ? LargestPowerOfTwo(Math.Min(Math.Min(program.Lanes, choice.Depth), (int)(Limits.SharedBytes / sizeof(float) / choice.Width))) : 0;
+        // The sums (a product's outputs, each with an invocation's sums of it) of every invocation the parts of a split product
+        // meet by: as many at a time as workgroup memory holds.
+        int each = sums ? VulkanKernels.StoredSumCount / choice.Depth : 1;
+        int staged = split ? LargestPowerOfTwo(Math.Min(Math.Min(transposed ? program.Lanes : choice.Columns, choice.Depth), (int)(Limits.SharedBytes / sizeof(float) / choice.Width / each))) : 0;
         var kernel = StoredKernelOf(Spec(form, choice.Width, tile ? 1 : choice.Rows, tile || split ? choice.Depth : 0, ScaleForm(scales, layout, program.Lanes), zeros is not null, choice.Inside)
-            with { Staged = staged }, program);
+            with { Staged = staged, Steps = steps, Columns = sums ? choice.Columns : 1 }, program);
         long rowBytes = weight.ElementType.ByteCount(k), bytes = BlockBytes(weight.Length);
         Span<byte> b = stackalloc byte[40];
         for (int first = 0; first < n;)
@@ -656,7 +755,7 @@ internal sealed partial class VulkanBackend
             var window = WindowFrom(first, n, rowBytes, bytes);
             long columns = transposed ? k : window.Count;
             var push = Rows(new Push(b).I(m).I(n).I(k).I(window.First).I(window.Count), rowBytes, window.Skip, scales, layout).Bytes;
-            uint gx = tile ? Groups(columns, edge, Limits.MaxGroupsX) : split ? Groups(k / program.Lanes, choice.Width / choice.Depth, Limits.MaxGroupsX) : Groups(transposed ? k / program.Lanes : columns, choice.Width, Limits.MaxGroupsX);
+            uint gx = tile ? Groups(columns, edge, Limits.MaxGroupsX) : sums ? Groups(columns, (long)choice.Width / choice.Depth * choice.Columns, Limits.MaxGroupsX) : split ? Groups(k / program.Lanes, choice.Width / choice.Depth, Limits.MaxGroupsX) : Groups(transposed ? k / program.Lanes : columns, choice.Width, Limits.MaxGroupsX);
             RunStored(kernel, gx, Groups(m, tile ? edge : choice.Rows, Limits.MaxGroupsY), [x], weight, scales, zeros, [y], push, window.Offset);
             first += window.Count;
         }

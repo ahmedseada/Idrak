@@ -19,6 +19,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: many rows through stored weights in bfloat16, float16 and fp8 (MixedPrecision) give the float32 weights' products in that precision bit for bit, and the input's gradient within rounding of that precision's or, where the device adds it faster in float32, of float32's", OnTheDevice(StoredReducedProducts)),
         ("stored kernels: many rows through packed int8, int4 and bfloat16 weights in float16 and fp8 give the expanded weights' products in that precision bit for bit, none of them in float32", PackedReducedProducts),
         ("stored kernels: scales and zero points of any layout (a value, a part of a step, more than a step, a whole row; blocks of rows) in every stored operation", OnTheDevice(StoredScaleLayouts)),
+        ("stored kernels: scales and zero points at the ends of the float range (zeros, subnormals, just enough to give none, huge) keep every bit: expanded, gathered and in products", OnTheDevice(StoredScaleEnds)),
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
         ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts', the same bits however the device walks a weight's row", OnTheDevice(StoredExpertProducts)),
         ("stored kernels: experts' gated pairs over float32 weights (more of them than a launch takes, some without rows, some with biases) are the two products and the device's gated activation bit for bit, the CPU's bit for bit for ReLU and within 1e-6 (1 + |gate|) (1 + |up|) for SiLU, GELU and tanh", ExpertGatedPairs),
@@ -96,8 +97,7 @@ internal abstract partial class DesktopTests : Tests
                     using var scope = new TensorScope();
                     using var none = Autograd.NoGrad();
                     var x = Tensor.From(RandomFloats(random, m * k), [m, k], device);
-                    float[] a = x.MatMul(plain).ToArray(), b = stored.MatMul(x).ToArray();
-                    Check(SameFloats(a, b, out int at), $"{type} on {device}, {m} rows of {k}: output {at} is {b[Math.Min(at, b.Length - 1)]}, not {a[Math.Min(at, a.Length - 1)]}");
+                    SameProduct(device, x.MatMul(plain).ToArray(), () => stored.MatMul(x).ToArray(), m, $"{type} on {device}, {m} rows of {k}");
                 }
             }
         }
@@ -284,8 +284,7 @@ internal abstract partial class DesktopTests : Tests
                     foreach (int m in new[] { 1, 6, 40 })
                     {
                         var x = Tensor.From(RandomFloats(random, m * k), [m, k], device);
-                        float[] a = x.MatMul(plain).ToArray(), b = stored.MatMul(x).ToArray();
-                        Check(SameFloats(a, b, out int at), $"{what}, {m} rows: output {at} is {b[Math.Min(at, b.Length - 1)]}, not {a[Math.Min(at, a.Length - 1)]}");
+                        SameProduct(device, x.MatMul(plain).ToArray(), () => stored.MatMul(x).ToArray(), m, $"{what}, {m} rows");
                     }
 
                     var g = Tensor.From(RandomFloats(random, 40 * n), [40, n], device);
@@ -293,6 +292,78 @@ internal abstract partial class DesktopTests : Tests
                     device.Backend.BatchedMatMul(g.Storage, plain.Storage, da.Storage, 1, 40, k, n, false, true, 1f);
                     device.Backend.StoredMatMulTransposed(g.Storage, stored.StoredValues.Storage, stored.Scales!.Storage, stored.Zeros?.Storage, db.Storage, 40, n, k, layout);
                     Close(da.ToArray(), db.ToArray(), $"{what}: gradient");
+                }
+            }
+        }
+    }
+
+    // A scale and a zero point for every row, each pair of the ends of the float range and of what the kernels test for: the
+    // expansion, a gathered row and the products of few and many rows, against the CPU's two operations a value.
+    private static void StoredScaleEnds(Device device)
+    {
+        float[] scales = [float.Epsilon, 1e-41f, MathF.ScaleB(1f, -126), MathF.ScaleB(1.5f, -120), MathF.ScaleB(1f, -64), MathF.ScaleB(1f, -63), 0.013f, 1e30f, -0.5f];
+        float[] zeros = [0f, -0f, float.Epsilon, -1e-40f, MathF.ScaleB(1f, -101), MathF.ScaleB(1.25f, -60), MathF.ScaleB(1f, -40), 3f, -7.3f];
+        int n = scales.Length * zeros.Length;
+        const int k = 1024;
+        var random = new Random(109);
+        foreach (var type in new[] { ElementType.Int8, ElementType.Int4, OddBlocks().First() }.Where(t => WeightStorage.Multiplies(device.Backend, t)))
+        {
+            foreach (bool withZeros in new[] { false, true })
+            {
+                float[] s = [.. Enumerable.Range(0, n).Select(r => scales[r % scales.Length])], z = [.. Enumerable.Range(0, n).Select(r => zeros[r / scales.Length])];
+                var (bytes, decoded) = RandomBlocks(type, n * k, random);
+                for (int i = 0; i < decoded.Length; i++)
+                {
+                    decoded[i] = withZeros ? (decoded[i] - z[i / k]) * s[i / k] : decoded[i] * s[i / k];
+                }
+
+                string what = $"{type} on {device}, scales{(withZeros ? " and zero points" : "")} at the ends of the range";
+                string Of(int at) => $"value {at} (scale {s[at / k]:G9}{(withZeros ? $", zero point {z[at / k]:G9}" : "")})";
+                var layout = new StoredScales(1, k, 1);
+                using var stored = StoredWeight.FromStored(type, bytes, k, n, new StoredScaling(s, withZeros ? z : null, layout), device);
+                using var scope = new TensorScope();
+                using var none = Autograd.NoGrad();
+                using (var expanded = stored.Dequantize())
+                {
+                    float[] got = expanded.ToArray(), wanted = Transposed(decoded, n, k);
+                    if (!SameFloats(wanted, got, out int at))
+                    {
+                        Check(false, $"{what}: expanded {Of(at % n * k + at / n)} is {got[at]:G9}, not {wanted[at]:G9}");
+                    }
+                }
+
+                int[] picks = [.. Enumerable.Range(0, n)];
+                var found = Tensor.Empty([n, k], device);
+                device.Backend.StoredGather(stored.StoredValues.Storage, stored.Scales!.Storage, stored.Zeros?.Storage, Tensor.Indices(picks, device).Storage, found.Storage, n, k, n, layout);
+                if (!SameFloats(decoded, found.ToArray(), out int miss))
+                {
+                    Check(false, $"{what}: gathered {Of(miss)}");
+                }
+
+                // Each output has its row's magnitude, so its tolerance is its own too: a share of its terms', and for each what a
+                // device loses that flushes subnormal sums. (Its float32 product may where the stored one's kernels keep them, so
+                // the bits are compared where the scale leaves no term subnormal that could change a sum.)
+                using var plain = Tensor.Persistent(Transposed(decoded, n, k), [k, n], device);
+                foreach (int m in new[] { 1, 40 })
+                {
+                    float[] rows = RandomFloats(random, m * k);
+                    var x = Tensor.From(rows, [m, k], device);
+                    int? parts = VulkanBackend.StoredParts;
+                    VulkanBackend.StoredParts = 1;                         // in the float32 product's order, to the bit
+                    try
+                    {
+                        float[] Normal(Tensor y) => [.. y.ToArray().Select((v, i) => MathF.Abs(s[i % n]) >= MathF.ScaleB(1f, -64) ? v : 0f)];
+                        Check(SameFloats(Normal(x.MatMul(plain)), Normal(stored.MatMul(x)), out int at), $"{what}, {m} rows: output {at}, of scale {s[at % n]:G9}");
+                    }
+                    finally
+                    {
+                        VulkanBackend.StoredParts = parts;
+                    }
+
+                    float[] a = x.MatMul(plain).ToArray(), b = stored.MatMul(x).ToArray();
+                    double Terms(int i) => Enumerable.Range(0, k).Sum(p => Math.Abs((double)rows[i / n * k + p] * decoded[i % n * k + p]));
+                    int far = Enumerable.Range(0, a.Length).FirstOrDefault(i => !(Math.Abs((double)a[i] - b[i]) <= 1e-5 * Terms(i) + k * Math.ScaleB(1, -126)), -1);
+                    Check(far < 0, $"{what}, {m} rows by default: output {far} is {b[Math.Max(far, 0)]:G9}, not {a[Math.Max(far, 0)]:G9}");
                 }
             }
         }

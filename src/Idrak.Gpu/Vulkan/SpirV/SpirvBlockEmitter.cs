@@ -147,19 +147,11 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
         }
 
         var enough = _products.GroupBy(p => p.Scale.Id).Select(g => Enough(g.First().Scale, g.Min(p => p.Unit))).Aggregate((a, b) => a & b);
-        var settled = _products.Select(p => k.Local(p.Product)).ToArray();
-        k.If(!enough, () =>
-        {
-            var kept = k.MulKept([.. _products.Select(p => p.Value)], [.. _products.Select(p => p.Scale)]);
-            for (int i = 0; i < kept.Length; i++)
-            {
-                settled[i].V = kept[i];
-            }
-        });
+        var settled = k.Guarded([.. _products.Select(p => p.Product)], enough, v => k.MulExact(v[0], v[1]), [.. _products.Select(p => p.Value)], [.. _products.Select(p => p.Scale)]);
         var right = new Dictionary<uint, Val>();
         for (int i = 0; i < settled.Length; i++)
         {
-            right[_products[i].Product.Id] = settled[i].V;
+            right[_products[i].Product.Id] = settled[i];
         }
 
         _products.Clear();
@@ -298,17 +290,31 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
         }
 
         // One test for all: a scale large enough gives no subnormal.
-        var products = values.Select(v => k.Local(k.MulRounded(v, scale))).ToArray();
-        k.If(!Enough(scale, unit), () =>
-        {
-            var kept = k.MulKept(values, scales);
-            for (int i = 0; i < kept.Length; i++)
-            {
-                products[i].V = kept[i];
-            }
-        });
-        return [.. products.Select(p => p.V)];
+        return k.Guarded([.. values.Select(v => k.MulRounded(v, scale))], Enough(scale, unit), v => k.MulExact(v[0], v[1]), values, scales);
     }
+
+    /// <summary>(values[i] − zero) · scale, each operation rounded alone, subnormals kept.</summary>
+    public Val[] Scale(Val[] values, Val zero, Val scale)
+    {
+        int unit = values.Min(Unit);
+        if (!flushes || unit < Normal)
+        {
+            return Scale(Subtract(values, zero), scale);
+        }
+
+        // One test for all: a zero point of 0 or of 2^-40 and more is a multiple of 2^-63, as is what it leaves of a value, so
+        // neither is subnormal, nor is a product with a scale large enough for that.
+        const int LeastZero = -40;
+        var magnitude = zero.AsUInt() & k.UInt(0x7FFFFFFFu);
+        var plain = Enough(scale, Math.Min(unit, LeastZero - 23)) & (magnitude.Eq(k.UInt(0)) | (magnitude >= k.UInt(BitConverter.SingleToUInt32Bits(MathF.ScaleB(1f, LeastZero)))));
+        return k.Guarded([.. values.Select(v => k.MulRounded(k.SubRounded(v, zero), scale))], plain, v => k.MulExact(k.SubKept(v[0], zero), scale), values);
+    }
+
+    /// <summary>values[i] · scales[i], each rounded alone, subnormals kept.</summary>
+    public Val[] Scale(Val[] values, Val[] scales) => flushes ? k.MulKept(values, scales) : [.. values.Zip(scales, k.MulRounded)];
+
+    /// <summary>values[i] − b, each rounded alone, subnormals kept.</summary>
+    public Val[] Subtract(Val[] values, Val b) => flushes ? k.SubKept(values, b) : [.. values.Select(v => Binary(BlockOp.FloatSubtract, v, b))];
 
     /// <summary>a − b rounded alone, subnormals kept.</summary>
     public Val Subtract(Val a, Val b) => Binary(BlockOp.FloatSubtract, a, b);

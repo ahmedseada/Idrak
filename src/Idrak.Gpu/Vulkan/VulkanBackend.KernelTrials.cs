@@ -29,7 +29,7 @@ namespace Idrak.Gpu.Vulkan;
 // The driver builds the candidates' kernels first, once a machine, which can take longer than all their runs. Where the
 // candidates add in different orders, or another comparison waits for this one, the first call has it build them all, side by
 // side (BuildTogether), so that it can end the comparison; elsewhere, where nothing hangs on when it ends, a call spends as
-// long on building as on the runs and leaves the rest to the next.
+// long on building as on the runs, the formula's kernel first, and leaves the rest to the next.
 //
 // A comparison left open changes nothing in the meantime. The kernels of one shape may add in different orders, so equal
 // calls give equal bits only while they run one kernel: the first call settles which (Trial.Used), and every call runs it until
@@ -173,12 +173,13 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // Whether two choices for one key add in one order, so either gives the other's bits (VulkanKernels.Order.cs).
-    private static bool SameBits(VulkanTuneOp op, int a, int b) => op switch
+    private static bool SameBits(in VulkanTuneKey key, int a, int b) => key.Op switch
     {
         VulkanTuneOp.MatMul => MatOrdered(a) && MatOrdered(b),
         VulkanTuneOp.PackedPrompt => (a & Rest) is PromptFewRows or PromptTiled && (b & Rest) is PromptFewRows or PromptTiled,   // expanded, a float32 product's
         VulkanTuneOp.Convolution => (a & 15) != ConvComposed && (b & 15) != ConvComposed,   // composed, a float32 product's
-        VulkanTuneOp.Stored => StoredChoice.Of(a).Way != StoredWay.Split && StoredChoice.Of(b).Way != StoredWay.Split,
+        VulkanTuneOp.Stored => (StoredChoice.Of(a).Way == StoredWay.Split) == (StoredChoice.Of(b).Way == StoredWay.Split)
+            && (StoredChoice.Of(a).Way != StoredWay.Split || (key.D & StoredTransposed) == 0),   // a gradient's parts, an order each
         VulkanTuneOp.Gemv or VulkanTuneOp.FusedGemv or VulkanTuneOp.Attention or VulkanTuneOp.Rows or VulkanTuneOp.Splits or VulkanTuneOp.StoredTables
             or VulkanTuneOp.StoredReading => true,
         _ => false,
@@ -188,7 +189,7 @@ internal sealed unsafe partial class VulkanBackend
     // order and gains too little to change the bits of equal calls for (ComputeResources.TuningChangeGain). `share`: the
     // winner's time as a share of what ran so far (null: by the comparison).
     private static int Ended(VulkanTuneKey key, Trial trial, int winner, int[] list, double? share = null) =>
-        trial.Used is { } used && used != winner && list.Contains(used) && !SameBits(key.Op, used, winner)
+        trial.Used is { } used && used != winner && list.Contains(used) && !SameBits(key, used, winner)
         && (share ?? trial.Share(winner) / trial.Share(used)) > 1 - ComputeResources.TuningChangeGain ? used : winner;
 
     // The memory a measurement needs is not there: the operation runs `fallback`, as do the calls after it until one can
@@ -333,7 +334,7 @@ internal sealed unsafe partial class VulkanBackend
         try
         {
             using var paused = Autograd.PauseChoices();
-            finished = Compare(trial, list, fallback, run, atOnce: t_settling || !list.All(c => SameBits(key.Op, list[0], c)));
+            finished = Compare(trial, list, fallback, run, atOnce: t_settling || !list.All(c => SameBits(key, list[0], c)));
             compared = true;
         }
         finally
@@ -529,6 +530,9 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
+        // Building the formula's kernel was this call's step where that alone took its time: an operation that runs once or twice
+        // builds no other.
+        moved = !atOnce && (t_building - building) * 1000.0 / Stopwatch.Frequency > budget;
         trial.Pause = 0;
         int[] others = [.. list.Where(c => c != reference).Distinct()];
 

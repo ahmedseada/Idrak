@@ -75,12 +75,36 @@ internal abstract partial class DesktopTests : Tests
             {
                 using var scope = new TensorScope();
                 var x = Tensor.From(Enumerable.Range(0, m * k).Select(_ => random.NextSingle() * 2 - 1).ToArray(), [m, k], device);
-                var a = plain.Forward(x).ToArray();
-                var b = kept.Forward(x).ToArray();
-                int differs = Enumerable.Range(0, a.Length).FirstOrDefault(i => BitConverter.SingleToInt32Bits(a[i]) != BitConverter.SingleToInt32Bits(b[i]), -1);
-                Check(differs < 0, $"{what} on {device}, {m} rows: output {differs} is {(differs < 0 ? 0 : b[differs])}, the float32 weights give {(differs < 0 ? 0 : a[differs])}");
+                SameProduct(device, plain.Forward(x).ToArray(), () => kept.Forward(x).ToArray(), m, $"{what} on {device}, {m} rows");
             }
         }
+    }
+
+    // A product through stored weights against the float32 weights', bit for bit. Few rows on Vulkan, whose sums are added in
+    // parts: to rounding, and bit for bit in one order (one part).
+    private static void SameProduct(Device device, float[] expected, Func<float[]> product, int rows, string what)
+    {
+        float[] got = product();
+        if (rows < 16 && device.Backend is Idrak.Gpu.Vulkan.VulkanBackend { Capabilities.StoresDecodedFormats: true })
+        {
+            float scale = expected.Max(MathF.Abs);
+            int far = Enumerable.Range(0, expected.Length).FirstOrDefault(i => !(MathF.Abs(expected[i] - got[i]) <= 1e-5f * scale + 1e-30f), -1);
+            Check(far < 0, $"{what}: output {far} is {got[Math.Max(far, 0)]}, not within rounding of the float32 weights' {expected[Math.Max(far, 0)]}");
+            int? parts = Idrak.Gpu.Vulkan.VulkanBackend.StoredParts;
+            Idrak.Gpu.Vulkan.VulkanBackend.StoredParts = 1;
+            try
+            {
+                got = product();
+            }
+            finally
+            {
+                Idrak.Gpu.Vulkan.VulkanBackend.StoredParts = parts;
+            }
+
+            what += ", in one order";
+        }
+
+        Check(SameFloats(expected, got, out int at), $"{what}: output {at} is {got[Math.Min(at, got.Length - 1)]}, the float32 weights give {expected[Math.Min(at, expected.Length - 1)]}");
     }
 
     private static void StoredBlockProducts(Device device)

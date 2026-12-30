@@ -23,6 +23,9 @@ internal static partial class VulkanKernels
         /// <summary>y = x · W, blocks of outputs, x and W staged a step of k at a time in workgroup memory.</summary>
         Tile,
 
+        /// <summary>y = x · W for few rows of x, each sum in parts the invocations of a workgroup add side by side.</summary>
+        Split,
+
         /// <summary>dx += g · Wᵀ, an invocation per lanes of k and block of rows of g.</summary>
         TransposedDirect,
 
@@ -73,24 +76,26 @@ internal static partial class VulkanKernels
     /// <summary>What a kernel over stored values is made for, its programs apart.</summary>
     /// <param name="Form">The operation.</param>
     /// <param name="Width">Invocations a workgroup.</param>
-    /// <param name="Rows">Rows of x an invocation multiplies (<see cref="StoredForm.Direct"/>, <see cref="StoredForm.Experts"/>).</param>
-    /// <param name="Depth">Rows of k staged a step (<see cref="StoredForm.Tile"/>); the parts of a sum (<see cref="StoredForm.TransposedSplit"/>).</param>
+    /// <param name="Rows">Rows of x an invocation multiplies (<see cref="StoredForm.Direct"/>, <see cref="StoredForm.Split"/>, <see cref="StoredForm.Experts"/>).</param>
+    /// <param name="Depth">Rows of k staged a step (<see cref="StoredForm.Tile"/>); the invocations that share an output's sums (<see cref="StoredForm.Split"/>); the parts of a sum (<see cref="StoredForm.TransposedSplit"/>).</param>
     /// <param name="Scales">The scales' form.</param>
     /// <param name="Zeros">Whether there are zero points.</param>
     /// <param name="Inline">The largest table kept inside the kernel, in entries.</param>
     /// <param name="Declare">Whether the kernel declares that its floats keep subnormals and round to nearest (KernelBuilder.KeepFloats).</param>
     /// <param name="Flushes">Whether the device flushes subnormals: operations that could meet one keep it themselves.</param>
-    /// <param name="Staged">Sums an invocation hands over at a time (<see cref="StoredForm.TransposedSplit"/>): what workgroup memory holds of every invocation's.</param>
+    /// <param name="Staged">Sums an invocation hands over at a time (<see cref="StoredForm.Split"/>, <see cref="StoredForm.TransposedSplit"/>): what workgroup memory holds of every invocation's.</param>
     /// <param name="Steps">
-    /// The program's lanes an invocation takes in one pass over its row, one after another (<see cref="StoredForm.Experts"/>):
-    /// their loads are under way together, so a sum waits for memory once in so many. A row is a whole number of such passes.
+    /// The program's lanes an invocation takes in one pass over its row, one after another (<see cref="StoredForm.Split"/>,
+    /// <see cref="StoredForm.Experts"/>): their loads are under way together, so a sum waits for memory once in so many. A row is
+    /// a whole number of such passes.
     /// </param>
+    /// <param name="Columns">Outputs an invocation adds side by side (<see cref="StoredForm.Split"/>): each value of x is read once for all of them.</param>
     internal readonly record struct StoredSpec(StoredForm Form, int Width, int Rows = 1, int Depth = 0, StoredScaleForm Scales = StoredScaleForm.None, bool Zeros = false,
-        int Inline = 0, bool Declare = false, bool Flushes = false, int Staged = 0, int Steps = 1)
+        int Inline = 0, bool Declare = false, bool Flushes = false, int Staged = 0, int Steps = 1, int Columns = 1)
     {
         /// <summary>The kernel's name for a program: its form, the program's signature and the shape choices.</summary>
         public string Name(BlockProgram program) =>
-            $"stored_{Form.ToString().ToLowerInvariant()}_{program.Signature[..12]}_w{Width}_r{Rows}_d{Depth}_{Scales.ToString().ToLowerInvariant()}{(Zeros ? "_zeros" : "")}{(Steps > 1 ? $"_s{Steps}" : "")}";
+            $"stored_{Form.ToString().ToLowerInvariant()}_{program.Signature[..12]}_w{Width}_r{Rows}_d{Depth}_{Scales.ToString().ToLowerInvariant()}{(Zeros ? "_zeros" : "")}{(Steps > 1 ? $"_s{Steps}" : "")}{(Columns > 1 ? $"_c{Columns}" : "")}";
     }
 
     /// <summary>A kernel over stored values and what its tables storage holds (empty: it binds none).</summary>
@@ -110,6 +115,7 @@ internal static partial class VulkanKernels
             return spec.Form switch
             {
                 StoredForm.Direct => StoredDirect(name, spec, program, transposed: false),
+                StoredForm.Split => StoredSums(name, spec, program),
                 StoredForm.TransposedDirect => StoredDirect(name, spec, program, transposed: true),
                 StoredForm.Tile => StoredTile(name, spec, program, transposed: false),
                 StoredForm.TransposedTile => StoredTile(name, spec, program, transposed: true),
@@ -235,17 +241,17 @@ internal static partial class VulkanKernels
             };
             if (shared is { } all)
             {
-                return _emitter.Scale(all.Item2 is { } z ? [.. values.Select(v => _emitter.Subtract(v, z))] : values, all.Item1);
+                return all.Item2 is { } z ? _emitter.Scale(values, z, all.Item1) : _emitter.Scale(values, all.Item1);
             }
 
-            var scaled = new Val[values.Length];
-            for (int i = 0; i < scaled.Length; i++)
+            var (moved, scales) = (new Val[values.Length], new Val[values.Length]);
+            for (int i = 0; i < moved.Length; i++)
             {
-                var (scale, zero) = ScaleAt(row, at + i);
-                scaled[i] = _emitter.Scale([zero is { } z ? _emitter.Subtract(values[i], z) : values[i]], scale)[0];
+                (scales[i], var zero) = ScaleAt(row, at + i);
+                moved[i] = zero is { } z ? _emitter.Subtract(values[i], z) : values[i];
             }
 
-            return scaled;
+            return _emitter.Scale(moved, scales);
         }
 
         /// <summary>The values from position <paramref name="at"/> (a multiple of the lanes) of row <paramref name="row"/>, whose scales are row <paramref name="scaleRow"/>'s.</summary>
@@ -254,6 +260,29 @@ internal static partial class VulkanKernels
             var block = at / _program.BlockValues;
             var shared = _emitter.Block(Start(row) + block.AsUInt() * _k.UInt((uint)_program.BlockBytes));
             return Scaled(_emitter.Values(shared, _program.Lanes == _program.BlockValues ? _k.Int(0) : at % _program.BlockValues), scaleRow, at, null);
+        }
+
+        /// <summary>The scale and zero point all of a row's values share, read once before a loop over them (null: none, or they change along it).</summary>
+        public (Val, Val?)? RowScale(Val scaleRow) => _form == StoredScaleForm.Row ? ScaleAt(scaleRow, _k.Int(0)) : null;
+
+        /// <summary>The values from position <paramref name="at"/> of a row, <paramref name="steps"/> times the lanes (a pass: <see cref="StepsFit"/>), what a block shares worked out once for it; <paramref name="ofRow"/>: <see cref="RowScale"/>.</summary>
+        public Val[] Pass(Val row, Val scaleRow, Val at, int steps, (Val, Val?)? ofRow)
+        {
+            int values = _program.BlockValues, taken = steps * _program.Lanes;
+            var (start, first) = (Start(row), at / values);
+            var pass = new List<Val>(taken);
+            for (int b = 0; b < Math.Max(1, taken / values); b++)
+            {
+                var block = first + b;
+                var shared = _emitter.Block(start + block.AsUInt() * _k.UInt((uint)_program.BlockBytes));
+                var inside = taken < values ? at % values : _k.Int(0);
+                for (int i = 0; i < Math.Min(taken, values); i += _program.Lanes)
+                {
+                    pass.AddRange(Scaled(_emitter.Values(shared, inside + i), scaleRow, at + b * values + i, ofRow));
+                }
+            }
+
+            return [.. pass];
         }
 
         /// <summary>
@@ -414,6 +443,95 @@ internal static partial class VulkanKernels
                 }
             }
         }, k.GridStrideX), k.GroupsY);
+        return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
+
+    /// <summary>The sums a product in parts (<see cref="StoredForm.Split"/>) adds of every output, whatever its shape choices: a run of values (a unit) goes to each in turn.</summary>
+    public const int StoredSumCount = 16;
+
+    // The product of few rows of x, which an invocation an output would leave most of the device without: each output is 16
+    // sums, unit u of its terms (Steps · lanes / (16 / S) values, the same for every choice of a type and row) in sum u mod 16,
+    // added at the end in turn from +0. S = Depth of a workgroup's invocations share an output, each with 16 / S of its sums and
+    // so many units a pass, their loads under way together; neighbours read one row's neighbouring passes. An invocation takes
+    // Columns outputs, each value of x read once for them. The sums meet through workgroup memory, Staged outputs of every
+    // invocation at a time (at most S, so the workgroup's outputs find an invocation each). One order for every S, width, number
+    // of rows and columns: any choice gives any other's bits; the float32 kernels' add in one chain, so theirs to rounding.
+    private static StoredKernel StoredSums(string name, StoredSpec spec, BlockProgram program)
+    {
+        int rows = spec.Rows, parts = spec.Depth, columns = spec.Columns, blocks = spec.Width / parts, staged = spec.Staged, taken = spec.Steps * program.Lanes;
+        int held = StoredSumCount / parts, unit = taken / held;
+        var k = new KernelBuilder(name, spec.Width);
+        var x = k.Buffer("x");
+        var weight = new StoredRows(k, spec, program);
+        var y = k.Buffer("y");
+        var (m, n, depth, first, count) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"), k.PushInt("first"), k.PushInt("count"));
+        weight.Push();
+        var shared = k.Shared("sums", spec.Width * staged * held);
+        var (block, part) = (k.LocalX / parts, k.LocalX % parts);
+        k.For(k.GroupY, (m + (rows - 1)) / rows, rowBlock => k.For(k.GroupX, (count + (blocks * columns - 1)) / (blocks * columns), group =>
+        {
+            var sums = Enumerable.Range(0, rows * columns * held).Select(_ => k.Local(0f)).ToArray();
+            var starts = Enumerable.Range(0, rows).Select(r => (rows == 1 ? rowBlock : k.Min(rowBlock * rows + r, m - 1)) * depth).ToArray();
+            var from = (group * blocks + block) * columns;
+            var outputs = Enumerable.Range(0, columns).Select(c => k.Min(from + c, count - 1)).ToArray();
+            var scales = outputs.Select(o => weight.RowScale(first + o)).ToArray();
+            k.For(part, k.Select(from < count, depth / taken, k.Int(0)), parts, pass =>
+            {
+                var at = pass * taken;
+                var inputs = starts.Select(s =>
+                {
+                    var lane = s + at;
+                    return Enumerable.Range(0, taken).Select(i => x[lane + i]).ToArray();
+                }).ToArray();
+                for (int c = 0; c < columns; c++)
+                {
+                    var values = weight.Pass(outputs[c], first + outputs[c], at, spec.Steps, scales[c]);
+                    for (int s = 0; s < rows * held; s++)
+                    {
+                        var (r, h) = (s / held, s % held);
+                        var sum = sums[(r * columns + c) * held + h].V;
+                        for (int i = h * unit; i < (h + 1) * unit; i++)
+                        {
+                            sum = k.Fma(inputs[r][i], values[i], sum);
+                        }
+
+                        sums[(r * columns + c) * held + h].V = sum;
+                    }
+                }
+            });
+
+            // The output this invocation completes of the staged ones: column `column` of block `to`.
+            var (to, column) = (k.LocalX / staged, k.LocalX % staged);
+            for (int r = 0; r < rows; r++)
+            {
+                var row = rowBlock * rows + r;
+                for (int c = 0; c < columns; c += staged)
+                {
+                    for (int i = 0; i < staged * held; i++)
+                    {
+                        shared[k.LocalX * (staged * held) + i] = sums[(r * columns + c) * held + i].V;
+                    }
+
+                    k.Barrier();
+                    var output = (group * blocks + to) * columns + column + c;
+                    var writes = (k.LocalX < blocks * staged) & (output < count);
+                    k.If(rows == 1 ? writes : writes & (row < m), () =>
+                    {
+                        var total = k.Local(0f);
+                        k.For(k.Int(0), k.Int(parts), s =>
+                        {
+                            var at = ((to * parts + s) * staged + column) * held;
+                            for (int h = 0; h < held; h++)
+                            {
+                                total.V = k.AddRounded(total.V, shared[at + h]);
+                            }
+                        });
+                        y[row * n + first + output] = total.V;
+                    });
+                    k.Barrier();
+                }
+            }
+        }, k.GroupsX), k.GroupsY);
         return new StoredKernel(k.Build(), weight.Tables.Words);
     }
 

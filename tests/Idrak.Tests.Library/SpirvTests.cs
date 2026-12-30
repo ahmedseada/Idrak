@@ -44,16 +44,16 @@ internal abstract partial class Tests
                     var scales = cache ? [VulkanKernels.StoredScaleForm.None] : Enum.GetValues<VulkanKernels.StoredScaleForm>();
                     foreach (var scale in scales)
                     {
-                        bool split = form == VulkanKernels.StoredForm.TransposedSplit;     // sums in 4 parts, met one lane at a time
-                        var spec = new VulkanKernels.StoredSpec(form, width, form == VulkanKernels.StoredForm.CacheWrite ? 0 : 1, tile ? 16 : split ? 4 : 0, scale,
+                        bool split = form is VulkanKernels.StoredForm.Split or VulkanKernels.StoredForm.TransposedSplit;     // sums in 4 parts (all 16, a product's), met one at a time
+                        var spec = new VulkanKernels.StoredSpec(form, width, form == VulkanKernels.StoredForm.CacheWrite ? 0 : 1, tile || form == VulkanKernels.StoredForm.Split ? 16 : split ? 4 : 0, scale,
                             scale != VulkanKernels.StoredScaleForm.None, inline, declare, flushes, split ? 1 : 0);
                         foreach (var program in form == VulkanKernels.StoredForm.CacheWrite ? [encoder] : programs)
                         {
-                            // The experts' product also in passes of several of the program's lanes: a part of a block and several blocks.
-                            int[] passes = form == VulkanKernels.StoredForm.Experts ? [1, 2, 4 * program.BlockValues / program.Lanes] : [1];
+                            // The experts' product and one in parts also in passes of several of the program's lanes: a part of a block and several blocks.
+                            int[] passes = form is VulkanKernels.StoredForm.Experts or VulkanKernels.StoredForm.Split ? [1, 2, 4 * program.BlockValues / program.Lanes] : [1];
                             foreach (int steps in passes.Where(steps => VulkanKernels.StepsFit(program, steps, 4 * program.BlockValues)))
                             {
-                                var stepped = spec with { Steps = steps };
+                                var stepped = form == VulkanKernels.StoredForm.Split && steps > 1 ? spec with { Steps = steps, Rows = 2, Depth = steps % 2 == 0 ? 8 : 16, Columns = 4, Staged = 4 } : spec with { Steps = steps };
                                 var made = VulkanKernels.Stored(stepped, program);
                                 kernels.Add((stepped, made.Kernel, made.Tables.Length));
                             }
