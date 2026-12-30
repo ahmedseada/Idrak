@@ -816,8 +816,8 @@ internal static partial class GcnKernels
             I($"v_cndmask_b32_e32 {small}, 1.0, {VC(0x1f800000u)}, vcc");
             I($"v_mul_f32_e32 {r}, {r}, {small}");
             I($"v_fma_f32 {t}, {r}, {lo}, {r}");
-            I($"v_cmp_class_f32_e64 {finite}, {hi}, {S(0x1f8u)}          ; a finite product: corrected");
-            I($"v_cndmask_b32_e64 {r}, {r}, {t}, {finite}");
+            I($"v_cmp_u_f32_e64 {finite}, {t}, {t}                       ; corrected, unless that is NaN: past the largest float or an infinite product");
+            I($"v_cndmask_b32_e64 {r}, {t}, {r}, {finite}");
             I($"v_cmp_eq_f32_e64 {unit}, 1.0, {a}");
             I($"v_cmp_eq_f32_e64 {xIsOne}, 1.0, {x}");
             string nanExponent = FlagMask(flags, 4);

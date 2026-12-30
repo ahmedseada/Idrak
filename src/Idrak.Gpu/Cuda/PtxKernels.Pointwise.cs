@@ -362,7 +362,9 @@ internal static partial class PtxKernels
         """;
 
     // target = 1 / (1 + e^-x) (rcp.rn: the correctly rounded quotient, as the CPU's division), e^-x = 2^t with t = -x·log2 e rounded, corrected by t's rounding error and log2 e's second
-    // float (the hardware 2^t is then the only approximation). Uses %f25-%f28, %p11; target is not one of them.
+    // float (the hardware 2^t is then the only approximation). The corrected value counts unless it is NaN: where 2^t is
+    // infinite (x below -88.7: ∞ + ∞ · a correction of 0 or less) or t is, 2^t is already right. Uses %f25-%f28, %p11;
+    // target is not one of them.
     private static string SigmoidOf(string target, string x) => $"""
         neg.f32 %f25, {x};
         mul.rn.f32 %f26, %f25, {F(1.4426950408889634f)};
@@ -371,8 +373,9 @@ internal static partial class PtxKernels
         fma.rn.f32 %f27, %f25, {F((float)(1.4426950408889634 - (double)1.4426950408889634f))}, %f27;
         mul.rn.f32 %f27, %f27, {Ln2};
         ex2.approx.f32 %f28, %f26;
-        testp.finite.f32 %p11, %f26;
-        @%p11 fma.rn.f32 %f28, %f28, %f27, %f28;
+        fma.rn.f32 %f27, %f28, %f27, %f28;
+        setp.num.f32 %p11, %f27, %f27;
+        @%p11 mov.f32 %f28, %f27;
         add.rn.f32 %f28, %f28, {One};
         rcp.rn.f32 {target}, %f28;
         """;
@@ -406,7 +409,8 @@ internal static partial class PtxKernels
     // target = x^p as MathF.Pow: |x|^p = 2^(p·log2|x|), t = p·log2|x| rounded and corrected by its rounding error, then the
     // special cases (flags = PowFlags(p)): |x| = 1 gives 1 (for an infinite p too) unless p is NaN and x is not 1; a negative
     // x (-0 and -∞ too) to an odd integer power is negative; a finite negative x to a fractional power is NaN; p = 0, 1
-    // and 2 give 1, x and x·x exactly. 0 and ∞ follow from log2 (±∞) and 2^±∞. Uses %f15-%f18, %r15-%r16, %p7-%p9.
+    // and 2 give 1, x and x·x exactly. 0 and ∞ follow from log2 (±∞) and 2^±∞, and a power past the largest float is ∞: a
+    // correction that gives NaN there (∞ + ∞ · one of 0 or less) is not taken. Uses %f15-%f18, %r15-%r16, %p7-%p9.
     private static string PowOf(string target, string x, string p, string flags) => string.Create(CultureInfo.InvariantCulture, $"""
         abs.f32 %f15, {x};
         lg2.approx.f32 %f16, %f15;
@@ -415,8 +419,9 @@ internal static partial class PtxKernels
         fma.rn.f32 %f18, %f16, {p}, %f18;
         mul.rn.f32 %f18, %f18, {Ln2};
         ex2.approx.f32 {target}, %f17;
-        testp.finite.f32 %p7, %f17;
-        @%p7 fma.rn.f32 {target}, {target}, %f18, {target};
+        fma.rn.f32 %f18, {target}, %f18, {target};
+        setp.num.f32 %p7, %f18, %f18;
+        @%p7 mov.f32 {target}, %f18;
         setp.eq.f32 %p7, %f15, {One};
         setp.eq.f32 %p8, {x}, {One};
         and.b32 %r15, {flags}, {PowNaN};

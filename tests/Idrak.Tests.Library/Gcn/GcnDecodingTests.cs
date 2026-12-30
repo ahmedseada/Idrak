@@ -697,7 +697,8 @@ internal abstract partial class Tests
             }
         }
 
-        foreach (float p in (float[])[1.5f, 2f, 3f, -1f, 0f, 0.5f, 1f, -2f, float.NaN])
+        // 100 and 101: powers past the largest float32 (|x| from 2.43), where the correction of the product's rounding error has no meaning.
+        foreach (float p in (float[])[1.5f, 2f, 3f, -1f, 0f, 0.5f, 1f, -2f, 100f, 101f, float.NaN])
         {
             Case("pow_f32", $", exponent {p}", [withSpecials, new float[N]], N, (cpu, s) => cpu.PowKernel(s[0], s[1], N, p),
                 at => [at[0], at[1], Bits(p), GcnKernels.PowFlags(p), N]);

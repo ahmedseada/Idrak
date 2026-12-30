@@ -18,6 +18,7 @@ public static partial class DeviceCases
     public static IReadOnlyList<DeviceCase> All { get; } =
     [
         new("element-wise: every unary function and its gradient, against plain loops", UnaryFunctions, random: true),
+        new("element-wise: the functions made of an exponential, and powers, at values whose exponential or power float32 cannot hold: no NaN, against plain loops", LargeValues, random: true),
         new("element-wise: binary operations, extremes, powers, clamping, selection and their gradients", BinaryOperations, random: true),
         new("element-wise: affine maps, accumulation, row vectors, sums, dropout and gradient norms", Accumulation, random: true),
         new("matrix products: every transpose, beta 0 and 1, against plain loops", MatrixProducts),
