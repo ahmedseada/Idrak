@@ -789,9 +789,11 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     /// Each expert's rows of y [rows, n] = x · its matrix + its bias, the experts' rows read on the device from
     /// <paramref name="offsets"/>: experts of few rows on the few-row kernel, the others on the tiled one, each launch taking up to
     /// <see cref="GcnKernels.ExpertsPerLaunch"/> experts. <paramref name="like"/> gives what the experts share (type, sizes, layout; its
-    /// scales and zeros say whether they have them).
+    /// scales and zeros say whether they have them). <paramref name="from"/> is the place of the first of them among the
+    /// <paramref name="all"/> experts the offsets count (0: these are all).
     /// </summary>
-    public bool Experts(ulong x, ulong offsets, in GcnStoredMatrix like, ReadOnlySpan<(ulong Weight, ulong Scales, ulong Zeros, ulong Bias)> experts, ulong y, int rows)
+    public bool Experts(ulong x, ulong offsets, in GcnStoredMatrix like, ReadOnlySpan<(ulong Weight, ulong Scales, ulong Zeros, ulong Bias)> experts, ulong y, int rows,
+        int from = 0, int all = 0)
     {
         int n = like.Rows, k = like.Values, columns = Blocks(n, GcnKernels.StoredWave), few = FewRows;
         int tile = RowsOf(rows);
@@ -828,10 +830,10 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                     continue;
                 }
 
-                ReadOnlySpan<ulong> head = [x, offsets, ready.Tables, y, U(k), U(n), U(first), U(count), U(least), U(most), RowBytes(like), ScaleRows(like), ScaleColumns(like), ScaleBlock(like)];
+                ReadOnlySpan<ulong> head = [x, offsets, ready.Tables, y, U(k), U(n), U(from + first), U(count), U(least), U(most), RowBytes(like), ScaleRows(like), ScaleColumns(like), ScaleBlock(like)];
                 head.CopyTo(values);
                 host.Launch(ready.Kernel, columns, Tiles(per, count, least), values, host.Named ? Text($"stored_experts_{(per == tile ? "rows" : "tiles")} {rows}x{n}x{k} ({count} experts)") : "",
-                    2.0 * rows * n * k * count / experts.Length);
+                    2.0 * rows * n * k * count / Math.Max(all, experts.Length));
             }
         }
 

@@ -802,6 +802,15 @@ internal abstract partial class Tests
                 var experts = weights.Select((w, e) => (StoredMap(host, type, w.Bytes), 0UL, 0UL, e % 3 == 0 ? 0UL : host.Memory.Map<float>("bias", biases[e]))).ToArray();
                 Check(kernels.Experts(host.Memory.Map<float>("x", x), host.Memory.Map<int>("offsets", offsets), new(type, 0, 0, 0, Outputs, k, default), experts, y, rows), $"{type} ({isa}): no experts");
                 StoredSame(host.Memory.Read<float>(y, rows * Outputs), memory.Read<float>(fy, rows * Outputs), $"{type.Name} experts, {rows} rows of {k} into {Outputs} ({isa})");
+
+                // The same experts in runs, as when not all are stored alike: each run told its place among them all.
+                ulong parts = host.Memory.Map("parts", 4 * rows * Outputs), fx2 = host.Memory.Map<float>("x2", x), fo2 = host.Memory.Map<int>("offsets2", offsets);
+                foreach (var (from, to) in ((int, int)[])[(0, 2), (2, 3), (3, 20), (20, Experts)])
+                {
+                    Check(kernels.Experts(fx2, fo2, new(type, 0, 0, 0, Outputs, k, default), experts.AsSpan(from, to - from), parts, rows, from, Experts), $"{type} ({isa}): no experts {from} to {to}");
+                }
+
+                Check(host.Memory.Read<float>(parts, rows * Outputs).AsSpan().SequenceEqual(host.Memory.Read<float>(y, rows * Outputs)), $"{type.Name} experts in runs differ from all at once ({isa})");
             }
         }
     }

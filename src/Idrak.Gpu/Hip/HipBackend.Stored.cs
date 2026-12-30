@@ -245,25 +245,48 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
             return;
         }
 
-        var (first, firstScales, firstZeros, _) = experts[0];
-        if (k > 0 && (long)rows * k < MostProductElements && (long)rows * n < MostProductElements && StoredKernels(first.ElementType) is { } kernels)
+        if (k <= 0 || (long)rows * k >= MostProductElements || (long)rows * n >= MostProductElements || !ExpertsByRuns(x, offsets, experts, y, rows, k, n, layout))
         {
-            var addresses = new (ulong, ulong, ulong, ulong)[experts.Length];
-            bool alike = true;
-            for (int e = 0; e < addresses.Length; e++)
-            {
-                var (weight, scales, zeros, bias) = experts[e];
-                addresses[e] = (P(weight), At(scales), At(zeros), At(bias));
-                alike &= ReferenceEquals(weight.ElementType, first.ElementType) && (scales is null) == (firstScales is null) && (zeros is null) == (firstZeros is null);
-            }
+            base.ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);     // every expert's rows again, those a launch wrote too
+        }
+    }
 
-            if (alike && kernels.Experts(P(x), P(offsets), Stored(first, firstScales, firstZeros, n, k, layout), addresses, P(y), rows))
+    // A launch's experts are stored alike: one type, scales and zero points in each or in none. Experts that differ take a
+    // launch for each run of them that is alike. False where a type has no kernel here.
+    private bool ExpertsByRuns(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
+        int rows, int k, int n, StoredScales layout)
+    {
+        foreach (var (weight, _, _, _) in experts)
+        {
+            if (StoredKernels(weight.ElementType) is null)
             {
-                return;
+                return false;
             }
         }
 
-        base.ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+        var addresses = new (ulong, ulong, ulong, ulong)[experts.Length];
+        for (int first = 0, end; first < experts.Length; first = end)
+        {
+            var (like, likeScales, likeZeros, _) = experts[first];
+            for (end = first; end < experts.Length; end++)
+            {
+                var (weight, scales, zeros, bias) = experts[end];
+                if (!ReferenceEquals(weight.ElementType, like.ElementType) || scales is null != likeScales is null || zeros is null != likeZeros is null)
+                {
+                    break;
+                }
+
+                addresses[end] = (P(weight), At(scales), At(zeros), At(bias));
+            }
+
+            if (!StoredKernels(like.ElementType)!.Experts(P(x), P(offsets), Stored(like, likeScales, likeZeros, n, k, layout), addresses.AsSpan(first, end - first), P(y), rows,
+                    first, experts.Length))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public override void KeyValueWriteStoredKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
