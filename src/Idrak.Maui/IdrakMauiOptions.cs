@@ -91,6 +91,9 @@ public sealed class IdrakMauiOptions
     /// <summary>How long one call may measure a kernel choice, in ms (<see cref="ComputeResources.TuningBudget"/>); null: the library's.</summary>
     public double? TuningBudgetMs { get; set; }
 
+    /// <summary>How much faster a kernel must be to replace the one in use, as a share of the time (<see cref="ComputeResources.TuningChangeGain"/>); null: the library's.</summary>
+    public double? TuningChangeGain { get; set; }
+
     /// <summary>How far a measured choice reaches, in octaves (<see cref="ComputeResources.TuningNeighbourOctaves"/>); null: the library's.</summary>
     public double? TuningNeighbourOctaves { get; set; }
 

@@ -115,7 +115,7 @@ internal sealed partial class VulkanBackend : IFusedPackedKernels
             return chosen;
         }
 
-        measure = Autotune && !t_timing;
+        measure = CanTune;
         return fallback;
     }
 

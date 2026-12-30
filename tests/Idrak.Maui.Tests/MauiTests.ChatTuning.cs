@@ -80,8 +80,12 @@ internal static partial class MauiTests
               && entries["system_prompt"].Default == "Be brief." && entries["context"].Default == "2048" && entries["thinking"].Default == "the model's",
             $"defaults: temperature {entries["temperature"].Default}, top-k {entries["top_k"].Default}, system '{entries["system_prompt"].Default}', context {entries["context"].Default}");
 
-        // GenerationOptions' every field a decoder-only chat reads is on the sheet (the beam and returned-ids ones are not a chat's).
-        var notAChats = new[] { "NumBeams", "LengthPenalty", "EarlyStopping", "ReturnTokens", "ReturnLogProbabilities" };
+        // GenerationOptions' every field a decoder-only chat reads is on the sheet (the beam and returned-ids ones are not a chat's;
+        // the app loads no draft model beside the chat's, and the draft's numbers do nothing without one).
+        var notAChats = new[]
+        {
+            "NumBeams", "LengthPenalty", "EarlyStopping", "ReturnTokens", "ReturnLogProbabilities", "Draft", "DraftTokens", "DraftMinTokens", "DraftMaxTokens",
+        };
         var read = typeof(GenerationOptions).GetProperties().Select(p => p.Name).Except(notAChats).ToList();
         var mapped = typeof(ChatReplyOptions).GetProperties().Select(p => p.Name switch { "MaxNewTokens" => "NumPredict", "Context" => "NumCtx", var n => n }).ToHashSet();
         Check(read.All(mapped.Contains), $"not on the sheet: {string.Join(", ", read.Where(n => !mapped.Contains(n)))}");

@@ -28,6 +28,7 @@ internal abstract partial class Tests
         ("attention spans backward: float32 and bfloat16 (MixedPrecision): the forward pass (float32) and the gradient on the device match the CPU (head sizes 4 to 256: on CUDA the wide kernels over 128, rows and keys past several tiles, every rule, grouped heads, tables, a soft-cap), on the device's own kernels", SpanGradientPrecisions),
         ("attention spans backward: training through the fastest path (forced key ranges, forced composed, measured with the gradient) gives the same gradients; the key-range path runs AttentionSpansBackward", SpanTrainingPaths),
         ("attention spans: a checkpointed pass's recompute takes the path its first pass took (composed in the first pass, the key ranges forced before the backward pass) and gives the gradients of the stored pass bit for bit; the first pass computes as with gradients (Autograd.IsFirstPass) and nothing is replayed past the recompute", CheckpointedAttentionPath),
+        ("attention spans: a pass's choices are kept by what each was for and given to its recompute in that order (a choice left open until its last word, one the recompute does not ask for, one it asks for twice, a checkpoint inside a checkpoint, a pause)", CheckpointedChoices),
     ];
 
     // The composed path for query head h: softmax(cap(scale · q kᵀ) + mask) v with the mask from the table's ranges.
@@ -936,6 +937,63 @@ internal abstract partial class Tests
         {
             AttentionPaths.Forced = previous;
         }
+    }
+
+    // What a pass keeps of its choices and what its recompute gets (Autograd.RecordChoice, TryReplayChoice): no device.
+    internal static void CheckpointedChoices(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // device-independent: once is enough
+        }
+
+        const int A = 7, B = 9, C = 11;
+        static int? Next(int what) => Autograd.TryReplayChoice(what, out int choice) ? choice : null;
+        Check(!Autograd.KeepsChoices, "no pass keeps choices here");
+        Autograd.RecordChoice(A, 1);                                             // outside one: nothing happens
+        List<int> pass = [];
+        using (Autograd.FirstPass(pass))
+        {
+            Check(Autograd.KeepsChoices && Next(A) is null, "a first pass keeps choices and is given none");
+            Autograd.RecordChoice(A, 1);
+            Autograd.RecordChoice(B, -1, open: true);
+            using (Autograd.PauseChoices())
+            {
+                Autograd.RecordChoice(B, 100);                                   // a candidate being timed
+                Check(!Autograd.KeepsChoices, "nothing is kept in a pause");
+            }
+
+            Autograd.RecordChoice(B, 5);                                         // its last word
+            Autograd.RecordChoice(C, 3);
+            Autograd.RecordChoice(A, 2);
+            Autograd.RecordChoice(B, -1, open: true);                            // none comes: it stands
+            Autograd.RecordChoice(A, 4, open: true);
+        }
+
+        List<int> inner = [];
+        using (Autograd.Replay(pass))
+        {
+            int?[] given = [Next(A), Next(B), Next(A), Next(B), Next(A), Next(A), Next(12)];   // C is not asked for, A once more than it was made
+            Check(given.SequenceEqual([1, 5, 2, -1, 4, 4, null]), $"the recompute was given {string.Join(", ", given.Select(g => g?.ToString() ?? "none"))}");
+        }
+
+        using (Autograd.Replay(pass))
+        {
+            using (Autograd.FirstPass(inner))                                    // a checkpoint inside the recomputed block
+            {
+                Check(Next(A) == 1 && Next(B) == 5, "a first pass inside a recompute is given what the outer one kept");
+                Autograd.RecordChoice(12, 6);
+            }
+
+            Check(Next(C) == 3, "and the outer recompute goes on after it");
+        }
+
+        using (Autograd.Replay(inner))
+        {
+            Check(Next(A) == 1 && Next(B) == 5 && Next(12) == 6 && Next(C) is null, "the inner recompute is given what the inner pass took and chose");
+        }
+
+        Check(!Autograd.KeepsChoices, "no pass keeps choices any more");
     }
 
     // Grouped-query attention with a table of ranges per sequence, as the decoder's image prefill calls it: the composed

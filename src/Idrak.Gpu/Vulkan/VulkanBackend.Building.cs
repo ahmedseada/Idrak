@@ -15,6 +15,9 @@ namespace Idrak.Gpu.Vulkan;
 // another driver took 6). A caller that has another way to the same bytes asks ReadyWithin: the pipeline is built beside the
 // run, waited for a moment (BuildWait), and until it is there the caller goes its other way. What took longer than the wait is
 // kept on disk as the driver gives it (vkGetPipelineCacheData), so the next process has it at once.
+//
+// A measurement whose first call is to end it (VulkanBackend.KernelTrials.cs) needs every candidate's kernels: BuildTogether
+// has the driver build them side by side, in about the time of the longest.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>The variable of <see cref="BuildWait"/>: "IDRAK_VULKAN_BUILD_WAIT_MS".</summary>
@@ -79,8 +82,58 @@ internal sealed unsafe partial class VulkanBackend
     protected override string? HostReason(ElementType written) =>
         Building > 0 ? $"the driver is still building the kernel that writes {written.Name}; the CPU writes the same bytes until it is there ({BuildWaitVariable})" : null;
 
-    // Builds the kernel's pipeline without holding the queue; a refusal is kept, and its dispatch throws it.
+    // The kernels a run would dispatch: while set, a dispatch on this thread names its kernel and runs nothing (Enqueue).
+    [ThreadStatic]
+    private static List<VulkanKernel>? t_named;
+
+    // Has the driver build the kernels `run` dispatches with each of `choices`, side by side, before any of them is timed. One it
+    // refuses is kept as refused, and its dispatch throws that.
+    private void BuildTogether(int[] choices, Action<int> run)
+    {
+        List<VulkanKernel> named = [];
+        t_named = named;
+        try
+        {
+            foreach (int choice in choices)
+            {
+                run(choice);
+            }
+        }
+        finally
+        {
+            t_named = null;
+        }
+
+        long began = Stopwatch.GetTimestamp();
+        VulkanKernel[] missing;
+        lock (_gate)
+        {
+            missing = [.. named.Distinct().Where(kernel => !_pipelines.ContainsKey(kernel) && !_refused.ContainsKey(kernel))];
+        }
+
+        if (missing.Length > 1)
+        {
+            Parallel.ForEach(missing, ComputeResources.ParallelOptions, BuildApart);
+        }
+
+        t_building += Stopwatch.GetTimestamp() - began;
+    }
+
+    // BuildApart for a caller that does not wait (ReadyWithin).
     private void BuildBeside(VulkanKernel kernel)
+    {
+        try
+        {
+            BuildApart(kernel);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _underWay);
+        }
+    }
+
+    // Builds the kernel's pipeline without holding the queue; a refusal is kept, and its dispatch throws it.
+    private void BuildApart(VulkanKernel kernel)
     {
         long started = Stopwatch.GetTimestamp();
         ulong module = 0, cache = 0;
@@ -131,8 +184,6 @@ internal sealed unsafe partial class VulkanBackend
             {
                 vkDestroyShaderModule(_device, module, null);
             }
-
-            Interlocked.Decrement(ref _underWay);
         }
     }
 

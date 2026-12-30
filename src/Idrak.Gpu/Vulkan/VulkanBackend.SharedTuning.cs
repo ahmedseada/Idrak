@@ -37,8 +37,9 @@ internal sealed partial class VulkanBackend
 
     // Stores `chosen` for `key` (measured now) and returns the choice to run: one of `candidates` another backend sharing this
     // table stored while this one measured, when there is one (every rank then runs the same kernel), else `chosen`, kept in
-    // the cache file (`save`). A stored choice that is no candidate (one that no longer fits) is replaced.
-    private int Keep(VulkanTuneKey key, int chosen, ReadOnlySpan<int> candidates, bool save = true)
+    // the cache file (`save`; `fastest` in its place, where this process stays with what it ran so far: Ended). A stored choice
+    // that is no candidate (one that no longer fits) is replaced.
+    private int Keep(VulkanTuneKey key, int chosen, ReadOnlySpan<int> candidates, bool save = true, int? fastest = null)
     {
         lock (_tuned)
         {
@@ -52,7 +53,7 @@ internal sealed partial class VulkanBackend
 
         if (save)
         {
-            SaveTuning(key, chosen);
+            SaveTuning(key, fastest ?? chosen);
         }
 
         return chosen;

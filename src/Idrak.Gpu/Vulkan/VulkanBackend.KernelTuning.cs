@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Idrak.Gpu.Vulkan;
 
@@ -15,6 +15,9 @@ namespace Idrak.Gpu.Vulkan;
 // replaces it only when clearly faster (TuneMargin, 3%), so timing noise does not move the choice. Choices are kept for
 // the process and in the runtime's cache file (TuningCacheFile, per device and driver UUID and driver version, and per
 // kernel width and reductions), so later processes skip the measuring.
+//
+// Every operation asks TryTuned before it chooses and Tune after, and both tell a checkpoint's first pass what the
+// operation ran (Autograd.RecordChoice); in its recompute TryTuned answers with that, and nothing it answers is measured.
 
 /// <summary>Which choice a measurement is for.</summary>
 internal enum VulkanTuneOp : byte
@@ -112,9 +115,22 @@ internal sealed unsafe partial class VulkanBackend
 
     private long _measurements;
 
-    // Whether candidates can be timed now: measuring is on, not inside another measurement, and no graph is being recorded
-    // (nothing recorded runs; the step before the recording measures its shapes).
-    private bool CanTune => Autotune && !t_timing && _capture is null;
+    // Whether candidates can be timed now: measuring is on, not inside another measurement, no graph is being recorded
+    // (nothing recorded runs; the step before the recording measures its shapes), and the choice asked for last was not a
+    // recompute's, which runs what its first pass ran.
+    private bool CanTune => Autotune && !t_timing && _capture is null && !Replayed;
+
+    // Whether the choice this thread asked for last is one its first pass made (TryTuned): not to be made again.
+    private static bool Replayed => t_replayed && Autograd.KeepsChoices;
+
+    [ThreadStatic]
+    private static bool t_replayed;
+
+    // Among a pass's choices, one that was not known: the operation ran what it does without (its formula's choice).
+    private const int Unmade = int.MinValue;
+
+    // What the choice for `key` is for, among a pass's choices.
+    private int What(VulkanTuneKey key) => HashCode.Combine(RuntimeHelpers.GetHashCode(this), key);
 
     /// <summary>
     /// The operations measured (IDRAK_VULKAN_TUNE_OPS: VulkanTuneOp names, comma-separated, to isolate one operation's
@@ -173,6 +189,22 @@ internal sealed unsafe partial class VulkanBackend
     // ComputeResources.TuningNeighbourOctaves of its positions (one of `candidates`); kept for the key once found.
     private bool TryLent(VulkanTuneKey key, ReadOnlySpan<int> candidates, out int value)
     {
+        value = 0;
+        if (Replayed || !Lent(key, candidates, out value))
+        {
+            return false;                                                  // the first pass had none lent, or there is none
+        }
+
+        if (Autograd.KeepsChoices)
+        {
+            Autograd.RecordChoice(What(key), value);
+        }
+
+        return true;
+    }
+
+    private bool Lent(VulkanTuneKey key, ReadOnlySpan<int> candidates, out int value)
+    {
         lock (_tuned)
         {
             if (_lent.TryGetValue(key, out value))
@@ -214,8 +246,28 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The choice for `key` if known (measured in this process or stored by an earlier one), or while it is being measured and
-    // this call cannot go on with that (a graph is recorded, another thread is at it, or it waits: Trial.Wait) the best so far.
+    // this call cannot go on with that (a graph is recorded, another thread is at it, or it waits: Trial.Wait) what runs until
+    // it is known. In a checkpoint's recompute what its first pass ran, whatever is known now.
     private bool TryTuned(VulkanTuneKey key, out int value)
+    {
+        if (!Autograd.KeepsChoices)
+        {
+            return TryKnown(key, out value);
+        }
+
+        int what = What(key);
+        t_replayed = Autograd.TryReplayChoice(what, out value);
+        if (t_replayed)
+        {
+            return value != Unmade;
+        }
+
+        bool known = TryKnown(key, out value);
+        Autograd.RecordChoice(what, known ? value : Unmade, open: true);   // Tune has the last word
+        return known;
+    }
+
+    private bool TryKnown(VulkanTuneKey key, out int value)
     {
         lock (_tuned)
         {
@@ -233,7 +285,12 @@ internal sealed unsafe partial class VulkanBackend
             if (_trials.TryGetValue(key, out var trial) && (!CanTune || trial.Busy || trial.Wait > 0))
             {
                 trial.Wait -= CanTune && !trial.Busy ? 1 : 0;
-                value = trial.Best;
+                value = trial.Used ?? trial.Best;
+                if (!t_timing)
+                {
+                    trial.Used = value;                                    // a run being timed settles nothing
+                }
+
                 return true;
             }
 
@@ -243,42 +300,32 @@ internal sealed unsafe partial class VulkanBackend
 
     // The fastest of `candidates` for `key`, measured now (callers look up known choices first, and measure again when a
     // stored one no longer fits); `fallback` (the formula's choice) while it cannot be measured. `run(candidate)` runs the
-    // operation with that choice writing only scratch storage.
-    private int Tune(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run)
+    // operation with that choice writing only scratch storage. Not `settled`: a choice a candidate makes itself is still being
+    // measured (Settle), so this one is measured again once it is known.
+    private int Tune(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool settled = true)
     {
-        if (candidates.Length <= 1)
+        int chosen = candidates.Length <= 1 ? candidates.Length == 1 ? candidates[0] : fallback
+            : CanTune && TunesOp(key.Op) ? TuneTimed(key, candidates.ToArray(), fallback, run, settled) : fallback;
+        if (Autograd.KeepsChoices)
         {
-            return candidates.Length == 1 ? candidates[0] : fallback;
+            Autograd.RecordChoice(What(key), chosen);
         }
 
-        if (!CanTune || !TunesOp(key.Op))
-        {
-            return fallback;
-        }
-
-        long began = TuningBegan();
-        try
-        {
-            return TuneTimed(key, candidates, fallback, run);
-        }
-        finally
-        {
-            TuningMeasured(key.Op.ToString(), candidates.Length, began);
-        }
+        return chosen;
     }
 
     // Milliseconds of `count` back-to-back runs of one candidate: the queue drained before and after, timed on the host.
     private double TimeRuns(int candidate, int count, Action<int> run)
     {
         Synchronize();
-        var watch = Stopwatch.StartNew();
+        long began = _clock.GetTimestamp();
         for (int i = 0; i < count; i++)
         {
             run(candidate);
         }
 
         Synchronize();
-        return watch.Elapsed.TotalMilliseconds;
+        return _clock.GetElapsedTime(began).TotalMilliseconds;
     }
 
     // Candidate counts 1, 2, 4, … up to `max`.

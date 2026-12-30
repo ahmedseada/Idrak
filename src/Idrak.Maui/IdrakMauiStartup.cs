@@ -57,6 +57,7 @@ public static class IdrakMauiStartup
         ComputeResources.OffloadReturnHeadroom = Bytes(options.OffloadReturnHeadroomMiB) ?? library.OffloadReturnHeadroom;
         ComputeResources.WorkspaceShare = options.WorkspaceShare ?? library.WorkspaceShare;
         ComputeResources.TuningBudget = options.TuningBudgetMs is { } budget ? TimeSpan.FromMilliseconds(budget) : library.TuningBudget;
+        ComputeResources.TuningChangeGain = options.TuningChangeGain ?? library.TuningChangeGain;
         ComputeResources.TuningNeighbourOctaves = options.TuningNeighbourOctaves ?? library.TuningNeighbourOctaves;
         ComputeResources.LookupTables = options.LookupTables is { } placement ? ComputeResources.ParseLookupTables(placement) : library.LookupTables;
         ComputeResources.CpuVectors = options.CpuVectors ?? library.CpuVectors;
@@ -128,12 +129,12 @@ public static class IdrakMauiStartup
     }
 
     private sealed record Snapshot(int MaxCpuThreads, long? CpuMemoryLimit, long? GpuMemoryLimit, long? GpuMemoryReserve, bool OffloadToHostMemory, long? OffloadReturnHeadroom,
-        long? GpuChunkBytes, long? GpuStackBytes, double WorkspaceShare, TimeSpan TuningBudget, double TuningNeighbourOctaves, LookupTablePlacement LookupTables,
-        CpuVectorPaths CpuVectors, bool PackedWeightCache)
+        long? GpuChunkBytes, long? GpuStackBytes, double WorkspaceShare, TimeSpan TuningBudget, double TuningChangeGain, double TuningNeighbourOctaves,
+        LookupTablePlacement LookupTables, CpuVectorPaths CpuVectors, bool PackedWeightCache)
     {
         public static Snapshot Read() => new(ComputeResources.MaxCpuThreads, ComputeResources.CpuMemoryLimit, ComputeResources.GpuMemoryLimit, ComputeResources.GpuMemoryReserve,
             ComputeResources.OffloadToHostMemory, ComputeResources.OffloadReturnHeadroom, ComputeResources.GpuChunkBytes, ComputeResources.GpuStackBytes,
-            ComputeResources.WorkspaceShare, ComputeResources.TuningBudget, ComputeResources.TuningNeighbourOctaves, ComputeResources.LookupTables,
-            ComputeResources.CpuVectors, ComputeResources.PackedWeightCache);
+            ComputeResources.WorkspaceShare, ComputeResources.TuningBudget, ComputeResources.TuningChangeGain, ComputeResources.TuningNeighbourOctaves,
+            ComputeResources.LookupTables, ComputeResources.CpuVectors, ComputeResources.PackedWeightCache);
     }
 }

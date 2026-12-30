@@ -59,7 +59,7 @@ internal sealed partial class VulkanBackend
             if (!TryTuned(key, out choice) || !TiledAttentionValid(choice, lse))
             {
                 choice = fallback;
-                if (Autotune && !t_timing)
+                if (CanTune)
                 {
                     choice = TuneTiledAttention(key, storages.ToArray(), fallback, heads, rowsPerHead, steps, capacity, dim, scale, variant);
                 }
@@ -104,10 +104,8 @@ internal sealed partial class VulkanBackend
             }
 
             void Run(int c) => RunTiledAttention(c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
-            if (lse || Settle(key, WithWidth(Width, TiledDecode), fallback, Run))
-            {
-                chosen = Tune(key, [.. candidates], fallback, Run);
-            }
+            bool settled = lse || Settle(key, WithWidth(Width, TiledDecode), fallback, Run);
+            chosen = Tune(key, [.. candidates], fallback, Run, settled);
         });
         return chosen;
     }
@@ -268,10 +266,13 @@ internal sealed partial class VulkanBackend
         WithScratch([y.Length], scratch =>
         {
             void Run(int c) => RunPrompt(c, format, x, weights, scales, scratch[0], m, n, k);
-            if (candidates.All(c => (c & Rest) is PromptTiled or PromptCoop || Settle(key, c, fallback, Run)))
+            bool settled = true;
+            foreach (int c in candidates)
             {
-                choice = Tune(key, candidates, fallback, Run);
+                settled &= (c & Rest) is PromptTiled or PromptCoop || Settle(key, c, fallback, Run);
             }
+
+            choice = Tune(key, candidates, fallback, Run, settled);
         });
         return choice;
     }

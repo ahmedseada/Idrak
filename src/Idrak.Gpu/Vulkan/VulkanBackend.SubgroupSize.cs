@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.CompilerServices;
 using static Idrak.Gpu.Vulkan.VulkanDriver;
 
 namespace Idrak.Gpu.Vulkan;
@@ -166,8 +167,28 @@ internal sealed unsafe partial class VulkanBackend
         Dispatch(kernel, groupsX, groupsY, groupsZ, storages, push);
     }
 
-    // The variant of `kernel` to run: known, stored, or measured now (the default while measuring is impossible).
+    // The variant of `kernel` to run: in a checkpoint's recompute the one its first pass ran, else as ChooseSize has it.
     private VulkanKernel Sized(VulkanKernel kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    {
+        if (!Autograd.KeepsChoices)
+        {
+            return ChooseSize(kernel, groupsX, groupsY, groupsZ, storages, push);
+        }
+
+        // Kept by the kernel, not the tuning's key: a size once settled is found without that (LastSized).
+        int what = HashCode.Combine(RuntimeHelpers.GetHashCode(this), RuntimeHelpers.GetHashCode(kernel));
+        if (Autograd.TryReplayChoice(what, out int size))
+        {
+            return Variant(kernel, size);
+        }
+
+        var sized = ChooseSize(kernel, groupsX, groupsY, groupsZ, storages, push);
+        Autograd.RecordChoice(what, sized.RequiredSubgroupSize);
+        return sized;
+    }
+
+    // The variant of `kernel` known, stored, or measured now (the default while measuring is impossible).
+    private VulkanKernel ChooseSize(VulkanKernel kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
     {
         if (kernel.LastSized is SizedChoice last && ReferenceEquals(last.Owner, this))
         {

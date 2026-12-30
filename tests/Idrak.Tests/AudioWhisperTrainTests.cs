@@ -122,8 +122,11 @@ internal abstract partial class DesktopTests : Tests
             using (var model = TrainableWhisper(device, task: "transcribe"))
             {
                 using var mel = FixtureMel(device);
-                using var encoded = model.Encode(mel);
-                before = encoded.ToArray();
+                before = Settled(() =>                                            // two runs are compared: once no kernel is being measured
+                {
+                    using var encoded = model.Encode(mel);
+                    return encoded.ToArray();
+                });
                 model.Save(saved);
             }
 

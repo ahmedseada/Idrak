@@ -459,7 +459,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         var key = new TuneKey(TuneOp.Convolution, ConvolutionShapes.Variant(pass, activation, groups), shape.A, shape.B, shape.C, shape.D, shape.E, shape.F);
-        if (!Autotune || Tuning.TryKnown(key, candidates, out _) || !CanMeasure)
+        if (!Autotune || Tuning.TryKnown(key, candidates, fallback, out _) || !CanMeasure)
         {
             return Tune(key, candidates, fallback, _ => { });                    // the known choice, else the formula
         }

@@ -26,6 +26,8 @@ internal abstract partial class Tests
         ("vulkan: decoding steps take no host fallback (decoder with float32, int8, int4, bfloat16 weights; multi-head attention; float32, int8, bfloat16 caches; penalties, top-k, top-p, min-p)", VulkanDecodingWithoutFallbacks),
         ("vulkan: kernels shaped by the device (every workgroup width, products split over k, attention split over positions, tiled products, measured and stored choices) match the CPU and give the same bits run after run", VulkanSplitKernels),
         ("vulkan: a kernel choice the time limit of a call leaves open is measured on over the next calls and processes, and stored only once every candidate was compared", VulkanMeasuringOverCalls),
+        ("vulkan: equal calls run one kernel while a choice is being measured and change at most once when it ends (ComputeResources.TuningChangeGain), a quiet device's first call ends it, and a choice is measured although a candidate's own is still open", VulkanChoiceKeptWhileMeasured),
+        ("vulkan: a checkpoint's recompute takes every choice its first pass took (measured, not measurable then, changed within the pass), whatever was measured in between", VulkanCheckpointKeepsChoices),
     ];
 
     // y[i] = a[i] * alpha + b[i] for i < n; bindings a, b, y; push constants { uint n; float alpha; }; 64 lanes per group.

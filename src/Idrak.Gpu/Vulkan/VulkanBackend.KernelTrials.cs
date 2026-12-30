@@ -8,22 +8,42 @@ using System.Text;
 namespace Idrak.Gpu.Vulkan;
 
 // How a choice's candidates are compared (VulkanBackend.KernelTuning.cs says which choices, and keeps them). One call spends
-// at most ComputeResources.TuningBudget on it, whatever else the device is doing; what the call leaves open the next calls of
-// the shape go on with, and a choice is kept (and saved) only once its candidates have been compared to the end:
+// at most ComputeResources.TuningBudget on their runs, whatever else the device is doing; what the call leaves open the next
+// calls of the shape go on with, and a choice is saved only once its candidates have been compared to the end:
 //
-//   1. Every candidate runs once untimed (its pipelines, the choices it needs) and once timed.
-//   2. One that took over 1.5 times the fastest is timed once more, and left out only when both runs did: another program's
-//      burst on the device slows one run, and nothing makes a run faster than it is.
+//   1. Every candidate runs once, then every one once more, so the two runs of one are apart: another program's burst on the
+//      device slows one of them, and nothing makes a run faster than it is. One whose runs do not agree runs again, twice at
+//      most. A run that had a kernel built does not count.
+//   2. One that took over 1.5 times the fastest is left out, unless its runs never agreed, or the device was slower in the call
+//      that timed it than in others (the formula's choice, timed in every call, tells).
 //   3. The others take turns with the formula's choice in up to five rounds, each run compared with the formula's choice
 //      timed in the same round of the same call, so neither a device raising its clocks nor another program working during one
 //      call and not the next moves the comparison. From the third round on a candidate slower in every round than another was in
 //      any is out, as is one that no further round could bring under the formula's choice. The lowest median wins; the
 //      formula's choice stays within TuneMargin of it.
 //
-// Until then the operation runs the best known so far. A formula's choice that takes more than half the budget leaves no room
-// for another beside it in one call: it is used, nothing is kept, and it is timed again after 1, 2, 4, … calls (the device may
-// have been busy, or the budget be raised). What an open measurement knows is noted in the cache file, so shapes that run once a
-// process are not measured from the start in each.
+// When the call's time ends first, the formula's choice runs once more. Where it takes as long as at the call's start, the
+// device was quiet, and the single runs tell all but a close call: a candidate faster by more than QuietReach is kept, as is the
+// formula's choice when none comes near it. So a quiet device is measured in a shape's first call, however slow the operation.
+//
+// The driver builds the candidates' kernels first, once a machine, which can take longer than all their runs. Where the
+// candidates add in different orders, or another comparison waits for this one, the first call has it build them all, side by
+// side (BuildTogether), so that it can end the comparison; elsewhere, where nothing hangs on when it ends, a call spends as
+// long on building as on the runs and leaves the rest to the next.
+//
+// A comparison left open changes nothing in the meantime. The kernels of one shape may add in different orders, so equal
+// calls give equal bits only while they run one kernel: the first call settles which (Trial.Used), and every call runs it until
+// the comparison ends. The winner then takes its place, once, if it gives the same bits or is faster by
+// ComputeResources.TuningChangeGain; else this process stays with what it runs, and the winner is saved for the next. A
+// checkpoint's recompute runs what its first pass ran even across that change (Autograd.RecordChoice).
+//
+// A candidate may make choices of its own (the splits of a kernel it runs). They are measured first (Settle); where one is
+// left open, the candidates are compared with what it runs meanwhile, and compared again once it is known (Trial.Again).
+//
+// A formula's choice that takes more than half the budget leaves no room for another beside it in one call: it is used,
+// nothing is kept, and it is timed again after 1, 2, 4, … calls (the device may have been busy, or the budget be raised). What
+// an open measurement knows is noted in the cache file, so shapes that run once a process are not measured from the start in
+// each.
 //
 // Backends that share a table (a cluster's ranks on one device, VulkanBackend.SharedTuning.cs) have to run one kernel from the
 // first call on: they take the best known at the end of the call that measured, for the process, and do not save it.
@@ -41,17 +61,52 @@ internal sealed unsafe partial class VulkanBackend
     /// </summary>
     private const double ScreenMargin = 0.5;
 
+    /// <summary>
+    /// The device was quiet while two runs of one kernel took within this many times each other; single runs timed then tell
+    /// two kernels apart that differ by more.
+    /// </summary>
+    private const double QuietReach = 1.1;
+
+    /// <summary>Single runs of a candidate at most, while its two fastest do not agree (QuietReach): the rounds compare it then.</summary>
+    private const int SingleRunsMost = 4;
+
+    // What the measuring reads the time from (tests: a clock of their own).
+    private TimeProvider _clock = TimeProvider.System;
+
     // What is known of one candidate: whether it ran in this process (its pipelines built) or its kernel was refused, its
-    // fastest single run in ms and how many there were, and its times in the rounds as shares of the reference's.
+    // fastest single run in ms and the next (Again), the reference's fastest in the call that timed the fastest, how many there
+    // were, and its times in the rounds as shares of the reference's.
     private sealed class Tried
     {
         public bool Warm;
         public KernelUnavailableException? Refused;
-        public double Once = double.MaxValue;
+        public double Once = double.MaxValue, Again = double.MaxValue, Beside = double.MaxValue;
         public int Runs;
         public readonly List<double> Rounds = [];
 
         public double Median => Rounds.Order().ElementAt(Rounds.Count / 2);
+
+        // Whether its two fastest runs took as long: neither met another program's work.
+        public bool Agrees => Runs > 1 && Again <= QuietReach * Once;
+
+        public void Took(double ms, double beside)
+        {
+            Runs++;
+            if (ms < Once)
+            {
+                (Once, Again, Beside) = (ms, Once, beside);
+            }
+            else
+            {
+                Again = Math.Min(Again, ms);
+            }
+        }
+
+        public void Forget()
+        {
+            (Once, Again, Beside, Runs) = (double.MaxValue, double.MaxValue, double.MaxValue, 0);
+            Rounds.Clear();
+        }
     }
 
     // A measurement not finished: what is known of each candidate, the one the rounds compare with, the best so far, whether a
@@ -62,7 +117,18 @@ internal sealed unsafe partial class VulkanBackend
         public int Reference = -1, Best = best, Wait, Pause;
         public bool Busy;
 
+        // What the operation runs until the measurement ends, from the first call that had to know.
+        public int? Used;
+
+        // Compared while a choice one of the candidates makes itself was open, or not at all: compared from the start once every
+        // such choice is known.
+        public bool Again;
+
         public Tried Of(int candidate) => Candidates.TryGetValue(candidate, out var tried) ? tried : Candidates[candidate] = new Tried();
+
+        // A candidate's time as a share of the reference's: by the rounds, else by the fastest single runs.
+        public double Share(int candidate) => candidate == Reference ? 1 : Of(candidate) is not { Once: < double.MaxValue } tried ? double.MaxValue
+            : tried.Rounds.Count >= TrialRoundsLeast ? tried.Median : tried.Once / Of(Reference).Once;
     }
 
     // The open measurements, under _tuned's lock.
@@ -71,17 +137,83 @@ internal sealed unsafe partial class VulkanBackend
     // Backends sharing this one's table (FollowChoices).
     private int _followers;
 
-    // Set when a measurement on this thread was left open (Settle).
+    // Set when a measurement on this thread was left open; whether this thread runs what makes a measurement's own choices
+    // (Settle).
     [ThreadStatic]
-    private static bool t_leftOpen;
+    private static bool t_leftOpen, t_settling;
 
-    // Whether the choice for `key` is being measured and not known yet: what builds on it waits.
+    // Stopwatch ticks this thread has spent making kernels (their words, and the driver's pipelines): work of the first use on a
+    // machine, neither a candidate's time nor what bounds a call's runs.
+    [ThreadStatic]
+    private static long t_building;
+
+    // Whether the choice for `key` is being measured and not known yet.
     private bool Open(VulkanTuneKey key)
     {
         lock (_tuned)
         {
             return _trials.ContainsKey(key) && !_tuned.ContainsKey(key);
         }
+    }
+
+    // Whether the candidates for `key` are being compared, with every choice they make themselves known.
+    private bool Begun(VulkanTuneKey key)
+    {
+        lock (_tuned)
+        {
+            return _trials.TryGetValue(key, out var trial) && !trial.Again;
+        }
+    }
+
+    // What the operation runs while `trial` is open: the same in every call. Under _tuned's lock.
+    private static int InUse(Trial trial, int[] list, int fallback)
+    {
+        int used = trial.Used ??= trial.Best;
+        return list.Contains(used) ? used : fallback;                      // another shape of the class may offer other candidates
+    }
+
+    // Whether two choices for one key add in one order, so either gives the other's bits (VulkanKernels.Order.cs).
+    private static bool SameBits(VulkanTuneOp op, int a, int b) => op switch
+    {
+        VulkanTuneOp.MatMul => MatOrdered(a) && MatOrdered(b),
+        VulkanTuneOp.PackedPrompt => (a & Rest) is PromptFewRows or PromptTiled && (b & Rest) is PromptFewRows or PromptTiled,   // expanded, a float32 product's
+        VulkanTuneOp.Convolution => (a & 15) != ConvComposed && (b & 15) != ConvComposed,   // composed, a float32 product's
+        VulkanTuneOp.Stored => StoredChoice.Of(a).Way != StoredWay.Split && StoredChoice.Of(b).Way != StoredWay.Split,
+        VulkanTuneOp.Gemv or VulkanTuneOp.FusedGemv or VulkanTuneOp.Attention or VulkanTuneOp.Rows or VulkanTuneOp.Splits or VulkanTuneOp.StoredTables
+            or VulkanTuneOp.StoredReading => true,
+        _ => false,
+    };
+
+    // What runs from now on, the comparison over: the winner, or what the calls ran so far where the winner adds in another
+    // order and gains too little to change the bits of equal calls for (ComputeResources.TuningChangeGain). `share`: the
+    // winner's time as a share of what ran so far (null: by the comparison).
+    private static int Ended(VulkanTuneKey key, Trial trial, int winner, int[] list, double? share = null) =>
+        trial.Used is { } used && used != winner && list.Contains(used) && !SameBits(key.Op, used, winner)
+        && (share ?? trial.Share(winner) / trial.Share(used)) > 1 - ComputeResources.TuningChangeGain ? used : winner;
+
+    // The memory a measurement needs is not there: the operation runs `fallback`, as do the calls after it until one can
+    // measure, which is tried ever more rarely.
+    private int Unmeasured(VulkanTuneKey key, int[] list, int fallback)
+    {
+        int chosen;
+        lock (_tuned)
+        {
+            if (!_trials.TryGetValue(key, out var trial))
+            {
+                _trials[key] = trial = new Trial(fallback) { Again = true };   // nothing compared: the candidates' own choices come first
+            }
+
+            trial.Used ??= fallback;
+            trial.Wait = trial.Pause = Math.Clamp(trial.Pause * 2, 1, 1 << 16);
+            chosen = InUse(trial, list, fallback);
+        }
+
+        if (Autograd.KeepsChoices)
+        {
+            Autograd.RecordChoice(What(key), chosen);
+        }
+
+        return chosen;
     }
 
     /// <summary>A candidate whose own choices are not known yet is out of reach of the formula's choice from this many times its time.</summary>
@@ -92,14 +224,14 @@ internal sealed unsafe partial class VulkanBackend
     private readonly Dictionary<(VulkanTuneKey Key, int Candidate), bool> _worth = [];
 
     // Has `candidate` of the measurement of `key` make the choices it needs itself, before it is compared with the others;
-    // false when one of them was left open, so the measurement waits for a later call. A candidate that is far slower than the
-    // formula's choice before that is compared as it is: no choice of its own brings it near, and measuring them takes long.
+    // false when one of them was left open (Tune's `settled`). A candidate that is far slower than the formula's choice before
+    // that is compared as it is: no choice of its own brings it near, and measuring them takes long.
     private bool Settle(VulkanTuneKey key, int candidate, int formula, Action<int> run)
     {
         bool worth;
         lock (_tuned)
         {
-            if (_trials.ContainsKey(key))
+            if (_trials.TryGetValue(key, out var trial) && !trial.Again)
             {
                 return true;                                               // the comparison has begun
             }
@@ -126,12 +258,16 @@ internal sealed unsafe partial class VulkanBackend
         return !worth || Settle(() => run(candidate));
     }
 
+    // The same for choices every candidate needs: `run` makes them all.
+    private bool Settle(VulkanTuneKey key, Action run) => Begun(key) || Settle(run);
+
     // Whether a candidate, making its own choices by formula, runs within SettleReach times the formula's choice's time.
     private bool InReach(int candidate, int formula, Action<int> run)
     {
         t_timing = true;
         try
         {
+            using var paused = Autograd.PauseChoices();
             run(formula);
             run(candidate);
             double least = TimeRuns(formula, 1, run);
@@ -146,19 +282,25 @@ internal sealed unsafe partial class VulkanBackend
     // Runs what a measurement needs decided first; false when one of the choices it makes was left open.
     private static bool Settle(Action run)
     {
-        bool before = t_leftOpen;
-        t_leftOpen = false;
-        run();
-        bool settled = !t_leftOpen;
-        t_leftOpen |= before;
-        return settled;
+        bool before = t_leftOpen, within = t_settling;
+        (t_leftOpen, t_settling) = (false, true);
+        try
+        {
+            using var paused = Autograd.PauseChoices();
+            run();
+            return !t_leftOpen;
+        }
+        finally
+        {
+            t_leftOpen |= before;
+            t_settling = within;
+        }
     }
 
-    // Goes on with the measurement of `key` for one call: the choice, kept once the comparison is finished, else the best known.
-    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run)
+    // Goes on with the measurement of `key` for one call: the choice, kept once the comparison is finished, else what the
+    // operation runs until it is. Not `settled`: a choice the candidates make themselves is open (Settle).
+    private int TuneTimed(VulkanTuneKey key, int[] list, int fallback, Action<int> run, bool settled)
     {
-        Interlocked.Increment(ref _measurements);
-        int[] list = candidates.ToArray();
         Trial? trial;
         lock (_tuned)
         {
@@ -167,94 +309,180 @@ internal sealed unsafe partial class VulkanBackend
                 _trials[key] = trial = new Trial(fallback);
             }
 
-            if (trial.Busy)
+            if (trial.Busy || trial.Again && !settled)
             {
-                return list.Contains(trial.Best) ? trial.Best : fallback;     // another thread is at it
+                return InUse(trial, list, fallback);                       // another thread is at it, or there is something to wait for
+            }
+
+            if (trial.Again)
+            {
+                trial.Again = false;
+                foreach (var tried in trial.Candidates.Values)
+                {
+                    tried.Forget();                                        // timed with what the open choice ran then
+                }
             }
 
             trial.Busy = true;
         }
 
-        bool finished = false, shared = _leader is not null || Volatile.Read(ref _followers) > 0;
-        int best = fallback;
-        string? note = null;
+        Interlocked.Increment(ref _measurements);
+        long began = TuningBegan();
+        bool finished = false, compared = false;
         t_timing = true;
         try
         {
-            finished = Compare(trial, list, fallback, run);
-        }
-        catch (KernelUnavailableException)
-        {
-            finished = true;                                               // every candidate refused: the caller's fallback, nothing to go on with
-            throw;
+            using var paused = Autograd.PauseChoices();
+            finished = Compare(trial, list, fallback, run, atOnce: t_settling || !list.All(c => SameBits(key.Op, list[0], c)));
+            compared = true;
         }
         finally
         {
             t_timing = false;
-            lock (_tuned)
+            if (!compared)
             {
-                (trial.Busy, best) = (false, trial.Best);
-                if (finished || shared)
+                lock (_tuned)
                 {
-                    _trials.Remove(key);
+                    trial.Busy = false;
+                    if (list.All(c => trial.Of(c).Refused is not null))
+                    {
+                        _trials.Remove(key);                               // nothing to go on with: the caller's fallback
+                    }
                 }
-                else
-                {
-                    note = Noted(trial);
-                }
+            }
+
+            TuningMeasured(key.Op.ToString(), list.Length, began);
+        }
+
+        bool shared = _leader is not null || Volatile.Read(ref _followers) > 0;
+        int chosen;
+        string? note;
+        lock (_tuned)
+        {
+            trial.Busy = false;
+            if (finished && settled || shared)
+            {
+                _trials.Remove(key);
+                (chosen, note) = (Ended(key, trial, trial.Best, list), null);
+            }
+            else
+            {
+                trial.Again = !settled;
+                chosen = InUse(trial, list, fallback);
+                note = settled ? Noted(trial) : "";
+                t_leftOpen |= trial.Wait == 0;                             // one that no call has room for is not worth waiting for
             }
         }
 
         if (note is null)
         {
-            return Keep(key, best, list, save: finished);
+            return Keep(key, chosen, list, save: finished && settled, fastest: trial.Best);
         }
 
-        t_leftOpen = true;
-        AppendTuning($"{Format(key)} {TrialMark}", note);
-        return best;
+        if (note.Length > 0)
+        {
+            AppendTuning($"{Format(key)} {TrialMark}", note);
+        }
+
+        return chosen;
+    }
+
+    // Takes `winner` for `key` without a comparison: it took `share`, far less, of the other's time. Returns what to run. Not
+    // `settled`: compared again once the choices the candidates make themselves are known.
+    private int TakeAtOnce(VulkanTuneKey key, int winner, double share, int[] list, bool settled)
+    {
+        Interlocked.Increment(ref _measurements);
+        int chosen = winner;
+        if (settled || _leader is not null || Volatile.Read(ref _followers) > 0)
+        {
+            lock (_tuned)
+            {
+                if (_trials.Remove(key, out var trial))
+                {
+                    chosen = Ended(key, trial, winner, list, share);
+                }
+            }
+
+            chosen = Keep(key, chosen, list, save: settled, fastest: winner);
+        }
+        else
+        {
+            lock (_tuned)
+            {
+                if (!_trials.TryGetValue(key, out var trial))
+                {
+                    _trials[key] = trial = new Trial(chosen);
+                }
+
+                trial.Again = true;
+                chosen = InUse(trial, list, chosen);
+            }
+
+            t_leftOpen = true;
+        }
+
+        if (Autograd.KeepsChoices)
+        {
+            Autograd.RecordChoice(What(key), chosen);
+        }
+
+        return chosen;
     }
 
     // Brings a measurement on for as long as the budget lasts, by one step at least; true once it is finished. trial.Best is the
-    // choice then, and the best known until then.
-    private bool Compare(Trial trial, int[] list, int fallback, Action<int> run)
+    // choice then, and the best known until then. `atOnce`: the first call is to end it where it can, however long the driver
+    // takes to build the candidates' kernels.
+    private bool Compare(Trial trial, int[] list, int fallback, Action<int> run, bool atOnce)
     {
+        if (atOnce && list.Where(c => trial.Of(c) is { Warm: false, Refused: null }).ToArray() is { Length: > 1 } cold)
+        {
+            BuildTogether(cold, run);
+        }
+
         double budget = ComputeResources.TuningBudget.TotalMilliseconds;
-        var spent = Stopwatch.StartNew();
+        long began = _clock.GetTimestamp(), building = t_building;
+        double beside = double.MaxValue, last = double.MaxValue;           // the reference's fastest run in this call; the last run of any
         bool moved = false;
 
         // Whether the call has no room for `next` ms more, having done something already.
-        bool Full(double next) => moved && spent.Elapsed.TotalMilliseconds + next > budget;
+        bool Full(double next)
+        {
+            double built = (t_building - building) * 1000.0 / Stopwatch.Frequency;
+            return moved && (!atOnce && built > budget || _clock.GetElapsedTime(began).TotalMilliseconds - built + next > budget);
+        }
 
-        // The first run of a candidate, outside the timing. One whose kernel the driver refuses is left out
-        // (VulkanBackend.Refusals.cs); all of them: the refusal.
-        bool Warmed(int candidate)
+        // Runs a candidate once and times it, but for the first run in this process when it had a kernel made. One whose kernel
+        // the driver refuses is left out (VulkanBackend.Refusals.cs).
+        bool Observe(int candidate)
         {
             var tried = trial.Of(candidate);
-            if (tried.Warm || tried.Refused is not null)
+            if (tried.Refused is not null)
             {
-                return tried.Warm;
+                return false;
             }
 
+            long before = t_building;
             try
             {
-                run(candidate);
-                return tried.Warm = moved = true;
+                last = TimeRuns(candidate, 1, run);
             }
             catch (KernelUnavailableException e)
             {
-                (tried.Refused, tried.Once) = (e, double.MaxValue);
-                tried.Rounds.Clear();                                      // what an earlier process knew of it
+                tried.Forget();                                            // what an earlier process knew of it
+                tried.Refused = e;
                 return false;
             }
-        }
 
-        void Once(int candidate)
-        {
-            var tried = trial.Of(candidate);
-            tried.Once = Math.Min(tried.Once, TimeRuns(candidate, 1, run));
-            tried.Runs++;
-            moved = true;
+            bool counts = tried.Warm || t_building == before;
+            tried.Warm = true;
+            if (!counts)
+            {
+                return true;
+            }
+
+            beside = candidate == trial.Reference ? Math.Min(beside, last) : beside;
+            tried.Took(last, beside);
+            return true;
         }
 
         // What the others are compared with: the formula's choice, else the first candidate that runs; the same in every call
@@ -262,16 +490,22 @@ internal sealed unsafe partial class VulkanBackend
         int reference = -1;
         foreach (int candidate in (int[])[trial.Reference, fallback, .. list])
         {
-            if (list.Contains(candidate) && Warmed(candidate))
+            if (!list.Contains(candidate))
             {
-                reference = candidate;
+                continue;
+            }
+
+            bool warm = trial.Of(candidate).Warm;
+            if (Observe(candidate) && (warm || Observe(candidate)))
+            {
+                (reference, beside) = (candidate, last);
                 break;
             }
         }
 
         if (reference < 0)
         {
-            throw trial.Of(list[0]).Refused!;
+            throw trial.Of(list[0]).Refused!;                              // every candidate refused: the caller's fallback
         }
 
         if (trial.Reference != reference)
@@ -279,15 +513,16 @@ internal sealed unsafe partial class VulkanBackend
             foreach (var tried in trial.Candidates.Values)
             {
                 tried.Rounds.Clear();                                      // shares of another's time
+                tried.Beside = double.MaxValue;
             }
 
             trial.Reference = reference;
         }
 
         var basis = trial.Of(reference);
-        double unit = TimeRuns(reference, 1, run);
-        (basis.Once, basis.Runs) = (Math.Min(basis.Once, unit), basis.Runs + 1);
-        trial.Best = Leading(trial, list, fallback);
+        double unit = beside;
+        basis.Beside = basis.Once;
+        trial.Best = Leading(trial, list, fallback, ScreenMargin);
         if (unit * 2 > budget)
         {
             trial.Wait = trial.Pause = Math.Clamp(trial.Pause * 2, 1, 1 << 16);
@@ -296,48 +531,52 @@ internal sealed unsafe partial class VulkanBackend
 
         trial.Pause = 0;
         int[] others = [.. list.Where(c => c != reference).Distinct()];
-        foreach (int candidate in others)
+
+        // Whether a candidate's single runs can be set against the reference's: they agree (one that takes longer than a call may
+        // runs once), and were timed in a call the device was as fast in as it has been in any.
+        bool Comparable(int candidate) => trial.Of(candidate) is var tried && (tried.Agrees || tried.Once > budget && tried.Runs > 0)
+            && tried.Beside <= QuietReach * basis.Once;
+
+        // Whether enough is known of a candidate without the rounds.
+        bool Known(int candidate) => trial.Of(candidate) is var tried && (tried.Refused is not null || tried.Rounds.Count >= TrialRoundsLeast || Comparable(candidate));
+
+        // Whether a candidate has had its single runs: the first of every one, then the others.
+        static bool Single(Tried tried, bool first, double budget) =>
+            tried.Refused is not null || (first ? tried.Runs > 0 : tried.Agrees || tried.Runs >= SingleRunsMost || tried.Once > budget);
+
+        // The call's time is over before the comparison: true when the single runs decide it (the file's comment). `unit` of the
+        // time was left for this.
+        bool Decided()
         {
-            var tried = trial.Of(candidate);
-            if (tried.Runs > 0 || tried.Refused is not null)
-            {
-                continue;
-            }
-
-            if (Full(0))
-            {
-                return false;
-            }
-
-            if (Warmed(candidate))
-            {
-                if (Full(unit))
-                {
-                    return false;
-                }
-
-                Once(candidate);
-                trial.Best = Leading(trial, list, fallback);
-            }
+            Observe(reference);
+            bool quiet = last <= QuietReach * unit && unit <= QuietReach * last;
+            trial.Best = Leading(trial, list, fallback, quiet ? 1 / QuietReach : ScreenMargin);
+            return quiet && others.All(Known) && (trial.Share(trial.Best) <= 1 / QuietReach || others.All(c => trial.Share(c) >= TuneMargin));
         }
 
-        // A second look at the ones to be left out, unless one run alone outlasts a call.
-        double Fastest() => list.Min(c => trial.Of(c).Once);
-        while (others.Where(c => trial.Of(c) is { Runs: 1 } t && t.Once > TrialReach * Fastest() && t.Once <= budget).ToArray() is [int doubted, ..])
+        foreach (bool first in (ReadOnlySpan<bool>)[true, false])
         {
-            if (Full(trial.Of(doubted).Once) || !Warmed(doubted))
+            foreach (int candidate in others)
             {
-                return false;
-            }
+                var tried = trial.Of(candidate);
+                while (!Single(tried, first, budget))
+                {
+                    if (Full((tried.Runs > 0 ? tried.Once : unit) + unit))
+                    {
+                        return Decided();
+                    }
 
-            Once(doubted);
+                    moved |= Observe(candidate);
+                }
+            }
         }
 
         // Several dispatches back to back, as the operation runs in practice: as many as take about 0.5 ms, at most 32.
         int Repeats(int c) => Math.Clamp((int)Math.Ceiling(0.5 / Math.Max(trial.Of(c).Once, 1e-3)), 1, 32);
         double Round(int c) => trial.Of(c).Once * Repeats(c);
-        int[] kept = [.. others.Where(c => trial.Of(c).Once <= TrialReach * Fastest())];
-        double? timed = Repeats(reference) == 1 ? unit : null;             // the run above serves the first round of a slow operation
+        double fastest = list.Min(c => trial.Of(c).Once);
+        int[] kept = [.. others.Where(c => trial.Of(c) is { Refused: null } tried && (tried.Once <= TrialReach * fastest || !Comparable(c)))];
+        double? timed = Repeats(reference) == 1 ? beside : null;           // the run above serves the first round of a slow operation
         while (true)
         {
             int[] left = [.. kept.Where(c => !Beaten(trial, c, kept))];
@@ -349,28 +588,27 @@ internal sealed unsafe partial class VulkanBackend
 
             int round = left.Min(c => trial.Of(c).Rounds.Count);
             int[] turn = [.. left.Where(c => trial.Of(c).Rounds.Count == round)];
-            if (Full((timed is null ? Round(reference) : 0) + Round(turn[0])))
+            if (Full((timed is null ? Round(reference) : 0) + Round(turn[0]) + unit))
             {
-                return false;
+                return Decided();
             }
 
-            double beside = timed ?? TimeRuns(reference, Repeats(reference), run) / Repeats(reference);
+            double compared = timed ?? TimeRuns(reference, Repeats(reference), run) / Repeats(reference);
             timed = null;
             for (int i = 0; i < turn.Length; i++)
             {
-                if (i > 0 && Full(Round(turn[i])) || !Warmed(turn[i]))
+                // Its first run in this process comes before its timing.
+                if (i > 0 && Full(Round(turn[i]) + unit) || !trial.Of(turn[i]).Warm && !Observe(turn[i]))
                 {
-                    return false;
+                    return Decided();
                 }
 
-                trial.Of(turn[i]).Rounds.Add(TimeRuns(turn[i], Repeats(turn[i]), run) / Repeats(turn[i]) / beside);
+                trial.Of(turn[i]).Rounds.Add(TimeRuns(turn[i], Repeats(turn[i]), run) / Repeats(turn[i]) / compared);
                 moved = true;
             }
-
-            trial.Best = Leading(trial, list, fallback);
         }
 
-        trial.Best = Leading(trial, [reference, .. kept.Where(c => !Beaten(trial, c, kept))], fallback);
+        trial.Best = Leading(trial, [reference, .. kept.Where(c => !Beaten(trial, c, kept))], fallback, ScreenMargin);
         return true;
     }
 
@@ -390,8 +628,8 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The best known of `list`: the lowest median of the rounds when clearly under the reference's, else (before the rounds) a
-    // single run of at most ScreenMargin of the reference's, else the formula's choice, or the reference where that cannot run.
-    private static int Leading(Trial trial, int[] list, int fallback)
+    // single run of at most `margin` of the reference's, else the formula's choice, or the reference where that cannot run.
+    private static int Leading(Trial trial, int[] list, int fallback, double margin)
     {
         int formula = list.Contains(fallback) && trial.Of(fallback).Refused is null ? fallback : trial.Reference;
         int[] timed = [.. list.Where(c => c != trial.Reference && trial.Of(c).Rounds.Count >= TrialRoundsLeast)];
@@ -402,7 +640,7 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         int quickest = list.MinBy(c => trial.Of(c).Once);
-        return trial.Of(quickest).Once <= trial.Of(trial.Reference).Once * ScreenMargin ? quickest : formula;
+        return trial.Of(quickest).Once <= trial.Of(trial.Reference).Once * margin ? quickest : formula;
     }
 
     // ------------------------------------------------------------------ in the cache file
@@ -410,7 +648,7 @@ internal sealed unsafe partial class VulkanBackend
     private const string TrialMark = "open";
 
     // What an open measurement knows, as its line after the choice's key has it: the reference, then each candidate timed
-    // ("candidate:ms:runs:shares…"). A later line, or the choice itself, replaces it.
+    // ("candidate:ms:next ms:reference's ms:runs:shares…"). A later line, or the choice itself, replaces it.
     private static string Noted(Trial trial)
     {
         var text = new StringBuilder();
@@ -419,14 +657,15 @@ internal sealed unsafe partial class VulkanBackend
         {
             if (tried.Runs > 0)
             {
-                text.Append(CultureInfo.InvariantCulture, $";{candidate}:{tried.Once:G5}:{tried.Runs}:{string.Join('|', tried.Rounds.Select(r => r.ToString("G4", CultureInfo.InvariantCulture)))}");
+                text.Append(CultureInfo.InvariantCulture, $";{candidate}:{tried.Once:G5}:{tried.Again:G5}:{tried.Beside:G5}:{tried.Runs}:{string.Join('|', tried.Rounds.Select(r => r.ToString("G4", CultureInfo.InvariantCulture)))}");
             }
         }
 
         return text.ToString();
     }
 
-    // An open measurement as Noted wrote it, or null. Its candidates run once untimed again (this process has no pipelines).
+    // An open measurement as Noted wrote it, or null. Its candidates run once more before they are timed (this process has no
+    // pipelines).
     private static Trial? ParseTrial(string text)
     {
         string[] parts = text.Split(';');
@@ -439,16 +678,18 @@ internal sealed unsafe partial class VulkanBackend
         foreach (string part in parts.AsSpan(1))
         {
             string[] fields = part.Split(':');
-            if (fields.Length != 4 || !int.TryParse(fields[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int candidate)
+            if (fields.Length != 6 || !int.TryParse(fields[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int candidate)
                 || !double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double once) || !(once > 0)
-                || !int.TryParse(fields[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int runs) || runs < 1)
+                || !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double again) || !(again > 0)
+                || !double.TryParse(fields[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double beside) || !(beside > 0)
+                || !int.TryParse(fields[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int runs) || runs < 1)
             {
                 return null;
             }
 
             var tried = trial.Of(candidate);
-            (tried.Once, tried.Runs) = (once, runs);
-            foreach (string share in fields[3].Split('|', StringSplitOptions.RemoveEmptyEntries))
+            (tried.Once, tried.Again, tried.Beside, tried.Runs) = (once, again, beside, runs);
+            foreach (string share in fields[5].Split('|', StringSplitOptions.RemoveEmptyEntries))
             {
                 if (!double.TryParse(share, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) || !(value > 0))
                 {
@@ -462,9 +703,15 @@ internal sealed unsafe partial class VulkanBackend
         return trial;
     }
 
-    /// <summary>Tests: goes on with the measurement of <paramref name="key"/> as an operation's call does; the choice to run.</summary>
-    internal int TuneForTests(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run) =>
-        TryTuned(key, out int known) ? known : Tune(key, candidates, fallback, run);
+    /// <summary>
+    /// Tests: goes on with the measurement of <paramref name="key"/> as an operation's call does; the choice to run.
+    /// <paramref name="settled"/> false: as while a choice the candidates make themselves is open.
+    /// </summary>
+    internal int TuneForTests(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool settled = true) =>
+        TryTuned(key, out int known) ? known : Tune(key, candidates, fallback, run, settled);
+
+    /// <summary>Tests: has the measuring read the time from <paramref name="clock"/>.</summary>
+    internal void TimeByForTests(TimeProvider clock) => _clock = clock;
 
     /// <summary>Tests: whether the choice for <paramref name="key"/> is still being measured.</summary>
     internal bool OpenForTests(VulkanTuneKey key) => Open(key);

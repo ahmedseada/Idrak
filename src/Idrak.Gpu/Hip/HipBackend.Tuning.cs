@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Idrak.Gpu.Cuda;
 using static Idrak.Gpu.Hip.HipRuntime;
 using Weights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
@@ -143,8 +144,27 @@ internal sealed unsafe partial class HipBackend
         return [.. candidates];
     }
 
-    // The fastest of `candidates` for `key`, measured once (or kept); `fallback` (the default) while it cannot be measured.
+    // The fastest of `candidates` for `key`, measured once (or kept); `fallback` (the default) while it cannot be measured. In a
+    // checkpoint's recompute what its first pass ran, whatever is known now (Autograd.RecordChoice).
     private int Tune(TuneKey key, int[] candidates, int fallback, Action<int> run)
+    {
+        if (!Autograd.KeepsChoices)
+        {
+            return Chosen(key, candidates, fallback, run);
+        }
+
+        int what = HashCode.Combine(RuntimeHelpers.GetHashCode(this), key);
+        if (Autograd.TryReplayChoice(what, out int choice))
+        {
+            return candidates.Contains(choice) ? choice : fallback;
+        }
+
+        choice = Chosen(key, candidates, fallback, run);
+        Autograd.RecordChoice(what, choice);
+        return choice;
+    }
+
+    private int Chosen(TuneKey key, int[] candidates, int fallback, Action<int> run)
     {
         var table = Tuning;
         if (!Autotune || candidates.Length <= 1)
@@ -152,7 +172,7 @@ internal sealed unsafe partial class HipBackend
             return candidates.Length == 1 ? candidates[0] : fallback;
         }
 
-        if (table.TryKnown(key, candidates, out int known))
+        if (table.TryKnown(key, candidates, fallback, out int known))
         {
             return known;
         }
@@ -164,7 +184,7 @@ internal sealed unsafe partial class HipBackend
 
         lock (table.Measuring)
         {
-            if (table.TryKnown(key, candidates, out known))
+            if (table.TryKnown(key, candidates, fallback, out known))
             {
                 return known;                                              // another thread measured it meanwhile
             }
@@ -191,6 +211,7 @@ internal sealed unsafe partial class HipBackend
         t_timing = true;
         try
         {
+            using var paused = Autograd.PauseChoices();                    // the candidates' runs are not the pass's
             foreach (int candidate in candidates)
             {
                 run(candidate);
@@ -360,6 +381,25 @@ internal sealed class HipTuningTable
 
         value = 0;
         return false;
+    }
+
+    /// <summary>
+    /// What <paramref name="key"/> runs, once it is settled in this process: the choice, or <paramref name="fallback"/> where
+    /// the choice measured is none of <paramref name="candidates"/>. Shapes of one class may offer different candidates, and one
+    /// that measured again and replaced the other's choice would make equal calls run different kernels.
+    /// </summary>
+    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int value)
+    {
+        lock (_gate)
+        {
+            if (_tuned.TryGetValue(key, out value))
+            {
+                value = candidates.Contains(value) ? value : fallback;
+                return true;
+            }
+        }
+
+        return TryKnown(key, candidates, out value);
     }
 
     /// <summary>Keeps a choice measured here and writes the file (the choices measured here, merged with what others stored).</summary>
