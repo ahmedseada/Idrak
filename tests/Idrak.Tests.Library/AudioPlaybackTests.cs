@@ -35,8 +35,8 @@ internal abstract partial class Tests
 
         public long FailAfter { get; set; } = long.MaxValue;
 
-        // Bytes the playing thread allocated in its takes after the first few (the steady per-block path).
-        public long TakeAllocated { get; private set; }
+        // The takes after the first few (the steady per-block path) in which the playing thread allocated, with the bytes.
+        public List<(int Take, long Bytes)> Allocating { get; } = [];
 
         public int Takes { get; private set; }
 
@@ -89,9 +89,9 @@ internal abstract partial class Tests
                     continue;
                 }
 
-                if (++Takes > 5)
+                if (++Takes > 5 && allocated != 0)
                 {
-                    TakeAllocated += allocated;
+                    Allocating.Add((Takes, allocated));
                 }
 
                 lock (Played)
@@ -377,7 +377,12 @@ internal abstract partial class Tests
             var expected = Interleaved16(Resampler.Resample(voice, 48000).Samples, 1);
             Check(speaker.Bytes().AsSpan().SequenceEqual(expected) && output.SampleRate == 48000 && output.Channels == 1 && output.Description.Contains("test-pipeline", StringComparison.Ordinal),
                 $"a second of a 24 kHz voice at 48 kHz: {FirstDifference(speaker.Bytes(), expected, 1)}; {output.Description}");
-            Check(speaker.Takes > 10 && speaker.TakeAllocated == 0, $"the playing thread allocated {speaker.TakeAllocated} bytes over {speaker.Takes - 5} steady takes");
+
+            // What the queue allocated for a block would be in every take, for waking the writer in every take that frees half
+            // the ring (20 in this second of sound). A take on its own is the runtime's: queueing the writer's continuation can
+            // add a worker to the thread pool, on the thread that queues it (272 bytes in one take of 46, one run in twelve).
+            Check(speaker.Takes > 10 && speaker.Allocating.Count <= speaker.Takes / 10,
+                $"the playing thread allocated in {speaker.Allocating.Count} of {speaker.Takes - 5} steady takes: {string.Join(", ", speaker.Allocating.Select(a => $"take {a.Take}: {a.Bytes} bytes"))}");
         }
         finally
         {
@@ -396,7 +401,10 @@ internal abstract partial class Tests
             held.Running.Set();
             Finish(write, "the held write once the device plays");
 
-            // A drain waits for the device's own play-out, and the device is held again first.
+            // A drain waits for the device's own play-out, and the device is held again first: once it has taken the whole
+            // tone, so that the small write finds room (the held write ends with up to a full ring still to be taken).
+            Check(SpinWait.SpinUntil(() => held.Bytes().Length == tone.Length * sizeof(short), TimeSpan.FromSeconds(30)),
+                $"the device took {held.Bytes().Length} of the tone's {tone.Length * sizeof(short)} bytes within 30 s");
             held.Running.Reset();
             Finish(output.WriteAsync(tone.Slice(0, 200)).AsTask(), "a small write");
             var drain = output.DrainAsync();
@@ -425,7 +433,7 @@ internal abstract partial class Tests
         stopping.Dispose();
         FailsWith<ObjectDisposedException>(() => waiting, "a write waiting when the output is disposed", "stopped");
         FailsWith<ObjectDisposedException>(() => stopping.WriteAsync(new AudioData(new float[10], 1, 8000)).AsTask(), "a write after dispose", "speaker (test, stopped)");
-        Console.WriteLine($"    a second of 24 kHz speech exact at 48 kHz through AudioPlaybacks ({speaker.Takes} takes, nothing allocated); back-pressure, drain, failure and dispose as described");
+        Console.WriteLine($"    a second of 24 kHz speech exact at 48 kHz through AudioPlaybacks ({speaker.Takes} takes, nothing allocated per block); back-pressure, drain, failure and dispose as described");
     }
 
     internal static void AudioPlaybackAlsa(Device device)
