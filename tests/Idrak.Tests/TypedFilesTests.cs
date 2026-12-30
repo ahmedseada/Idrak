@@ -30,8 +30,41 @@ internal abstract partial class DesktopTests : Tests
         ("typed files: idrak create --dtype writes a new model's matrices in a type an app registered, the values the float32 one rounds to and the rest unchanged, and the model runs; a type that is only read is refused before anything is written", d => { CpuOnly(d); CreatesTyped(); }),
         ("typed files: a checkpoint of any family converts with a type for each part: stacked experts, tables whose blocks run across rows, weights with scales; what no rule names is copied byte for byte, in any piece size", d => { CpuOnly(d); ConvertsByParts(); }),
         ("typed files: a model whose checkpoint stacks its experts and reads a table by rows is saved under the checkpoint's names and shapes again: every byte in the type it came in, stacks and matrices in a type asked for, the table as it was, and it loads", d => { CpuOnly(d); SavesStacks(); }),
+        ("typed files: a stack of matrices held in a block type is written in every plain type as its values, never as the blocks it holds under that type's name", d => { CpuOnly(d); PlainStacks(); }),
         ("typed files: a kernel registered for a type (Kernels.RegisterFor) runs for the calls of that type alone, of a weight or of a key/value cache, the device's own for the others, and is what a load asks before it keeps such weights", d => { CpuOnly(d); KernelsForTypes(); }),
     ];
+
+    private static void PlainStacks()
+    {
+        string folder = TempFolder(), parts = Path.Combine(folder, "parts.safetensors"), file = Path.Combine(folder, "stack.safetensors");
+        const int Count = 3, Rows = 4, Columns = 64;
+        try
+        {
+            var random = new Random(91);
+            var type = ElementTypes.Get("q8_0");
+            SafeTensorsWriter.Write(parts, [.. Enumerable.Range(0, Count).Select(i => ($"part.{i}", (int[])[Rows, Columns], RandomFloats(random, Rows * Columns)))], type);
+            using IRawTensorStore reader = SafeTensorsReader.Open(parts);
+            SavedTensor Stack() => SavedTensor.Joined("stack", [Count, Rows, Columns],
+                [.. Enumerable.Range(0, Count).Select(i => (new TensorSlice($"part.{i}", [Rows, Columns], "stack", [Count, Rows, Columns], i * Rows, Rows, Rows), SavedTensor.From($"part.{i}", reader, $"part.{i}")))]);
+            float[] values = [.. Enumerable.Range(0, Count).SelectMany(i => reader.Read($"part.{i}"))];
+            foreach (var (plain, write) in new (string, Action)[]
+                {
+                    ("F32", () => SafeTensorsWriter.Write(file, [Stack()], SafeTensorType.F32)), ("BF16", () => SafeTensorsWriter.Write(file, [Stack()], SafeTensorType.BF16)),
+                    ("float32", () => SafeTensorsWriter.Write(file, [Stack()], ElementType.Float32)), ("float16", () => SafeTensorsWriter.Write(file, [Stack()], ElementType.Float16)),
+                    ("bfloat16", () => SafeTensorsWriter.Write(file, [Stack()], ElementType.BFloat16)),
+                })
+            {
+                write();
+                using IRawTensorStore written = SafeTensorsReader.Open(file);
+                float[] read = written.Read("stack");
+                Check(read.Length == values.Length && read.Zip(values).All(p => Math.Abs(p.First - p.Second) <= 0.004f * Math.Abs(p.Second) + 1e-7f), $"a stack held in {type.Name} written as {plain} reads as other values");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
 
     private static void SavesStacks()
     {

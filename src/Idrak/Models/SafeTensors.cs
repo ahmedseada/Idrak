@@ -1685,7 +1685,7 @@ public static class SafeTensorsWriter
     {
         var (type, rest) = (choice.Type, choice.Rest);
         int[] shape = [.. tensor.Shape];
-        if (choice.Named && ReferenceEquals(type, rest) && tensor.StoredType is not null && tensor.ReadScaling() is null)
+        if (choice.Named && ReferenceEquals(type, rest) && tensor.StoredType is { } held && WeightEncoding.Same(held, type.Type) && tensor.ReadScaling() is null)
         {
             return new Plan(tensor, new Part(tensor.Name, shape, type), true);              // as it is stored, whatever it holds
         }
