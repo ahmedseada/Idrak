@@ -712,6 +712,12 @@ public sealed class PretrainedModel : IDisposable
             }
 
             plan = placement.Place(request);
+            if (expertPlan is { Offload: true } && plan is { Split: false, Stream: false })
+            {
+                // Every layer is on the device, but not every expert of it: said, so the plan does not read as the whole model fitting.
+                plan = plan with { Reason = $"{plan.Reason}, but only {expertPlan.DeviceExperts} of a layer's {spec.Experts} experts at a time; the others wait in system memory" };
+            }
+
             placedRequest = request;
             if (plan.Split && architecture is INetworkBuildingArchitecture)
             {

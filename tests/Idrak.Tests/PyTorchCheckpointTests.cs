@@ -136,6 +136,30 @@ internal abstract partial class DesktopTests : Tests
         var bin = HuggingFaceModels.ChooseFiles("o/r", [F("config.json"), F("pytorch_model.bin"), F("training_args.bin"), F("vocab.json")]).Select(f => f.Path).ToList();
         Check(bin.Contains("pytorch_model.bin") && !bin.Contains("training_args.bin") && bin.Contains("vocab.json"), $"pytorch_model.bin among several .bin: [{string.Join(", ", bin)}]");
 
+        // A tokenizer kept in a folder of its own is taken, and put beside the model; not when the level has one, when the
+        // folder is a model of its own, or when there are two to choose from.
+        string[] Paths(params string[] paths) => [.. HuggingFaceModels.ChooseFiles("o/r", [.. paths.Select(F)]).Select(f => f.Path)];
+        var apart = Paths("config.json", "model.safetensors", "tokenizer_config.json", "tokenizer.py", "words/tokenizer.json", "words/tokenizer_config.json", "words/chat_template.jinja", "words/README.md", "words/old/tokenizer.json");
+        Check(apart.SequenceEqual(["config.json", "words/tokenizer.json", "words/tokenizer_config.json", "words/chat_template.jinja", "model.safetensors"]), $"a tokenizer in a folder of its own: [{string.Join(", ", apart)}]");
+        Check(!Paths("config.json", "model.safetensors", "vocab.txt", "words/tokenizer.json").Contains("words/tokenizer.json"), "the level's own tokenizer is kept");
+        Check(!Paths("config.json", "model.safetensors", "words/tokenizer.json", "words/config.json").Contains("words/tokenizer.json"), "another model's tokenizer is not taken");
+        Check(!Paths("config.json", "model.safetensors", "a/tokenizer.json", "b/tokenizer.json").Any(p => p.EndsWith("tokenizer.json", StringComparison.Ordinal)), "two tokenizers: none is guessed");
+        string pulled = Path.Combine(Path.GetTempPath(), "idrak-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(pulled, "sub", "words"));
+            File.WriteAllText(Path.Combine(pulled, "sub", "tokenizer_config.json"), "{}");
+            File.WriteAllText(Path.Combine(pulled, "sub", "words", "tokenizer_config.json"), "{\"words\":1}");
+            File.WriteAllText(Path.Combine(pulled, "sub", "words", "tokenizer.json"), "{}");
+            HuggingFaceModels.PlaceTokenizer(Path.Combine(pulled, "sub"), [F("sub/config.json"), F("sub/words/tokenizer.json"), F("sub/words/tokenizer_config.json")]);
+            Check(File.ReadAllText(Path.Combine(pulled, "sub", "tokenizer_config.json")) == "{\"words\":1}" && File.Exists(Path.Combine(pulled, "sub", "tokenizer.json"))
+                  && HuggingFaceModels.IsFinished(pulled), "the tokenizer's files lie beside the model, its own settings with it");
+        }
+        finally
+        {
+            Directory.Delete(pulled, recursive: true);
+        }
+
         Check(PullTarget.SplitFolder("myshell-ai/OpenVoiceV2/converter") == ("myshell-ai/OpenVoiceV2", "converter")
             && PullTarget.SplitFolder("o/r/a/b") == ("o/r", "a/b") && PullTarget.SplitFolder("o/r") is null && PullTarget.SplitFolder("o/r/x.gguf") is null
             && PullTarget.SplitFolder("https://example.com/a/b/c") is null && PullTarget.SplitFolder("o/r:Q4") is null, "SplitFolder reads owner/name/folder only");

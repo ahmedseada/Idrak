@@ -21,6 +21,10 @@ public static class HuggingFaceModels
         "preprocessor_config.json", "processor_config.json",
         "vocab.json", "merges.txt", "vocab.txt", "tokenizer.model"];   // the tokenizers without a tokenizer.json (VITS's vocab.json, BPE, WordPiece, SentencePiece)
 
+    // The files that are a tokenizer, any one of them; and those taken with a tokenizer.json that lies in a folder of its own.
+    private static readonly string[] Tokenizers = ["tokenizer.json", "vocab.json", "vocab.txt", "tokenizer.model"];
+    private static readonly string[] WithTokenizer = ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json", "chat_template.jinja", "chat_template.json"];
+
     /// <summary>
     /// The file a pull keeps in a model's revision folder (downloads/huggingface/models/&lt;owner&gt;/&lt;name&gt;/&lt;commit&gt;/)
     /// until every file of it is in: <see cref="DownloadFolderAsync(string, string, string, string?, IDownloader?, CancellationToken)"/> writes it before its first file and deletes it after
@@ -75,8 +79,14 @@ public static class HuggingFaceModels
         string folder = subfolder.Length == 0 ? root : Path.Combine(root, subfolder);
         var missing = chosen.Where(f => !File.Exists(Path.Combine(root, f.Path)) || d is Downloader { Refresh: true }).ToList();
         string marker = Path.Combine(root, PullMarker);
+        if (!chosen.Any(f => Tokenizers.Contains(Path.GetFileName(f.Path))))
+        {
+            d.Log?.Invoke($"{repo}: no tokenizer the library reads ({string.Join(", ", Tokenizers)}) is among its files; what needs one (text in or out) cannot run until one is put in {folder}");
+        }
+
         if (missing.Count == 0)
         {
+            PlaceTokenizer(folder, chosen);
             File.Delete(marker);                                                // every file is in: a pull that stopped after its last one is done
             d.Log?.Invoke($"{repo}: all {chosen.Count} files cached ({Downloader.Size(chosen.Sum(f => new FileInfo(Path.Combine(root, f.Path)).Length))})");
             return folder;
@@ -97,6 +107,7 @@ public static class HuggingFaceModels
             pull?.FileDone(file.Size);
         }
 
+        PlaceTokenizer(folder, chosen);
         File.Delete(marker);
         return folder;
     }
@@ -149,7 +160,10 @@ public static class HuggingFaceModels
     /// The files the library reads of the model in <paramref name="subfolder"/> of a repository ("" for its top level),
     /// by their paths in the repository: its configuration, tokenizer, chat template and processor files, and its weights:
     /// the safetensors (the shards the index names, or the single file), else one PyTorch checkpoint (.pth, .pt, .bin,
-    /// .ckpt), which <see cref="PyTorchCheckpointReader"/> reads without running it. ONNX exports and deeper folders are skipped.
+    /// .ckpt), which <see cref="PyTorchCheckpointReader"/> reads without running it. ONNX exports and deeper folders are skipped,
+    /// but for the tokenizer of a level that has none: when one folder below it holds a tokenizer.json (and no model of its
+    /// own), that folder's tokenizer files are taken in place of the level's, and <see cref="PlaceTokenizer"/> puts them
+    /// beside the model.
     /// </summary>
     /// <exception cref="FileNotFoundException">The level holds no config.json, no weights, sharded PyTorch weights, or several checkpoints.</exception>
     public static IReadOnlyList<RepoFile> ChooseFiles(string repo, IReadOnlyList<RepoFile> files, string subfolder = "")
@@ -170,6 +184,13 @@ public static class HuggingFaceModels
         }
 
         var chosen = level.Where(f => Wanted.Contains(Name(f))).ToList();
+        if (!chosen.Any(f => Tokenizers.Contains(Name(f))))
+        {
+            var below = TokenizerBelow(files, prefix);
+            chosen.RemoveAll(f => below.Any(b => Path.GetFileName(b.Path) == Name(f)));
+            chosen.AddRange(below);
+        }
+
         var safetensors = level.Where(f => Name(f).EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)).ToList();
         if (safetensors.Count > 0)
         {
@@ -198,6 +219,42 @@ public static class HuggingFaceModels
 
         chosen.Add(single);
         return chosen;
+    }
+
+    /// <summary>
+    /// Puts the tokenizer files that <paramref name="chosen"/> (<see cref="ChooseFiles"/>) took from a folder below the
+    /// model's into <paramref name="folder"/>, the model's own, where loading and converting read them; the files stay where
+    /// they were downloaded too. Nothing to do when the model's level holds its tokenizer. A pull calls it once every file is in.
+    /// </summary>
+    public static void PlaceTokenizer(string folder, IReadOnlyList<RepoFile> chosen)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        ArgumentNullException.ThrowIfNull(chosen);
+        string? level = chosen.Select(f => f.Path).FirstOrDefault(p => Path.GetFileName(p) == "config.json") is { } config ? config[..^"config.json".Length] : null;
+        if (level is null)
+        {
+            return;
+        }
+
+        foreach (var file in chosen.Where(f => f.Path.AsSpan(level.Length).Contains('/')))
+        {
+            string from = Path.Combine(folder, file.Path[level.Length..]), to = Path.Combine(folder, Path.GetFileName(file.Path));
+            if (!File.Exists(to) || new FileInfo(to).Length != new FileInfo(from).Length)
+            {
+                File.Copy(from, to + ".part", overwrite: true);                 // whole or not there: a partial file marks the folder unfinished
+                File.Move(to + ".part", to, overwrite: true);
+            }
+        }
+    }
+
+    // The tokenizer files of the one folder right below `prefix` that holds a tokenizer.json and no model of its own (no
+    // config.json); none when there is no such folder, or several to choose from.
+    private static List<RepoFile> TokenizerBelow(IReadOnlyList<RepoFile> files, string prefix)
+    {
+        string Folder(RepoFile f) => f.Path[..(f.Path.LastIndexOf('/') + 1)];
+        var below = files.Where(f => f.Path.StartsWith(prefix, StringComparison.Ordinal) && f.Path.AsSpan(prefix.Length).Count('/') == 1).ToLookup(Folder, StringComparer.Ordinal);
+        var with = below.Where(g => g.Any(f => Path.GetFileName(f.Path) == "tokenizer.json") && !g.Any(f => Path.GetFileName(f.Path) == "config.json")).Take(2).ToList();
+        return with.Count == 1 ? [.. with[0].Where(f => WithTokenizer.Contains(Path.GetFileName(f.Path)))] : [];
     }
 
     // A snapshot in Hugging Face's cache (HF_HOME or ~/.cache/huggingface/hub) with a config and safetensors weights.

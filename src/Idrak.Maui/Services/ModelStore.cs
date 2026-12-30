@@ -106,6 +106,11 @@ public sealed class ModelStore : IModelStore
                 }
             }
 
+            if (file is null)
+            {
+                HuggingFaceModels.PlaceTokenizer(root, wanted);
+            }
+
             File.Delete(marker);                                                // also one an earlier pull left after its last file
             var stored = Read(repo, root);
             reporter.Finish($"{name}: {ProgressText.Bytes(stored.Bytes)} in {stored.Folder}");
