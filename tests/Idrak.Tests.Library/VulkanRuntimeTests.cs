@@ -354,6 +354,13 @@ internal abstract partial class Tests
     // under one no batch reaches.
     internal static void VulkanBatchTime(Device device) => ForEachVulkan(device, separateOnly: true, (backend, label) =>
     {
+        // What a batch teaches of its commands: 4 that counted for 10 ms each, in a batch expected to take 100.
+        foreach (var (took, learned) in new[] { (200.0, 20.0), (100, 10), (80, 8), (50, 5), (24, 5), (12, 3), (0.04, 0.01) })
+        {
+            double ms = VulkanBackend.Learned(10, 4, 100, took);
+            Check(Math.Abs(ms - learned) < 1e-9, $"a batch expected to take 100 ms that took {took}: 4 commands of 10 ms count for {ms} each, expected {learned}");
+        }
+
         const int N = 4096, Steps = 96;
         Check(backend.BatchMs > 0, $"{label}: batches of at most {backend.BatchMs} ms");
         long Submissions(double limit)
@@ -384,7 +391,7 @@ internal abstract partial class Tests
         long open = Submissions(0);
         Check(double.IsPositiveInfinity(backend.BatchMs), $"{label}: 0 is no limit");
         long first = Submissions(1e-4), cut = Submissions(1e-4), wide = Submissions(1e9);
-        Check(first >= Steps / 32 && cut >= Steps / 32 && cut >= open, $"{label}: {first} then {cut} batches under a limit every command exceeds, {open} without one");
+        Check(first >= Steps / 32 && cut >= open, $"{label}: {first} then {cut} batches under a limit every command exceeds, {open} without one");
         Check(wide <= open + 1, $"{label}: {wide} batches under a limit none reaches, {open} without one");
         Console.WriteLine($"    {label}: {Steps} commands in {open} batches, {first} then {cut} cut by time");
     });

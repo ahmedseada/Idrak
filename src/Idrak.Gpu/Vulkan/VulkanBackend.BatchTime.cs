@@ -15,9 +15,9 @@ namespace Idrak.Gpu.Vulkan;
 // and all it held is lost: the batch counts as finished, and the next submission fails. So a batch is submitted once the time its commands are expected to take reaches BatchMs.
 //
 // What a command takes is learned from the batches that finish, for each kernel and each doubling of its workgroups (copies and
-// fills: of their bytes): where a batch took another time than expected, what every command of it counted for is scaled by as
-// much (commands not seen before take the difference first). Not what the command counts for by then: more batches were on
-// their way, and each would correct the same error once more. Commands not seen yet count as 1 / UnknownCommands of the limit each, so the first pass of a kind is cut short, and the
+// fills: of their bytes): where a batch took another time than expected, what every command of it counted for is corrected
+// (Learned). Not what the command counts for by then: more batches were on their way, and each would correct the same error
+// once more. Commands not seen yet count as 1 / UnknownCommands of the limit each, so the first pass of a kind is cut short, and the
 // batch after it by what was learned. A device whose batches take milliseconds never meets the limit: its batches stay as long
 // as measured.
 internal sealed unsafe partial class VulkanBackend
@@ -83,16 +83,20 @@ internal sealed unsafe partial class VulkanBackend
     {
         public readonly List<Entry> Entries = new(64);
         public long Number = number;
-        public double Ms, GuessedMs;
+        public double Ms;
 
-        // One kind of command (Times[At]), what each such command of the batch counts for, and whether that is a guess (not
-        // seen before).
-        public readonly record struct Entry(CommandTime[] Times, int At, double Ms, bool Guessed);
+        // One kind of command (Times[At]), what each such command of the batch counts for, and how many there are.
+        public struct Entry
+        {
+            public CommandTime[] Times;
+            public int At, Count;
+            public double Ms;
+        }
 
         public void Clear(long number)
         {
             Entries.Clear();
-            (Number, Ms, GuessedMs) = (number, 0, 0);
+            (Number, Ms) = (number, 0);
         }
     }
 
@@ -112,12 +116,12 @@ internal sealed unsafe partial class VulkanBackend
         if (time.Tally != tally.Number)
         {
             (time.Tally, time.Place) = (tally.Number, tally.Entries.Count);
-            tally.Entries.Add(time.Ms > 0 ? new(times, at, time.Ms, Guessed: false) : new(times, at, _batchMs / UnknownCommands, Guessed: true));
+            tally.Entries.Add(new() { Times = times, At = at, Ms = time.Ms > 0 ? time.Ms : _batchMs / UnknownCommands });
         }
 
-        ref readonly var entry = ref CollectionsMarshal.AsSpan(tally.Entries)[time.Place];
+        ref var entry = ref CollectionsMarshal.AsSpan(tally.Entries)[time.Place];
+        entry.Count++;
         tally.Ms += entry.Ms;
-        tally.GuessedMs += entry.Guessed ? entry.Ms : 0;
     }
 
     // Whether the batch is to go to the device before more is recorded into it.
@@ -132,15 +136,20 @@ internal sealed unsafe partial class VulkanBackend
         long now = Stopwatch.GetTimestamp();
         double took = Stopwatch.GetElapsedTime(waited ? Math.Max(batch.Sent, _ended) : batch.Sent, now).TotalMilliseconds;
         _ended = now;
-        double expected = batch.Tally.Ms, guessed = batch.Tally.GuessedMs, known = expected - guessed;
+        double expected = batch.Tally.Ms;
         if (expected > 0 && !double.IsInfinity(_batchMs) && (took < expected || (waited && took > _batchMs / UnknownCommands)))
         {
-            var (ofKnown, ofGuessed) = guessed > 0 && took > known ? (1, (took - known) / guessed)
-                : (guessed > 0 ? took / known : took / expected, took / expected);
-            foreach (var (times, at, counted, guess) in batch.Tally.Entries)
+            foreach (ref readonly var entry in CollectionsMarshal.AsSpan(batch.Tally.Entries))
             {
-                times[at].Ms = Math.Max(counted * (guess ? ofGuessed : ofKnown), 1e-6);
+                entry.Times[entry.At].Ms = Learned(entry.Ms, entry.Count, expected, took);
             }
         }
     }
+
+    // What a command that counted for `ms` counts for after a batch with `count` such commands, expected to take `expected` ms,
+    // took `took`. Longer than expected: as much more. Shorter: as much less, but at most by half, since which of the batch's
+    // kinds counted for too much is not known, and one that counts for too little makes a batch too long; and never more than
+    // the batch leaves room for, which is certain.
+    internal static double Learned(double ms, int count, double expected, double took) =>
+        Math.Max(took >= expected ? ms * took / expected : Math.Min(Math.Max(ms * took / expected, ms / 2), took / count), 1e-6);
 }
