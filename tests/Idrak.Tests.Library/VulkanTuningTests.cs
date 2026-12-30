@@ -260,6 +260,54 @@ internal abstract partial class Tests
         }
     }
 
+    // Half the runs of every candidate meet another program's work, which makes them up to three times as long: the choice,
+    // which is kept, is still the kernel that takes far less, whether the formula's or another.
+    internal static void VulkanChoiceBesideOthers(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            Skip($"measured on a Vulkan device (vulkan:N), not on {device}");
+        }
+
+        const int Patterns = 200;
+        var clock = new RunClock();
+        using var own = new OwnTuning(budget: 80);
+        WithBackend(device.Ordinal, mapped: true, b =>
+        {
+            b.TimeByForTests(clock);
+            int next = 0;
+            var failed = new List<string>();
+            foreach (var (name, cost, fastest) in new (string, double[], int)[] { ("another", [0.85, 0.5], 1), ("the formula's", [0.5, 0.85], 0), ("one of four", [0.85, 0.9, 0.5, 0.7], 2) })
+            {
+                var wrong = new List<int>();
+                for (int pattern = 0; pattern < Patterns; pattern++)
+                {
+                    var random = new Random(pattern);
+                    var busy = new MadeUpCosts(clock, cost) { Load = (_, _) => random.NextDouble() < 0.5 ? 1 + 2 * random.NextDouble() : 1 };
+                    var key = new VulkanTuneKey(VulkanTuneOp.AttentionPath, 2000 + next++, 1, 2, 3);
+                    int calls = 0, chosen;
+                    do
+                    {
+                        chosen = b.TuneForTests(key, busy.Candidates, 0, busy.Run);
+                    }
+                    while (b.OpenForTests(key) && ++calls < 200);
+
+                    if (chosen != fastest || b.OpenForTests(key))
+                    {
+                        wrong.Add(pattern);
+                    }
+                }
+
+                if (wrong.Count > Patterns / 100)
+                {
+                    failed.Add($"{name} the fastest: a slower one chosen in {wrong.Count} of {Patterns} ({string.Join(", ", wrong.Take(12))})");
+                }
+            }
+
+            Check(failed.Count == 0, string.Join("; ", failed));
+        });
+    }
+
     // What equal calls run while a shape's candidates are compared, and after: one choice until the comparison ends and at most
     // one change then (kernels of one shape may add in different orders); no change for a kernel of another order that gains
     // little, which later processes run; and on a quiet device no change at all, the first call ending the comparison.

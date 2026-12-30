@@ -27,6 +27,7 @@ internal abstract partial class Tests
         ("vulkan: kernels shaped by the device (every workgroup width, products split over k, attention split over positions, tiled products, measured and stored choices) match the CPU and give the same bits run after run", VulkanSplitKernels),
         ("vulkan: a kernel choice the time limit of a call leaves open is measured on over the next calls and processes, and stored only once every candidate was compared", VulkanMeasuringOverCalls),
         ("vulkan: equal calls run one kernel while a choice is being measured and change at most once when it ends (ComputeResources.TuningChangeGain), a quiet device's first call ends it, and a choice is measured although a candidate's own is still open", VulkanChoiceKeptWhileMeasured),
+        ("vulkan: another program at work through a whole comparison does not have a far slower kernel chosen for good", VulkanChoiceBesideOthers),
         ("vulkan: a checkpoint's recompute takes every choice its first pass took (measured, not measurable then, changed within the pass), whatever was measured in between", VulkanCheckpointKeepsChoices),
     ];
 

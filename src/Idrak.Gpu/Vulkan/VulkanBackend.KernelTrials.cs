@@ -21,6 +21,9 @@ namespace Idrak.Gpu.Vulkan;
 //      call and not the next moves the comparison. From the third round on a candidate slower in every round than another was in
 //      any is out, as is one that no further round could bring under the formula's choice. The lowest median wins; the
 //      formula's choice stays within TuneMargin of it.
+//   4. Another program at work all along slows one run of a round and not the other, and the shares then tell nothing. They
+//      agree with the candidate's fastest run over the formula's choice's fastest where the device was quiet, since nothing makes a
+//      run faster than it is; while they do not, the rounds go on, up to TrialRoundsMost, and in the end the fastest runs decide.
 //
 // When the call's time ends first, the formula's choice runs once more. Where it takes as long as at the call's start, the
 // device was quiet, and the single runs tell all but a close call: a candidate faster by more than QuietReach is kept, as is the
@@ -52,6 +55,9 @@ internal sealed unsafe partial class VulkanBackend
     /// <summary>Rounds a candidate is timed in at most, and before it can be told slower than another.</summary>
     private const int TrialRounds = 5, TrialRoundsLeast = 3;
 
+    /// <summary>Rounds at most while a candidate's do not agree with its fastest runs (<see cref="Trial.Settled"/>).</summary>
+    private const int TrialRoundsMost = 15;
+
     /// <summary>A candidate stays in while its fastest single run takes at most this many times the fastest candidate's.</summary>
     private const double TrialReach = 1.5;
 
@@ -75,22 +81,29 @@ internal sealed unsafe partial class VulkanBackend
 
     // What is known of one candidate: whether it ran in this process (its pipelines built) or its kernel was refused, its
     // fastest single run in ms and the next (Again), the reference's fastest in the call that timed the fastest, how many there
-    // were, and its times in the rounds as shares of the reference's.
+    // were, and in each round its time a run and the reference's, in ms.
     private sealed class Tried
     {
         public bool Warm;
         public KernelUnavailableException? Refused;
         public double Once = double.MaxValue, Again = double.MaxValue, Beside = double.MaxValue;
         public int Runs;
-        public readonly List<double> Rounds = [];
+        public readonly List<(double Own, double Reference)> Rounds = [];
 
-        public double Median => Rounds.Order().ElementAt(Rounds.Count / 2);
+        // Its times in the rounds as shares of the reference's.
+        public IEnumerable<double> Shares => Rounds.Select(r => r.Own / r.Reference);
+
+        public double Median => Shares.Order().ElementAt(Rounds.Count / 2);
 
         // Whether its two fastest runs took as long: neither met another program's work.
         public bool Agrees => Runs > 1 && Again <= QuietReach * Once;
 
+        // Whether two of its single runs in this process took different times.
+        public bool Disturbed { get; private set; }
+
         public void Took(double ms, double beside)
         {
+            Disturbed |= Runs > 0 && (ms > QuietReach * Once || Once > QuietReach * ms);
             Runs++;
             if (ms < Once)
             {
@@ -126,9 +139,28 @@ internal sealed unsafe partial class VulkanBackend
 
         public Tried Of(int candidate) => Candidates.TryGetValue(candidate, out var tried) ? tried : Candidates[candidate] = new Tried();
 
-        // A candidate's time as a share of the reference's: by the rounds, else by the fastest single runs.
+        // A candidate's time as a share of the reference's: by the rounds where they agree with the fastest runs, else by those.
         public double Share(int candidate) => candidate == Reference ? 1 : Of(candidate) is not { Once: < double.MaxValue } tried ? double.MaxValue
-            : tried.Rounds.Count >= TrialRoundsLeast ? tried.Median : tried.Once / Of(Reference).Once;
+            : tried.Rounds.Count >= TrialRoundsLeast && Agreed(tried) ? tried.Median : Fastest(tried);
+
+        // Whether a candidate's rounds tell its time: they agree with the fastest runs, or there will be no more of them.
+        public bool Settled(int candidate) => Of(candidate) is var tried
+            && (tried.Rounds.Count >= TrialRoundsMost || tried.Rounds.Count >= TrialRoundsLeast && Agreed(tried));
+
+        private bool Agreed(Tried tried) => (tried.Median, Fastest(tried)) is var (median, fastest) && median <= QuietReach * fastest && fastest <= QuietReach * median;
+
+        // The fastest run there was of a candidate, alone or in a round, over the reference's: what another program's work leaves
+        // alone as long as one run of each met none.
+        private double Fastest(Tried tried)
+        {
+            double own = tried.Once, reference = Of(Reference).Once;
+            foreach (var round in tried.Rounds)
+            {
+                (own, reference) = (Math.Min(own, round.Own), Math.Min(reference, round.Reference));
+            }
+
+            return own / reference;
+        }
     }
 
     // The open measurements, under _tuned's lock.
@@ -513,7 +545,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             foreach (var tried in trial.Candidates.Values)
             {
-                tried.Rounds.Clear();                                      // shares of another's time
+                tried.Rounds.Clear();                                      // timed beside another
                 tried.Beside = double.MaxValue;
             }
 
@@ -536,10 +568,10 @@ internal sealed unsafe partial class VulkanBackend
         trial.Pause = 0;
         int[] others = [.. list.Where(c => c != reference).Distinct()];
 
-        // Whether a candidate's single runs can be set against the reference's: they agree (one that takes longer than a call may
-        // runs once), and were timed in a call the device was as fast in as it has been in any.
+        // Whether a candidate's single runs can be set against the reference's: they agree, as the reference's own do (one that
+        // takes longer than a call may runs once), and were timed in a call the device was as fast in as it has been in any.
         bool Comparable(int candidate) => trial.Of(candidate) is var tried && (tried.Agrees || tried.Once > budget && tried.Runs > 0)
-            && tried.Beside <= QuietReach * basis.Once;
+            && (basis.Agrees || basis.Runs < 2) && tried.Beside <= QuietReach * basis.Once;
 
         // Whether enough is known of a candidate without the rounds.
         bool Known(int candidate) => trial.Of(candidate) is var tried && (tried.Refused is not null || tried.Rounds.Count >= TrialRoundsLeast || Comparable(candidate));
@@ -575,6 +607,21 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
+        // On a device others use too, two runs of a candidate may have met as much of their work: one about to be left out for
+        // them, though not far off, runs twice more (each run may put another in doubt).
+        bool Doubted(int candidate) => trial.Of(candidate) is { Refused: null, Runs: < SingleRunsMost } tried && tried.Once <= budget
+            && tried.Once / list.Min(c => trial.Of(c).Once) is > TrialReach and <= TrialReach * TrialReach;
+        while (list.Any(c => trial.Of(c).Disturbed) && others.Any(Doubted))
+        {
+            int candidate = others.First(Doubted);
+            if (Full(trial.Of(candidate).Once + unit))
+            {
+                return Decided();
+            }
+
+            moved |= Observe(candidate);
+        }
+
         // Several dispatches back to back, as the operation runs in practice: as many as take about 0.5 ms, at most 32.
         int Repeats(int c) => Math.Clamp((int)Math.Ceiling(0.5 / Math.Max(trial.Of(c).Once, 1e-3)), 1, 32);
         double Round(int c) => trial.Of(c).Once * Repeats(c);
@@ -584,8 +631,8 @@ internal sealed unsafe partial class VulkanBackend
         while (true)
         {
             int[] left = [.. kept.Where(c => !Beaten(trial, c, kept))];
-            if (left.Length == 0 || left.All(c => trial.Of(c).Rounds.Count >= TrialRounds)
-                || left.Length == 1 && trial.Of(left[0]) is { Rounds.Count: >= TrialRoundsLeast } alone && alone.Rounds.Max() < TuneMargin)
+            if (left.Length == 0 || left.All(c => trial.Settled(c) && trial.Of(c).Rounds.Count >= TrialRounds)
+                || left.Length == 1 && trial.Settled(left[0]) && trial.Of(left[0]).Shares.Max() < TuneMargin)
             {
                 break;
             }
@@ -607,7 +654,7 @@ internal sealed unsafe partial class VulkanBackend
                     return Decided();
                 }
 
-                trial.Of(turn[i]).Rounds.Add(TimeRuns(turn[i], Repeats(turn[i]), run) / Repeats(turn[i]) / compared);
+                trial.Of(turn[i]).Rounds.Add((TimeRuns(turn[i], Repeats(turn[i]), run) / Repeats(turn[i]), compared));
                 moved = true;
             }
         }
@@ -616,35 +663,30 @@ internal sealed unsafe partial class VulkanBackend
         return true;
     }
 
-    // Whether no more rounds are needed for a candidate: its median cannot come clearly under the reference's any more, or it
-    // was slower in every round than another candidate was in any.
+    // Whether no more rounds are needed for a candidate, once its rounds tell its time: it cannot come clearly under the
+    // reference's any more, or it was slower in every round than another candidate was in any.
     private static bool Beaten(Trial trial, int candidate, int[] kept)
     {
-        var rounds = trial.Of(candidate).Rounds;
-        if (rounds.Count < TrialRoundsLeast)
+        var tried = trial.Of(candidate);
+        if (!trial.Settled(candidate))
         {
             return false;
         }
 
-        double fastest = rounds.Min();
-        return rounds.Count(share => share >= TuneMargin) > TrialRounds / 2
-            || kept.Any(c => c != candidate && trial.Of(c).Rounds is { Count: >= TrialRoundsLeast } other && other.Max() < fastest);
+        double fastest = tried.Shares.Min();
+        return (tried.Rounds.Count > TrialRounds ? trial.Share(candidate) >= TuneMargin : tried.Shares.Count(share => share >= TuneMargin) > TrialRounds / 2)
+            || kept.Any(c => c != candidate && trial.Settled(c) && trial.Of(c).Shares.Max() < fastest);
     }
 
-    // The best known of `list`: the lowest median of the rounds when clearly under the reference's, else (before the rounds) a
-    // single run of at most `margin` of the reference's, else the formula's choice, or the reference where that cannot run.
+    // The best known of `list`: the lowest share of the reference's time that is clearly under it, by the rounds, or before them by
+    // single runs that took at most `margin` of it; else the formula's choice, or the reference where that cannot run.
     private static int Leading(Trial trial, int[] list, int fallback, double margin)
     {
-        int formula = list.Contains(fallback) && trial.Of(fallback).Refused is null ? fallback : trial.Reference;
-        int[] timed = [.. list.Where(c => c != trial.Reference && trial.Of(c).Rounds.Count >= TrialRoundsLeast)];
-        if (timed.Length > 0)
-        {
-            int best = timed.MinBy(c => trial.Of(c).Median);
-            return trial.Of(best).Median < (trial.Reference == fallback ? TuneMargin : 1) ? best : formula;
-        }
-
-        int quickest = list.MinBy(c => trial.Of(c).Once);
-        return trial.Of(quickest).Once <= trial.Of(trial.Reference).Once * margin ? quickest : formula;
+        double clearly = trial.Reference == fallback ? TuneMargin : 1;
+        int[] faster = [.. list.Where(c => c != trial.Reference && trial.Share(c) is var share
+            && (trial.Of(c).Rounds.Count >= TrialRoundsLeast ? share < clearly : share <= margin))];
+        return faster.Length > 0 ? faster.MinBy(trial.Share)
+            : list.Contains(fallback) && trial.Of(fallback).Refused is null ? fallback : trial.Reference;
     }
 
     // ------------------------------------------------------------------ in the cache file
@@ -652,7 +694,8 @@ internal sealed unsafe partial class VulkanBackend
     private const string TrialMark = "open";
 
     // What an open measurement knows, as its line after the choice's key has it: the reference, then each candidate timed
-    // ("candidate:ms:next ms:reference's ms:runs:shares…"). A later line, or the choice itself, replaces it.
+    // ("candidate:ms:next ms:reference's ms:runs:ms/reference's ms|…", a pair a round). A later line, or the choice itself,
+    // replaces it.
     private static string Noted(Trial trial)
     {
         var text = new StringBuilder();
@@ -661,7 +704,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             if (tried.Runs > 0)
             {
-                text.Append(CultureInfo.InvariantCulture, $";{candidate}:{tried.Once:G5}:{tried.Again:G5}:{tried.Beside:G5}:{tried.Runs}:{string.Join('|', tried.Rounds.Select(r => r.ToString("G4", CultureInfo.InvariantCulture)))}");
+                text.Append(CultureInfo.InvariantCulture, $";{candidate}:{tried.Once:G5}:{tried.Again:G5}:{tried.Beside:G5}:{tried.Runs}:{string.Join('|', tried.Rounds.Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.Own:G5}/{r.Reference:G5}")))}");
             }
         }
 
@@ -693,14 +736,16 @@ internal sealed unsafe partial class VulkanBackend
 
             var tried = trial.Of(candidate);
             (tried.Once, tried.Again, tried.Beside, tried.Runs) = (once, again, beside, runs);
-            foreach (string share in fields[5].Split('|', StringSplitOptions.RemoveEmptyEntries))
+            foreach (string round in fields[5].Split('|', StringSplitOptions.RemoveEmptyEntries))
             {
-                if (!double.TryParse(share, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) || !(value > 0))
+                string[] pair = round.Split('/');
+                if (pair.Length != 2 || !double.TryParse(pair[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double own) || !(own > 0)
+                    || !double.TryParse(pair[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double other) || !(other > 0))
                 {
                     return null;
                 }
 
-                tried.Rounds.Add(value);
+                tried.Rounds.Add((own, other));
             }
         }
 
