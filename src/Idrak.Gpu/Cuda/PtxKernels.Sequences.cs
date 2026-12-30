@@ -20,8 +20,8 @@ namespace Idrak.Gpu.Cuda;
 //
 // | Kernel              | Arguments                                                                                       | Thread                    |
 // |---------------------|-------------------------------------------------------------------------------------------------|---------------------------|
-// | gated_delta_K       | queries, keys, values, decay, rate, state, output; steps, keyheads, heads, valuedim; n          | a column of a head        |
-// | gated_delta_f32     | as gated_delta_K, keydim after valuedim                                                         | a column of a head        |
+// | gated_delta_K       | queries, keys, values, decay, rate, state, output; steps, keyheads, heads, valuedim, keyrun; n  | a column of a head        |
+// | gated_delta_f32     | as gated_delta_K, keydim after keyrun                                                           | a column of a head        |
 // | causal_depthwise_f32| input, history, taps, output; steps, channels, kernel, dilation, silu; n                        | a channel of a step       |
 // | causal_history_f32  | input, history; steps, channels, before; n                                                      | a channel of a row        |
 internal static partial class PtxKernels
@@ -46,8 +46,8 @@ internal static partial class PtxKernels
         div.u32 %r6, %r4, %s_heads;
         mul.lo.u32 %r7, %r6, %s_heads;
         sub.u32 %r7, %r4, %r7;
-        div.u32 %r8, %s_heads, %s_keyheads;
-        div.u32 %r8, %r7, %r8;
+        div.u32 %r8, %r7, %s_keyrun;
+        rem.u32 %r8, %r8, %s_keyheads;
         mul.lo.u32 %r9, %r4, {keyDim};
         mul.wide.u32 %rd4, %r9, %s_valuedim;
         cvt.u64.u32 %rd1, %r5;
@@ -175,7 +175,7 @@ internal static partial class PtxKernels
             }
         }
 
-        Elementwise(sb, GatedDeltaName(keyDim), DeltaPointers, [("u32", "steps"), ("u32", "keyheads"), ("u32", "heads"), ("u32", "valuedim")], body.ToString());
+        Elementwise(sb, GatedDeltaName(keyDim), DeltaPointers, [("u32", "steps"), ("u32", "keyheads"), ("u32", "heads"), ("u32", "valuedim"), ("u32", "keyrun")], body.ToString());
         return sb.ToString();
 
         // Values a load takes from value `i` of a key or query: four where every vector starts at a multiple of 16 bytes
@@ -189,7 +189,7 @@ internal static partial class PtxKernels
 
     private static void BuildSequences(StringBuilder sb)
     {
-        Elementwise(sb, "gated_delta_f32", DeltaPointers, [("u32", "steps"), ("u32", "keyheads"), ("u32", "heads"), ("u32", "valuedim"), ("u32", "keydim")],
+        Elementwise(sb, "gated_delta_f32", DeltaPointers, [("u32", "steps"), ("u32", "keyheads"), ("u32", "heads"), ("u32", "valuedim"), ("u32", "keyrun"), ("u32", "keydim")],
             $"""
             {DeltaPlace("%s_keydim")}
             mov.u32 %r20, 0;

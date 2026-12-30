@@ -59,6 +59,7 @@ internal static class GgufTokenizerFormats
 
             notes.Add($"pre-tokenizer '{pre}' is not registered; the splitting rule of '{fallback}' (GgufPreTokenizers.Fallback) is used (tokens may differ slightly from the original; " +
                 "register the family's pattern with GgufPreTokenizers.Register).");
+            pre = fallback;
         }
 
         var pretokenizers = new JsonArray();
@@ -74,7 +75,7 @@ internal static class GgufTokenizerFormats
             ["normalizer"] = null,
             ["pre_tokenizer"] = new JsonObject { ["type"] = "Sequence", ["pretokenizers"] = pretokenizers },
             ["decoder"] = new JsonObject { ["type"] = "ByteLevel" },
-            ["model"] = new JsonObject { ["type"] = TokenizerModels.Bpe },
+            ["model"] = new JsonObject { ["type"] = TokenizerModels.Bpe, ["ignore_merges"] = GgufPreTokenizers.TakesWholeWords(pre) },
         };
         return new TokenizerDefinition { Source = file.Path, Json = json, Vocabulary = vocabulary, Merges = [.. merges.Select(BpeTokenizer.Split)] };
     }

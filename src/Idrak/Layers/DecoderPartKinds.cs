@@ -32,15 +32,19 @@ internal static class DecoderPartKinds
         return values;
     }
 
-    // "gated-delta": heads, keyHeads, keyDim, valueDim, kernel (4), gate ("silu" or "sigmoid").
+    // "gated-delta": heads, keyHeads, keyDim, valueDim, keyRun (heads / keyHeads), kernel (4), gate ("silu" or "sigmoid").
     private sealed class GatedDelta : ISequenceMixerKind
     {
         public string Name => "gated-delta";
 
         public string Summary => "gated linear attention: each head keeps a memory of fixed size that forgets and corrects itself, after a short causal convolution "
-            + "(heads, keyHeads, keyDim, valueDim, kernel 4, gate silu or sigmoid)";
+            + "(heads, keyHeads, keyDim, valueDim, keyRun: heads one after another that share a key head, kernel 4, gate silu or sigmoid)";
 
-        private static GatedDeltaShape Shape(DecoderPart part) => new(part.Int("keyHeads"), part.Int("keyDim"), part.Int("heads"), part.Int("valueDim"));
+        private static GatedDeltaShape Shape(DecoderPart part)
+        {
+            var shape = new GatedDeltaShape(part.Int("keyHeads"), part.Int("keyDim"), part.Int("heads"), part.Int("valueDim"));
+            return shape with { KeyRun = part.Int("keyRun", shape.KeyRun) };
+        }
 
         private static int Kernel(DecoderPart part) => part.Int("kernel", 4);
 
@@ -127,13 +131,14 @@ internal static class DecoderPartKinds
         }
     }
 
-    // "hashed-ngrams": longest (3), headsPerRun, width, rows, multiple (1), parts (1), seed (0), end, kernel (4).
+    // "hashed-ngrams": longest (3), headsPerRun, width, rows, multiple (1), parts (1), seed (0), end, kernel (4); or, for a table
+    // whose hashes are stored with it, multipliers, sizes and offsets instead of multiple and seed, rows then the table's.
     private sealed class Ngrams : ITokenMemoryKind
     {
         public string Name => "hashed-ngrams";
 
         public string Summary => "each run of the last tokens names rows of a large table by its hashes, read a few rows a token "
-            + "(longest 3, headsPerRun, width, rows, multiple, parts, seed, end, kernel 4)";
+            + "(longest 3, headsPerRun, width, rows, multiple, parts, seed, end, kernel 4; or the hashes themselves: multipliers, sizes, offsets)";
 
         private static int Longest(DecoderPart part) => part.Int("longest", 3);
 
@@ -144,8 +149,21 @@ internal static class DecoderPartKinds
 
         private static int FlowWidth(DecoderSpec spec) => spec.Residual is { } residual ? ResidualConnections.Get(residual.Type).Width(spec, residual) : spec.Dim;
 
-        private static HashedNgrams Hashes(DecoderSpec spec, DecoderPart part, int layer) => new(spec.Vocabulary, Longest(part), part.Int("headsPerRun"), part.Int("rows"),
-            part.Int("multiple", 1), part.Int("seed", 0), Enumerable.Range(0, layer).Count(spec.HasTokenMemory), part.Int("end"));
+        private static HashedNgrams Hashes(DecoderSpec spec, DecoderPart part, int layer)
+        {
+            if (part.Longs("multipliers") is not { } multipliers)
+            {
+                return new(spec.Vocabulary, Longest(part), part.Int("headsPerRun"), part.Int("rows"), part.Int("multiple", 1), part.Int("seed", 0),
+                    Enumerable.Range(0, layer).Count(spec.HasTokenMemory), part.Int("end"));
+            }
+
+            if (multipliers.Length != Longest(part))
+            {
+                throw new InvalidDataException($"The decoder part '{part.Type}' gives {multipliers.Length} multipliers for runs of up to {Longest(part)} tokens.");
+            }
+
+            return new(part.Int("headsPerRun"), part.Int("end"), multipliers, part.Longs("sizes"), part.Longs("offsets"), part.Int("rows"));
+        }
 
         public long ParameterCount(DecoderSpec spec, DecoderPart part, int layer)
         {

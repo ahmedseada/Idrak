@@ -20,7 +20,9 @@ public sealed record ConvertedTensor(string Name, IReadOnlyList<int> Shape, Elem
 /// <summary>
 /// Writes a checkpoint again with other element types, a type for each part (<see cref="ITypePolicy"/>): read, encoded and
 /// written tensor by tensor, a piece at a time, so a model of any size converts in little memory. No model is built and no
-/// family has to be registered: names and shapes stay as they are, and what no rule names is copied byte for byte.
+/// family has to be registered: names and shapes stay as they are, and what no rule names is copied byte for byte. Where a file
+/// keeps a family's weights otherwise than its published checkpoints do (<see cref="IPublishedLayoutArchitecture"/>), they are
+/// written as those have them.
 /// </summary>
 /// <example><code>
 /// CheckpointConversion.Convert("model", "model-small", TypePolicies.Get("*=q8_0; experts=my_2bit"));
@@ -39,7 +41,7 @@ public static class CheckpointConversion
     /// <param name="written">Called after each tensor with the file's bytes so far and in all.</param>
     /// <returns>Every tensor of the file with the type it was in and the one it is in now.</returns>
     /// <exception cref="NotRegisteredException">A type is not registered, or has no safetensors dtype.</exception>
-    /// <exception cref="NotSupportedException">Nothing writes a type, or it holds no weights.</exception>
+    /// <exception cref="NotSupportedException">Nothing writes a type, or it holds no weights; or the file keeps the model otherwise than its family's published checkpoints do and it cannot be turned back.</exception>
     public static IReadOnlyList<ConvertedTensor> Convert(string source, string folder, ITypePolicy types, Action<ConvertedTensor, long, long>? written = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
@@ -53,11 +55,16 @@ public static class CheckpointConversion
         var refused = new Dictionary<string, ElementType>(StringComparer.Ordinal);                         // asked for, and no shape of that type
         var dtypes = new Dictionary<ElementType, SafeTensorDType>(ReferenceEqualityComparer.Instance);
         var tensors = new List<SavedTensor>();
-        foreach (string name in store.Names)
+        var layout = LayoutOf(source, store);
+        layout?.CheckWritten(source);
+        // What is written: the checkpoint's tensors, or, where it keeps them otherwise than the family's published ones do, those.
+        var arranged = layout?.Arranged(store.Names.Select(name => SavedTensor.From(name, store, name)));
+        foreach (var (name, shape, from) in arranged is null
+            ? store.Names.Select(name => (name, store.ShapeOf(name), raw?.RawOf(name).Type.Type ?? (store as IStoredWeightStore)?.StoredTypeOf(name) ?? Plain(store.FormatOf(name))))
+            : arranged.Where(t => t.Stored is null).Select(t => (t.Name, (int[])[.. t.Shape], t.StoredType ?? (store.Contains(t.Name) ? Plain(store.FormatOf(t.Name)) : null))))
         {
             string role = TypeRoles.OfStored(name);
-            var from = raw?.RawOf(name).Type.Type ?? (store as IStoredWeightStore)?.StoredTypeOf(name) ?? Plain(store.FormatOf(name));
-            var type = types.TypeFor(new StoredUse(name, role, store.ShapeOf(name), Device.Cpu, from?.Name)) is { } named ? Find(named) : null;
+            var type = types.TypeFor(new StoredUse(name, role, shape, Device.Cpu, from?.Name)) is { } named ? Find(named) : null;
             bool table = role == TypeRoles.Embedding;
             if (type is not null && from is not null && WeightEncoding.Same(from, type))
             {
@@ -71,7 +78,7 @@ public static class CheckpointConversion
                     dtypes[type] = dtype = SafeTensorsWriter.DTypeOf(type);                                // refused before anything is written
                 }
 
-                if (!WeightEncoding.StoresNamed(type, store.ShapeOf(name), dtype.Use == SafeTensorUse.ScaledWeight || WeightEncoding.TakesRowScales(type), table))
+                if (!WeightEncoding.StoresNamed(type, shape, dtype.Use == SafeTensorUse.ScaledWeight || WeightEncoding.TakesRowScales(type), table))
                 {
                     refused[name] = type;
                     type = null;
@@ -81,7 +88,8 @@ public static class CheckpointConversion
             asked[name] = (type, table);
         }
 
-        foreach (string name in raw?.RawNames ?? [.. store.Names])
+        tensors.AddRange(arranged ?? []);
+        foreach (string name in arranged is not null ? [] : raw?.RawNames ?? [.. store.Names])
         {
             if (raw is null)
             {
@@ -112,21 +120,32 @@ public static class CheckpointConversion
 
         File.Move(temporary, file, overwrite: true);
         // The config's description of quantized weights goes with them: it stays while any tensor it describes does.
-        CopyBeside(source, folder, plain: converted.All(t => WeightEncoding.PlainFormat(t.To) is not null));
+        CopyBeside(source, folder, plain: converted.All(t => WeightEncoding.PlainFormat(t.To) is not null), layout?.Config);
         return converted;
     }
 
+    // How the family's published checkpoints keep the model in `source`, when the file keeps it otherwise.
+    private static PublishedLayout? LayoutOf(string source, ITensorStore store) =>
+        Path.Combine(source, "config.json") is var path && File.Exists(path) && JsonNode.Parse(File.ReadAllText(path)) is JsonObject config
+            ? PublishedLayout.For(config, store.Names.ToDictionary(name => name, name => (IReadOnlyList<int>)store.ShapeOf(name), StringComparer.Ordinal)) : null;
+
     /// <summary>
     /// The files beside a checkpoint's weights (config, tokenizer, template) copied to <paramref name="folder"/>;
-    /// <paramref name="plain"/> leaves out the config's description of quantized weights.
+    /// <paramref name="plain"/> leaves out the config's description of quantized weights, and <paramref name="config"/> is
+    /// written in the place of the source's own when it is given.
     /// </summary>
-    internal static void CopyBeside(string source, string folder, bool plain)
+    internal static void CopyBeside(string source, string folder, bool plain, JsonObject? config = null)
     {
-        string target = Path.GetFullPath(folder);
+        string target = Path.GetFullPath(folder), marker = Path.Combine(target, GgufModel.Marker);
+        if (!string.Equals(Path.GetFullPath(source).TrimEnd('\\', '/'), target.TrimEnd('\\', '/'), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            File.Delete(marker);                                       // the weights are the folder's own now, not a GGUF file's
+        }
+
         foreach (string file in Directory.GetFiles(source))
         {
             string name = Path.GetFileName(file);
-            bool metadata = name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && name != "model.safetensors.index.json"
+            bool metadata = name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && name is not ("model.safetensors.index.json" or GgufModel.Marker)
                 || name.EndsWith(".jinja", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".model", StringComparison.OrdinalIgnoreCase)
                 || name is "merges.txt" or "vocab.txt";
             string destination = Path.Combine(target, name);
@@ -136,7 +155,8 @@ public static class CheckpointConversion
                 File.Copy(file, destination, overwrite: true);
             }
 
-            if (plain && name == "config.json" && JsonNode.Parse(File.ReadAllText(file)) is JsonObject described && described.Remove("quantization_config"))
+            if (name == "config.json" && (config?.DeepClone() ?? (plain ? JsonNode.Parse(File.ReadAllText(file)) : null)) is JsonObject described
+                && (plain && described.Remove("quantization_config") || config is not null))
             {
                 File.WriteAllText(destination, described.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             }

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using Idrak.Models.Abstractions;
 
 namespace Idrak.Models;
 
@@ -190,6 +191,9 @@ internal sealed class AdapterMerge : IDisposable
         _reader = SafeTensorsReader.Open(Path.Combine(folder, "adapter_model.safetensors"));
     }
 
+    /// <summary>How the family's published checkpoints keep the weights, when these are read in another order: the adapter is made for those.</summary>
+    public PublishedLayout? Layout { get; init; }
+
     /// <summary>How many weights received an update.</summary>
     public int Merged { get; private set; }
 
@@ -275,8 +279,11 @@ internal sealed class AdapterMerge : IDisposable
         }
 
         var down = _reader.Read(a);
+        int rank = down.Length / inputs;
         StoredScales.Scale(down, _config.Scale);
-        _update = new Update(module, down, _reader.Read(b), magnitude is null ? null : _reader.Read(magnitude), down.Length / inputs);
+        var (outputPlaces, inputPlaces) = (Layout?.OutputsOf($"{module}.weight"), Layout?.InputsOf($"{module}.weight"));
+        _update = new Update(module, PublishedLayout.Placed(down, rank, inputPlaces, 1, back: true), PublishedLayout.Placed(_reader.Read(b), 1, outputPlaces, rank, back: true),
+            magnitude is null ? null : PublishedLayout.Placed(_reader.Read(magnitude), 1, outputPlaces, 1, back: true), rank);
         if (_used.Add(a))
         {
             Merged++;                                                         // once, however often the weight is read

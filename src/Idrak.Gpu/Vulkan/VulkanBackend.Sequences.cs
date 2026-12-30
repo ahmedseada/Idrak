@@ -14,7 +14,7 @@ internal sealed partial class VulkanBackend
     private readonly ConcurrentDictionary<int, VulkanKernel> _gatedDelta = new();
 
     public override void GatedDeltaKernel(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch,
-        int steps, int keyHeads, int heads, int keyDim, int valueDim)
+        int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         if (batch <= 0 || steps <= 0)
         {
@@ -23,13 +23,13 @@ internal sealed partial class VulkanBackend
 
         if (!Fit(queries, keys, values, decay, rate, state, output))
         {
-            base.GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            base.GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
             return;
         }
 
         int columns = batch * heads * valueDim;
-        Span<byte> push = stackalloc byte[24];
-        var constants = new Push(push).I(columns).I(steps).I(keyHeads).I(heads).I(valueDim);
+        Span<byte> push = stackalloc byte[28];
+        var constants = new Push(push).I(columns).I(steps).I(keyHeads).I(heads).I(valueDim).I(keyRun);
         if (keyDim > VulkanKernels.DeltaKeysHeld)
         {
             Grid("gated_delta", columns, [queries, keys, values, decay, rate, state, output], constants.I(keyDim).Bytes);

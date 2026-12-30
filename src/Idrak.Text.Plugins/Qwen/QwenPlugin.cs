@@ -12,8 +12,8 @@ namespace Idrak.Text.Plugins.Qwen;
 /// <c>Qwen3_5MoeForConditionalGeneration</c>) and Qwen4 (<c>Qwen4MoeForConditionalGeneration</c>) with their <c>ForCausalLM</c>
 /// names (config.json's "architectures") in
 /// <see cref="PretrainedArchitectures"/> (<see cref="QwenArchitectures"/>), llama.cpp's "qwen2", "qwen3", "qwen2moe" and
-/// "qwen3moe" in <see cref="GgufArchitectures"/>, its GGUF pre-tokenizer names in <see cref="GgufPreTokenizers"/>
-/// (<see cref="PreTokenizers"/>), the XML tool-call format "qwen3-coder" in <see cref="ToolCallFormats"/>, and Qwen's
+/// "qwen3moe", "qwen35", "qwen35moe" and "qwen4exp" in <see cref="GgufArchitectures"/>, its GGUF pre-tokenizer names in
+/// <see cref="GgufPreTokenizers"/> (<see cref="PreTokenizers"/>, <see cref="MarkedPreTokenizers"/>), the XML tool-call format "qwen3-coder" in <see cref="ToolCallFormats"/>, and Qwen's
 /// fill-in-the-middle format "qwen" in <see cref="FillInMiddleFormats"/> (<see cref="FillInMiddle"/>). The
 /// vision-language Qwen models are Idrak.Vision.Plugins'.
 /// </summary>
@@ -79,8 +79,14 @@ public static class QwenPlugin
         Qwen35MoeForConditionalGeneration, Qwen35MoeForCausalLM, Qwen4MoeForConditionalGeneration, Qwen4MoeForCausalLM,
     ];
 
-    /// <summary>llama.cpp's pre-tokenizer names that split as Qwen2 does (<see cref="QwenArchitectures.SplitPattern"/>): "qwen2", "qwen35", "megrez", "hunyuan".</summary>
-    public static IReadOnlyList<string> PreTokenizers { get; } = ["qwen2", "qwen35", "megrez", "hunyuan"];
+    /// <summary>llama.cpp's pre-tokenizer names that split as Qwen2 does (<see cref="QwenArchitectures.SplitPattern"/>): "qwen2", "megrez", "hunyuan".</summary>
+    public static IReadOnlyList<string> PreTokenizers { get; } = ["qwen2", "megrez", "hunyuan"];
+
+    /// <summary>
+    /// llama.cpp's pre-tokenizer names of Qwen3.5 and Qwen4 (<see cref="QwenArchitectures.MarkedSplitPattern"/>): "qwen35", and "qwen4",
+    /// which takes a word its vocabulary has as one token before any merge.
+    /// </summary>
+    public static IReadOnlyList<string> MarkedPreTokenizers { get; } = ["qwen35", "qwen4"];
 
     /// <summary>The plug-in, as <see cref="IdrakPlugins"/> records it ("qwen"; listed in <see cref="TextPlugins.All"/>).</summary>
     public static IIdrakPlugin Plugin { get; } = new QwenRegistration();
@@ -119,6 +125,11 @@ public static class QwenPlugin
             foreach (string name in PreTokenizers)
             {
                 Part(() => GgufPreTokenizers.Register(name, QwenArchitectures.SplitPattern), () => GgufPreTokenizers.Unregister(name));
+            }
+
+            foreach (string name in MarkedPreTokenizers)
+            {
+                Part(() => GgufPreTokenizers.Register(name, QwenArchitectures.MarkedSplitPattern, wholeWords: name == "qwen4"), () => GgufPreTokenizers.Unregister(name));
             }
 
             Part(() => ToolCallFormats.Register(new Qwen3CoderToolCallFormat()), () => ToolCallFormats.Unregister(ToolCallFormat));

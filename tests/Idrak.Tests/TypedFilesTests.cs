@@ -463,7 +463,7 @@ internal abstract partial class DesktopTests : Tests
             // Saved in the type: the same bytes, a safetensors model that keeps them again.
             string saved = Path.Combine(folder, "saved");
             WithPieces(300, () => kept.SaveHuggingFace(saved, type));
-            File.Delete(Path.Combine(saved, "gguf.json"));
+            Check(!File.Exists(Path.Combine(saved, "gguf.json")), "the saved folder's weights are its own, not the GGUF file's");
             using (var from = CheckpointFormats.For(cache).Open(cache))
             using (ITensorStore to = SafeTensorsReader.Open(saved))
             {

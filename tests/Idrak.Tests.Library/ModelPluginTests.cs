@@ -49,7 +49,7 @@ internal abstract partial class Tests
             "Q8_0 and Q6_K blocks; names of types not registered");
         // The GGUF families are Idrak.Text.Plugins' (the runner registers them, as the tool does); the library has none.
         // Gemma's (gemma, gemma2, gemma3) are its plug-in's.
-        string[] ggufFamilies = ["llama", "qwen2", "qwen3", "qwen2moe", "qwen3moe", "gemma", "gemma2", "gemma3"];
+        string[] ggufFamilies = ["llama", "qwen2", "qwen3", "qwen2moe", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp", "gemma", "gemma2", "gemma3"];
         Check(GgufArchitectures.Names.ToHashSet().SetEquals(ggufFamilies) && GgufArchitectures.Get("llama") is { InterleavedQueryKeys: true, WithExperts: "MixtralForCausalLM", ExpertCountKey: "num_local_experts" }
               && GgufArchitectures.Get("qwen3") is { HuggingFace: "Qwen3ForCausalLM", InterleavedQueryKeys: false, ExpertCountKey: "num_experts" },
             $"GGUF architectures: Llama's, Qwen's and Gemma's, from their plug-ins ({string.Join(", ", GgufArchitectures.Names)})");

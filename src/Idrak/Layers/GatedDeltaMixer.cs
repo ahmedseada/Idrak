@@ -48,7 +48,7 @@ public sealed class GatedDeltaMixer : SequenceMixer, INamedWeights
         Tensor gain, GatedDeltaShape shape, bool siluGate, float epsilon)
     {
         ArgumentNullException.ThrowIfNull(shape);
-        if (shape.KeyHeads < 1 || shape.Heads % shape.KeyHeads != 0 || taps.Rank != 2 || taps.Shape[1] != shape.Channels || logDecay.Size != shape.Heads
+        if (shape.KeyHeads < 1 || shape.KeyRun < 1 || shape.Heads % ((long)shape.KeyRun * shape.KeyHeads) != 0 || taps.Rank != 2 || taps.Shape[1] != shape.Channels || logDecay.Size != shape.Heads
             || decayBias.Size != shape.Heads || gain.Size != shape.ValueDim)
         {
             throw new ArgumentException($"A gated linear attention of {shape} takes taps [kernel, {shape.Channels}], {shape.Heads} decays and biases and a gain of {shape.ValueDim}; got "
@@ -101,7 +101,7 @@ public sealed class GatedDeltaMixer : SequenceMixer, INamedWeights
             var q = UnitLength(mixed.Narrow(2, 0, keys).Reshape(n, t, keyHeads, keyDim));
             var k = UnitLength(mixed.Narrow(2, keys, keys).Reshape(n, t, keyHeads, keyDim));
             var v = mixed.Narrow(2, 2 * keys, heads * valueDim).Reshape(n, t, heads, valueDim);
-            var read = Tensor.GatedDelta(q, k, v, Decay(small[1], heads), small[0].Sigmoid(), memory);
+            var read = Tensor.GatedDelta(q, k, v, Decay(small[1], heads), small[0].Sigmoid(), memory, Shape.KeyRun);
 
             // The queries are 1/√(key size) of unit length by definition; what they read is normalized next, so the factor
             // is the epsilon's instead of a pass over the queries.
@@ -180,13 +180,20 @@ public sealed class GatedDeltaMixer : SequenceMixer, INamedWeights
     public override string ToString() => $"GatedDeltaMixer({Shape}, kernel {Kernel}, {(_silu ? "silu" : "sigmoid")} gate)";
 }
 
-/// <summary>The heads of a <see cref="GatedDeltaMixer"/> and their sizes; consecutive heads share a key head's query and key.</summary>
+/// <summary>The heads of a <see cref="GatedDeltaMixer"/> and their sizes; several heads share a key head's query and key (<see cref="KeyRun"/>).</summary>
 /// <param name="KeyHeads">Heads the queries and keys have.</param>
 /// <param name="KeyDim">Values of a query and of a key.</param>
 /// <param name="Heads">Heads the values have, each with a memory of its own: a multiple of <paramref name="KeyHeads"/>.</param>
 /// <param name="ValueDim">Values of a head's value.</param>
 public sealed record GatedDeltaShape(int KeyHeads, int KeyDim, int Heads, int ValueDim)
 {
+    /// <summary>
+    /// Heads one after another that share a key head, the next ones the next key head's, and round again: all of a key head's
+    /// together (<see cref="Heads"/> / <see cref="KeyHeads"/>) unless said otherwise, 1 for weights stored with the heads in
+    /// turns.
+    /// </summary>
+    public int KeyRun { get; init; } = KeyHeads > 0 ? Heads / KeyHeads : 0;
+
     /// <summary>Values the queries, keys and values of a position take together.</summary>
     public int Channels => 2 * KeyHeads * KeyDim + Heads * ValueDim;
 

@@ -44,16 +44,20 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
         _cut = new(StringComparer.Ordinal);
         foreach (var slice in slices)
         {
-            if (_cut.Add(slice.Stored) && (!inner.Contains(slice.Stored) || !inner.ShapeOf(slice.Stored).AsSpan().SequenceEqual(slice.StoredShape)))
+            for (var part = slice; part is not null; part = part.Next)
             {
-                throw new InvalidDataException($"'{slice.Name}' is read from '{slice.Stored}' [{string.Join(", ", slice.StoredShape)}], which the checkpoint "
-                    + (inner.Contains(slice.Stored) ? $"stores as [{string.Join(", ", inner.ShapeOf(slice.Stored))}]." : "does not have."));
-            }
+                if (_cut.Add(part.Stored) && (!inner.Contains(part.Stored) || !inner.ShapeOf(part.Stored).AsSpan().SequenceEqual(part.StoredShape)))
+                {
+                    throw new InvalidDataException($"'{slice.Name}' is read from '{part.Stored}' [{string.Join(", ", part.StoredShape)}], which the checkpoint "
+                        + (inner.Contains(part.Stored) ? $"stores as [{string.Join(", ", inner.ShapeOf(part.Stored))}]." : "does not have."));
+                }
 
-            if (slice.Shape is not [var rows, var columns] || slice.StoredShape.Length == 0 || columns != slice.StoredShape[^1] || rows < 0 || slice.Run < 1 || slice.First < 0
-                || rows > 0 && slice.RowOf(rows - 1) >= TensorSlice.RowCount(slice.StoredShape))
-            {
-                throw new InvalidDataException($"'{slice.Name}' [{string.Join(", ", slice.Shape)}] is not rows of '{slice.Stored}' [{string.Join(", ", slice.StoredShape)}]: {slice.Describe()}.");
+                if (part.Shape is not [_, var columns] || part.StoredShape.Length == 0 || columns != part.StoredShape[^1] || part.OwnRows is var rows && rows < 0
+                    || part.Next is { Shape: not [_, _] } || part.Next is { } next && next.Shape[1] != columns || part.Run < 1 || part.First < 0
+                    || rows > 0 && part.RowOf(rows - 1) >= TensorSlice.RowCount(part.StoredShape))
+                {
+                    throw new InvalidDataException($"'{slice.Name}' [{string.Join(", ", part.Shape)}] is not rows of '{part.Stored}' [{string.Join(", ", part.StoredShape)}]: {part.Describe()}.");
+                }
             }
 
             if (!_slices.TryAdd(slice.Name, slice) || inner.Contains(slice.Name))
@@ -79,7 +83,21 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
     public int[] ShapeOf(string name) => _slices.TryGetValue(name, out var slice) ? slice.Shape : _inner.ShapeOf(name);
 
     /// <inheritdoc />
-    public WeightFormat? FormatOf(string name) => _inner.FormatOf(_slices.TryGetValue(name, out var slice) ? slice.Stored : name);
+    public WeightFormat? FormatOf(string name)
+    {
+        if (!_slices.TryGetValue(name, out var slice))
+        {
+            return _inner.FormatOf(name);
+        }
+
+        var format = _inner.FormatOf(slice.Stored);
+        for (var part = slice.Next; part is not null; part = part.Next)
+        {
+            format = Equals(_inner.FormatOf(part.Stored), format) ? format : null;
+        }
+
+        return format;
+    }
 
     /// <inheritdoc />
     public float[] Read(string name)
@@ -144,8 +162,8 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
         int columns = Check(slice, first, count);
         for (int done = 0; done < count;)
         {
-            var (at, rows) = Run(slice, first + done, count - done);
-            if (!_inner.ReadValues(slice.Stored, at * columns, destination.Slice(done * columns, rows * columns)))
+            var (stored, at, rows) = Run(slice, first + done, count - done);
+            if (!_inner.ReadValues(stored, at * columns, destination.Slice(done * columns, rows * columns)))
             {
                 return done == 0 ? false : throw Partly(slice);
             }
@@ -182,8 +200,21 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
 
     /// <inheritdoc />
     /// <remarks>The stored tensor's, with the rows the slice takes of it.</remarks>
-    public string? IdentityOf(string name) => !_slices.TryGetValue(name, out var slice) ? _inner.IdentityOf(name)
-        : _inner.IdentityOf(slice.Stored) is { } stored ? $"{stored}|{slice.Describe()} of {slice.Shape[1]}" : null;
+    public string? IdentityOf(string name)
+    {
+        if (!_slices.TryGetValue(name, out var slice))
+        {
+            return _inner.IdentityOf(name);
+        }
+
+        string? identity = _inner.IdentityOf(slice.Stored);
+        for (var part = slice.Next; part is not null && identity is not null; part = part.Next)
+        {
+            identity = _inner.IdentityOf(part.Stored) is { } stored ? $"{identity}|{stored}" : null;
+        }
+
+        return identity is null ? null : $"{identity}|{slice.Describe()} of {slice.Shape[1]}";
+    }
 
     /// <inheritdoc />
     public unsafe bool ReadBFloat16(string name, bool transposed, Span<ushort> destination, int stride)
@@ -248,8 +279,8 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
         int columns = Check(slice, first, count);
         for (int done = 0; done < count;)
         {
-            var (at, rows) = Run(slice, first + done, count - done);
-            if (!_bits.ReadBFloat16Values(slice.Stored, at * columns, destination.Slice(done * columns, rows * columns)))
+            var (stored, at, rows) = Run(slice, first + done, count - done);
+            if (!_bits.ReadBFloat16Values(stored, at * columns, destination.Slice(done * columns, rows * columns)))
             {
                 return done == 0 ? false : throw Partly(slice);
             }
@@ -274,7 +305,27 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
     }
 
     /// <inheritdoc />
-    public ElementType? StoredTypeOf(string name) => _slices.TryGetValue(name, out var slice) ? _typed?.SlicedTypeOf(slice.Stored) : _typed?.StoredTypeOf(name);
+    /// <remarks>A slice of several tensors has a type when all store it, with no scales; else it is read as float32 values.</remarks>
+    public ElementType? StoredTypeOf(string name) => _slices.TryGetValue(name, out var slice) ? TypeOf(slice) : _typed?.StoredTypeOf(name);
+
+    private ElementType? TypeOf(TensorSlice slice)
+    {
+        var type = _typed?.SlicedTypeOf(slice.Stored);
+        if (type is null || slice.Next is null)
+        {
+            return type;
+        }
+
+        for (var part = slice; part is not null; part = part.Next)
+        {
+            if (_typed!.SlicedTypeOf(part.Stored) is not { } stored || !WeightEncoding.Same(stored, type) || _typed.ScalingOf(part.Stored) is not null)
+            {
+                return null;
+            }
+        }
+
+        return type;
+    }
 
     /// <inheritdoc />
     public ElementType? SlicedTypeOf(string name) => _slices.ContainsKey(name) ? StoredTypeOf(name) : _typed?.SlicedTypeOf(name);
@@ -295,15 +346,15 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
         }
 
         int columns = Check(slice, first, count);
-        if (_typed.SlicedTypeOf(slice.Stored) is not { } type || type.ByteCount(columns) is var rowBytes && destination.Length != count * rowBytes)
+        if (TypeOf(slice) is not { } type || type.ByteCount(columns) is var rowBytes && destination.Length != count * rowBytes)
         {
             return false;
         }
 
         for (int done = 0; done < count;)
         {
-            var (at, rows) = Run(slice, first + done, count - done);
-            if (!_typed.ReadStoredValues(slice.Stored, at * columns, destination.Slice(checked((int)(done * rowBytes)), checked((int)(rows * rowBytes)))))
+            var (stored, at, rows) = Run(slice, first + done, count - done);
+            if (!_typed.ReadStoredValues(stored, at * columns, destination.Slice(checked((int)(done * rowBytes)), checked((int)(rows * rowBytes)))))
             {
                 return done == 0 ? false : throw Partly(slice);
             }
@@ -328,13 +379,14 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
     }
 
     /// <inheritdoc />
-    public Abstraction.Formats.StoredScaling? ScalingOf(string name) => _slices.TryGetValue(name, out var slice) ? _typed?.SliceScalingOf(slice) : _typed?.ScalingOf(name);
+    public Abstraction.Formats.StoredScaling? ScalingOf(string name) => _slices.TryGetValue(name, out var slice) ? slice.Next is null ? _typed?.SliceScalingOf(slice) : null : _typed?.ScalingOf(name);
 
     /// <inheritdoc />
     public Abstraction.Formats.StoredScaling? SliceScalingOf(TensorSlice slice)
     {
         ArgumentNullException.ThrowIfNull(slice);
-        return _slices.ContainsKey(slice.Stored) ? throw new NotSupportedException($"'{slice.Stored}' is a slice itself.") : _typed?.SliceScalingOf(slice);
+        return !_slices.ContainsKey(slice.Stored) ? _typed?.SliceScalingOf(slice)
+            : ScalingOf(slice.Stored) is null ? null : throw new NotSupportedException($"'{slice.Stored}' is a slice itself, stored with scales.");
     }
 
     /// <inheritdoc />
@@ -391,16 +443,31 @@ public sealed class SlicedTensorStore : IBFloat16TensorStore, IStoredWeightStore
             return;
         }
 
-        var whole = _inner.Read(slice.Stored);
-        for (int row = 0; row < rows; row++)
+        int done = 0;
+        for (var part = slice; part is not null; part = part.Next)
         {
-            whole.AsSpan(checked((int)(slice.RowOf(row) * columns)), columns).CopyTo(destination[(row * columns)..]);
+            var whole = _inner.Read(part.Stored);
+            for (int row = 0; row < part.OwnRows; row++, done++)
+            {
+                whole.AsSpan(checked((int)(part.RowOf(row) * columns)), columns).CopyTo(destination[(done * columns)..]);
+            }
         }
     }
 
-    // The stored row the slice's row `row` is, and how many of the `left` rows from it follow one another in the file.
-    private static (long At, int Rows) Run(TensorSlice slice, int row, int left) =>
-        (slice.RowOf(row), slice.OneRun ? left : Math.Min(left, slice.Run - row % slice.Run));
+    // The stored row the slice's row `row` is and the tensor it is in, and how many of the `left` rows from it follow one another
+    // in the file.
+    private static (string Stored, long At, int Rows) Run(TensorSlice slice, int row, int left)
+    {
+        var part = slice;
+        while (row >= part.OwnRows && part.Next is { } next)
+        {
+            row -= part.OwnRows;
+            part = next;
+        }
+
+        left = Math.Min(left, part.OwnRows - row);
+        return (part.Stored, part.RowOf(row), part.OwnOneRun ? left : Math.Min(left, part.Run - row % part.Run));
+    }
 
     private static int Check(TensorSlice slice, int first, int count)
     {

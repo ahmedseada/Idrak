@@ -16,7 +16,7 @@ internal sealed unsafe partial class CudaBackend
     private readonly ConcurrentDictionary<int, Lazy<IntPtr>> _gatedDelta = new();
 
     public override void GatedDeltaKernel(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch,
-        int steps, int keyHeads, int heads, int keyDim, int valueDim)
+        int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         long columns = (long)batch * heads * valueDim;
         if (batch <= 0 || steps <= 0)
@@ -26,19 +26,19 @@ internal sealed unsafe partial class CudaBackend
 
         if (columns > int.MaxValue || (long)batch * heads * keyDim > int.MaxValue || (long)batch * steps * Math.Max(heads, keyHeads) > int.MaxValue)
         {
-            base.GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            base.GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
             return;
         }
 
         if (keyDim <= PtxKernels.DeltaKeysHeld)
         {
             Launch1D(GatedDeltaFunction(keyDim), (int)columns, P(queries), P(keys), P(values), P(decay), P(rate), P(state), P(output),
-                U(steps), U(keyHeads), U(heads), U(valueDim), U((int)columns));
+                U(steps), U(keyHeads), U(heads), U(valueDim), U(keyRun), U((int)columns));
             return;
         }
 
         Launch1D(K("gated_delta_f32"), (int)columns, P(queries), P(keys), P(values), P(decay), P(rate), P(state), P(output),
-            U(steps), U(keyHeads), U(heads), U(valueDim), U(keyDim), U((int)columns));
+            U(steps), U(keyHeads), U(heads), U(valueDim), U(keyRun), U(keyDim), U((int)columns));
     }
 
     private IntPtr GatedDeltaFunction(int keyDim) => (_gatedDelta.TryGetValue(keyDim, out var known) ? known : _gatedDelta.GetOrAdd(keyDim, new Lazy<IntPtr>(() =>

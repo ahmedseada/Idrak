@@ -133,6 +133,7 @@ public static class Idrak.Text.Plugins.Python.PythonLanguagePlugin
   public static void Unregister()
 
 public static class Idrak.Text.Plugins.Qwen.QwenArchitectures
+  public const string MarkedSplitPattern = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
   public const string SplitPattern = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
   public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen2()
   public static Idrak.Models.Abstractions.IPretrainedArchitecture Qwen2Moe()
@@ -160,6 +161,7 @@ public static class Idrak.Text.Plugins.Qwen.QwenPlugin
   public static Idrak.Abstraction.Generation.FillInMiddleLayout FillInMiddle { get; }
   public static Idrak.Abstraction.Plugins.IIdrakPlugin Plugin { get; }
   public static System.Collections.Generic.IReadOnlyList<string> Architectures { get; }
+  public static System.Collections.Generic.IReadOnlyList<string> MarkedPreTokenizers { get; }
   public static System.Collections.Generic.IReadOnlyList<string> PreTokenizers { get; }
   public static bool IsRegistered { get; }
   public static void Register()

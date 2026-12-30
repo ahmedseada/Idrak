@@ -17,13 +17,17 @@ public sealed partial class Tensor
     /// </summary>
     /// <param name="queries">[batch, steps, key heads, key size].</param>
     /// <param name="keys">As <paramref name="queries"/>.</param>
-    /// <param name="values">[batch, steps, heads, value size]; heads is a multiple of the key heads, whose vectors are shared by consecutive heads.</param>
+    /// <param name="values">[batch, steps, heads, value size]; heads is a multiple of the key heads.</param>
     /// <param name="decay">[batch, steps, heads]: what is kept of the memory at each step.</param>
     /// <param name="rate">[batch, steps, heads]: how much of the correction is written.</param>
     /// <param name="state">heads · key size · value size values a row of the batch, updated in place.</param>
+    /// <param name="keyRun">
+    /// Heads one after another that read the same key head, the next ones the next key head, and round again: 0 for heads / key
+    /// heads (each key head's heads together), 1 for heads that take the key heads in turns.
+    /// </param>
     /// <returns>[batch, steps, heads, value size].</returns>
     /// <exception cref="ArgumentException">Shapes that do not agree.</exception>
-    public static Tensor GatedDelta(Tensor queries, Tensor keys, Tensor values, Tensor decay, Tensor rate, Tensor state)
+    public static Tensor GatedDelta(Tensor queries, Tensor keys, Tensor values, Tensor decay, Tensor rate, Tensor state, int keyRun = 0)
     {
         CheckSameDevice(queries, keys);
         CheckSameDevice(values, state);
@@ -38,6 +42,12 @@ public sealed partial class Tensor
         }
 
         int batch = queries.Shape[0], steps = queries.Shape[1], keyHeads = queries.Shape[2], keyDim = queries.Shape[3], heads = values.Shape[2], valueDim = values.Shape[3];
+        keyRun = keyRun == 0 ? heads / keyHeads : keyRun;
+        if (keyRun < 1 || heads % ((long)keyRun * keyHeads) != 0)
+        {
+            throw new ArgumentException($"{heads} heads over {keyHeads} key heads, {keyRun} one after another to each, are not whole rounds of them.", nameof(keyRun));
+        }
+
         if (decay.Size != batch * steps * heads || rate.Size != decay.Size || state.Size != (long)batch * heads * keyDim * valueDim)
         {
             throw new ArgumentException($"A decay of {decay.Size} and a rate of {rate.Size} values for {batch * steps * heads} heads' steps, a state of {state.Size} values "
@@ -46,18 +56,19 @@ public sealed partial class Tensor
 
         if (WillRecord(queries, keys) || WillRecord(values, decay) || WillRecord(rate))
         {
-            return GatedDeltaComposed(queries, keys, values, decay, rate, state);
+            return GatedDeltaComposed(queries, keys, values, decay, rate, state, keyRun);
         }
 
         long start = Telemetry.Start(TelemetryLevel.Operations);
         state.BeginWrite(nameof(GatedDelta));
         var y = Empty(values._shape, values.Device);
-        y.Backend.GatedDelta(queries.Storage, keys.Storage, values.Storage, decay.Storage, rate.Storage, state.Storage, y.Storage, batch, steps, keyHeads, heads, keyDim, valueDim);
+        y.Backend.GatedDelta(queries.Storage, keys.Storage, values.Storage, decay.Storage, rate.Storage, state.Storage, y.Storage, batch, steps, keyHeads, heads, keyDim, valueDim,
+            keyRun);
         return Traced("gated_delta", y, start);
     }
 
     // The recurrence from products and sums, each step's memory a tensor of its own.
-    private static Tensor GatedDeltaComposed(Tensor queries, Tensor keys, Tensor values, Tensor decay, Tensor rate, Tensor state)
+    private static Tensor GatedDeltaComposed(Tensor queries, Tensor keys, Tensor values, Tensor decay, Tensor rate, Tensor state, int keyRun)
     {
         int batch = queries.Shape[0], steps = queries.Shape[1], keyHeads = queries.Shape[2], keyDim = queries.Shape[3], heads = values.Shape[2], valueDim = values.Shape[3];
         int memories = batch * heads;
@@ -79,7 +90,7 @@ public sealed partial class Tensor
 
         // Step t's vectors of the key heads, one for each head: [batch · heads, 1, key size].
         Tensor Shared(Tensor vectors, int t) =>
-            vectors.Narrow(1, t, 1).Reshape(batch, keyHeads, 1, keyDim).Expand(batch, keyHeads, heads / keyHeads, keyDim).Reshape(memories, 1, keyDim);
+            vectors.Narrow(1, t, 1).Reshape(batch, 1, keyHeads, 1, keyDim).Expand(batch, heads / (keyRun * keyHeads), keyHeads, keyRun, keyDim).Reshape(memories, 1, keyDim);
     }
 
     /// <summary>

@@ -19,6 +19,12 @@ public static class QwenArchitectures
     /// <summary>llama.cpp's split pattern for the qwen2 family (llama-vocab.cpp), the names in <see cref="QwenPlugin.PreTokenizers"/>.</summary>
     public const string SplitPattern = @"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
+    /// <summary>
+    /// llama.cpp's split pattern for Qwen3.5 and Qwen4 (llama-vocab.cpp), the names in <see cref="QwenPlugin.MarkedPreTokenizers"/>:
+    /// <see cref="SplitPattern"/> with combining marks among a word's letters.
+    /// </summary>
+    public const string MarkedSplitPattern = @"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
     /// <summary>Qwen2ForCausalLM: the common keys with query, key and value biases, written back as config.json with model_type "qwen2".</summary>
     public static IPretrainedArchitecture Qwen2() => PretrainedFamilies.CommonArchitecture((config, spec, _) => spec with { QkvBias = true }, "qwen2");
 
@@ -50,7 +56,9 @@ public static class QwenArchitectures
 
     /// <summary>
     /// llama.cpp's architecture names and their mappings: "qwen2", "qwen3" (no interleaved query and key rows), "qwen2moe"
-    /// (experts' weights not renormalized unless the file says so) and "qwen3moe" (renormalized unless the file says not).
+    /// (experts' weights not renormalized unless the file says so) and "qwen3moe" (renormalized unless the file says not); and
+    /// "qwen35", "qwen35moe" and "qwen4exp" (Qwen4), whose joined projections and n-gram table are read as the checkpoint has
+    /// them.
     /// </summary>
     public static IReadOnlyList<(string Name, IGgufArchitecture Architecture)> Gguf() =>
     [
@@ -58,6 +66,9 @@ public static class QwenArchitectures
         ("qwen3", new GgufArchitecture { HuggingFace = QwenPlugin.Qwen3ForCausalLM, InterleavedQueryKeys = false }),
         ("qwen2moe", new GgufArchitecture { HuggingFace = QwenPlugin.Qwen2MoeForCausalLM, InterleavedQueryKeys = false, NormalizeTopK = false }),
         ("qwen3moe", new GgufArchitecture { HuggingFace = QwenPlugin.Qwen3MoeForCausalLM, InterleavedQueryKeys = false, NormalizeTopK = true }),
+        ("qwen35", new QwenHybridGguf(QwenPlugin.Qwen35ForCausalLM)),
+        ("qwen35moe", new QwenHybridGguf(QwenPlugin.Qwen35MoeForCausalLM)),
+        ("qwen4exp", new QwenHybridGguf(QwenPlugin.Qwen4MoeForCausalLM)),
     ];
 
     /// <summary>

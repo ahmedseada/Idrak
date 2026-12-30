@@ -27,6 +27,26 @@ public sealed record DecoderPart(string Type, JsonObject Parameters)
     /// <summary>The text <paramref name="key"/>, or <paramref name="otherwise"/> when the part does not give it.</summary>
     public string Text(string key, string otherwise) => Find(key) is { } value ? value.ToString() : otherwise;
 
+    /// <summary>The whole numbers <paramref name="key"/>, or null when the part does not give them.</summary>
+    /// <exception cref="InvalidDataException">It is not a list of whole numbers.</exception>
+    public long[]? Longs(string key)
+    {
+        if (Find(key) is not { } value)
+        {
+            return null;
+        }
+
+        var numbers = value is JsonArray list ? new long[list.Count] : throw NotNumbers();
+        for (int i = 0; i < numbers.Length; i++)
+        {
+            numbers[i] = long.TryParse(list[i]?.ToString(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long number) ? number : throw NotNumbers();
+        }
+
+        return numbers;
+
+        InvalidDataException NotNumbers() => new($"The decoder part '{Type}' gives '{key}' as {value.ToJsonString()}, not a list of whole numbers.");
+    }
+
     private JsonNode? Find(string key) => Parameters[key];
 
     private int Whole(string key, JsonNode value) =>

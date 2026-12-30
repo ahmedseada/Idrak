@@ -269,6 +269,42 @@ public sealed class HashedNgrams
         Rows = (total + multiple - 1) / multiple * multiple;
     }
 
+    /// <summary>Creates the hashes from what they are computed with, for a table stored beside it.</summary>
+    /// <param name="headsPerRun">Heads for each run length.</param>
+    /// <param name="end">The token a text ends with.</param>
+    /// <param name="multipliers">What a run's tokens are multiplied by, its last token's first: as many as the longest run has tokens.</param>
+    /// <param name="sizes">Rows each head chooses among, the shortest run's heads first.</param>
+    /// <param name="offsets">Each head's first row.</param>
+    /// <param name="rows">Rows of the table, at least up to the last head's last one.</param>
+    /// <exception cref="ArgumentException">Counts that do not agree, or a head whose rows are not in the table.</exception>
+    public HashedNgrams(int headsPerRun, int end, ReadOnlySpan<long> multipliers, ReadOnlySpan<long> sizes, ReadOnlySpan<long> offsets, long rows)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(headsPerRun, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(multipliers.Length, 2, nameof(multipliers));
+        (Longest, HeadsPerRun, End, Rows) = (multipliers.Length, headsPerRun, end, rows);
+        (_multipliers, _sizes, _offsets) = (multipliers.ToArray(), sizes.ToArray(), offsets.ToArray());
+        if (sizes.Length != Heads || offsets.Length != Heads)
+        {
+            throw new ArgumentException($"{sizes.Length} sizes and {offsets.Length} offsets for {Heads} heads ({headsPerRun} for each run of 2 to {Longest} tokens).", nameof(sizes));
+        }
+
+        for (int h = 0; h < Heads; h++)
+        {
+            if (sizes[h] < 1 || offsets[h] < 0 || offsets[h] > rows - sizes[h])
+            {
+                throw new ArgumentException($"Head {h} takes {sizes[h]} rows from row {offsets[h]} of a table of {rows}.", nameof(offsets));
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="other"/> names the same rows of a table of the same size for any tokens.</summary>
+    public bool NamesSameRows(HashedNgrams other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return (HeadsPerRun, End, Rows) == (other.HeadsPerRun, other.End, other.Rows) && _multipliers.AsSpan().SequenceEqual(other._multipliers)
+            && _sizes.AsSpan().SequenceEqual(other._sizes) && _offsets.AsSpan().SequenceEqual(other._offsets);
+    }
+
     /// <summary>The longest run, in tokens.</summary>
     public int Longest { get; }
 

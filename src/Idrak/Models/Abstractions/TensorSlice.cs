@@ -21,6 +21,38 @@ namespace Idrak.Models.Abstractions;
 /// <param name="Step">Rows from the start of one run to the next one's.</param>
 public sealed record TensorSlice(string Name, int[] Shape, string Stored, int[] StoredShape, long First, int Run, long Step)
 {
+    /// <summary>
+    /// The rows that follow the ones above, taken from another tensor or from elsewhere in the same one (a matrix a file keeps in
+    /// pieces); null when there are none. <see cref="Shape"/> counts them all.
+    /// </summary>
+    public TensorSlice? Next { get; init; }
+
+    // The rows taken from Stored, without Next's.
+    internal int OwnRows => Shape[0] - (Next?.Shape[0] ?? 0);
+
+    /// <summary>One matrix of the rows of several slices, one after another.</summary>
+    /// <param name="name">The name the matrix is read under.</param>
+    /// <param name="parts">The slices, whose rows are equally long.</param>
+    /// <exception cref="ArgumentException">No slices, or rows of different lengths.</exception>
+    public static TensorSlice Joined(string name, params ReadOnlySpan<TensorSlice> parts)
+    {
+        TensorSlice? joined = null;
+        for (int i = parts.Length - 1; i >= 0; i--)
+        {
+            for (var part = parts[i]; part is not null; part = part.Next)
+            {
+                if (part.Next is not null || part.Shape[1] != parts[0].Shape[1])
+                {
+                    throw new ArgumentException($"'{name}' joins '{part.Name}' [{string.Join(", ", part.Shape)}] to rows of {parts[0].Shape[1]}; it takes plain slices of one length of row.", nameof(parts));
+                }
+            }
+
+            joined = parts[i] with { Name = name, Shape = [parts[i].Shape[0] + (joined?.Shape[0] ?? 0), parts[i].Shape[1]], Next = joined };
+        }
+
+        return joined ?? throw new ArgumentException($"'{name}' joins no slices.", nameof(parts));
+    }
+
     /// <summary>The rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of <paramref name="stored"/>, one after another.</summary>
     public static TensorSlice Rows(string name, string stored, int[] storedShape, long first, int count)
     {
@@ -46,15 +78,34 @@ public sealed record TensorSlice(string Name, int[] Shape, string Stored, int[] 
     }
 
     /// <summary>Whether its rows lie one after another in the stored tensor.</summary>
-    public bool OneRun => Run >= Shape[0] || Step == Run;
+    public bool OneRun => Next is null && OwnOneRun;
 
-    /// <summary>The stored tensor's row the slice's row <paramref name="row"/> is.</summary>
+    // Whether the rows taken from Stored lie one after another in it.
+    internal bool OwnOneRun => Run >= OwnRows || Step == Run;
+
+    /// <summary>The stored tensor's row the slice's row <paramref name="row"/> is, for the rows before <see cref="Next"/>'s.</summary>
     public long RowOf(int row) => First + row / Run * Step + row % Run;
 
+    // The stored tensors' rows of all of the slice's, in its order.
+    internal IEnumerable<long> StoredRows()
+    {
+        for (var part = this; part is not null; part = part.Next)
+        {
+            for (int row = 0; row < part.OwnRows; row++)
+            {
+                yield return part.RowOf(row);
+            }
+        }
+    }
+
     /// <summary>What the rows are, for messages and identities: "rows 1024 to 2047", or with the step.</summary>
-    public string Describe() => OneRun
-        ? string.Create(CultureInfo.InvariantCulture, $"rows {First} to {First + Shape[0] - 1}")
-        : string.Create(CultureInfo.InvariantCulture, $"{Shape[0]} rows, {Run} from {First} in every {Step}");
+    public string Describe()
+    {
+        string own = OwnOneRun
+            ? string.Create(CultureInfo.InvariantCulture, $"rows {First} to {First + OwnRows - 1}")
+            : string.Create(CultureInfo.InvariantCulture, $"{OwnRows} rows, {Run} from {First} in every {Step}");
+        return Next is null ? own : $"{own}, then {Next.Describe()} of '{Next.Stored}'";
+    }
 
     internal static long RowCount(int[] shape)
     {
@@ -69,7 +120,7 @@ public sealed record TensorSlice(string Name, int[] Shape, string Stored, int[] 
 
     /// <inheritdoc />
     public bool Equals(TensorSlice? other) => other is not null && Name == other.Name && Stored == other.Stored && First == other.First && Run == other.Run && Step == other.Step
-        && Shape.AsSpan().SequenceEqual(other.Shape) && StoredShape.AsSpan().SequenceEqual(other.StoredShape);
+        && Shape.AsSpan().SequenceEqual(other.Shape) && StoredShape.AsSpan().SequenceEqual(other.StoredShape) && Equals(Next, other.Next);
 
     /// <inheritdoc />
     public override int GetHashCode() => HashCode.Combine(Name, Stored, First, Run, Step);

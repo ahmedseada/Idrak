@@ -15,8 +15,9 @@ namespace Idrak.Models.Abstractions;
 /// is an interface of its own, tested once when a model is loaded or made: <see cref="INetworkBuildingArchitecture"/> (it
 /// builds its own network instead of the spec's), <see cref="IConfigWritingArchitecture"/> (it writes a spec as
 /// config.json, so models of the family can be made from a spec), <see cref="ICheckpointFittedArchitecture"/> (its
-/// checkpoints come in several namings), <see cref="ISlicedArchitecture"/> (its checkpoints keep several weights in one tensor)
-/// and <see cref="IPartlyReadArchitecture"/> (its checkpoints hold parts it does not read). <see cref="PretrainedArchitecture"/> is a base with the default layout rule.
+/// checkpoints come in several namings), <see cref="ISlicedArchitecture"/> (its checkpoints keep several weights in one tensor),
+/// <see cref="IPartlyReadArchitecture"/> (its checkpoints hold parts it does not read) and <see cref="IPublishedLayoutArchitecture"/>
+/// (other files keep its weights in another order). <see cref="PretrainedArchitecture"/> is a base with the default layout rule.
 /// </summary>
 public interface IPretrainedArchitecture
 {

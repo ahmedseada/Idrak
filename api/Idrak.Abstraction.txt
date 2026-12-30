@@ -2300,7 +2300,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void GatedActivationBackwardPackedKernel(Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
   public virtual void GatedActivationKernel(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage y, int n, int kind)
   public virtual void GatedActivationPackedKernel(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
-  public virtual void GatedDeltaKernel(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+  public virtual void GatedDeltaKernel(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
   public virtual void GatedGroupSumKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale)
   public virtual void GatherBFloat16ColumnsKernel(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public virtual void GatherBFloat16Kernel(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
@@ -2448,7 +2448,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void GatedActivationBackward(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
   public void GatedActivationBackwardPacked(Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dgate, Idrak.Abstraction.Devices.Storage dup, int n, int kind, int flags)
   public void GatedActivationPacked(Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
-  public void GatedDelta(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+  public void GatedDelta(Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
   public void GatedGroupSum(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale)
   public void Gather(Idrak.Abstraction.Devices.Storage table, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
   public void GatherBFloat16(Idrak.Abstraction.Devices.Storage packed, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary)
@@ -4430,6 +4430,7 @@ public sealed record Idrak.Abstraction.Generation.DecoderPart : System.IEquatabl
   public bool Equals(Idrak.Abstraction.Generation.DecoderPart? other)
   public int Int(string key)
   public int Int(string key, int otherwise)
+  public long[]? Longs(string key)
   public override int GetHashCode()
   public string Text(string key, string otherwise)
   public string Type { get; init; }
@@ -6683,7 +6684,7 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedActivati
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedActivationPacked(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage gate, Idrak.Abstraction.Devices.Storage up, Idrak.Abstraction.Devices.Storage packedGate, Idrak.Abstraction.Devices.Storage packedUp, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage packedY, int n, int kind, int flags)
 
-public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedDelta(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedDelta(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage queries, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage decay, Idrak.Abstraction.Devices.Storage rate, Idrak.Abstraction.Devices.Storage state, Idrak.Abstraction.Devices.Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.GatedGroupSum(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage gates, Idrak.Abstraction.Devices.Storage y, int outer, int groups, int inner, float scale)
 
@@ -7943,7 +7944,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public static Idrak.Abstraction.Tensor FromValues(System.ReadOnlySpan<float> values, System.ReadOnlySpan<int> shape, Idrak.Abstraction.ElementType? type = null, Idrak.Abstraction.Device? device = null, bool requiresGrad = false, bool track = true)
   public static Idrak.Abstraction.Tensor Full(System.ReadOnlySpan<int> shape, float value, Idrak.Abstraction.Device? device = null, bool requiresGrad = false)
   public static Idrak.Abstraction.Tensor GatedActivation(Idrak.Abstraction.Tensor gate, Idrak.Abstraction.Tensor up, Idrak.Abstraction.Generation.FeedForwardActivation activation)
-  public static Idrak.Abstraction.Tensor GatedDelta(Idrak.Abstraction.Tensor queries, Idrak.Abstraction.Tensor keys, Idrak.Abstraction.Tensor values, Idrak.Abstraction.Tensor decay, Idrak.Abstraction.Tensor rate, Idrak.Abstraction.Tensor state)
+  public static Idrak.Abstraction.Tensor GatedDelta(Idrak.Abstraction.Tensor queries, Idrak.Abstraction.Tensor keys, Idrak.Abstraction.Tensor values, Idrak.Abstraction.Tensor decay, Idrak.Abstraction.Tensor rate, Idrak.Abstraction.Tensor state, int keyRun = 0)
   public static Idrak.Abstraction.Tensor GatherRows(Idrak.Abstraction.Tensor x, int[] rows)
   public static Idrak.Abstraction.Tensor Ids(System.ReadOnlySpan<int> ids, System.ReadOnlySpan<int> shape, Idrak.Abstraction.ElementType? type = null, Idrak.Abstraction.Device? device = null)
   public static Idrak.Abstraction.Tensor Ids(System.ReadOnlySpan<long> ids, System.ReadOnlySpan<int> shape, Idrak.Abstraction.ElementType? type = null, Idrak.Abstraction.Device? device = null)

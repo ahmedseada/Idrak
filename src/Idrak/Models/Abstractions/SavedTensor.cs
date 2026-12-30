@@ -107,6 +107,9 @@ public abstract class SavedTensor
     // Whether an adapter is folded into the values, so the stored bytes of the weight no longer hold it.
     internal virtual bool Changed => false;
 
+    // Whether its columns are in another order than the stored blocks, which no longer hold them.
+    internal virtual bool Rearranged => false;
+
     /// <summary>The dtype it is stored in where its bytes are copied as they are, whatever they hold.</summary>
     internal virtual SafeTensorDType? Stored => null;
 
@@ -430,6 +433,49 @@ public abstract class SavedTensor
     /// <exception cref="InvalidDataException">A row of the tensor is in no part, or in two.</exception>
     internal static SavedTensor Joined(string name, IReadOnlyList<int> shape, IReadOnlyList<(TensorSlice Slice, SavedTensor Values)> parts) => new Stack(name, shape, parts);
 
+    /// <summary>
+    /// The tensors with those a slice places inside a larger one put together, each larger one where its first part was
+    /// (<see cref="Joined"/>); one with no slice is itself.
+    /// </summary>
+    internal static List<SavedTensor> Together(IEnumerable<(SavedTensor Tensor, TensorSlice? Slice)> tensors)
+    {
+        var together = new List<SavedTensor>();
+        var stacks = new Dictionary<string, (int At, int[] Shape, List<(TensorSlice, SavedTensor)> Parts)>(StringComparer.Ordinal);
+        foreach (var (tensor, slice) in tensors)
+        {
+            if (slice is null)
+            {
+                together.Add(tensor);
+                continue;
+            }
+
+            if (!stacks.TryGetValue(slice.Stored, out var stack))
+            {
+                stacks[slice.Stored] = stack = (together.Count, slice.StoredShape, []);
+                together.Add(tensor);                                       // its place, filled below
+            }
+
+            stack.Parts.Add((slice, tensor));
+        }
+
+        foreach (var (name, stack) in stacks)
+        {
+            together[stack.At] = Joined(name, stack.Shape, stack.Parts);
+        }
+
+        return together;
+    }
+
+    /// <summary>
+    /// <paramref name="tensor"/> with column c of every row at <paramref name="places"/>[c] (a vector's values are one row). Its
+    /// stored bytes are moved where whole blocks move together; otherwise it has values only, encoded again in a type of blocks.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The places are not every column once.</exception>
+    internal static SavedTensor InOrder(SavedTensor tensor, IReadOnlyList<int> places) => new Reordered(tensor, places);
+
+    /// <summary>A list of whole numbers, written as they are ("I64") whatever type the weights are written in.</summary>
+    internal static SavedTensor OfNumbers(string name, IReadOnlyList<long> values) => new WholeNumbers(name, [.. values]);
+
     private sealed class Stack : SavedTensor
     {
         private readonly SavedTensor[] _parts;
@@ -448,15 +494,20 @@ public abstract class SavedTensor
             Array.Fill(_part, -1);
             for (int p = 0; p < _parts.Length; p++)
             {
-                for (int r = 0; r < _parts[p].Rows; r++)
+                if (_parts[p].Rows != parts[p].Slice.Shape[0] || _parts[p].Columns != _width)
                 {
-                    long at = parts[p].Slice.RowOf(r);
-                    if (_parts[p].Columns != _width || _part[at] >= 0)
+                    throw new InvalidDataException($"'{_parts[p].Name}' [{string.Join(", ", _parts[p].Shape)}] is not the {parts[p].Slice.Shape[0]} rows of {_width} that '{name}' [{string.Join(", ", shape)}] takes of it.");
+                }
+
+                int r = 0;
+                foreach (long at in parts[p].Slice.StoredRows())
+                {
+                    if (at >= _part.Length || _part[at] >= 0)
                     {
                         throw new InvalidDataException($"'{_parts[p].Name}' does not fit '{name}' [{string.Join(", ", shape)}] at row {at}.");
                     }
 
-                    (_part[at], _row[at]) = (p, r);
+                    (_part[at], _row[at]) = (p, r++);
                 }
             }
 
@@ -470,7 +521,12 @@ public abstract class SavedTensor
 
         public override ElementType? StoredType => _type;
 
-        internal override bool Stacked => true;
+        internal override bool Changed => Array.Exists(_parts, part => part.Changed);
+
+        internal override bool Rearranged => Array.Exists(_parts, part => part.Rearranged);
+
+        // One matrix whose rows are in another order takes a type as any matrix does.
+        internal override bool Stacked => Shape.Count > 2;
 
         public override void ReadRows(int first, int count, Span<float> destination)
         {
@@ -513,6 +569,127 @@ public abstract class SavedTensor
             foreach (var part in _parts)
             {
                 part.Release();
+            }
+        }
+    }
+
+    private sealed class Reordered : SavedTensor
+    {
+        private readonly SavedTensor _source;
+        private readonly (int From, int To, int Count)[] _runs;             // columns that stay side by side
+        private readonly ElementType? _type;
+
+        public Reordered(SavedTensor source, IReadOnlyList<int> places)
+            : base(source.Name, source.Shape)
+        {
+            if (places.Count != Columns || !places.Order().SequenceEqual(Enumerable.Range(0, Columns)))
+            {
+                throw new InvalidDataException($"The {places.Count} places given for the columns of '{Name}' [{string.Join(", ", Shape)}] are not each of its {Columns} once.");
+            }
+
+            _source = source;
+            var runs = new List<(int From, int To, int Count)>();
+            for (int from = 0, count; from < places.Count; from += count)
+            {
+                count = 1;
+                while (from + count < places.Count && places[from + count] == places[from] + count)
+                {
+                    count++;
+                }
+
+                runs.Add((from, places[from], count));
+            }
+
+            _runs = [.. runs];
+            _type = source.StoredType is { } type && source.ReadScaling() is null && WeightEncoding.WholeRows(type, Columns) && WeightEncoding.Unit(type) is var unit
+                && runs.TrueForAll(r => r.From % unit == 0 && r.To % unit == 0 && r.Count % unit == 0) ? type : null;
+        }
+
+        public override ElementType? StoredType => _type;
+
+        internal override bool Changed => _source.Changed;
+
+        internal override bool Rearranged => _type is null && _source.StoredType is not null;
+
+        public override void ReadRows(int first, int count, Span<float> destination)
+        {
+            Check(first, count, destination.Length, (long)count * Columns);
+            float[]? buffer = null;
+            try
+            {
+                var values = _source.RowsInPlace(first, count);
+                if (values.IsEmpty && !destination.IsEmpty)
+                {
+                    buffer = ArrayPool<float>.Shared.Rent(destination.Length);
+                    var read = buffer.AsSpan(0, destination.Length);
+                    _source.ReadRows(first, count, read);
+                    values = read;
+                }
+
+                Place(values, destination, Columns, 1);
+            }
+            finally
+            {
+                if (buffer is not null)
+                {
+                    ArrayPool<float>.Shared.Return(buffer);
+                }
+            }
+        }
+
+        public override void ReadStoredRows(int first, int count, Span<byte> destination)
+        {
+            var type = _type ?? throw new NotSupportedException($"The columns of '{Name}' are in another order than its stored blocks.");
+            Check(first, count, destination.Length, type.ByteCount((long)count * Columns));
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(destination.Length);
+            try
+            {
+                var read = buffer.AsSpan(0, destination.Length);
+                _source.ReadStoredRows(first, count, read);
+                int unit = WeightEncoding.Unit(type);
+                Place<byte>(read, destination, Columns / unit * checked((int)type.ByteCount(unit)), unit, checked((int)type.ByteCount(unit)));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        // Each line's runs where they go; `unit` columns are `size` items.
+        private void Place<T>(ReadOnlySpan<T> from, Span<T> to, int line, int unit, int size = 1)
+        {
+            for (int start = 0; start < to.Length; start += line)
+            {
+                foreach (var run in _runs)
+                {
+                    from.Slice(start + run.From / unit * size, run.Count / unit * size).CopyTo(to[(start + run.To / unit * size)..]);
+                }
+            }
+        }
+
+        public override void Release() => _source.Release();
+    }
+
+    private sealed class WholeNumbers(string name, long[] values) : SavedTensor(name, [values.Length])
+    {
+        internal override SafeTensorDType Stored { get; } = SafeTensorTypes.For(ElementType.Int64)
+            ?? throw new NotRegisteredException(nameof(SafeTensorTypes), ElementType.Int64.Name, SafeTensorTypes.Names, $"'{name}' is a list of whole numbers, and no safetensors dtype is registered for {ElementType.Int64.Name}.");
+
+        public override ElementType StoredType => Stored.Type;
+
+        public override void ReadRows(int first, int count, Span<float> destination)
+        {
+            for (int i = 0; i < destination.Length; i++)
+            {
+                destination[i] = values[first * Columns + i];
+            }
+        }
+
+        public override void ReadStoredRows(int first, int count, Span<byte> destination)
+        {
+            for (int i = 0; i < destination.Length / sizeof(long); i++)
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(destination[(i * sizeof(long))..], values[first * Columns + i]);
             }
         }
     }

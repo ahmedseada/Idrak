@@ -131,6 +131,29 @@ internal abstract partial class Tests
             AssertClose(wholeState.ToArray(), composedState.ToArray(), 1e-5f, "the composed recurrence's memory");
         }
 
+        // Heads that take the key heads in turns: the same recurrence with its heads in another order, in both forms.
+        int[] turned = [0, 2, 1, 3];                                             // heads 0, 1 of the first key head and 2, 3 of the second, in turns
+        Tensor Turned(Tensor x) => Tensor.Concat([.. turned.Select(h => x.Narrow(2, h, 1).Contiguous())], 2);
+        var grid = Tensor.From(start, [batch, 1, heads, keyDim * valueDim], device);
+        var (turnedState, turnedComposed) = (Turned(grid).Reshape(batch, memory).Contiguous(), Turned(grid).Reshape(batch, memory).Contiguous());
+        float[] expected = Turned(whole).ToArray(), expectedState = Turned(wholeState.Reshape(batch, 1, heads, keyDim * valueDim)).ToArray();
+        using (Autograd.NoGrad())
+        {
+            AssertClose(expected, Tensor.GatedDelta(q, k, Turned(v), Turned(decay), Turned(rate), turnedState, keyRun: 1).ToArray(), 1e-5f, "heads that take the key heads in turns");
+            AssertClose(expectedState, turnedState.ToArray(), 1e-5f, "their memory");
+        }
+
+        using (var recorded = Tensor.From(q.ToArray(), q.Shape, device, requiresGrad: true))
+        {
+            AssertClose(expected, Tensor.GatedDelta(recorded, k, Turned(v), Turned(decay), Turned(rate), turnedComposed, keyRun: 1).ToArray(), 1e-5f, "the composed recurrence, in turns");
+            AssertClose(expectedState, turnedComposed.ToArray(), 1e-5f, "the composed recurrence's memory, in turns");
+        }
+
+        foreach (int wrong in new[] { 3, 4, -1 })
+        {
+            _ = Failure<ArgumentException>(() => Tensor.GatedDelta(q, k, v, decay, rate, Start(), keyRun: wrong));
+        }
+
         var weights = Of([batch, steps, heads, valueDim]);
         Tensor Loss(Tensor y) => (y * weights).Sum();
         GradCheck(device, [batch, steps, keyHeads, keyDim], x => Loss(Tensor.GatedDelta(x, k, v, decay, rate, Start())));
@@ -575,6 +598,13 @@ internal abstract partial class Tests
             of.RowsOf(tokens, rows);
             return rows;
         }
+
+        // The hashes given as they are name the rows those computed do; ones that do not agree are refused.
+        var (multipliers, sizes, offsets) = ngrams.Hashes;
+        var given = new HashedNgrams(2, 0, multipliers, sizes, offsets, ngrams.Rows);
+        Check(given is { Longest: 3, HeadsPerRun: 2, Heads: 4, Rows: 184, End: 0 } && Rows(given, 3, 17, 5, 0, 22, 9).SequenceEqual(Rows(ngrams, 3, 17, 5, 0, 22, 9)), "the rows of given hashes");
+        Check(Failure<ArgumentException>(() => new HashedNgrams(3, 0, ngrams.Hashes.Multipliers, ngrams.Hashes.Sizes, ngrams.Hashes.Offsets, 184)).Message.Contains("6 heads", StringComparison.Ordinal), "sizes of other heads");
+        Check(Failure<ArgumentException>(() => new HashedNgrams(2, 0, ngrams.Hashes.Multipliers, ngrams.Hashes.Sizes, ngrams.Hashes.Offsets, 183)).Message.Contains("Head 3", StringComparison.Ordinal), "a head past the table");
 
         // A run at the start of a text reads the end token, not what is before it.
         Check(Rows(ngrams, 5, 0, 7, 9).SequenceEqual(Rows(ngrams, 0, 0, 7, 9)), "a run read across an end token");
