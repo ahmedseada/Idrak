@@ -7,6 +7,8 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- The stand-in of the HIP runtime's calls (HipStandIn.cs). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <!-- The device layer the tests reach (internal to Idrak.Abstraction, which lets this assembly see it). -->

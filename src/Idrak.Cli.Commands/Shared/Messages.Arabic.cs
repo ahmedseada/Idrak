@@ -490,5 +490,13 @@ internal static partial class Messages
             "  لم يستقر {0} من {1} قياسات ضمن مدة الإحماء المتاحة (جهاز مشغول؟)؛ ارفع --warmup أو --settle",
         ["  '{0}' was timed another way ({1}, now {2}): a change includes the method's"] =
             "  قيست '{0}' بطريقة أخرى ({1}، والآن {2}): التغير يشمل أثر الطريقة",
+        ["{0}'s kernels are unavailable: {1}; every operation runs on the host, so these numbers are the CPU's, not {0}'s"] =
+            "نوى {0} غير متاحة: {1}؛ كل عملية تعمل على المضيف، فهذه الأرقام أرقام المعالج لا أرقام {0}",
+        ["{0}: {1} operation calls ran on the host while it was measured, their operands copied to the CPU and back: {2}"] =
+            "{0}: عمل {1} من استدعاءات العمليات على المضيف أثناء القياس، ونسخت معطياتها إلى المعالج ثم أعيدت: {2}",
+        ["on the host: {0}"] = "على المضيف: {0}",
+        ["{0} (on the host)"] = "{0} (على المضيف)",
+        ["  '{0}' was measured while {1}'s kernels were unavailable ({2}): its numbers there are the CPU's"] =
+            "  قيست '{0}' ونوى {1} غير متاحة ({2}): أرقامها هناك أرقام المعالج",
     };
 }

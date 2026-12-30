@@ -690,18 +690,20 @@ public sealed class ElementType : IKind
                 return type._encoder;
             }
 
-            if (_program is not { } program || program.Effort != effort || program.Most != most)
-            {
-                var made = writer.Program(type, effort);
-                if (made is not null)
-                {
-                    type.CheckProgram(made, $"the program '{writer.Name}' makes for devices", (source, destination) => writer.Write(type, source, default, effort, destination), $"'{writer.Name}'");
-                }
+            return _program is { } program && program.Effort == effort && program.Most == most ? program.Made : Make(writer, effort, most);
+        }
 
-                _program = program = new Program(effort, most, made);
+        // Apart from ForDevices, which every write of a cache asks: what the lambda holds is made at the method's first line.
+        private BlockProgram? Make(IBlockWriter writer, int effort, int most)
+        {
+            var made = writer.Program(type, effort);
+            if (made is not null)
+            {
+                type.CheckProgram(made, $"the program '{writer.Name}' makes for devices", (source, destination) => writer.Write(type, source, default, effort, destination), $"'{writer.Name}'");
             }
 
-            return program.Made;
+            _program = new Program(effort, most, made);
+            return made;
         }
     }
 

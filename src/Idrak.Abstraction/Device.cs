@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Devices.Cpu;
 
@@ -33,7 +34,9 @@ public enum DeviceType
 /// </summary>
 public sealed class Device
 {
-    private static readonly ConcurrentDictionary<(string Kind, int Ordinal), Device> Devices = new();
+    // Each provider's devices by ordinal. By the provider, not its name: another one registered under the name has its own, the
+    // one it replaced finds the same ones again when it comes back, and one that is gone takes its devices with it.
+    private static readonly ConditionalWeakTable<IDeviceProvider, ConcurrentDictionary<int, Device>> Devices = [];
 
     private readonly IDeviceProvider? _provider;
     private string? _text;
@@ -133,7 +136,7 @@ public sealed class Device
                 : $"{provider.Display} device {ordinal} does not exist; {provider.Count} device(s) found.");
         }
 
-        return Devices.GetOrAdd((provider.Name, ordinal), static (key, p) => new Device(p.TypeOf(key.Ordinal), key.Ordinal, p), provider);
+        return Devices.GetValue(provider, static _ => new()).GetOrAdd(ordinal, static (i, p) => new Device(p.TypeOf(i), i, p), provider);
     }
 
     /// <summary>The device a name such as "cpu", "cuda", "cuda:1" or "vulkan:0" stands for (no ordinal: 0).</summary>

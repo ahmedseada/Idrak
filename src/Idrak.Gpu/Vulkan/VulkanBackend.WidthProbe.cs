@@ -219,7 +219,7 @@ internal sealed partial class VulkanBackend
             // Nothing measured stays behind: the probe's blocks and pages, the partial sums its one-row products kept for the
             // next call (they would hold a page), and the staging buffer its reads went through.
             _gemvPartials.Release();
-            ReleaseProbed();
+            ReleaseMeasured();
         }
     }
 }

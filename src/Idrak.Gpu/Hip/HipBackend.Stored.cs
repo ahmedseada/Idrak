@@ -181,7 +181,7 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
             var matrix = Stored(weight, scales, zeros, n, k, layout);
             bool sliced = FewRowOrder(m, n, k);
             ulong from = P(x), to = P(y);
-            if (k > 0 && kernels.Product(from, matrix, to, m, sliced, StoredChoice(kernels, matrix, m, sliced, choice => kernels.Product(from, matrix, to, m, sliced, choice))))
+            if (k > 0 && kernels.Product(from, matrix, to, m, sliced, StoredChoice(kernels, from, matrix, to, m, sliced)))
             {
                 return;
             }
@@ -192,8 +192,8 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
 
     // How the values of a product's shape are decoded (GcnStoredKernels.ProductLanes), timed on the device the first time it is
     // met; 0 (the program's own choice) while nothing can be timed. The program's signature names it: a type registered again
-    // is another.
-    private int StoredChoice(GcnStoredKernels kernels, in GcnStoredMatrix matrix, int m, bool sliced, Action<int> run)
+    // is another. Once it is known a call makes nothing for it (rule 77).
+    private int StoredChoice(GcnStoredKernels kernels, ulong from, in GcnStoredMatrix matrix, ulong to, int m, bool sliced)
     {
         if (!Autotune || t_timing)
         {
@@ -202,9 +202,14 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
 
         var (candidates, usual) = kernels.ProductLanes(matrix, m, sliced);
         int program = int.Parse(matrix.Type.Decoder!.Signature.AsSpan(0, 7), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-        return Tune(new TuneKey(TuneOp.HipStoredProduct, program, m, matrix.Rows, matrix.Values, matrix.Scales == 0 ? 0 : matrix.Layout.BlockColumns, matrix.Zeros == 0 ? 0 : 1),
-            candidates, usual, run);
+        var key = new TuneKey(TuneOp.HipStoredProduct, program, m, matrix.Rows, matrix.Values, matrix.Scales == 0 ? 0 : matrix.Layout.BlockColumns, matrix.Zeros == 0 ? 0 : 1);
+        return TryTuned(key, candidates, usual, out int choice) ? choice : MeasureStored(key, candidates, usual, kernels, from, matrix, to, m, sliced);
     }
+
+    // Each candidate runs the product into the output, which the chosen one writes again. Apart from StoredChoice, as
+    // MeasurePacked from PackedChoice: the lambda's object is made only here.
+    private int MeasureStored(TuneKey key, int[] candidates, int usual, GcnStoredKernels kernels, ulong from, GcnStoredMatrix matrix, ulong to, int m, bool sliced) =>
+        Tune(key, candidates, usual, choice => kernels.Product(from, matrix, to, m, sliced, choice));
 
     public override void ExpandStoredKernel(Storage weight, Storage? scales, Storage? zeros, Storage w, int n, int k, StoredScales layout)
     {
@@ -251,6 +256,9 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
         }
     }
 
+    // The experts of a layer whose addresses go on the stack (32 bytes each); a layer of more takes an array.
+    private const int MostExpertsOnStack = 256;
+
     // A launch's experts are stored alike: one type, scales and zero points in each or in none. Experts that differ take a
     // launch for each run of them that is alike. False where a type has no kernel here.
     private bool ExpertsByRuns(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
@@ -264,7 +272,8 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
             }
         }
 
-        var addresses = new (ulong, ulong, ulong, ulong)[experts.Length];
+        Span<(ulong, ulong, ulong, ulong)> addresses = experts.Length <= MostExpertsOnStack
+            ? stackalloc (ulong, ulong, ulong, ulong)[experts.Length] : new (ulong, ulong, ulong, ulong)[experts.Length];
         for (int first = 0, end; first < experts.Length; first = end)
         {
             var (like, likeScales, likeZeros, _) = experts[first];
@@ -279,7 +288,7 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
                 addresses[end] = (P(weight), At(scales), At(zeros), At(bias));
             }
 
-            if (!StoredKernels(like.ElementType)!.Experts(P(x), P(offsets), Stored(like, likeScales, likeZeros, n, k, layout), addresses.AsSpan(first, end - first), P(y), rows,
+            if (!StoredKernels(like.ElementType)!.Experts(P(x), P(offsets), Stored(like, likeScales, likeZeros, n, k, layout), addresses[first..end], P(y), rows,
                     first, experts.Length))
             {
                 return false;

@@ -313,7 +313,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         int blocks = (n + GcnKernels.Adam8Block - 1) / GcnKernels.Adam8Block;
-        LaunchLabelled(f, GridFor(blocks), 1, n.ToString(CultureInfo.InvariantCulture), TrainingCost(f.Name).Flops * n, P(p), P(g), P(m), P(v), P(absMax), P(map),
+        LaunchLabelled(f, GridFor(blocks), 1, ProfileText($"{n}"), TrainingCost(f.Name).Flops * n, P(p), P(g), P(m), P(v), P(absMax), P(map),
             F(lr), F(beta1), F(beta2), F(1f - beta1), F(1f - beta2), F(eps), U(n), F(gradientScale), F(decay), U(blocks));
     }
 
@@ -429,7 +429,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         state.Factor ??= Allocate(1, zeroed: false);
-        string shape = string.Create(CultureInfo.InvariantCulture, $"{tensors.Length} tensors, {state.ChunkCount} chunks");
+        string shape = ProfileText($"{tensors.Length} tensors, {state.ChunkCount} chunks");
         double elements = (double)state.ChunkCount * GcnKernels.MultiAdamChunk;
         if (maxNorm > 0f)
         {
@@ -509,7 +509,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        LaunchLabelled(f, BlocksFor(cols, f.Block), 1, string.Create(CultureInfo.InvariantCulture, $"{rows}x{cols}"), (double)rows * cols, P(x), P(y), U(rows), U(cols));
+        LaunchLabelled(f, BlocksFor(cols, f.Block), 1, ProfileText($"{rows}x{cols}"), (double)rows * cols, P(x), P(y), U(rows), U(cols));
     }
 
     // Chunks of rows in parallel; several chunks' sums are added in chunk order by fold_chunks_f32 (rule 86: no atomics).
@@ -523,19 +523,12 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        var partials = chunks > 1 ? Allocate(chunks * cols, zeroed: false) : null;
-        try
+        using var partials = chunks > 1 ? Scratch(chunks * cols) : default;      // reused in stream order
+        LaunchLabelled(f, BlocksFor(cols, f.Block), (uint)chunks, ProfileText($"{rows}x{cols}"), (double)rows * cols,
+            P(x) + (ulong)offset * sizeof(float), P(y), chunks > 1 ? partials.Address : P(y), U(rows), U(cols), U(ld), U(ColumnChunk));
+        if (chunks > 1)
         {
-            LaunchLabelled(f, BlocksFor(cols, f.Block), (uint)chunks, string.Create(CultureInfo.InvariantCulture, $"{rows}x{cols}"), (double)rows * cols,
-                P(x) + (ulong)offset * sizeof(float), P(y), partials is null ? P(y) : P(partials), U(rows), U(cols), U(ld), U(ColumnChunk));
-            if (partials is not null)
-            {
-                Fold(fold, P(partials), P(y), cols, chunks);
-            }
-        }
-        finally
-        {
-            partials?.Release();                                                 // reused in stream order
+            Fold(fold, partials.Address, P(y), cols, chunks);
         }
     }
 
@@ -556,23 +549,16 @@ internal sealed unsafe partial class HipBackend
         }
 
         int blocks = Math.Min((n + GcnKernels.RowThreads - 1) / GcnKernels.RowThreads, SumBlocks);
-        string shape = n.ToString(CultureInfo.InvariantCulture);
+        string shape = ProfileText($"{n}");
         if (blocks == 1)
         {
             LaunchLabelled(f, 1, 1, shape, n, P(x), P(result), P(result), U(n), F(scale));
             return;
         }
 
-        var partials = Allocate(blocks, zeroed: false);
-        try
-        {
-            LaunchLabelled(f, (uint)blocks, 1, shape, n, P(x), P(result), P(partials), U(n), F(scale));
-            LaunchLabelled(blocksSum, 1, 1, shape, blocks, P(partials), P(result), U(blocks), F(scale), U(0), U(1));
-        }
-        finally
-        {
-            partials.Release();                                                  // reused in stream order
-        }
+        using var partials = Scratch(blocks);                                    // reused in stream order
+        LaunchLabelled(f, (uint)blocks, 1, shape, n, P(x), P(result), partials.Address, U(n), F(scale));
+        LaunchLabelled(blocksSum, 1, 1, shape, blocks, partials.Address, P(result), U(blocks), F(scale), U(0), U(1));
     }
 
     // total[0] += Σ x²: one block adds its sum, several store theirs for sum_blocks_f32 to add in block order (rule 86).
@@ -590,23 +576,16 @@ internal sealed unsafe partial class HipBackend
         }
 
         int blocks = Math.Min(SumBlocks, (n + GcnKernels.RowThreads - 1) / GcnKernels.RowThreads);
-        string shape = n.ToString(CultureInfo.InvariantCulture);
+        string shape = ProfileText($"{n}");
         if (blocks == 1)
         {
             LaunchLabelled(f, 1, 1, shape, 2.0 * n, P(x), P(total), P(total), U(n), U(1), U(1));
             return;
         }
 
-        var partials = Allocate(blocks, zeroed: false);
-        try
-        {
-            LaunchLabelled(f, (uint)blocks, 1, shape, 2.0 * n, P(x), P(total), P(partials), U(n), U(0), U(blocks));
-            LaunchLabelled(blocksSum, 1, 1, shape, blocks, P(partials), P(total), U(blocks), F(1f), U(1), U(1));
-        }
-        finally
-        {
-            partials.Release();                                                  // reused in stream order
-        }
+        using var partials = Scratch(blocks);                                    // reused in stream order
+        LaunchLabelled(f, (uint)blocks, 1, shape, 2.0 * n, P(x), P(total), partials.Address, U(n), U(0), U(blocks));
+        LaunchLabelled(blocksSum, 1, 1, shape, blocks, partials.Address, P(total), U(blocks), F(1f), U(1), U(1));
     }
 
     public override void SumAxisKernel(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
@@ -624,7 +603,7 @@ internal sealed unsafe partial class HipBackend
             // where the thread-per-output kernel reads each row serially with its neighbours a whole row apart; n = the
             // lanes, CUDA's argument (the training order).
             long lanes = (long)outer * GcnKernels.SumAxisRowLanes;
-            LaunchLabelled(rows, BlocksFor(lanes, rows.Block), 1, string.Create(CultureInfo.InvariantCulture, $"{outer}x{dim}"), all,
+            LaunchLabelled(rows, BlocksFor(lanes, rows.Block), 1, ProfileText($"{outer}x{dim}"), all,
                 P(x), P(y), U(dim), F(scale), U(accumulate ? 1 : 0), U((int)lanes));
             return;
         }
@@ -694,23 +673,16 @@ internal sealed unsafe partial class HipBackend
             return false;
         }
 
-        var links = Allocate(count, zeroed: false);
-        try
+        using var links = Scratch(count);                                        // reused in stream order
+        int blocks = (count + GcnKernels.RowThreads - 1) / GcnKernels.RowThreads;
+        LaunchLabelled(chain, GridFor(blocks), 1, ProfileText($"{count}"), (double)count * count,
+            P(indices), links.Address, U(count), U(vocabulary - 1), U(blocks));
+        if (Profiling)
         {
-            int blocks = (count + GcnKernels.RowThreads - 1) / GcnKernels.RowThreads;
-            LaunchLabelled(chain, GridFor(blocks), 1, count.ToString(CultureInfo.InvariantCulture), (double)count * count,
-                P(indices), P(links), U(count), U(vocabulary - 1), U(blocks));
-            if (Profiling)
-            {
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{walk.Name} {count}x{dim}"), n);
-            }
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{walk.Name} {count}x{dim}"), n);
+        }
 
-            LaunchKernel(walk, PointwiseBlocks(n), 1, P(dy), P(links), P(indices), P(dtable), U(dim), U(vocabulary - 1), U(count), U((int)n));
-        }
-        finally
-        {
-            links.Release();                                                     // reused in stream order
-        }
+        LaunchKernel(walk, PointwiseBlocks(n), 1, P(dy), links.Address, P(indices), P(dtable), U(dim), U(vocabulary - 1), U(count), U((int)n));
 
         return true;
     }
@@ -745,7 +717,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        string shape = string.Create(CultureInfo.InvariantCulture, $"{outer}x{groups}x{inner}");
+        string shape = ProfileText($"{outer}x{groups}x{inner}");
         double work = (double)outer * groups * inner;
         if (!GroupSplit(outer, groups, inner, out int chunks))
         {
@@ -754,17 +726,10 @@ internal sealed unsafe partial class HipBackend
         }
 
         int blocks = chunks * groups;
-        var parts = Allocate(2 * blocks, zeroed: false);
-        try
-        {
-            LaunchLabelled(part, GridFor(blocks), 1, shape, TrainingCost(part.Name).Flops * work, P(x), P(parts), U(outer), U(groups), U(inner), U(chunks));
-            LaunchLabelled(final, GridFor(groups), 1, shape, TrainingCost(final.Name).Flops * blocks, P(parts), P(mean), P(variance), P(invStd), U(outer), U(groups),
-                U(inner), U(chunks), F(eps));
-        }
-        finally
-        {
-            parts.Release();                                                     // reused in stream order
-        }
+        using var parts = Scratch(2 * blocks);                                   // reused in stream order
+        LaunchLabelled(part, GridFor(blocks), 1, shape, TrainingCost(part.Name).Flops * work, P(x), parts.Address, U(outer), U(groups), U(inner), U(chunks));
+        LaunchLabelled(final, GridFor(groups), 1, shape, TrainingCost(final.Name).Flops * blocks, parts.Address, P(mean), P(variance), P(invStd), U(outer), U(groups),
+            U(inner), U(chunks), F(eps));
     }
 
     public override void GroupReduceKernel(Storage a, Storage? b, Storage sumA, Storage? sumAB, int outer, int groups, int inner)
@@ -782,7 +747,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         bool hasB = b is not null && sumAB is not null;
-        string shape = string.Create(CultureInfo.InvariantCulture, $"{outer}x{groups}x{inner}");
+        string shape = ProfileText($"{outer}x{groups}x{inner}");
         double work = (double)outer * groups * inner;
         if (!GroupSplit(outer, groups, inner, out int chunks))
         {
@@ -792,18 +757,11 @@ internal sealed unsafe partial class HipBackend
         }
 
         int blocks = chunks * groups;
-        var parts = Allocate(2 * blocks, zeroed: false);
-        try
-        {
-            LaunchLabelled(part, GridFor(blocks), 1, shape, TrainingCost(part.Name).Flops * work,
-                P(a), hasB ? P(b!) : P(a), P(parts), U(outer), U(groups), U(inner), U(chunks), U(hasB ? 1 : 0));
-            LaunchLabelled(final, GridFor(groups), 1, shape, TrainingCost(final.Name).Flops * blocks,
-                P(parts), P(sumA), hasB ? P(sumAB!) : P(sumA), U(groups), U(chunks), U(hasB ? 1 : 0));
-        }
-        finally
-        {
-            parts.Release();                                                     // reused in stream order
-        }
+        using var parts = Scratch(2 * blocks);                                   // reused in stream order
+        LaunchLabelled(part, GridFor(blocks), 1, shape, TrainingCost(part.Name).Flops * work,
+            P(a), hasB ? P(b!) : P(a), parts.Address, U(outer), U(groups), U(inner), U(chunks), U(hasB ? 1 : 0));
+        LaunchLabelled(final, GridFor(groups), 1, shape, TrainingCost(final.Name).Flops * blocks,
+            parts.Address, P(sumA), hasB ? P(sumAB!) : P(sumA), U(groups), U(chunks), U(hasB ? 1 : 0));
     }
 
     public override void NormApplyKernel(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)

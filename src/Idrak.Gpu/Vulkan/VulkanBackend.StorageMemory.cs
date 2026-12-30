@@ -314,9 +314,9 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // What a measurement or a question at start leaves: its cached blocks, their pages and the staging buffer its copies went
-    // through. A backend that is not used yet holds no memory.
-    private void ReleaseProbed()
+    // After a measurement at the start, its storages released: their blocks and pages given back, and the staging buffer its
+    // copies went through, so a device that then runs nothing holds nothing.
+    private void ReleaseMeasured()
     {
         ReleaseCachedMemory();
         lock (_gate)
@@ -402,7 +402,7 @@ internal sealed unsafe partial class VulkanBackend
                     storage.Release();
                 }
 
-                ReleaseProbed();
+                ReleaseMeasured();
                 lock (_gate)
                 {
                     (Dispatches, Submissions, Barriers) = (0, 0, 0);

@@ -21,6 +21,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli measure: bench warm-up settles on a fake clock: the first call apart with the JIT's share of it, rounds until they agree and nothing compiles, the median", d => { CpuOnly(d); CliBenchSettle(); }),
         ("cli measure: bench MODEL gives tokens per second, GFLOP/s and memory; --save and --compare", CliBenchModel),
         ("cli measure: bench --matrix and --devices give one run per format and device", CliBenchMatrix),
+        ("cli measure: bench says when a device's kernels are unavailable (its reason) and which operations each measurement ran on the host: text, JSON, --save and --compare", d => { CpuOnly(d); CliBenchOnHost(); }),
         ("cli measure: bench usage errors exit with 2", d => { CpuOnly(d); CliBenchErrors(); }),
         ("cli measure: perplexity of a text, float32 and int8 weights", CliPerplexity),
         ("cli measure: profile times every layer, operation and kernel of one decoding step", CliProfile),
@@ -96,6 +97,9 @@ internal abstract partial class DesktopTests : Tests
             Check((string?)json["timing"] == BenchTiming.Method && (string?)json["settings"]!["statistic"] == "median"
                   && (double)json["settings"]!["warmup"]!["budget_ms"]! == 2000 && (int)json["settings"]!["warmup"]!["rounds"]! == 3,
                 $"the timing method and the default warm-up are recorded: {json["settings"]?.ToJsonString()}");
+            Check(json.ContainsKey("kernels_unavailable") && (string?)json["kernels_unavailable"] == (device.Backend as Idrak.Abstraction.Devices.IKernelAvailability)?.KernelsUnavailable()
+                  && (long?)json["host_fallbacks"] == json["results"]!.AsArray().Sum(r => (long)r!["host_fallbacks"]!),
+                $"whether the device's kernels are unavailable, and its host fallbacks over the measurements: {json["kernels_unavailable"]}, {json["host_fallbacks"]}");
             var results = json["results"]!.AsArray();
             Check(results.Count == 4 + 6 + 6, $"4 matmul, 6 gemv and 6 attention results, got {results.Count}");
             foreach (var r in results)
@@ -240,6 +244,76 @@ internal abstract partial class DesktopTests : Tests
         }
         finally
         {
+            Directory.Delete(cache, true);
+        }
+    }
+
+    // A device whose kernels are unavailable as a whole: found by name, every operation on the host.
+    private sealed class KernelsOffProvider : Idrak.Abstraction.Devices.IDeviceProvider
+    {
+        public const string Reason = "the run-time compiler was not found";
+        private readonly MinimalBackend _backend = new(Reason);
+
+        public string Name => "kernels-off";
+
+        public string Summary => "a test device whose kernels are unavailable";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public int Count => 1;
+
+        public Idrak.Abstraction.Devices.Backend Create(int ordinal) => _backend;
+
+        public bool IsStarted(int ordinal) => true;
+
+        public bool Listed(int ordinal) => false;
+    }
+
+    // Numbers measured on the host are never given as the device's unsaid: the reason its kernels are unavailable, and the
+    // operations that ran on the host, in the text, the JSON, what --save keeps and what --compare says of it.
+    private static void CliBenchOnHost()
+    {
+        const string Off = "kernels-off:0", Unavailable = $"{Off}'s kernels are unavailable: {KernelsOffProvider.Reason}";
+        string cache = MeasureTemp();
+        Idrak.Abstraction.Devices.DeviceProviders.Register(new KernelsOffProvider());
+        try
+        {
+            string[] args = ["bench", "--small", "-n", "1", "--kernels", "matmul,gemv", "-w", "int8", "--warmup", "0"];
+            var json = IdrakJson(cache, [.. args, "-d", Off, "--save", "off"]);
+            Check((string?)json["kernels_unavailable"] == KernelsOffProvider.Reason, $"the JSON gives the device's reason: {json["kernels_unavailable"]}");
+            var results = json["results"]!.AsArray();
+            Check(results.Count > 0 && results.All(r => (long)r!["host_fallbacks"]! >= 2 && r["host_operations"] is JsonObject { Count: > 0 }),
+                $"every measurement counts its host fallbacks (the cold and the timed call) and names the operations: {results.ToJsonString()}");
+            Check((long)json["host_fallbacks"]! == results.Sum(r => (long)r!["host_fallbacks"]!) && json["host_operations"]!.AsObject().Sum(o => (long)o.Value!) == (long)json["host_fallbacks"]!,
+                $"the run's are the measurements' together: {json["host_fallbacks"]}, {json["host_operations"]?.ToJsonString()}");
+            string operation = results[0]!["host_operations"]!.AsObject().First().Key;
+
+            var (code, text, _) = MeasureIdrak(cache, [.. args, "-d", Off]);
+            Check(code == 0 && text.Split(Unavailable).Length == 3, $"the text says it with the first measurement and after the table: {text}");
+            Check(text.Contains($"on the host: {operation}") && text.Contains("operation calls ran on the host while it was measured"), $"each measurement's row names what ran on the host: {text}");
+
+            // Compared with it from a device that runs its own kernels: the saved numbers are the CPU's.
+            var compared = IdrakJson(cache, [.. args, "-d", "cpu", "--compare", "off"]);
+            Check(compared.ContainsKey("kernels_unavailable") && compared["kernels_unavailable"] is null && (long)compared["host_fallbacks"]! == 0, $"nothing fell back on the CPU: {compared.ToJsonString()}");
+            Check((string?)compared["compare"]!["saved_kernels_unavailable"]?[Off] == KernelsOffProvider.Reason
+                  && compared["compare"]!["results"]!.AsArray().All(r => (long)r!["host_fallbacks"]! == 0 && (long)r["saved_host_fallbacks"]! > 0), $"--compare's JSON: {compared["compare"]!.ToJsonString()}");
+            (code, text, _) = MeasureIdrak(cache, [.. args, "-d", "cpu", "--compare", "off"]);
+            Check(code == 0 && text.Contains($"'off' was measured while {Off}'s kernels were unavailable ({KernelsOffProvider.Reason})") && !text.Contains(Unavailable), $"--compare's text: {text}");
+
+            // Several devices in one table: the one on the host is marked, with its reason below; saved, each run keeps its own.
+            (code, text, _) = MeasureIdrak(cache, [.. args, "--devices", $"cpu,{Off}", "--save", "both"]);
+            Check(code == 0 && text.Contains($"{Off} (on the host)") && !text.Contains("cpu (on the host)") && text.Contains(Unavailable), $"several devices: {text}");
+            compared = IdrakJson(cache, [.. args, "--devices", $"cpu,{Off}", "--compare", "both"]);
+            Check(compared["compare"]!["saved_kernels_unavailable"] is JsonObject { Count: 1 } saved && (string?)saved[Off] == KernelsOffProvider.Reason
+                  && compared["runs"]!.AsArray().Select(r => (string?)r!["kernels_unavailable"]).SequenceEqual([null, KernelsOffProvider.Reason]), $"each run's own: {compared.ToJsonString()}");
+
+            // Operations without a kernel of the device's own, its kernels as a whole available: the operations only.
+            (code, text, _) = MeasureIdrak(cache, [.. args, "-d", "minimal:0"]);
+            Check(code == 0 && text.Contains("on the host: ") && !text.Contains("kernels are unavailable"), $"a device that lacks some kernels: {text}");
+        }
+        finally
+        {
+            Idrak.Abstraction.Devices.DeviceProviders.Unregister("kernels-off");
             Directory.Delete(cache, true);
         }
     }

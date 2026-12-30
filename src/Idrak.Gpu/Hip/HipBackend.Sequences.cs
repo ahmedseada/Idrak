@@ -15,17 +15,18 @@ namespace Idrak.Gpu.Hip;
 // kernels, take the host fallback.
 internal sealed unsafe partial class HipBackend
 {
-    // The recurrence's kernel for each key size met (one thread loads it, others wait).
+    // The recurrence's kernel for each key size met (one thread loads it, others wait). Every step of a decoding asks for it:
+    // what loads it is made only for a size not met yet (rule 77).
     private readonly ConcurrentDictionary<int, Lazy<GcnFunction>> _gatedDelta = new();
 
-    private GcnFunction GatedDeltaFunction(int keyDim) => (_gatedDelta.TryGetValue(keyDim, out var known) ? known : _gatedDelta.GetOrAdd(keyDim, new Lazy<GcnFunction>(() =>
+    private GcnFunction GatedDeltaFunction(int keyDim) => _gatedDelta.GetOrAdd(keyDim, static (size, backend) => new Lazy<GcnFunction>(() =>
     {
-        var source = GcnKernels.GatedDelta(keyDim);
-        lock (_pluginLock)
+        var source = GcnKernels.GatedDelta(size);
+        lock (backend._pluginLock)
         {
-            return LoadPlugin(new GcnKernel(Encoding.UTF8.GetString(source.Text), source.Name), HipKernelCache.FromEnvironment());
+            return backend.LoadPlugin(new GcnKernel(Encoding.UTF8.GetString(source.Text), source.Name), HipKernelCache.FromEnvironment());
         }
-    }))).Value;
+    }), this).Value;
 
     public override void GatedDeltaKernel(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch,
         int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
@@ -50,7 +51,7 @@ internal sealed unsafe partial class HipBackend
         for (long first = 0; first < units; first += most)
         {
             long end = Math.Min(units, first + most);
-            LaunchLabelled(function, (uint)((end - first + Waves - 1) / Waves), 1, string.Create(CultureInfo.InvariantCulture, $"{batch}x{steps}x{heads}x{valueDim}"),
+            LaunchLabelled(function, (uint)((end - first + Waves - 1) / Waves), 1, ProfileText($"{batch}x{steps}x{heads}x{valueDim}"),
                 8.0 * steps * keyDim * valueDim * batch * heads * (end - first) / units, P(queries), P(keys), P(values), P(decay), P(rate), P(state), P(output),
                 U(steps), U(keyHeads), U(heads), U(valueDim), U(keyRun), U((int)first), U((int)end));
         }
@@ -66,7 +67,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         bool fits = KernelSizes([n, batch * before * channels, (long)tapCount * channels, steps + before], [batch, steps, channels, tapCount, dilation]);
-        string shape = string.Create(CultureInfo.InvariantCulture, $"{batch}x{steps}x{channels} k{tapCount} d{dilation}");
+        string shape = ProfileText($"{batch}x{steps}x{channels} k{tapCount} d{dilation}");
         double flops = (2.0 * tapCount + (silu ? Cost("silu_f32").Flops : 0)) * n;
         ulong past = before > 0 ? P(history) : P(input);                            // a convolution of one tap keeps nothing: the kernels never touch it
         if (steps == 1 && fits && Gcn("causal_step_f32") is { } step)

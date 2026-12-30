@@ -155,7 +155,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
-        if (!Permute(x, 0, y, outShape, inStrides, accumulate))
+        if (!Permute(P(x), P(y), outShape, inStrides, accumulate))
         {
             base.PermuteKernel(x, y, outShape, inStrides, accumulate);
         }
@@ -166,14 +166,14 @@ internal sealed unsafe partial class HipBackend
     {
         Span<int> sizes = stackalloc int[GcnKernels.ShapePermuteRank], steps = stackalloc int[GcnKernels.ShapePermuteRank];
         int rank = StridedShapes.Merge(shape, strides, offset, sizes, steps, out int count);
-        if (rank < 0 || count > 0 && !Permute(x, offset, y, sizes[..rank], steps[..rank], accumulate: false))
+        if (rank < 0 || count > 0 && !Permute(P(x), P(y), sizes[..rank], steps[..rank], accumulate: false, offset))
         {
             base.StridedCopyKernel(x, offset, shape, strides, y);
         }
     }
 
-    // The permutation of x from element `first` on, on permute_f32; false when it cannot run here (the host's).
-    private bool Permute(Storage x, long first, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
+    // The permutation of the floats at x from element `first` on, on permute_f32; false when it cannot run here (the host's).
+    private bool Permute(ulong x, ulong y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate, long first = 0)
     {
         const int R = GcnKernels.ShapePermuteRank;
         long n = 1, last = first;
@@ -199,8 +199,8 @@ internal sealed unsafe partial class HipBackend
         // Right-aligned to six dimensions; the unused leading ones of size 1 and stride 0 (CUDA's arguments).
         Span<ulong> arguments = stackalloc ulong[2 + 2 * R + 2];
         int pad = R - outShape.Length;
-        arguments[0] = P(x) + ((ulong)first * sizeof(float));
-        arguments[1] = P(y);
+        arguments[0] = x + ((ulong)first * sizeof(float));
+        arguments[1] = y;
         for (int d = 0; d < R; d++)
         {
             arguments[2 + d] = d < pad ? 1UL : (uint)outShape[d - pad];

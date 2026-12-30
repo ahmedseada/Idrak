@@ -209,8 +209,8 @@ internal sealed partial class VulkanBackend
         if (known is not ("kept" or "flushed" or "other"))
         {
             known = KeepsFloats(flushes: false) ? "kept" : KeepsFloats(flushes: true) ? "flushed" : "other";
+            ReleaseMeasured();
             CacheChoices(new Dictionary<string, string> { [Key] = known });
-            ReleaseProbed();
         }
 
         (_storesDecoded, _flushes) = (known != "other", known == "flushed");

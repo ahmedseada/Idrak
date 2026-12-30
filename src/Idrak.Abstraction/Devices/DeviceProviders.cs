@@ -96,8 +96,9 @@ public static class DeviceProviders
 
     /// <summary>
     /// Registers a provider under its <see cref="IKind.Name"/>; one of a registered kind takes its place, and the
-    /// library's provider of that kind comes back with <see cref="Unregister"/>. A device does not fall back to the
-    /// library's provider when an app's one fails.
+    /// library's provider of that kind comes back with <see cref="Unregister"/>. <see cref="Device.Get"/> gives the devices of
+    /// the provider registered at the time; one taken before stays with the provider that made it. A device does not fall back
+    /// to the library's provider when an app's one fails.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]   // the caller is the registering assembly (its Origin)
     public static void Register(IDeviceProvider provider)

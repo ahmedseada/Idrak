@@ -149,35 +149,28 @@ internal sealed unsafe partial class HipBackend
     private void LaunchAttention(GcnFunction function, GcnFunction merge, int rows, int positions, int dim, (int Splits, int Chunk) split, Span<ulong> values,
         int partArgument, ulong y, ulong lse, (int Heads, int Rows, int YBatch, int YHead, int YRow) layout)
     {
-        var part = split.Splits > 1 ? Allocate((int)((long)rows * split.Splits * (dim + 2)), zeroed: false) : null;
-        bool lastBlock = part is not null && FinishByLastBlock;
-        try
+        using var part = split.Splits > 1 ? Scratch((int)((long)rows * split.Splits * (dim + 2))) : default;    // reused in stream order
+        bool lastBlock = split.Splits > 1 && FinishByLastBlock;
+        values[partArgument] = part.Address;
+        values[partArgument + 1] = lastBlock ? P(Counters(rows)) : 0UL;
+        if (Profiling)
         {
-            values[partArgument] = part is null ? 0UL : P(part);
-            values[partArgument + 1] = lastBlock ? P(Counters(rows)) : 0UL;
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {rows}x{positions}x{dim}{(lastBlock ? $" split {split.Splits} (last block)" : "")}"),
+                Cost(function.Name).Flops * rows * (double)positions * dim + (lastBlock ? Cost(merge.Name).Flops * rows * (double)split.Splits * dim : 0));
+        }
+
+        uint grid = (uint)Math.Min(rows, DeviceLimits.MaxGridDimX);
+        LaunchKernel(function, grid, (uint)split.Splits, values);
+        if (split.Splits > 1 && !lastBlock)
+        {
             if (Profiling)
             {
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {rows}x{positions}x{dim}{(lastBlock ? $" split {split.Splits} (last block)" : "")}"),
-                    Cost(function.Name).Flops * rows * (double)positions * dim + (lastBlock ? Cost(merge.Name).Flops * rows * (double)split.Splits * dim : 0));
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{merge.Name} {rows}x{split.Splits}x{dim}"),
+                    Cost(merge.Name).Flops * rows * (double)split.Splits * dim);
             }
 
-            uint grid = (uint)Math.Min(rows, DeviceLimits.MaxGridDimX);
-            LaunchKernel(function, grid, (uint)split.Splits, values);
-            if (part is not null && !lastBlock)
-            {
-                if (Profiling)
-                {
-                    LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{merge.Name} {rows}x{split.Splits}x{dim}"),
-                        Cost(merge.Name).Flops * rows * (double)split.Splits * dim);
-                }
-
-                LaunchKernel(merge, grid, 1, P(part), y, lse, U(split.Splits), U(dim), U(layout.Heads), U(layout.Rows), U(layout.YBatch), U(layout.YHead),
-                    U(layout.YRow), U(rows));
-            }
-        }
-        finally
-        {
-            part?.Release();                                                     // reused in stream order
+            LaunchKernel(merge, grid, 1, part.Address, y, lse, U(split.Splits), U(dim), U(layout.Heads), U(layout.Rows), U(layout.YBatch), U(layout.YHead),
+                U(layout.YRow), U(rows));
         }
     }
 
@@ -294,7 +287,7 @@ internal sealed unsafe partial class HipBackend
 
     // Attention over key ranges (attention_spans_f32) with the layouts of AttentionSpans (batch 1) or its strided form:
     // false when it cannot run here (the host's).
-    private bool SpanAttention(ulong q, ulong keys, ulong values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int batch, int heads, int kvHeads,
+    private bool SpanAttention(ulong q, ulong keys, ulong values, ulong starts, ulong ends, Storage y, Storage? logSumExp, int batch, int heads, int kvHeads,
         int headsPerTable, int rows, int keyRows, int dim, float scale, float softcap, (int Batch, int Head, int Row) qLayout, (int Batch, int Head, int Row) kLayout,
         (int Batch, int Head, int Row) yLayout)
     {
@@ -313,7 +306,7 @@ internal sealed unsafe partial class HipBackend
 
         Span<ulong> arguments =
         [
-            q, keys, values, P(starts), P(ends), P(y), logSumExp is null ? 0UL : P(logSumExp), 0UL, 0UL,
+            q, keys, values, starts, ends, P(y), logSumExp is null ? 0UL : P(logSumExp), 0UL, 0UL,
             U(heads), U(heads / kvHeads), U(headsPerTable), U(rows), U(keyRows), U(dim), F(scale), F(softcap), U(split.Chunk), U(split.Splits),
             U(qLayout.Batch), U(qLayout.Head), U(qLayout.Row), U(kLayout.Batch), U(kLayout.Head), U(kLayout.Row), U(yLayout.Batch), U(yLayout.Head), U(yLayout.Row),
             U((int)all),
@@ -372,7 +365,7 @@ internal sealed unsafe partial class HipBackend
         int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant = default)
     {
         int block = rows * dim;
-        if (!SpanAttention(P(q), P(keys), P(values), starts, ends, y, logSumExp, 1, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant.Softcap,
+        if (!SpanAttention(P(q), P(keys), P(values), P(starts), P(ends), y, logSumExp, 1, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant.Softcap,
                 (0, block, dim), (0, keyRows * dim, dim), (0, block, dim)))
         {
             base.AttentionSpansKernel(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
@@ -386,7 +379,7 @@ internal sealed unsafe partial class HipBackend
     {
         long qBatch = (long)rows * qRow, kBatch = (long)rows * kRow, yBatch = (long)rows * heads * dim;
         if (batch <= 0 || qOffset < 0 || kOffset < 0 || vOffset < 0 || Math.Max(qBatch, Math.Max(kBatch, yBatch)) > int.MaxValue || (long)heads * dim > int.MaxValue
-            || !SpanAttention(P(q) + (ulong)qOffset * sizeof(float), P(k) + (ulong)kOffset * sizeof(float), P(v) + (ulong)vOffset * sizeof(float), starts, ends, y,
+            || !SpanAttention(P(q) + (ulong)qOffset * sizeof(float), P(k) + (ulong)kOffset * sizeof(float), P(v) + (ulong)vOffset * sizeof(float), P(starts), P(ends), y,
                 null, batch, heads, kvHeads, headsPerTable, rows, rows, dim, scale, 0f, ((int)qBatch, dim, qRow), ((int)kBatch, dim, kRow),
                 ((int)yBatch, dim, heads * dim)))
         {
@@ -425,10 +418,12 @@ internal sealed unsafe partial class HipBackend
 
     // ---- The backward passes -------------------------------------------------------------------------
 
-    // An attention backward kernel for head size dim, or null: the kernels unavailable, a head past the kernels' slots, or
-    // a block that may not have their LDS (the device's reported limit, rule 84).
+    // An attention backward kernel for head size dim, or null: the kernels unavailable (permute_f32 among them, which makes
+    // their transposed copies), a head past the kernels' slots, or a block that may not have their LDS (the device's
+    // reported limit, rule 84).
     private GcnFunction? AttentionBackwardKernel(string name, int dim) =>
-        dim >= 1 && dim <= GcnKernels.AttentionMaxDim && GcnKernels.AttentionBackwardLdsBytes <= DeviceLimits.SharedMemoryPerBlock ? Gcn(name) : null;
+        dim >= 1 && dim <= GcnKernels.AttentionMaxDim && GcnKernels.AttentionBackwardLdsBytes <= DeviceLimits.SharedMemoryPerBlock && ShapeKernel("permute_f32") is not null
+            ? Gcn(name) : null;
 
     // Δ = dout · output per row (attn_bwd_d_f32); the transposed copies the kernels' dot products read coalesced (q and
     // dout per query head as [dim, rows], keys and values per key/value head as [dim, positions]: permute_f32, one pass
@@ -438,47 +433,44 @@ internal sealed unsafe partial class HipBackend
     private void AttentionBackward(GcnFunction delta, GcnFunction keys, GcnFunction queries, int rows, int keyBlocks, int positions, int dim, Storage output,
         Storage dOutput, Span<ulong> arguments, int deltaArgument, int transposedArgument, (Storage Q, Storage K, Storage V, int Heads, int Rows, int KvHeads, int KvRows) layout)
     {
-        var d = Allocate(rows, zeroed: false);
-        var qt = Allocate(layout.Heads * layout.Rows * dim, zeroed: false);
-        var dt = Allocate(layout.Heads * layout.Rows * dim, zeroed: false);
-        var kt = Allocate(layout.KvHeads * layout.KvRows * dim, zeroed: false);
-        var vt = Allocate(layout.KvHeads * layout.KvRows * dim, zeroed: false);
-        try
+        using var d = Scratch(rows);                                             // these five reused in stream order
+        using var qt = Scratch(layout.Heads * layout.Rows * dim);
+        using var dt = Scratch(layout.Heads * layout.Rows * dim);
+        using var kt = Scratch(layout.KvHeads * layout.KvRows * dim);
+        using var vt = Scratch(layout.KvHeads * layout.KvRows * dim);
+        LaunchLabelled(delta, BlocksFor(rows, delta.Block), 1, ProfileText($"{rows}x{dim}"),
+            Cost(delta.Name).Flops * rows * dim, P(output), P(dOutput), d.Address, U(dim), U(rows));   // a work-item a row (CUDA's)
+        Transpose(layout.Q, qt.Address, layout.Heads, layout.Rows, dim);
+        Transpose(dOutput, dt.Address, layout.Heads, layout.Rows, dim);
+        Transpose(layout.K, kt.Address, layout.KvHeads, layout.KvRows, dim);
+        Transpose(layout.V, vt.Address, layout.KvHeads, layout.KvRows, dim);
+        arguments[deltaArgument] = d.Address;
+        (arguments[transposedArgument], arguments[transposedArgument + 1], arguments[transposedArgument + 2], arguments[transposedArgument + 3]) =
+            (qt.Address, dt.Address, kt.Address, vt.Address);
+        double work = (double)rows * positions * dim;
+        string shape = ProfileText($"{rows}x{positions}x{dim}");
+        arguments[^1] = U(keyBlocks);
+        if (Profiling)
         {
-            LaunchLabelled(delta, BlocksFor(rows, delta.Block), 1, string.Create(CultureInfo.InvariantCulture, $"{rows}x{dim}"),
-                Cost(delta.Name).Flops * rows * dim, P(output), P(dOutput), P(d), U(dim), U(rows));   // a work-item a row (CUDA's)
-            int[] queryShape = [layout.Heads, dim, layout.Rows], queryStrides = [layout.Rows * dim, 1, dim];
-            int[] keyShape = [layout.KvHeads, dim, layout.KvRows], keyStrides = [layout.KvRows * dim, 1, dim];
-            PermuteKernel(layout.Q, qt, queryShape, queryStrides, accumulate: false);
-            PermuteKernel(dOutput, dt, queryShape, queryStrides, accumulate: false);
-            PermuteKernel(layout.K, kt, keyShape, keyStrides, accumulate: false);
-            PermuteKernel(layout.V, vt, keyShape, keyStrides, accumulate: false);
-            arguments[deltaArgument] = P(d);
-            (arguments[transposedArgument], arguments[transposedArgument + 1], arguments[transposedArgument + 2], arguments[transposedArgument + 3]) = (P(qt), P(dt), P(kt), P(vt));
-            double work = (double)rows * positions * dim;
-            string shape = string.Create(CultureInfo.InvariantCulture, $"{rows}x{positions}x{dim}");
-            arguments[^1] = U(keyBlocks);
-            if (Profiling)
-            {
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{keys.Name} {shape}"), Cost(keys.Name).Flops * work);
-            }
-
-            LaunchKernel(keys, (uint)Math.Min(keyBlocks, DeviceLimits.MaxGridDimX), 1, arguments);
-            arguments[^1] = U(rows);
-            if (Profiling)
-            {
-                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{queries.Name} {shape}"), Cost(queries.Name).Flops * work);
-            }
-
-            LaunchKernel(queries, (uint)Math.Min(rows, DeviceLimits.MaxGridDimX), 1, arguments);
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{keys.Name} {shape}"), Cost(keys.Name).Flops * work);
         }
-        finally
+
+        LaunchKernel(keys, (uint)Math.Min(keyBlocks, DeviceLimits.MaxGridDimX), 1, arguments);
+        arguments[^1] = U(rows);
+        if (Profiling)
         {
-            d.Release();                                                         // reused in stream order
-            qt.Release();
-            dt.Release();
-            kt.Release();
-            vt.Release();
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{queries.Name} {shape}"), Cost(queries.Name).Flops * work);
+        }
+
+        LaunchKernel(queries, (uint)Math.Min(rows, DeviceLimits.MaxGridDimX), 1, arguments);
+    }
+
+    // y [heads, dim, rows] = x [heads, rows, dim], within the kernel's sizes (the callers checked them, and the kernel).
+    private void Transpose(Storage x, ulong y, int heads, int rows, int dim)
+    {
+        if (!Permute(P(x), y, [heads, dim, rows], [rows * dim, 1, dim], accumulate: false))
+        {
+            throw new InvalidOperationException($"permute_f32 did not take [{heads}, {rows}, {dim}].");
         }
     }
 
@@ -507,27 +499,38 @@ internal sealed unsafe partial class HipBackend
         Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale,
         AttentionVariant variant = default)
     {
+        if (!SpansBackward(q, keys, values, P(starts), P(ends), output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale,
+                variant.Softcap))
+        {
+            base.AttentionSpansBackwardKernel(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows,
+                keyRows, dim, scale, variant);
+        }
+    }
+
+    // The gradient of attention over key ranges, the ranges by their addresses; false when it cannot run here (the host's).
+    private bool SpansBackward(Storage q, Storage keys, Storage values, ulong starts, ulong ends, Storage output, Storage logSumExp, Storage dOutput, Storage dq,
+        Storage dkeys, Storage dvalues, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, float softcap)
+    {
         long all = (long)heads * rows, positions = (long)kvHeads * keyRows;
         if (AttentionBackwardKernel("attn_spans_bwd_q_f32", dim) is not { } queries || AttentionBackwardKernel("attn_spans_bwd_kv_f32", dim) is not { } keyKernel
             || Gcn("attn_bwd_d_f32") is not { } delta || kvHeads <= 0 || headsPerTable <= 0 || heads <= 0 || heads % kvHeads != 0 || heads % headsPerTable != 0
             || all > int.MaxValue || positions > int.MaxValue || all * dim >= 1L << 30 || positions * dim >= 1L << 30)
         {
-            base.AttentionSpansBackwardKernel(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows,
-                keyRows, dim, scale, variant);
-            return;
+            return false;
         }
 
         if (rows <= 0 || keyRows <= 0)
         {
-            return;
+            return true;
         }
 
         Span<ulong> arguments =
         [
-            P(q), P(keys), P(values), P(starts), P(ends), P(dOutput), P(logSumExp), 0UL, P(dq), P(dkeys), P(dvalues), 0UL, 0UL, 0UL, 0UL,
-            U(rows), U(keyRows), U(dim), F(scale), U(heads / kvHeads), U(headsPerTable), F(variant.Softcap), U(heads), 0UL,
+            P(q), P(keys), P(values), starts, ends, P(dOutput), P(logSumExp), 0UL, P(dq), P(dkeys), P(dvalues), 0UL, 0UL, 0UL, 0UL,
+            U(rows), U(keyRows), U(dim), F(scale), U(heads / kvHeads), U(headsPerTable), F(softcap), U(heads), 0UL,
         ];
         AttentionBackward(delta, keyKernel, queries, (int)all, (int)positions, keyRows, dim, output, dOutput, arguments, 7, 11,
             (q, keys, values, heads, rows, kvHeads, keyRows));
+        return true;
     }
 }

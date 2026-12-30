@@ -80,10 +80,11 @@ internal sealed unsafe partial class HipBackend
     /// <summary>
     /// The packed few-row product's choice (rows of k a step, k splits) for its shape: a forced setting's, a kept or
     /// measured one, or the default (depth 4 or the forced one, the formula's splits or the forced count). Only the plain
-    /// products measure: the fused forms take the default depth and the formula's splits, as before. `run(depth, splits)`
-    /// runs the product with that choice into y (the chosen one then runs again).
+    /// products measure: the fused forms take the default depth and the formula's splits, as before. A product of a decoding
+    /// step: once the choice is known nothing is made for it (rule 77), neither the candidates' list nor their runs.
     /// </summary>
-    private (int Depth, int Splits) PackedChoice(Weights format, GcnKernels.PackedGemvVariant variant, int m, int n, int k, int columnBlocks, Action<int, int> run)
+    private (int Depth, int Splits) PackedChoice(Weights format, GcnKernels.PackedGemvVariant variant, Storage x, Storage packed, Storage? scales, Storage y, int m, int n,
+        int k, Storage? up, int columnBlocks)
     {
         int formula = GemvSplitCount(DeviceLimits.ComputeUnits, columnBlocks, k);
         bool plain = variant == GcnKernels.PackedGemvVariant.Plain;
@@ -96,12 +97,23 @@ internal sealed unsafe partial class HipBackend
 
         // A depth whose kernel is not in the loaded set is never a candidate (it would time nothing and look fastest).
         int? depthOnly = ForcedGemvDepth ?? (Gcn(GcnKernels.PackedGemvKernel(format, m, 8)) is null ? GcnKernels.PackedGemvDefaultDepth : null);
-        int[] candidates = PackedCandidates(depthOnly, ForcedGemvSplits is null ? null : splits, formula, k);
+        Span<int> room = stackalloc int[MostPackedCandidates];
+        var candidates = room[..PackedCandidates(depthOnly, ForcedGemvSplits is null ? null : splits, formula, k, room)];
         int fallback = EncodePacked(depth, splits);
         var key = new TuneKey(TuneOp.HipPackedProduct, (int)format * 16 + (int)variant, m, n, k);
-        int choice = Tune(key, candidates, fallback, c => run(c >> 8, c & 0xFF));
+        if (!TryTuned(key, candidates, fallback, out int choice))
+        {
+            choice = MeasurePacked(key, candidates.ToArray(), fallback, format, variant, x, packed, scales, y, m, n, k, up);
+        }
+
         return (choice >> 8, choice & 0xFF);
     }
+
+    // Each candidate runs the product into y (the chosen one then runs again). Apart from PackedChoice: a method whose lambda
+    // holds its parameters makes the object that holds them at its first line, whether or not the lambda is reached.
+    private int MeasurePacked(TuneKey key, int[] candidates, int fallback, Weights format, GcnKernels.PackedGemvVariant variant, Storage x, Storage packed, Storage? scales,
+        Storage y, int m, int n, int k, Storage? up) =>
+        Tune(key, candidates, fallback, c => PackedFewRowsWith(format, x, packed, scales, y, m, n, k, variant, up, default, c >> 8, c & 0xFF));
 
     /// <summary>A packed product's choice as one number: <paramref name="depth"/> &lt;&lt; 8 | <paramref name="splits"/> (at most 255).</summary>
     internal static int EncodePacked(int depth, int splits) => depth << 8 | Math.Clamp(splits, 1, 255);
@@ -113,36 +125,101 @@ internal sealed unsafe partial class HipBackend
     /// </summary>
     internal static int[] PackedCandidates(int? forcedDepth, int? forcedSplits, int formula, int k)
     {
-        var splitCounts = new List<int>();
-        if (forcedSplits is int f)
+        Span<int> room = stackalloc int[MostPackedCandidates];
+        return room[..PackedCandidates(forcedDepth, forcedSplits, formula, k, room)].ToArray();
+    }
+
+    // The most candidates of a packed product: two depths with the seven powers of two up to 64 and the formula's splits.
+    private const int MostPackedSplits = 8, MostPackedCandidates = 2 * MostPackedSplits;
+
+    // The candidates written to `into` (MostPackedCandidates long); how many there are.
+    private static int PackedCandidates(int? forcedDepth, int? forcedSplits, int formula, int k, Span<int> into)
+    {
+        Span<int> splits = stackalloc int[MostPackedSplits];
+        int splitCount = 0;
+        if (forcedSplits is int forced)
         {
-            splitCounts.Add(f);
+            splits[splitCount++] = forced;
         }
         else
         {
+            // In order, the formula's in its place among the powers of two.
+            bool placed = false;
             for (int s = 1; s <= Math.Max(1, Math.Min(64, k / 64)); s *= 2)
             {
-                splitCounts.Add(s);
+                if (!placed && formula <= s)
+                {
+                    placed = true;
+                    if (formula < s)
+                    {
+                        splits[splitCount++] = formula;
+                    }
+                }
+
+                splits[splitCount++] = s;
             }
 
-            if (!splitCounts.Contains(formula))
+            if (!placed)
             {
-                splitCounts.Add(formula);
-                splitCounts.Sort();
+                splits[splitCount++] = formula;
             }
         }
 
-        var candidates = new List<int>();
-        foreach (int depth in forcedDepth is int d ? (int[])[d] : GcnKernels.PackedGemvDepths.ToArray())
+        int count = 0;
+        ReadOnlySpan<int> depths = forcedDepth is int only ? [only] : GcnKernels.PackedGemvDepths;
+        foreach (int depth in depths)
         {
-            foreach (int splits in splitCounts)
+            foreach (int s in splits[..splitCount])
             {
-                candidates.Add(EncodePacked(depth, splits));
+                into[count++] = EncodePacked(depth, s);
             }
         }
 
-        return [.. candidates];
+        return count;
     }
+
+    // What Tune returns without measuring: the default with IDRAK_AUTOTUNE=0 or while nothing can be measured, the only
+    // candidate, or the choice known. False when Tune would measure: the operations of a decoding step ask this first and make
+    // the candidates' runs (their closures, their scratch memory) only then. In a checkpoint's recompute what its first pass
+    // ran, whatever is known now (Autograd.RecordChoice).
+    private bool TryTuned(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
+    {
+        if (!Autograd.KeepsChoices)
+        {
+            return TrySettled(key, candidates, fallback, out choice);
+        }
+
+        int what = What(key);
+        if (Autograd.TryReplayChoice(what, out choice))
+        {
+            choice = candidates.Contains(choice) ? choice : fallback;
+            return true;
+        }
+
+        bool settled = TrySettled(key, candidates, fallback, out choice);
+        Autograd.RecordChoice(what, choice, open: true);                       // Tune has the last word, when it comes to that
+        return settled;
+    }
+
+    private bool TrySettled(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
+    {
+        choice = candidates.Length == 1 ? candidates[0] : fallback;
+        if (!Autotune || candidates.Length <= 1)
+        {
+            return true;
+        }
+
+        if (Tuning.TryKnown(key, candidates, fallback, out int known))
+        {
+            choice = known;
+            return true;
+        }
+
+        return !CanMeasure;
+    }
+
+    // What a choice is for, in a pass whose choices are kept: this device and the key.
+    private int What(TuneKey key) => HashCode.Combine(RuntimeHelpers.GetHashCode(this), key);
 
     // The fastest of `candidates` for `key`, measured once (or kept); `fallback` (the default) while it cannot be measured. In a
     // checkpoint's recompute what its first pass ran, whatever is known now (Autograd.RecordChoice).
@@ -153,7 +230,7 @@ internal sealed unsafe partial class HipBackend
             return Chosen(key, candidates, fallback, run);
         }
 
-        int what = HashCode.Combine(RuntimeHelpers.GetHashCode(this), key);
+        int what = What(key);
         if (Autograd.TryReplayChoice(what, out int choice))
         {
             return candidates.Contains(choice) ? choice : fallback;
@@ -166,25 +243,15 @@ internal sealed unsafe partial class HipBackend
 
     private int Chosen(TuneKey key, int[] candidates, int fallback, Action<int> run)
     {
+        if (TrySettled(key, candidates, fallback, out int settled))
+        {
+            return settled;
+        }
+
         var table = Tuning;
-        if (!Autotune || candidates.Length <= 1)
-        {
-            return candidates.Length == 1 ? candidates[0] : fallback;
-        }
-
-        if (table.TryKnown(key, candidates, fallback, out int known))
-        {
-            return known;
-        }
-
-        if (!CanMeasure)
-        {
-            return fallback;
-        }
-
         lock (table.Measuring)
         {
-            if (table.TryKnown(key, candidates, fallback, out known))
+            if (table.TryKnown(key, candidates, fallback, out int known))
             {
                 return known;                                              // another thread measured it meanwhile
             }

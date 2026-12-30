@@ -27,25 +27,23 @@ internal sealed unsafe partial class HipBackend
         // precision and by whether the gradient is timed with the forward pass, as CUDA's.
         var key = new TuneKey(TuneOp.AttentionPath, (int)MixedPrecision.Current, heads, TuneSizes.Class(rows), TuneSizes.Class(keyRows), dim,
             (mask is null ? 0 : 1) | (training ? 2 : 0));
-        int[] candidates = [0, 1];
-        if (!Autotune)
-        {
-            return false;
-        }
-
-        if (Tuning.TryKnown(key, candidates, out int known))
+        if (TryTuned(key, [0, 1], 0, out int known))
         {
             return known == 1;
         }
 
         long scores = (long)heads * rows * keyRows, outputs = (long)heads * rows * dim, keyFloats = (long)heads * keyRows * dim;
-        if (!CanMeasure || scores > int.MaxValue || outputs > int.MaxValue || keyFloats > int.MaxValue)
-        {
-            return false;
-        }
+        return scores <= int.MaxValue && outputs <= int.MaxValue && keyFloats <= int.MaxValue
+               && ComposesFaster(key, q, keys, values, starts, ends, mask, heads, rows, keyRows, dim, scale, training, scores, outputs, keyFloats);
+    }
 
+    // Times both forms into scratch memory: whether the composed one is faster. Apart from PrefersComposedAttention, which
+    // attention asks on every call: what the lambda holds is made at the method's first line (rule 77).
+    private bool ComposesFaster(TuneKey key, Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage? mask, int heads, int rows, int keyRows, int dim,
+        float scale, bool training, long scores, long outputs, long keyFloats)
+    {
         var scratch = new List<Storage>();
-        Storage Scratch(long length)
+        Storage Block(long length)
         {
             var storage = Allocate((int)length, zeroed: true);
             scratch.Add(storage);
@@ -54,14 +52,14 @@ internal sealed unsafe partial class HipBackend
 
         try
         {
-            var (s, w, y) = (Scratch(scores), Scratch(scores), Scratch(outputs));
+            var (s, w, y) = (Block(scores), Block(scores), Block(outputs));
             Storage? g = null, lse = null, dq = null, dk = null, dv = null;
             if (training)
             {
-                (g, lse, dq, dk, dv) = (Scratch(scores), Scratch((long)heads * rows), Scratch(outputs), Scratch(keyFloats), Scratch(keyFloats));
+                (g, lse, dq, dk, dv) = (Block(scores), Block((long)heads * rows), Block(outputs), Block(keyFloats), Block(keyFloats));
             }
 
-            return Tune(key, candidates, 0, c =>
+            return Tune(key, [0, 1], 0, c =>
             {
                 if (!training)
                 {

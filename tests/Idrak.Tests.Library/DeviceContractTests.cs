@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("device contracts: a host fallback takes a storage in host memory (IHostStorage) from its values in place, with no copy from its device; a copy to another backend goes straight there only where the device's IPeerCopyBackend reaches it, else through host memory", HostStorageAndPeerCopies),
         ("device contracts: every device kind is registered by its name with a summary; a kind without ISeparableDeviceProvider carves no separate backend; the library's offloading hooks are registered (ITensorOffloadingHooks)", ProvidersAndOffloadingHooks),
         ("device contracts: the default device is chosen again when the registered providers change (a GPU provider registered after the default was read, as a host loading Idrak.Gpu from a plug-in's folder does, becomes the default; taken away, the default before it comes back), and one read costs nothing more", DefaultFollowsProviders),
+        ("device contracts: a kind's device is the one of the provider registered at the time: a provider that takes another's place under its name gives its own device and backend, and the one registered again finds the device it made before", DevicesFollowTheirProvider),
         ("device contracts: a plug-in's kernel runs on a backend that launches its type (IKernelLauncher, IVulkanKernelDispatcher), not on others; a Vulkan kernel in the common launch shape refuses shared memory and a storage at an offset", DeviceKernelsLaunch),
         ("device contracts: a device claims no operation it has no kernel for: the operations its capabilities name (strided inputs, value, sum and index types, weights kept as stored, attention up to a head size) are among its own kernels, and attention over rows and packed sequences, with its gradient, runs without the host where it says so; HIP's say what its kernels take whatever the CPU's say, its attention none where a block may not have the local memory", DeviceClaimsHaveKernels),
     ];
@@ -282,6 +283,34 @@ internal abstract partial class Tests
 
         Check(Device.Default == before, $"taken away, the default is {before} again (got {Device.Default})");
         Check(late.Started == 0, "choosing the default starts no backend");
+    }
+
+    internal static void DevicesFollowTheirProvider(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(DevicesFollowTheirProvider)))
+        {
+            return;
+        }
+
+        LateGpuProvider first = new(), second = new();
+        DeviceProviders.Register(first);
+        try
+        {
+            var taken = Device.Get(first.Name);
+            Check(ReferenceEquals(Device.Get(first.Name), taken), "asked twice, the same device");
+            DeviceProviders.Register(second);
+            var replaced = Device.Get(second.Name);
+            Check(!ReferenceEquals(replaced, taken), "the name's device is still the replaced provider's");
+            Check(Throws<NotSupportedException>(() => _ = replaced.Backend) && (first.Started, second.Started) == (0, 1),
+                $"the device starts the backend of the provider registered now (started: {first.Started} of the first, {second.Started} of the second)");
+            DeviceProviders.Register(first);
+            Check(ReferenceEquals(Device.Get(first.Name), taken), "a provider registered again finds the device it made before");
+        }
+        finally
+        {
+            DeviceProviders.Unregister(first.Name);
+        }
     }
 
     // A listed device ranked above any GPU, never started (the default is only chosen, not used, by the test).

@@ -628,26 +628,28 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         var chosen = _types.GetOrCreateValue(w.Type);
         bool few = sliced || m <= FewRows;
         int rows = few ? RowsOf(m) : 0, most = few ? RowLanes(w, sliced) : MostLanes(w, TileDepth() / 4), whole = WholeBlocks(w.Type, w.Values);
-        if (chosen.Lanes.TryGetValue((rows, most, whole), out var known))
-        {
-            return known;
-        }
+        return chosen.Lanes.TryGetValue((rows, most, whole), out var known) ? known : FindLanes(w.Type, chosen, few, rows, most, whole);
+    }
 
+    // The same, worked out: apart from ProductLanes, which every product asks, for what its lambda holds is made at the
+    // method's first line.
+    private (int[] Candidates, int Default) FindLanes(ElementType type, Chosen chosen, bool few, int rows, int most, int whole)
+    {
         lock (_gate)
         {
-            string asked = Text($"lanes|{Decoding(w.Type, chosen)}|{rows}|{most}|{whole}");
+            string asked = Text($"lanes|{Decoding(type, chosen)}|{rows}|{most}|{whole}");
             if (host.Recall(asked) is { } answer && Numbers(answer) is { Length: > 1 } kept && kept.All(choice => Within(Step.Of(choice), most)))
             {
                 return chosen.Lanes[(rows, most, whole)] = (kept[1..], kept[0]);
             }
 
             var use = few ? Use.Rows : Use.Tiles;
-            var usual = StepsFor(w.Type, chosen, use, most, rows, whole)[0];
+            var usual = StepsFor(type, chosen, use, most, rows, whole)[0];
             var candidates = new List<int>();
             BlockProgram? widest = null;
             for (int lanes = Math.Max(1, usual.Lanes / 4); lanes <= Math.Min(most, 4 * usual.Lanes) && settings.Lanes is null; lanes *= 2)
             {
-                if (ProgramOf(w.Type, chosen, lanes, whole) is { } program)
+                if (ProgramOf(type, chosen, lanes, whole) is { } program)
                 {
                     candidates.Add(new Step(lanes, false).Choice);
                     widest = program;
@@ -945,7 +947,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         // A row's last block may hold values past it; blocks joined to a word, whole blocks and part of the last word too.
         bool ragged = dim % program.BlockValues != 0 || (program.JoinedBlocks > 1 && (words != chunks * program.Lanes || bytes % 4 != 0));
-        if (WriteKernel(type, encoder, new(program, ragged, settings.Unaligned)) is not { } ready || !Fits(Blocks(total, ready.Threads), 1))
+        if (WriteKernel(type, encoder, program, ragged) is not { } ready || !Fits(Blocks(total, ready.Threads), 1))
         {
             return false;
         }
@@ -960,14 +962,16 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     // its last bytes by themselves where it ends within a word.
     private static BlockProgram WholeBytes(BlockProgram encoder) => encoder.BlockBytes < 4 ? encoder.Join(4 / Divides(4, encoder.BlockBytes)) : encoder;
 
-    private Ready? WriteKernel(ElementType type, BlockProgram encoder, GcnKernels.StoredWriteForm form)
+    private Ready? WriteKernel(ElementType type, BlockProgram encoder, BlockProgram program, bool ragged)
     {
-        ref var writer = ref _types.GetOrCreateValue(type).Writers[form.Ragged ? 1 : 0];
-        if (Volatile.Read(ref writer) is { } known && ReferenceEquals(known.Encoder, encoder))
-        {
-            return known.Ready;
-        }
+        ref var writer = ref _types.GetOrCreateValue(type).Writers[ragged ? 1 : 0];
+        return Volatile.Read(ref writer) is { } known && ReferenceEquals(known.Encoder, encoder) ? known.Ready
+            : MakeWriter(ref writer, encoder, new(program, ragged, settings.Unaligned));
+    }
 
+    // Apart from WriteKernel, which every step's writes ask, for its lambdas.
+    private Ready? MakeWriter(ref Writer? writer, BlockProgram encoder, GcnKernels.StoredWriteForm form)
+    {
         lock (_gate)
         {
             var program = form.Encoder;
