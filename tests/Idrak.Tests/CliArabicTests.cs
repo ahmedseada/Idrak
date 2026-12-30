@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using Idrak;
 using Idrak.Cli;
 using Idrak.Cli.Shared;
+using Idrak.Cluster;
 using Idrak.Imaging.Shaping;
 
 // Arabic messages in the idrak tool (--lang ar) and the renderer that shows them in terminals without bidirectional
@@ -335,11 +336,13 @@ internal abstract partial class DesktopTests : Tests
         (exit, output, _) = ArabicCli("doctor", "--lang", "ar", "-j");
         var json = JsonNode.Parse(output)!;
         Check(!HasArabic(output) && json["checks"]!.AsArray().Any(c => (string?)c!["name"] == "cache"), "doctor JSON was translated");
+        // One of the devices listed cannot start, and its reason has two lines: a row stays a line.
+        SimulatedDevices.Release(SimulatedDevices.Carve(Device.Cpu, 8L << 20, slot: 9_100));
         (exit, output, _) = ArabicCli("devices", "--lang", "ar", "--lang-render", "visual");
         Check(exit == 0 && output.Contains(Visual("الذاكرة"), StringComparison.Ordinal) && output.Contains("cpu", StringComparison.Ordinal), "Arabic devices table");
         // The table's columns line up: every row's second column starts where the header's does.
         var starts = output.Split('\n').Where(l => l.Length > 0).Select(l => Regex.Match(l, @"^\S+\s{2,}").Length).Distinct().ToList();
-        Check(starts.Count == 1 && starts[0] > 0, $"the Arabic devices table's second column starts at {string.Join(", ", starts)}");
+        Check(starts.Count == 1 && starts[0] > 0, $"the Arabic devices table's second column starts at {string.Join(", ", starts)}:\n{output}");
         (_, output, _) = ArabicCli("devices", "--lang", "ar", "--format", "csv");
         Check(!HasArabic(output) && output.StartsWith("Device,Backend", StringComparison.Ordinal), "devices CSV was translated");
         (_, output, _) = ArabicCli("devices", "--lang", "ar", "--json");

@@ -44,7 +44,7 @@ internal sealed class CommandContext : IDisposable
     internal static readonly JsonSerializerOptions JsonLine = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     // The characters that put a CSV table cell in quotes.
-    private static readonly SearchValues<char> CsvQuoted = SearchValues.Create(",\"\n");
+    private static readonly SearchValues<char> CsvQuoted = SearchValues.Create(",\"\r\n");
 
     private readonly Dictionary<string, List<string>> _options;
     private readonly HashSet<string> _flags;
@@ -353,6 +353,13 @@ internal sealed class CommandContext : IDisposable
             all = [.. all.Select(r => (IReadOnlyList<string>)[.. kept.Select(i => i < r.Count ? r[i] : "")])];
         }
 
+        if (Format != OutputFormat.Csv)
+        {
+            // A row is a line: an error's message may have several (its object's name under it).
+            headers = [.. headers.Select(OneLine)];
+            all = [.. all.Select(r => (IReadOnlyList<string>)[.. r.Select(OneLine)])];
+        }
+
         if (Format is OutputFormat.Csv or OutputFormat.Markdown)
         {
             string Csv(string cell) => cell.AsSpan().ContainsAny(CsvQuoted) ? $"\"{cell.Replace("\"", "\"\"", StringComparison.Ordinal)}\"" : cell;
@@ -383,6 +390,9 @@ internal sealed class CommandContext : IDisposable
             }
         }
     }
+
+    private static string OneLine(string cell) => cell.AsSpan().ContainsAny('\r', '\n')
+        ? string.Join(' ', cell.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) : cell;
 
     // --columns A,B,…: the indices of the table's columns kept, in the order named. A column is named by its header
     // (case, spaces, hyphens and underscores ignored), by a start of one header only, or by its number from 1; a name
