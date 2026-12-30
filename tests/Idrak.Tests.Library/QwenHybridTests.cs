@@ -21,14 +21,14 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] QwenHybridGroup =
     [
         ("qwen hybrid: matrices inside larger tensors (an expert of a stack, rows in turns) are read alone, as values, transposed, as bfloat16 and as the stored bytes of any type with their scales, and are placed in the file; wrong ones are refused", SlicedStore),
-        ("qwen hybrid: Qwen4, Qwen3.5 and its mixture of experts give transformers' logits from checkpoints in the published layout; what is left unread is noted", HybridReference),
-        ("qwen hybrid: cached decoding gives the full pass's logits, one token at a time, in pieces and from a saved position", HybridCached),
-        ("qwen hybrid: recorded decoding steps, the experts routed on the device and the n-gram rows written before each replay, give the logits of steps run as they are", HybridRecorded),
-        ("qwen hybrid: checkpoints with every matrix, stack and table part in a type (q8_0, q4_0, q4_k, iq2_xxs, a made-up one) stay in it and give the logits of the values they store", HybridStored),
+        ("qwen hybrid: Qwen4, Qwen3.5 and its mixture of experts give transformers' logits from checkpoints in the published layout; what is left unread is noted", d => OnKernels(d, HybridReference)),
+        ("qwen hybrid: cached decoding gives the full pass's logits, one token at a time, in pieces and from a saved position", d => OnKernels(d, HybridCached)),
+        ("qwen hybrid: recorded decoding steps, the experts routed on the device and the n-gram rows written before each replay, give the logits of steps run as they are", d => OnKernels(d, HybridRecorded)),
+        ("qwen hybrid: checkpoints with every matrix, stack and table part in a type (q8_0, q4_0, q4_k, iq2_xxs, a made-up one) stay in it and give the logits of the values they store", d => OnKernels(d, HybridStored)),
         ("qwen hybrid: experts and layers off the device, read on first use, the table in memory: the logits of the model held whole", HybridPlaced),
         ("qwen hybrid: a deferred model names its weights and tables as the checkpoint does, and the slices put its stacks together again", HybridDeferred),
-        ("qwen hybrid: GGUF files as llama.cpp's converter writes them (joined projections, value heads in turns, one n-gram table with its hashes) give transformers' logits, whole and cached", HybridGguf),
-        ("qwen hybrid: GGUF files with their matrices in a type (q8_0, a made-up one) keep it, joined projections and experts included, and give the logits of the values they store", HybridGgufStored),
+        ("qwen hybrid: GGUF files as llama.cpp's converter writes them (joined projections, value heads in turns, one n-gram table with its hashes) give transformers' logits, whole and cached", d => OnKernels(d, HybridGguf)),
+        ("qwen hybrid: GGUF files with their matrices in a type (q8_0, a made-up one) keep it, joined projections and experts included, and give the logits of the values they store", d => OnKernels(d, HybridGgufStored)),
         ("qwen hybrid: GGUF names, joined tensors and pre-tokenizers are the family's; files that cannot be read as it are refused", HybridGgufMapping),
         ("qwen hybrid: a model read from a GGUF file is saved, converted and adapted as its family's checkpoints are (heads, stacks, taps, hashes, config.json), tensor for tensor, or refused with the reason", HybridGgufSaved),
         ("qwen hybrid: configurations as published give their specs and the published n-gram hashes; what is not read is refused", HybridConfigurations),
@@ -196,6 +196,20 @@ internal abstract partial class Tests
     }
 
     // ---------------------------------------------------------------------------------------------- slices
+
+    // Runs a test and checks that every operation ran on the device's kernels: one that took the host fallback gives the same
+    // values, slowly.
+    private static void OnKernels(Device device, Action<Device> run)
+    {
+        var fallbacks = new HostFallbacks(device.Backend.Kind);
+        using (Telemetry.Subscribe(fallbacks))
+        {
+            run(device);
+        }
+
+        string[] host = [.. fallbacks.Events.GroupBy(e => e.Operation).Select(g => $"{g.Key} {g.Count()}")];
+        Check(device.Type == DeviceType.Cpu || host.Length == 0, $"{device} took the host fallback for {string.Join(", ", host)}");
+    }
 
     internal static void SlicedStore(Device device)
     {
