@@ -190,7 +190,7 @@ internal static class OperationCalls
         ["source", "cache", "position", "heads", "steps", "capacity", "dim", "type"],
         ["cache", "y", "rows", "dim", "type"],
         ["q", "keys", "values", "position", "y", "heads", "rowsPerHead", "steps", "capacity", "dim", "scale", "tiled", "type", "variant"],
-        ["queries", "keys", "values", "decay", "rate", "state", "output", "batch", "steps", "keyHeads", "heads", "keyDim", "valueDim"],
+        ["queries", "keys", "values", "decay", "rate", "state", "output", "batch", "steps", "keyHeads", "heads", "keyDim", "valueDim", "keyRun"],
         ["input", "history", "taps", "output", "batch", "steps", "channels", "tapCount", "dilation", "silu"],
         ["x", "gain", "y", "rows", "groups", "cols", "eps", "offset"],
         ["x", "y", "n", "scale"],
@@ -2446,12 +2446,12 @@ internal static class OperationCalls
                 recorder.Exit(call);
             }
         })),
-        Kernels.Register(Ops.GatedDelta, kind, (OperationKernels.GatedDelta)((Backend backend, Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim) =>
+        Kernels.Register(Ops.GatedDelta, kind, (OperationKernels.GatedDelta)((Backend backend, Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun) =>
         {
-            var call = recorder.Enter(backend, Ops.GatedDelta, [queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim]);
+            var call = recorder.Enter(backend, Ops.GatedDelta, [queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun]);
             try
             {
-                backend.GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+                backend.GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
                 CallRecorder.Returned(call, null);
             }
             finally
@@ -3012,7 +3012,7 @@ internal static class OperationCalls
                     backend.AttentionStored((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (Storage)a[4]!, (int)a[5]!, (int)a[6]!, (int)a[7]!, (int)a[8]!, (int)a[9]!, (float)a[10]!, (bool)a[11]!, (ElementType)a[12]!, (AttentionVariant)a[13]!);
                     return null;
                 case 170:
-                    backend.GatedDelta((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (Storage)a[4]!, (Storage)a[5]!, (Storage)a[6]!, (int)a[7]!, (int)a[8]!, (int)a[9]!, (int)a[10]!, (int)a[11]!, (int)a[12]!);
+                    backend.GatedDelta((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (Storage)a[4]!, (Storage)a[5]!, (Storage)a[6]!, (int)a[7]!, (int)a[8]!, (int)a[9]!, (int)a[10]!, (int)a[11]!, (int)a[12]!, (int)a[13]!);
                     return null;
                 case 171:
                     backend.CausalDepthwise((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (int)a[4]!, (int)a[5]!, (int)a[6]!, (int)a[7]!, (int)a[8]!, (bool)a[9]!);

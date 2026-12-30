@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] TextFamilyGroup =
     [
         ("plugins: llama: the library's family tables are empty (no architecture, GGUF mapping or RoPE scaling of its own, GPT-2's pre-tokenizer rule only); without the family a Llama folder and a llama GGUF file are refused as not registered, naming Idrak.Text.Plugins; Register (twice) adds LlamaForCausalLM, llama, six pre-tokenizer names, the llama3 scaling, Llama 3's GGUF fallback chat template and the pre-tokenizer fallback when none is set, once, from the plug-in, and Unregister takes them back; the idrak tool's own process chats with a Llama folder and runs a qwen3 GGUF file with nothing added (no -P)", LlamaPluginRegistration),
-        ("plugins: qwen: without the family a Qwen3 folder and a qwen3 GGUF file are refused naming Idrak.Text.Plugins; Register adds Qwen2, Qwen3 and their mixtures of experts, the four GGUF mappings, four pre-tokenizer names and the qwen3-coder tool-call format, once, and the folder loads; Unregister takes them back", QwenPluginRegistration),
+        ("plugins: qwen: without the family a Qwen3 folder and a qwen3 GGUF file are refused naming Idrak.Text.Plugins; Register adds Qwen2, Qwen3 and their mixtures of experts, the seven GGUF mappings, five pre-tokenizer names and the qwen3-coder tool-call format, once, and the folder loads; Unregister takes them back", QwenPluginRegistration),
         ("plugins: mistral: Register adds MistralForCausalLM, MixtralForCausalLM, the tekken pre-tokenizer and the mistral tool-call format, with Llama's GGUF mapping when it is missing (taken back only then); unregistered, the architecture is refused naming Idrak.Text.Plugins", MistralPluginRegistration),
         ("plugins: deepseek: Register adds the deepseek tool-call format and the deepseek-r1-qwen pre-tokenizer (Qwen2's rule), once; unregistered, a DeepSeek template detects the library's json format and the format is refused naming Idrak.Text.Plugins", DeepSeekPluginRegistration),
         ("plugins: harmony: Register adds the harmony tool-call format, once, and a harmony template detects it; unregistered, the template detects the library's json format and the format is refused naming Idrak.Text.Plugins", HarmonyPluginRegistration),
@@ -168,9 +168,9 @@ internal abstract partial class DesktopTests : Tests
         {
             WithoutTextFamilies(() =>
             {
-                string[] gguf = ["qwen2", "qwen3", "qwen2moe", "qwen3moe"];
+                string[] gguf = ["qwen2", "qwen3", "qwen2moe", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp"];
                 Check(!QwenPlugin.Architectures.Any(PretrainedArchitectures.Names.Contains) && gguf.All(n => GgufArchitectures.Find(n) is null)
-                      && !QwenPlugin.PreTokenizers.Any(n => GgufPreTokenizers.TryGet(n, out _)) && !Formats.Names.Contains(QwenPlugin.ToolCallFormat),
+                      && !QwenPlugin.PreTokenizers.Concat(QwenPlugin.MarkedPreTokenizers).Any(n => GgufPreTokenizers.TryGet(n, out _)) && !Formats.Names.Contains(QwenPlugin.ToolCallFormat),
                     "without the family nothing of it is registered");
                 string loaded = Failure<NotSupportedException>(() => PretrainedModel.Load(TestData("gguf/tiny-qwen3-q8-hf"), new PretrainedOptions { Device = Device.Cpu }).Dispose()).Message;
                 Check(loaded.Contains("No architecture 'Qwen3ForCausalLM' is registered", StringComparison.Ordinal) && loaded.Contains("Idrak.Text.Plugins", StringComparison.Ordinal),
@@ -185,9 +185,10 @@ internal abstract partial class DesktopTests : Tests
                 Check(QwenPlugin.IsRegistered && QwenPlugin.Architectures.All(n => PretrainedArchitectures.Origin(n) == assembly && PretrainedArchitectures.Names.Count(m => m == n) == 1)
                       && gguf.All(n => GgufArchitectures.Origin(n) == assembly)
                       && QwenPlugin.PreTokenizers.All(n => GgufPreTokenizers.TryGet(n, out string? p) && p == QwenArchitectures.SplitPattern)
+                      && QwenPlugin.MarkedPreTokenizers.All(n => GgufPreTokenizers.TryGet(n, out string? p) && p == QwenArchitectures.MarkedSplitPattern)
                       && Formats.Origin(QwenPlugin.ToolCallFormat) == assembly && Formats.Names.Count(n => n == QwenPlugin.ToolCallFormat) == 1
                       && GgufArchitectures.Get("qwen3moe") is { HuggingFace: QwenPlugin.Qwen3MoeForCausalLM, NormalizeTopK: true },
-                    "Register (twice) adds the architectures, the four GGUF mappings, the pre-tokenizer names and the tool-call format once");
+                    "Register (twice) adds the architectures, the seven GGUF mappings, the pre-tokenizer names and the tool-call format once");
                 using (var model = PretrainedModel.Load(TestData("gguf/tiny-qwen3-q8-hf"), new PretrainedOptions { Device = Device.Cpu }))
                 {
                     Check(ReferenceEquals(model.Architecture, PretrainedArchitectures.Get(QwenPlugin.Qwen3ForCausalLM)) && model.Spec.QkNorm, "the folder loads with the family (q/k norm)");

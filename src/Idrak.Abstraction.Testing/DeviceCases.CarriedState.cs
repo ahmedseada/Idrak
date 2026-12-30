@@ -14,7 +14,11 @@ public static partial class DeviceCases
         int batch = c.Size(1, 3), keyHeads = c.Size(1, 3), heads = keyHeads * c.Size(1, 3), keyDim = c.Size(1, 40), valueDim = c.Size(1, 70);
         foreach (int steps in new[] { 1, c.Size(2, 9), c.Size(10, 40) })
         {
-            GatedDeltaRun(c, batch, steps, keyHeads, heads, keyDim, valueDim);
+            foreach (int keyRun in new[] { heads / keyHeads, 1 })           // each key head's heads together, then in turns
+            {
+                GatedDeltaRun(c, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
+            }
+
             foreach (bool silu in new[] { false, true })
             {
                 CausalDepthwiseRun(c, batch, steps, c.Size(1, 200), c.Size(1, 5), c.Size(1, 4), silu);
@@ -23,21 +27,22 @@ public static partial class DeviceCases
     }
 
     // A head at a time: r = v - a·Σ k_i S_i, S_i = a·S_i + k_i·b·r, o = Σ q_i S_i.
-    private static void GatedDeltaRun(DeviceCaseContext c, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+    private static void GatedDeltaRun(DeviceCaseContext c, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         float scale = 1f / MathF.Sqrt(keyDim);
         float[] queries = c.Values(batch * steps * keyHeads * keyDim, scale), keys = c.Values(queries.Length, scale), values = c.Values(batch * steps * heads * valueDim);
         float[] decay = [.. c.Values(batch * steps * heads).Select(v => 0.5f + 0.5f * v)], rate = [.. c.Values(decay.Length).Select(v => 0.5f + 0.5f * v)];
         float[] start = c.Values(batch * heads * keyDim * valueDim);
         Storage state = c.Storage(start), output = Random(c, values.Length);
-        c.Backend.GatedDelta(c.Storage(queries), c.Storage(keys), c.Storage(values), c.Storage(decay), c.Storage(rate), state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+        c.Backend.GatedDelta(c.Storage(queries), c.Storage(keys), c.Storage(values), c.Storage(decay), c.Storage(rate), state, output, batch, steps, keyHeads, heads, keyDim, valueDim,
+            keyRun);
         double[] memory = [.. start.Select(v => (double)v)];
         var expected = new float[values.Length];
         for (int b = 0; b < batch; b++)
         {
             for (int h = 0; h < heads; h++)
             {
-                int held = (b * heads + h) * keyDim * valueDim, shared = h / (heads / keyHeads);
+                int held = (b * heads + h) * keyDim * valueDim, shared = h / keyRun % keyHeads;
                 for (int t = 0; t < steps; t++)
                 {
                     int at = (b * steps + t) * heads + h, vector = ((b * steps + t) * keyHeads + shared) * keyDim;
@@ -63,7 +68,7 @@ public static partial class DeviceCases
             }
         }
 
-        string what = $"gated delta: {batch} x {steps} steps, {heads} heads over {keyHeads}, memories of {keyDim} x {valueDim}";
+        string what = $"gated delta: {batch} x {steps} steps, {heads} heads over {keyHeads}, {keyRun} to each in turn, memories of {keyDim} x {valueDim}";
         c.ExpectClose(expected, Read(output), 1e-4f, what);
         c.ExpectClose([.. memory.Select(v => (float)v)], Read(state), 1e-4f, $"{what}: the memories afterwards");
     }

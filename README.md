@@ -132,8 +132,8 @@ dependency.
 ### Language models
 
 - Families: the plug-in package `Idrak.Text.Plugins` (`TextPlugins.RegisterAll()`; the `idrak` tool registers it):
-  Llama, Mistral, Mixtral, Qwen2, Qwen2-MoE, Qwen3, Qwen3-MoE (GGUF architectures llama, qwen2, qwen2moe, qwen3,
-  qwen3moe), Gemma, Gemma 2 and Gemma 3 (GGUF gemma, gemma2, gemma3), BERT and T5, one namespace each; the library
+  Llama, Mistral, Mixtral, Qwen2, Qwen2-MoE, Qwen3, Qwen3-MoE, and the text models of Qwen3.5 and Qwen4 (GGUF
+  architectures llama, qwen2, qwen2moe, qwen3, qwen3moe, qwen35, qwen35moe, qwen4exp), Gemma, Gemma 2 and Gemma 3 (GGUF gemma, gemma2, gemma3), BERT and T5, one namespace each; the library
   registers none. A family nobody
   registered fails loudly with "not registered" and is added as a plug-in (`PretrainedFamilies`, `GgufArchitectures`).
 - Checkpoints: safetensors (F32, F16, BF16; F8_E4M3, F8_E5M2 and I8 weights with their scales, dequantized to

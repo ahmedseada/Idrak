@@ -55,6 +55,23 @@ public interface IGgufArchitecture
     /// whose norm gains are stored as a difference from 1 gets them back so, while the file holds 1 + gain).
     /// </summary>
     float StoredOffset(string name);
+
+    /// <summary>The mapping for one file, for a family whose names or tensors depend on what the file says (its layers, its heads); this mapping unless said otherwise.</summary>
+    IGgufArchitecture ForFile(GgufFile file) => this;
+
+    /// <summary>
+    /// The matrices of the checkpoint that the file keeps in another arrangement: several in one tensor (projections of one input
+    /// stored together), or one in pieces. Each is named as the checkpoint names it (<see cref="TensorSlice.Name"/>) and says
+    /// which rows of which tensors it is, those named as <see cref="TensorName"/> names them. None unless said otherwise.
+    /// </summary>
+    IEnumerable<TensorSlice> Slices(GgufFile file) => [];
+
+    /// <summary>
+    /// What turns each stored value of the tensor with this Hugging Face name back into the checkpoint's, after
+    /// <see cref="StoredOffset"/> is taken off, for a converter that stored a function of it; null for the value itself (the
+    /// default). The tensor is then read as float32 values, never kept in its stored type.
+    /// </summary>
+    Func<float, float>? Restored(string name) => null;
 }
 
 /// <summary>
@@ -89,6 +106,15 @@ public class GgufArchitecture : IGgufArchitecture
 
     /// <summary>What llama.cpp added to a tensor's values: nothing by default.</summary>
     public virtual float StoredOffset(string name) => 0f;
+
+    /// <summary>The mapping for one file: this one by default.</summary>
+    public virtual IGgufArchitecture ForFile(GgufFile file) => this;
+
+    /// <summary>The checkpoint's matrices the file keeps joined or in pieces: none by default.</summary>
+    public virtual IEnumerable<TensorSlice> Slices(GgufFile file) => [];
+
+    /// <summary>What turns a tensor's stored values back into the checkpoint's: nothing by default.</summary>
+    public virtual Func<float, float>? Restored(string name) => null;
 
     /// <summary>
     /// llama.cpp's names of the common decoder's tensors → the Hugging Face ones: token_embd, output_norm and output →
@@ -134,8 +160,8 @@ public class GgufArchitecture : IGgufArchitecture
 
 /// <summary>
 /// The model families GGUF files are read as, by GGUF architecture name. The library registers none: the families are
-/// plug-ins' (Idrak.Text.Plugins registers llama, qwen2, qwen3, qwen2moe, qwen3moe, gemma, gemma2 and gemma3); add others
-/// with <see cref="Register"/>.
+/// plug-ins' (Idrak.Text.Plugins registers llama, qwen2, qwen3, qwen2moe, qwen3moe, qwen35, qwen35moe, qwen4exp, gemma,
+/// gemma2 and gemma3); add others with <see cref="Register"/>.
 /// </summary>
 public static class GgufArchitectures
 {

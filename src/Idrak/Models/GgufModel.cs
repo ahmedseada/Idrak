@@ -32,8 +32,9 @@ internal static class GgufBuiltIns
 /// </summary>
 public static class GgufModel
 {
-    private const string Marker = "gguf.json";
-    private const int FormatVersion = 2;                            // bump when the prepared files change (2: llama, t5 and bert tokenizers)
+    // The file that says a folder was prepared, and from what: its weights are the GGUF file's.
+    internal const string Marker = "gguf.json";
+    private const int FormatVersion = 3;                            // bump when the prepared files change (2: llama, t5 and bert tokenizers; 3: ignore_merges, Qwen3.5's split pattern)
 
     /// <summary>Whether <paramref name="folder"/> was made by <see cref="Prepare"/>.</summary>
     public static bool IsPrepared(string folder) => File.Exists(Path.Combine(folder, Marker));
@@ -69,10 +70,10 @@ public static class GgufModel
         using var file = GgufFile.Open(path);
         var notes = new List<string>();
         string arch = file.Get("general.architecture", "");
-        var architecture = GgufArchitectures.Find(arch)
+        var architecture = (GgufArchitectures.Find(arch)
             ?? throw new NotRegisteredException(nameof(GgufArchitectures), arch, GgufArchitectures.Names,
                 $"{path}: GGUF architecture '{arch}' is not registered (registered: {string.Join(", ", GgufArchitectures.Names)}); "
-                + "add it with GgufArchitectures.Register, or reference Idrak.Text.Plugins and call TextPlugins.RegisterAll().");
+                + "add it with GgufArchitectures.Register, or reference Idrak.Text.Plugins and call TextPlugins.RegisterAll().")).ForFile(file);
 
         string temp = folder + ".tmp";
         if (Directory.Exists(temp))
@@ -106,7 +107,22 @@ public static class GgufModel
     internal static IEnumerable<string> NotesOf(string folder) =>
         (JsonNode.Parse(File.ReadAllText(Path.Combine(folder, Marker)))?["notes"] as JsonArray ?? []).Select(n => (string?)n ?? "");
 
-    internal static ITensorStore OpenTensors(string folder) => new GgufTensors(GgufFile.Open(SourceOf(folder)));
+    internal static ITensorStore OpenTensors(string folder)
+    {
+        var file = GgufFile.Open(SourceOf(folder));
+        try
+        {
+            var architecture = GgufArchitectures.Find(file.Get("general.architecture", ""))?.ForFile(file);
+            var tensors = new GgufTensors(file, architecture);
+            TensorSlice[] slices = architecture is null ? [] : [.. architecture.Slices(file)];
+            return slices.Length == 0 ? tensors : new SlicedTensorStore(tensors, slices);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
 
     // The Hugging Face architecture of a file: the family's, or its one with experts when the file has experts.
     private static string HuggingFaceOf(GgufFile file, string arch, IGgufArchitecture architecture) =>
@@ -303,8 +319,12 @@ public static class GgufModel
     private sealed class GgufTensors : IStoredWeightStore, IMappedTensorStore
     {
         // A Hugging Face tensor: the GGUF tensor holding it, which expert of a tensor of all the experts (-1 for the whole
-        // tensor), its shape, and what llama.cpp added to its values (subtracted on reading).
-        private sealed record Source(string Gguf, int Expert, int[] Shape, float Offset = 0);
+        // tensor), its shape, what llama.cpp added to its values (subtracted on reading) and what turns them back after that.
+        private sealed record Source(string Gguf, int Expert, int[] Shape, float Offset = 0, Func<float, float>? Restored = null)
+        {
+            // Whether the values read are the stored ones.
+            public bool AsStored => Offset == 0 && Restored is null;
+        }
 
         private readonly GgufFile _file;
         private readonly Dictionary<string, Source> _names = new(StringComparer.Ordinal);    // Hugging Face name → GGUF tensor
@@ -312,17 +332,17 @@ public static class GgufModel
         private readonly bool _interleavedQueryKeys;
         private readonly int _heads, _kvHeads;
 
-        public GgufTensors(GgufFile file)
+        public GgufTensors(GgufFile file, IGgufArchitecture? architecture)
         {
             _file = file;
             _arch = file.Get("general.architecture", "");
-            var architecture = GgufArchitectures.Find(_arch);
             _interleavedQueryKeys = architecture is { InterleavedQueryKeys: true };
             _heads = file.Get($"{_arch}.attention.head_count", 0);
             _kvHeads = file.Get($"{_arch}.attention.head_count_kv", _heads);
             // Experts' tensors are named through the Hugging Face family's own names (Mixtral's and Qwen's differ).
             var family = architecture is null ? null
                 : PretrainedArchitectures.Names.Contains(HuggingFaceOf(file, _arch, architecture)) ? PretrainedArchitectures.Get(HuggingFaceOf(file, _arch, architecture)) : null;
+            var experts = new List<(string Name, GgufTensorInfo Info)>();
             foreach (var (name, info) in file.Tensors)
             {
                 if ((architecture is null ? GgufArchitecture.CommonTensorName(name) : architecture.TensorName(name)) is { } hf)
@@ -331,24 +351,33 @@ public static class GgufModel
                 }
                 else if (family is not null)
                 {
-                    AddExperts(name, info, family);
+                    experts.Add((name, info));
                 }
+            }
+
+            // A family of several namings names the experts as the other tensors are named.
+            family = family is ICheckpointFittedArchitecture fitted ? fitted.ForCheckpoint(_names.Keys.ToHashSet(StringComparer.Ordinal)) : family;
+            foreach (var (name, info) in experts)
+            {
+                AddExperts(name, info, family!);
             }
 
             if (architecture is not null)
             {
                 foreach (var (hf, source) in _names.ToList())
                 {
-                    if (architecture.StoredOffset(hf) is var added && added != 0)
+                    var read = source with { Offset = architecture.StoredOffset(hf), Restored = architecture.Restored(hf) };
+                    if (!read.AsStored)
                     {
-                        _names[hf] = source with { Offset = added };
+                        _names[hf] = read;
                     }
                 }
             }
         }
 
         // The experts' tensors under the family's names: the router (ffn_gate_inp), the experts stored together
-        // (ffn_gate_exps, ffn_up_exps, ffn_down_exps: [experts, rows, columns], one Hugging Face tensor per expert) or one
+        // (ffn_gate_exps, ffn_up_exps, ffn_down_exps: [experts, rows, columns], one Hugging Face tensor per expert; or
+        // ffn_gate_up_exps, each expert's gate rows and then its up rows) or one
         // by one (ffn_gate.j, older Mixtral files), and the shared expert (ffn_*_shexp) and its gate (ffn_gate_inp_shexp,
         // stored as a vector).
         private void AddExperts(string name, GgufTensorInfo info, IPretrainedArchitecture family)
@@ -370,6 +399,14 @@ public static class GgufModel
                     break;
                 case ["blk", var layer, "ffn_gate_inp_shexp", var kind]:
                     Add($"layers.{layer}.mlp.shared_gate.{kind}", -1, shape.Length == 1 ? [1, shape[0]] : shape);
+                    break;
+                case ["blk", var layer, "ffn_gate_up_exps", var kind] when shape is [var count, var together, var columns] && together % 2 == 0:
+                    for (int j = 0; j < count; j++)
+                    {
+                        Add($"layers.{layer}.mlp.experts.{j}.gate.{kind}", 2 * j, [together / 2, columns]);   // the 2j-th run of that many rows
+                        Add($"layers.{layer}.mlp.experts.{j}.up.{kind}", 2 * j + 1, [together / 2, columns]);
+                    }
+
                     break;
                 case ["blk", var layer, var part, var kind] when part.EndsWith("_exps", StringComparison.Ordinal) && shape.Length == 3
                                                                 && Projection(part[4..^5]) is { } projection:
@@ -406,7 +443,7 @@ public static class GgufModel
                 int rows = source.Shape[0], columns = source.Shape[1];
                 var slice = GC.AllocateUninitializedArray<float>(checked(rows * columns));
                 _file.ReadRows(gguf, source.Expert * rows, slice, new byte[checked((int)(rows * _file.RowBytes(gguf)))]);
-                Subtract(slice, source.Offset);
+                Restore(slice, source);
                 return slice;
             }
 
@@ -418,8 +455,21 @@ public static class GgufModel
                 Unpermute(values, heads, shape[0], shape.Length > 1 ? shape[1] : 1);
             }
 
-            Subtract(values, source.Offset);
+            Restore(values, source);
             return values;
+        }
+
+        // The checkpoint's values from the stored ones.
+        private static void Restore(Span<float> values, Source source)
+        {
+            Subtract(values, source.Offset);
+            if (source.Restored is { } restored)
+            {
+                foreach (ref float value in values)
+                {
+                    value = restored(value);
+                }
+            }
         }
 
         // What the converter added to every value taken back off (nothing to do for 0): a vector loop, then a scalar tail.
@@ -537,13 +587,13 @@ public static class GgufModel
                 System.Buffers.ArrayPool<byte>.Shared.Return(raw);
             }
 
-            Subtract(destination, source.Offset);
+            Restore(destination, source);
         }
 
         // A matrix of any type but the library's F32, F16 and BF16, read with nothing added to its values, is kept as
         // stored: in the element type of its GGUF type (GgufElementTypes).
         public ElementType? StoredTypeOf(string name) =>
-            _names.TryGetValue(name, out var source) && source.Offset == 0 && source.Shape.Length == 2 ? GgufElementTypes.For(_file.Tensors[source.Gguf].Type) : null;
+            _names.TryGetValue(name, out var source) && source.AsStored && source.Shape.Length == 2 ? GgufElementTypes.For(_file.Tensors[source.Gguf].Type) : null;
 
         // The matrix's stored rows (an expert's of a tensor of all the experts), Llama's q / k rows put back in order as Read
         // puts the values back: whole rows of blocks moved.
@@ -644,7 +694,7 @@ public static class GgufModel
                 System.Buffers.ArrayPool<byte>.Shared.Return(raw);
             }
 
-            Subtract(destination[..(count * columns)], source.Offset);
+            Restore(destination[..(count * columns)], source);
             return true;
         }
 
@@ -662,7 +712,7 @@ public static class GgufModel
             var info = _file.Tensors[source.Gguf];
             bool plain = info.Type == 0 && GgufTypes.Origin(0) == Overrides.Library;   // the library's F32: the bytes are the values
             var type = plain ? (BitConverter.IsLittleEndian ? ElementType.Float32 : null) : StoredTypeOf(name);
-            why = source.Offset != 0 ? "a value the converter added is taken off on reading"
+            why = !source.AsStored ? "its values are changed back on reading (the converter stored others)"
                 : Permuted(source.Gguf) is not null ? "its rows are put back in order on reading (interleaved q / k heads)"
                 : type is null ? plain ? "float32 stored little-endian, on a machine of the other byte order" : $"stored as {GgufFile.TypeName(info.Type)}, computed in float32 (widened at load)"
                 : null;

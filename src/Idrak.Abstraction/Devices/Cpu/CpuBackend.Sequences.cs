@@ -14,33 +14,33 @@ namespace Idrak.Abstraction.Devices.Cpu;
 internal sealed partial class CpuBackend
 {
     public override void GatedDeltaKernel(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch,
-        int steps, int keyHeads, int heads, int keyDim, int valueDim)
+        int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         if (batch > 0 && steps > 0)
         {
-            RunRows(new GatedDeltaHeads(D(queries), D(keys), D(values), D(decay), D(rate), D(state), D(output), steps, keyHeads, heads, keyDim, valueDim),
+            RunRows(new GatedDeltaHeads(D(queries), D(keys), D(values), D(decay), D(rate), D(state), D(output), steps, keyHeads, heads, keyDim, valueDim, keyRun),
                 batch * heads, 4L * batch * heads * steps * keyDim * valueDim);
         }
     }
 
     // Heads [start, end) of batch · heads.
     private readonly struct GatedDeltaHeads(float[] queries, float[] keys, float[] values, float[] decay, float[] rate, float[] state, float[] output, int steps,
-        int keyHeads, int heads, int keyDim, int valueDim) : IRangeKernel
+        int keyHeads, int heads, int keyDim, int valueDim, int keyRun) : IRangeKernel
     {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Execute(int start, int end)
         {
             // Locals: a struct's local function reads no parameter of its constructor.
-            var (keyValues, queryValues, run, sharedHeads, width, group) = (keys, queries, steps, keyHeads, keyDim, heads / keyHeads);
+            var (keyValues, queryValues, run, sharedHeads, width) = (keys, queries, steps, keyHeads, keyDim);
             float[] rented = ArrayPool<float>.Shared.Rent(2 * valueDim);
             try
             {
                 Span<float> read = rented.AsSpan(0, valueDim), correction = rented.AsSpan(valueDim, valueDim);
                 for (int u = start; u < end; u++)
                 {
-                    int b = u / heads, h = u % heads;
+                    int b = u / heads, h = u % heads, keyHead = h / keyRun % keyHeads;
                     var memory = state.AsSpan(u * keyDim * valueDim, keyDim * valueDim);
-                    ReadOnlySpan<float> Of(float[] vectors, int t) => vectors.AsSpan(((b * run + t) * sharedHeads + h / group) * width, width);
+                    ReadOnlySpan<float> Of(float[] vectors, int t) => vectors.AsSpan(((b * run + t) * sharedHeads + keyHead) * width, width);
 
                     // What the first step's key reads: Σ_i k_i S_i.
                     read.Clear();

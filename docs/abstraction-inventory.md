@@ -12,7 +12,7 @@ scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.
 | Assembly | Interfaces | Abstract classes | Registries | Total | Misplaced |
 |---|---|---|---|---|---|
 | `Idrak.Abstraction` | 219 | 28 | 77 | 324 | 0 |
-| `Idrak` | 64 | 7 | 26 | 97 | 0 |
+| `Idrak` | 65 | 7 | 26 | 98 | 0 |
 | `Idrak.Gpu` | 7 | 0 | 1 | 8 | 0 |
 | `Idrak.Imaging` | 0 | 0 | 0 | 0 | 0 |
 | `Idrak.Text` | 25 | 0 | 13 | 38 | 0 |
@@ -417,7 +417,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.IConfigWritingArchitecture` | interface | public | — | IdrakAudioLanguageFamily.TextDecoderArchitecture, IdrakVisionPlugin.TextDecoderArchitecture, PretrainedFamilies.CommonDecoderWithConfig |  | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IEncoderHeadKind` | interface | public | — | EncoderHeads.BuiltInKind |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IExpertPlacement` | interface | public | — | ExpertPlacements.AutoPlacement, ExpertPlacements.OffloadPlacement, ExpertPlacements.ResidentPlacement |  | Idrak | Idrak |
-| `Idrak.Models.Abstractions.IGgufArchitecture` | interface | public | — | GemmaGguf.Mapping, GgufArchitecture, LlamaArchitectures.LlamaGguf |  | Idrak, Text.Plugins | Idrak |
+| `Idrak.Models.Abstractions.IGgufArchitecture` | interface | public | — | GemmaGguf.Mapping, GgufArchitecture, LlamaArchitectures.LlamaGguf, QwenHybridGguf |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IGgufChatTemplate` | interface | public | — | GgufChatTemplate |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IGgufTokenizer` | interface | public | — | GgufTokenizerFormats.Converter |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IGgufType` | interface | public | — | GgufFile.BuiltInType, GgufType.BlockwiseType, GgufType.ProgramType, GgufTypes.GuardedType |  | Idrak | Idrak |
@@ -428,6 +428,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.IPretrainedArchitecture` | interface | public | — | GemmaArchitectures.Gemma3VisionLanguageDecoder, IdrakAudioLanguageFamily.TextDecoderArchitecture, IdrakVisionPlugin.TextDecoderArchitecture, LlavaText.Decoder, PretrainedFamilies.CommonDecoder, PretrainedFamilies.CommonDecoderWithConfig, +3 |  | Audio.Plugins, Idrak, Text.Plugins, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IPretrainedEncoderFamily` | interface | public | — | BertFamily, T5EncoderFamily |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily` | interface | public | — | T5Seq2SeqFamily |  | Idrak, Text.Plugins | Idrak |
+| `Idrak.Models.Abstractions.IPublishedLayoutArchitecture` | interface | public | — | QwenHybridDecoder |  | Idrak, Text.Plugins | Idrak |
 | `Idrak.Models.Abstractions.IRawTensorStore` | interface | public | — | SafeTensorsReader |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.IRowTableKind` | interface | public | — | RowTableKinds.Auto, RowTableKinds.FromFile, RowTableKinds.InMemory |  | Idrak | Idrak |
 | `Idrak.Models.Abstractions.ISlicedArchitecture` | interface | public | — | QwenHybridDecoder |  | Idrak, Text.Plugins | Idrak |
@@ -451,7 +452,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Models.Abstractions.RowTables` | registry | public | — |  | auto, file, memory | Idrak | Idrak |
 | `Idrak.Models.Abstractions.SafeTensorScales` | registry | public | — |  | scale, scale_inv | Idrak | Idrak |
 | `Idrak.Models.Abstractions.SafeTensorTypes` | registry | public | — |  | BF16, BOOL, F16, F32, F8_E4M3, F8_E5M2, I16, I32, +6 | Idrak | Idrak |
-| `Idrak.Models.Abstractions.SavedTensor` | abstract class | public | Device, Storage, Tensor | CheckpointConversion.Original, OnnxBuiltIns.RowsOf, SavedTensor.Adapted, SavedTensor.AdaptedInputs, SavedTensor.Kept, SavedTensor.OfLayer, +6 |  | Audio.Plugins, Idrak, Vision.Plugins | Idrak |
+| `Idrak.Models.Abstractions.SavedTensor` | abstract class | public | Device, Storage, Tensor | CheckpointConversion.Original, OnnxBuiltIns.RowsOf, SavedTensor.Adapted, SavedTensor.AdaptedInputs, SavedTensor.Kept, SavedTensor.OfLayer, +8 |  | Audio.Plugins, Idrak, Vision.Plugins | Idrak |
 | `Idrak.Models.Abstractions.TokenizerFiles` | registry | public | — |  | sentencepiece, tokenizer.json, vocab.txt | Idrak | Idrak |
 | `Idrak.Models.Abstractions.TokenizerModels` | registry | public | — |  | BPE, Unigram, WordPiece | Idrak | Idrak |
 | `Idrak.Models.Abstractions.TokenizerTrainers` | registry | public | — |  | bpe, unigram, wordpiece | Idrak | Idrak |
@@ -797,7 +798,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `GatedActivationBackwardPackedKernel(8)` | virtual | ✓ | ✓ |  | ✓ |  |
 | `GatedActivationKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatedActivationPackedKernel(9)` | virtual | ✓ | ✓ |  | ✓ |  |
-| `GatedDeltaKernel(13)` | virtual | ✓ | ✓ |  |  | ✓ |
+| `GatedDeltaKernel(14)` | virtual | ✓ | ✓ |  |  | ✓ |
 | `GatedGroupSumKernel(7)` | virtual | ✓ | ✓ |  |  | ✓ |
 | `GatherBFloat16ColumnsKernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GatherBFloat16Kernel(6)` | virtual | ✓ | ✓ |  | ✓ | ✓ |

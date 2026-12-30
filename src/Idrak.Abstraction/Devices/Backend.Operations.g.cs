@@ -19781,38 +19781,40 @@ public abstract partial class Backend
     /// valueDim], read at the start and holding the last step's at the end. At step t, with that head's query q, key k,
     /// value v, decay a and rate b: r = v - a · Σ_i k_i S_i (what the memory lacks of the value), S_i = a · S_i + k_i · (b ·
     /// r), and the output o = Σ_i q_i S_i, the sums over i in order. <paramref name="queries"/> and <paramref name="keys"/>
-    /// are [batch, steps, keyHeads, keyDim]: head h reads key head h / (heads / keyHeads);
+    /// are [batch, steps, keyHeads, keyDim]: head h reads key head (h / <paramref name="keyRun"/>) % keyHeads, so
+    /// <paramref name="keyRun"/> heads one after another share one, heads / keyHeads when each key head's are together and 1
+    /// when they come in turns;
     /// <paramref name="values"/> and <paramref name="output"/> are [batch, steps, heads, valueDim], <paramref name="decay"/>
     /// and <paramref name="rate"/> [batch, steps, heads].
     /// </summary>
     /// <remarks>Runs <see cref="Ops.GatedDelta"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>GatedDeltaKernel</c>.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void GatedDelta(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+    public void GatedDelta(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         if (queries.Typed || keys.Typed || values.Typed || decay.Typed || rate.Typed || state.Typed || output.Typed)
         {
-            GatedDeltaValues(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaValues(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
             return;
         }
 
         if (_kernels is null && _moves is null)
         {
-            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
         else if (ReferenceEquals(_kernels, s_guardedKernels))
         {
-            GatedDeltaGuarded(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaGuarded(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
         else
         {
-            GatedDeltaRegistered(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaRegistered(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
     }
 
     // GatedDelta with a value storage of another type than float32: each one the kernel does not take converted once for the
     // call, counted, and converted back when the kernel changed it.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void GatedDeltaValues(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+    private void GatedDeltaValues(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         using var valueConversions = new ValueConversions(this, Ops.GatedDelta, OperationIndex.GatedDelta);
         var queriesValue = valueConversions.In(queries);
@@ -19822,34 +19824,34 @@ public abstract partial class Backend
         var rateValue = valueConversions.In(rate);
         var stateValue = valueConversions.In(state);
         var outputValue = valueConversions.In(output);
-        GatedDeltaRun(queriesValue, keysValue, valuesValue, decayValue, rateValue, stateValue, outputValue, batch, steps, keyHeads, heads, keyDim, valueDim);
+        GatedDeltaRun(queriesValue, keysValue, valuesValue, decayValue, rateValue, stateValue, outputValue, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         valueConversions.Done();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void GatedDeltaRun(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+    private void GatedDeltaRun(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         if (_kernels is null && _moves is null)
         {
-            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
         else if (ReferenceEquals(_kernels, s_guardedKernels))
         {
-            GatedDeltaGuarded(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaGuarded(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
         else
         {
-            GatedDeltaRegistered(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaRegistered(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void GatedDeltaRegistered(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+    private void GatedDeltaRegistered(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         using var operation = EnterOperation();
         if (Kernel(OperationIndex.GatedDelta) is OperationKernels.GatedDelta kernel)
         {
-            kernel(this, queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            kernel(this, queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
             return;
         }
 
@@ -19857,11 +19859,11 @@ public abstract partial class Backend
         {
             if (RefusedKernelsFallBack)
             {
-                GatedDeltaGuarded(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+                GatedDeltaGuarded(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
             }
             else
             {
-                GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+                GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
             }
 
             return;
@@ -19869,19 +19871,19 @@ public abstract partial class Backend
 
         if (!OwnsKernel(OperationIndex.GatedDelta))
         {
-            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
             return;
         }
 
         var retry = new HostRetry(Ops.GatedDelta);
         try
         {
-            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
         catch (DeviceException failure)
         {
             retry.Failed(this, failure);
-            GatedDeltaOnHost(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaOnHost(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
         finally
         {
@@ -19891,24 +19893,24 @@ public abstract partial class Backend
 
     // GatedDelta on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void GatedDeltaGuarded(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+    private void GatedDeltaGuarded(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         try
         {
-            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaKernel(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GatedDelta))
         {
             FellBack(Ops.GatedDelta.Name, refused, "the host");
-            GatedDeltaOnHost(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim);
+            GatedDeltaOnHost(queries, keys, values, decay, rate, state, output, batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
         }
     }
 
     // The host fallback of GatedDelta (the default body of GatedDeltaKernel), for RetryOnHost.
-    private void GatedDeltaOnHost(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim)
+    private void GatedDeltaOnHost(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch, int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         using var h = new HostCall(this, nameof(GatedDelta));
-        CpuBackend.Instance.GatedDelta(h[queries], h[keys], h[values], h[decay], h[rate], h[state], h[output], batch, steps, keyHeads, heads, keyDim, valueDim);
+        CpuBackend.Instance.GatedDelta(h[queries], h[keys], h[values], h[decay], h[rate], h[state], h[output], batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
     }
 
     /// <summary>

@@ -28,7 +28,7 @@ internal static partial class VulkanKernels
         var k = new KernelBuilder(held ? $"gated_delta_{keyDim}" : "gated_delta", width);
         var (queries, keys, values) = (k.Buffer("queries"), k.Buffer("keys"), k.Buffer("values"));
         var (decay, rate, state, output) = (k.Buffer("decay"), k.Buffer("rate"), k.Buffer("state", reread: !held), k.Buffer("output"));
-        var (n, steps, keyHeads, heads, valueDim) = (k.PushInt("n"), k.PushInt("steps"), k.PushInt("keyHeads"), k.PushInt("heads"), k.PushInt("valueDim"));
+        var (n, steps, keyHeads, heads, valueDim, keyRun) = (k.PushInt("n"), k.PushInt("steps"), k.PushInt("keyHeads"), k.PushInt("heads"), k.PushInt("valueDim"), k.PushInt("keyRun"));
         var size = held ? k.Int(keyDim) : k.PushInt("keyDim");
         Grid(k, n, i =>
         {
@@ -36,7 +36,7 @@ internal static partial class VulkanKernels
             var column = i % valueDim;
             var b = u / heads;
             var h = u % heads;
-            var keyHead = h / (heads / keyHeads);
+            var keyHead = h / keyRun % keyHeads;
             var first = u * size * valueDim + column;
             var memory = held ? Enumerable.Range(0, keyDim).Select(_ => k.Local(ScalarKind.Float)).ToArray() : [];
             if (held)

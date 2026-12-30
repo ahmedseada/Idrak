@@ -19,15 +19,17 @@ public abstract partial class Backend
     /// valueDim], read at the start and holding the last step's at the end. At step t, with that head's query q, key k,
     /// value v, decay a and rate b: r = v - a · Σ_i k_i S_i (what the memory lacks of the value), S_i = a · S_i + k_i · (b ·
     /// r), and the output o = Σ_i q_i S_i, the sums over i in order. <paramref name="queries"/> and <paramref name="keys"/>
-    /// are [batch, steps, keyHeads, keyDim]: head h reads key head h / (heads / keyHeads);
+    /// are [batch, steps, keyHeads, keyDim]: head h reads key head (h / <paramref name="keyRun"/>) % keyHeads, so
+    /// <paramref name="keyRun"/> heads one after another share one, heads / keyHeads when each key head's are together and 1
+    /// when they come in turns;
     /// <paramref name="values"/> and <paramref name="output"/> are [batch, steps, heads, valueDim], <paramref name="decay"/>
     /// and <paramref name="rate"/> [batch, steps, heads].
     /// </summary>
     public virtual void GatedDeltaKernel(Storage queries, Storage keys, Storage values, Storage decay, Storage rate, Storage state, Storage output, int batch,
-        int steps, int keyHeads, int heads, int keyDim, int valueDim)
+        int steps, int keyHeads, int heads, int keyDim, int valueDim, int keyRun)
     {
         using var h = new HostCall(this, nameof(GatedDelta));
-        CpuBackend.Instance.GatedDelta(h[queries], h[keys], h[values], h[decay], h[rate], h[state], h[output], batch, steps, keyHeads, heads, keyDim, valueDim);
+        CpuBackend.Instance.GatedDelta(h[queries], h[keys], h[values], h[decay], h[rate], h[state], h[output], batch, steps, keyHeads, heads, keyDim, valueDim, keyRun);
     }
 
     /// <summary>

@@ -1185,6 +1185,7 @@ public sealed record Idrak.Layers.GatedDeltaShape : System.IEquatable<Idrak.Laye
   public int Heads { get; init; }
   public int KeyDim { get; init; }
   public int KeyHeads { get; init; }
+  public int KeyRun { get; init; }
   public int ValueDim { get; init; }
   public override string ToString()
 
@@ -1229,7 +1230,9 @@ public sealed class Idrak.Layers.HashedNgramMemory : Idrak.Abstraction.Generatio
   public override void Dispose()
 
 public sealed class Idrak.Layers.HashedNgrams
+  public HashedNgrams(int headsPerRun, int end, System.ReadOnlySpan<long> multipliers, System.ReadOnlySpan<long> sizes, System.ReadOnlySpan<long> offsets, long rows)
   public HashedNgrams(int vocabulary, int longest, int headsPerRun, int leastRows, int multiple, long seed, int index, int end)
+  public bool NamesSameRows(Idrak.Layers.HashedNgrams other)
   public int End { get; }
   public int Heads { get; }
   public int HeadsPerRun { get; }
@@ -1821,6 +1824,9 @@ public class Idrak.Models.Abstractions.GgufArchitecture : Idrak.Models.Abstracti
   public static string? CommonTensorName(string name)
   public string ExpertCountKey { get; init; }
   public string? WithExperts { get; init; }
+  public virtual Idrak.Models.Abstractions.IGgufArchitecture ForFile(Idrak.Models.GgufFile file)
+  public virtual System.Collections.Generic.IEnumerable<Idrak.Models.Abstractions.TensorSlice> Slices(Idrak.Models.GgufFile file)
+  public virtual System.Func<float, float>? Restored(string name)
   public virtual float StoredOffset(string name)
   public virtual string? TensorName(string name)
   public virtual void Configure(Idrak.Models.GgufFile file, System.Text.Json.Nodes.JsonObject config, System.Collections.Generic.List<string> notes)
@@ -1853,12 +1859,14 @@ public delegate void Idrak.Models.Abstractions.GgufDequantizer(System.ReadOnlySp
 
 public static class Idrak.Models.Abstractions.GgufPreTokenizers
   public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool TakesWholeWords(string name)
   public static bool TryGet(string name, out string? pattern)
   public static bool Unregister(string name)
   public static string? Default(string name)
   public static string? Fallback { get; set; }
   public static string? Origin(string name)
   public static void Register(string name, string? pattern)
+  public static void Register(string name, string? pattern, bool wholeWords)
 
 public sealed record Idrak.Models.Abstractions.GgufTokenizerRequest : System.IEquatable<Idrak.Models.Abstractions.GgufTokenizerRequest>
   public GgufTokenizerRequest(Idrak.Models.GgufFile File, System.Collections.Generic.IReadOnlyList<string> Tokens, System.Collections.Generic.List<string> Notes)
@@ -1903,6 +1911,9 @@ public interface Idrak.Models.Abstractions.IExpertPlacement : Idrak.Abstraction.
   public Idrak.Models.Abstractions.ExpertPlan Place(Idrak.Models.Abstractions.ExpertPlacementRequest request)
 
 public interface Idrak.Models.Abstractions.IGgufArchitecture
+  public (default) Idrak.Models.Abstractions.IGgufArchitecture ForFile(Idrak.Models.GgufFile file)
+  public (default) System.Collections.Generic.IEnumerable<Idrak.Models.Abstractions.TensorSlice> Slices(Idrak.Models.GgufFile file)
+  public (default) System.Func<float, float>? Restored(string name)
   public bool InterleavedQueryKeys { get; }
   public bool? NormalizeTopK { get; }
   public float StoredOffset(string name)
@@ -1955,6 +1966,9 @@ public interface Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily
   public (default) bool EndsSource(System.Text.Json.Nodes.JsonObject config)
   public Idrak.Abstraction.Generation.ISeq2SeqModel Build(Idrak.Models.Abstractions.PretrainedCheckpoint checkpoint)
   public string Name { get; }
+
+public interface Idrak.Models.Abstractions.IPublishedLayoutArchitecture : Idrak.Models.Abstractions.IPretrainedArchitecture
+  public Idrak.Models.Abstractions.PublishedLayout? LayoutOf(System.Text.Json.Nodes.JsonObject config, System.Collections.Generic.IReadOnlyDictionary<string, System.Collections.Generic.IReadOnlyList<int>> tensors)
 
 public interface Idrak.Models.Abstractions.IRawTensorStore : Idrak.Abstraction.Formats.ITensorStore, System.IDisposable
   public (Idrak.Models.Abstractions.SafeTensorDType, System.Collections.Generic.IReadOnlyList<int>) RawOf(string name)
@@ -2120,6 +2134,14 @@ public static class Idrak.Models.Abstractions.PretrainedSeq2Seq
   public static string? Origin(string name)
   public static void Register(Idrak.Models.Abstractions.IPretrainedSeq2SeqFamily family)
 
+public sealed class Idrak.Models.Abstractions.PublishedLayout
+  [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public PublishedLayout()
+  public System.Collections.Generic.IReadOnlyDictionary<string, System.Collections.Generic.IReadOnlyList<int>> Columns { get; init; }
+  public System.Collections.Generic.IReadOnlyDictionary<string, System.Collections.Generic.IReadOnlyList<long>> Numbers { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Models.Abstractions.TensorSlice> Slices { get; init; }
+  public required System.Text.Json.Nodes.JsonObject Config { get; init; }
+  public string? Refusal { get; init; }
+
 public sealed record Idrak.Models.Abstractions.RowTableRequest : System.IEquatable<Idrak.Models.Abstractions.RowTableRequest>
   public Idrak.Models.Abstractions.IWeightSource Weights { get; init; }
   public RowTableRequest(Idrak.Models.Abstractions.IWeightSource Weights, string Name, System.Collections.Generic.IReadOnlyList<int> PartRows, int Width, string? Type)
@@ -2233,6 +2255,7 @@ public sealed record Idrak.Models.Abstractions.StoredLocation : System.IEquatabl
   public string File { get; init; }
 
 public sealed record Idrak.Models.Abstractions.TensorSlice : System.IEquatable<Idrak.Models.Abstractions.TensorSlice>
+  public Idrak.Models.Abstractions.TensorSlice? Next { get; init; }
   public TensorSlice(string Name, int[] Shape, string Stored, int[] StoredShape, long First, int Run, long Step)
   public bool Equals(Idrak.Models.Abstractions.TensorSlice? other)
   public bool OneRun { get; }
@@ -2243,6 +2266,7 @@ public sealed record Idrak.Models.Abstractions.TensorSlice : System.IEquatable<I
   public long RowOf(int row)
   public long Step { get; init; }
   public override int GetHashCode()
+  public static Idrak.Models.Abstractions.TensorSlice Joined(string name, scoped params System.ReadOnlySpan<Idrak.Models.Abstractions.TensorSlice> parts)
   public static Idrak.Models.Abstractions.TensorSlice Rows(string name, string stored, int[] storedShape, long first, int count)
   public static Idrak.Models.Abstractions.TensorSlice Turns(string name, string stored, int[] storedShape, int run, int part, int parts)
   public string Describe()
@@ -3056,6 +3080,7 @@ public sealed record Idrak.Models.WeightsChoice : System.IEquatable<Idrak.Models
 public readonly record struct Idrak.Models.WidenedWeight : System.IEquatable<Idrak.Models.WidenedWeight>
   public WidenedWeight(string Name, string Type, string Written, bool Merged)
   public bool Merged { get; init; }
+  public bool Rearranged { get; init; }
   public override string ToString()
   public string Name { get; init; }
   public string Type { get; init; }
