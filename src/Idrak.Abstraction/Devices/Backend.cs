@@ -1573,9 +1573,9 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     }
 
     /// <summary>
-    /// Until disposed, 8-bit products on this device reuse the quantized form of an operand they have already quantized
-    /// (same memory, layout and size), for callers that multiply one unchanged tensor several times (the query, key and
-    /// value projections of one input). Null when the device quantizes nothing.
+    /// Until disposed, products in a reduced precision on this device reuse the quantized or rounded form of an operand they
+    /// have already made (same memory, layout and size), for callers that multiply one unchanged tensor several times (the
+    /// query, key and value projections of one input). Null when the device keeps no such form.
     /// </summary>
     public virtual IDisposable? ReuseQuantizedOperands() => null;
 

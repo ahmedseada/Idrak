@@ -145,6 +145,13 @@ internal abstract partial class DesktopTests : Tests
                         }
 
                         CudaBackend.StoredTileCut = null;
+                        foreach (var (r, once) in new[] { (64, 0), (128, 0), (256, 0), (64, 1), (128, 1), (256, 1) })
+                        {
+                            CudaBackend.StoredTensorCut = (r, once);
+                            line.Append(CultureInfo.InvariantCulture, $" t{r}/{once}:{Best():F0}");
+                        }
+
+                        CudaBackend.StoredTensorCut = null;
                     }
                 }
             }

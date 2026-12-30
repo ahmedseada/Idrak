@@ -271,6 +271,8 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
             return results;
         }
 
+        // Prompts: a product that rounds its input first does so once for all of them (nothing else is computed in between).
+        using var reuse = !Autograd.IsEnabled && rows > capabilities.FewRows && !ForwardHooks.Listening && WithoutAdapters(layers) ? input.Backend.ReuseQuantizedOperands() : null;
         for (int j = 0; j < layers.Length; j++)
         {
             results[j] = layers[j].Forward(input);
@@ -285,6 +287,19 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
         foreach (var l in layers)
         {
             if (l.Packed || l.TiedTo is not null || l.Adapter is not null || l.InFeatures != k || (long)l.OutFeatures * k < 1 << 16)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool WithoutAdapters(Linear[] layers)
+    {
+        foreach (var l in layers)
+        {
+            if (l.Adapter is not null)
             {
                 return false;
             }

@@ -1860,7 +1860,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
 
         try
         {
-            Launch(function, (uint)columnTiles, (uint)rowTiles, gridZ, PtxKernels.TensorThreads, 1, all);
+            Launch(function, (uint)columnTiles, (uint)rowTiles, gridZ, (uint)PtxKernels.TensorThreadsOf(tileRows), 1, all);
         }
         finally
         {
@@ -2006,13 +2006,22 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
 
     public override IDisposable? ReuseQuantizedOperands()
     {
-        if (t_reuse is not null || MixedPrecision.Current != MatMulPrecision.Float8)
+        if (t_reuse is not null || t_rounded is not null)
         {
-            return null;                                            // nested, or nothing is quantized
+            return null;                                            // nested
         }
 
-        t_reuse = [];
-        return new ReuseScope();
+        switch (MixedPrecision.Current)
+        {
+            case MatMulPrecision.Float8:
+                t_reuse = [];
+                return new ReuseScope();
+            case MatMulPrecision.BFloat16:
+                t_rounded = [];
+                return new ReuseScope();
+            default:
+                return null;                                        // nothing is quantized or rounded
+        }
     }
 
     private sealed class ReuseScope : IDisposable
@@ -2026,6 +2035,15 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
                 {
                     values.Release();
                     scales.Release();
+                }
+            }
+
+            if (t_rounded is { } rounded)
+            {
+                t_rounded = null;
+                foreach (var panels in rounded.Values)
+                {
+                    panels.Release();
                 }
             }
         }

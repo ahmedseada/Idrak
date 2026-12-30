@@ -197,6 +197,13 @@ internal sealed class PtxBlockCode(StoredFormat format, StoredScaleShape scales 
     /// <summary>The words one load may take: 4, 2 or 1, as the rows' address is known to be aligned.</summary>
     public int Widest { get; set; } = 4;
 
+    /// <summary>
+    /// Whether words of rows that are only known to start at a word are read in aligned 16-byte loads and picked out by the address
+    /// (<see cref="LoadWindow"/>): for kernels whose threads each read a row of their own, where a load costs as many cache lines
+    /// as a warp has threads, however few bytes it takes.
+    /// </summary>
+    public bool Windows { get; set; }
+
     /// <summary>A new 32-bit register.</summary>
     public string Int32() => string.Create(CultureInfo.InvariantCulture, $"%xi{_ints++}");
 
@@ -259,10 +266,18 @@ internal sealed class PtxBlockCode(StoredFormat format, StoredScaleShape scales 
         string space = Staged ? "shared" : "global";
         int wide = Math.Min(Staged ? 4 : Widest, _left is not null || _multiple < format.Program.BlockValues || format.Bytes(_multiple) % 8 != 0 ? 1 : format.Bytes(_multiple) % 16 == 0 ? 4 : 2);
         var done = new HashSet<int>();
+        bool windows = Windows && wide == 1 && !Staged && _left is null;
         foreach (var (word, (register, first)) in _words)
         {
             if (!done.Add(word))
             {
+                continue;
+            }
+
+            if (windows && Enumerable.Range(word, WindowWords).Where(_words.ContainsKey).ToArray() is { Length: > 2 } together)
+            {
+                done.UnionWith(together);
+                LoadWindow(to, word, together);
                 continue;
             }
 
@@ -289,6 +304,46 @@ internal sealed class PtxBlockCode(StoredFormat format, StoredScaleShape scales 
         }
 
         to.Append(_code);
+    }
+
+    // The words two aligned 16-byte loads hold wherever the first of them starts: eight, less the three it may start past the first.
+    private const int WindowWords = 5;
+
+    // Words of the open stretch, `word` the first and none more than WindowWords - 1 past it, from the aligned 16 bytes the first lies
+    // in and those the last does (the same ones when all lie in them, so no byte is read outside 16 that hold a word of the
+    // row), each picked by where the first starts: past two words, then past one.
+    private void LoadWindow(StringBuilder to, int word, int[] words)
+    {
+        string start = Int64(), last = Int64(), low = Int32(), two = Truth(), one = Truth();
+        string[] read = [.. Enumerable.Range(0, 8).Select(_ => Int32())];
+        to.AppendLine(CultureInfo.InvariantCulture, $$"""
+                add.u64 {{start}}, {{_address}}, {{4 * word}};
+                add.u64 {{last}}, {{_address}}, {{4 * words[^1]}};
+                cvt.u32.u64 {{low}}, {{start}};
+                and.b64 {{start}}, {{start}}, -16;
+                and.b64 {{last}}, {{last}}, -16;
+                ld.global.v4.b32 { {{string.Join(", ", read[..4])}} }, [{{start}}];
+                ld.global.v4.b32 { {{string.Join(", ", read[4..])}} }, [{{last}}];
+            """);
+        string eight = Int32(), four = Int32();
+        to.AppendLine(CultureInfo.InvariantCulture, $"    and.b32 {eight}, {low}, 8;\n    and.b32 {four}, {low}, 4;\n    setp.ne.u32 {two}, {eight}, 0;\n    setp.ne.u32 {one}, {four}, 0;");
+        var past = new Dictionary<int, string>();
+        string PastTwo(int at)
+        {
+            if (!past.TryGetValue(at, out string? register))
+            {
+                past[at] = register = Int32();
+                to.AppendLine(CultureInfo.InvariantCulture, $"    selp.b32 {register}, {read[at + 2]}, {read[at]}, {two};");
+            }
+
+            return register;
+        }
+
+        foreach (int w in words)
+        {
+            string next = PastTwo(w - word + 1), same = PastTwo(w - word);
+            to.AppendLine(CultureInfo.InvariantCulture, $"    selp.b32 {_words[w].Register}, {next}, {same}, {one};");
+        }
     }
 
     // The words of rows that start within a word: each from the two aligned words it lies across. A word past the row is not

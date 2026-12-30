@@ -38,9 +38,10 @@ internal static partial class PtxKernels
     /// What a stored kernel is made from: the type's format, its scales' shape, and whether rows start within a word. The
     /// kernels that read tiles also take <paramref name="Whole"/>, the stretch rows are a whole number of
     /// (<see cref="StoredFormat.WholeStretchFor"/>; 0: ends are checked value by value), and <paramref name="Width"/>, the
-    /// words a load may take where the rows' addresses are aligned to it.
+    /// words a load may take where the rows' addresses are aligned to it. <paramref name="Panels"/>: the tensor-core product
+    /// takes the float operand rounded and in the order of its tiles (round_panels_bf16).
     /// </summary>
-    internal readonly record struct StoredSource(StoredFormat Format, StoredScaleShape Scales, bool Skewed, int Whole = 0, int Width = 1);
+    internal readonly record struct StoredSource(StoredFormat Format, StoredScaleShape Scales, bool Skewed, int Whole = 0, int Width = 1, bool Panels = false);
 
     // The module around a stored kernel: the program's tables, the entry with its parameters each in a register %k_{name}
     // (pointers as global addresses), then `body`.
@@ -773,13 +774,15 @@ internal static partial class PtxKernels
     /// <paramref name="transposed"/>, c [m, k] = beta·c + g [m, n] · Wᵀ, W stored as n rows of k values. Its tiles hold what the
     /// float32 weights' product rounds into them, so with the same splits the results are that product's bit for bit.
     /// <paramref name="half"/>: the float16 product, its lines scaled by powers of two first (<see cref="StoredShifts"/>).
+    /// <paramref name="rows"/>: the output tile's, 64, 128 or <see cref="TallTile"/>; every tile adds the same terms in the same order.
     /// </summary>
-    internal static string StoredTensor(in StoredSource source, bool transposed, bool half)
+    internal static string StoredTensor(in StoredSource source, bool transposed, bool half, int rows)
     {
-        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
+        var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width, Windows = true };
         var body = new StringBuilder();
-        TensorCoreGemm(body, ta: false, tb: !transposed, mode: 0, half: half, code: code, stored: source);
-        return $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n\n{code.Tables}{body}";
+        TensorCoreGemm(body, ta: false, tb: !transposed, mode: 0, tileM: rows, half: half, code: code, stored: source);
+        string shared = rows > TensorTile ? $".extern .shared .align 16 .b8 {StoredShared}[];\n" : "";
+        return $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n\n{shared}{code.Tables}{body}";
     }
 
     /// <summary>

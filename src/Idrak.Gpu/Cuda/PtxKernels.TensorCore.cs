@@ -26,7 +26,19 @@ internal static partial class PtxKernels
     /// <summary>Threads per tensor-core GEMM block.</summary>
     public const int TensorThreads = 256;
 
-    private const int TensorK = 32;
+    /// <summary>
+    /// The rows of the tall tile, which the products over stored rows may take: twice the threads and twice the rows, so each
+    /// stored value is read and decoded once for 256 rows of the input, not for 128.
+    /// </summary>
+    public const int TallTile = 2 * TensorTile;
+
+    /// <summary>The shared memory a block of tall tiles takes, at launch: two stages of the input's tile and the weight's.</summary>
+    public const int TallShared = 2 * (TallTile / TensorTile + 1) * StageBytes;
+
+    /// <summary>The threads of a block whose tile has <paramref name="rows"/> rows.</summary>
+    public static int TensorThreadsOf(int rows) => rows > TensorTile ? rows / TensorTile * TensorThreads : TensorThreads;
+
+    internal const int TensorK = 32;
 
     /// <summary>
     /// The PTX target the bfloat16 tensor-core modules declare (<c>.target</c>; the span and flash attention modules too):
@@ -130,6 +142,7 @@ internal static partial class PtxKernels
                 TensorCoreGemm(sb, false, false, 0, packed: packed, multi: true, lowRank: true);
             }
         }),
+        Module("rounded operands", RoundPanels),
         Module("attention d64", sb => { FlashForward(sb, 64); FlashBackwardQ(sb, 64); FlashBackwardKv(sb, 64); }),
         Module("attention d128", sb => { FlashForward(sb, 128); FlashBackwardQ(sb, 128); FlashBackwardKv(sb, 128); }),
         Module("attention row sums", FlashDelta),
@@ -183,11 +196,12 @@ internal static partial class PtxKernels
     // One operand's tile as it is read from global memory: `outer` rows of `width` contiguous floats (the stored layout),
     // copied to shared memory in the same orientation. A as stored [m, k] is 128 rows of 32 k; transposed ([k, m]) 32
     // rows of 128 m. B as stored [k, n] is 32 rows of 128 n; transposed ([n, k]) 128 rows of 32 k.
-    private sealed record TileLoad(string Name, bool KIsOuter, int Width, string OuterLimit, string InnerLimit, string Tile, int Rows = TensorTile)
+    private sealed record TileLoad(string Name, bool KIsOuter, int Width, string OuterLimit, string InnerLimit, string Tile, int Rows = TensorTile,
+        int Threads = TensorThreads)
     {
         public int PairsPerRow => Width / 2;
-        public int RowStep => 2 * TensorThreads / Width;                  // rows between one thread's successive pairs
-        public int Pairs => Rows * TensorK / 2 / TensorThreads;           // 8 pairs per thread (4 for a 64-row A tile)
+        public int RowStep => 2 * Threads / Width;                        // rows between one thread's successive pairs
+        public int Pairs => Rows * TensorK / 2 / Threads;                 // 8 pairs per thread (4 for a 64-row A tile)
         public int Stride => Width == TensorK ? NarrowStride : WideStride;
     }
 
@@ -217,6 +231,10 @@ internal static partial class PtxKernels
     // tileM 64 (packed, …_m64_f32): 64-row tiles for prompts whose last 128-row tile would be mostly empty (180 rows: 192
     // computed instead of 256); the 8 warps take 32 × 32 each instead of 64 × 32.
     //
+    // stored.Panels (`code`, bfloat16): op(a) comes rounded and in the order its tiles are read (round_panels_bf16), p_lda its rows.
+    //
+    // tileM 256 (`code`): the tall tile, 512 threads, whose shared memory comes at launch; the first 256 threads decode.
+    //
     // lowRank (A as stored, mode 0, 128-row tiles, not int8, …_lr_f32): c = beta·c + a·b + u·v, a LoRA adapter's term
     // added as one more k step of at most 32: u [m, r] (p_u, rows of r floats), v [r, n] (b as stored; rows of n floats)
     // or [n, r] (b transposed), r = p_r ≤ 32; multi takes p_u1 / p_v1 and p_u2 / p_v2 for its other products. p_u = 0
@@ -245,7 +263,7 @@ internal static partial class PtxKernels
             throw new ArgumentException("The products over stored rows take A as stored, no epilogue, no other packing and no low-rank stage.");
         }
 
-        if (half && (mode != 0 || packed != 0 || multi || tileM != TensorTile || lowRank || storedB != 0 || residual))
+        if (half && (mode != 0 || packed != 0 || multi || tileM != TensorTile && code is null || lowRank || storedB != 0 || residual))
         {
             throw new ArgumentException("The float16 products take float operands as stored or transposed, with no epilogue, packing or low-rank stage.");
         }
@@ -267,13 +285,16 @@ internal static partial class PtxKernels
 
         string name = code is not null ? StoredEntry : $"gemm_tc_{(ta ? 't' : 'n')}{(tb ? 't' : 'n')}{mode switch { 1 => "_gelu", 2 => "_gelugrad", _ => "" }}"
                       + $"{(packed | storedB) switch { 1 => "_int8w", 2 => "_int4w", 3 => "_bf16w", 4 => "_f16w", _ => "" }}{(multi ? "_multi" : "")}{(tileM == 64 ? "_m64" : "")}{(residual ? "_res" : "")}{(lowRank ? "_lr" : "")}{(half ? "_f16" : "")}_f32";
-        int mts = tileM / 32, warpRowShift = (int)Math.Log2(tileM / 2);          // m16 slices per warp; the warp's first row
+        bool tall = tileM > TensorTile;
+        int threads = TensorThreadsOf(tileM), rowWarps = threads / 128;                                    // four warps share a row of 128 columns
+        int mts = tileM / 16 / rowWarps, warpRowShift = (int)Math.Log2(16 * mts);                          // m16 slices per warp; the warp's first row
+        int stageBytes = tall ? TallShared / 2 : StageBytes;                                               // from a tile's stage to its other one
         int cpw = packed switch { 1 => 4, 2 => 8, _ => 2 }, tileWords = TensorTile / cpw, wordRows = TensorThreads / tileWords;
         int wordsPerThread = TensorK * tileWords / TensorThreads;
         // Registers: %rd1..3 = a, b, c; %r1..3 = m, n, k; %r9 / %r10 = the tile's first row / column.
         var a = new TileLoad("a", KIsOuter: ta, Width: ta ? TensorTile : TensorK, OuterLimit: ta ? "%r3" : "%r1", InnerLimit: ta ? "%r1" : "%r3", Tile: "%r9",
-            Rows: ta ? TensorTile : tileM);
-        var b = new TileLoad("b", KIsOuter: !tb, Width: tb ? TensorK : TensorTile, OuterLimit: tb ? "%r2" : "%r3", InnerLimit: tb ? "%r3" : "%r2", Tile: "%r10");
+            Rows: ta ? TensorTile : tileM, threads);
+        var b = new TileLoad("b", KIsOuter: !tb, Width: tb ? TensorK : TensorTile, OuterLimit: tb ? "%r2" : "%r3", InnerLimit: tb ? "%r3" : "%r2", Tile: "%r10", Threads: threads);
         var s = new StringBuilder();
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .visible .entry {{name}}(
@@ -300,7 +321,7 @@ internal static partial class PtxKernels
                 ,
                                 .param .u64 p_ws, .param .u64 p_cnt
                 """ : "")}}
-            )
+            ){{(tall ? $"\n.maxntid {threads}, 1, 1" : "")}}
             {
                 .reg .pred %p<16>;
                 .reg .u64 %rdaux;
@@ -335,8 +356,7 @@ internal static partial class PtxKernels
                                 .reg .b64 %hrd<4>;
                                 .reg .pred %hp;
                 """ : "")}}{{(code is null ? "" : "\n" + StoredDeclarations)}}
-                .shared .align 16 .b8 {{name}}_as[{{2 * StageBytes}}];
-                .shared .align 16 .b8 {{name}}_bs[{{2 * StageBytes}}];
+                {{(tall ? "" : $".shared .align 16 .b8 {name}_as[{2 * StageBytes}];\n    .shared .align 16 .b8 {name}_bs[{2 * StageBytes}];")}}
                 ld.param.u64 %rd1, [p_a];
                 ld.param.u64 %rd2, [p_b];
                 ld.param.u64 %rd3, [p_c];
@@ -365,8 +385,8 @@ internal static partial class PtxKernels
                 mov.u32 %r4, %tid.x;
                 and.b32 %r5, %r4, 31;
                 shr.u32 %r6, %r4, 5;
-                and.b32 %r7, %r6, 1;
-                shr.u32 %r8, %r6, 1;
+                and.b32 %r7, %r6, {{rowWarps - 1}};
+                shr.u32 %r8, %r6, {{(int)Math.Log2(rowWarps)}};
                 // Tile order grouped by 8 row tiles (blocks that run together share B's column tiles in L2): linear
                 // block b, group of 8*gx blocks, row tile first + b % size, column tile (b % (8*gx)) / size.
                 mov.u32 %r50, %nctaid.x;
@@ -385,8 +405,8 @@ internal static partial class PtxKernels
                 div.u32 %r10, %r57, %r56;
                 shl.b32 %r9, %r9, {{(int)Math.Log2(tileM)}};
                 shl.b32 %r10, %r10, 7;
-                mov.u32 %r11, {{name}}_as;
-                mov.u32 %r12, {{name}}_bs;
+                mov.u32 %r11, {{(tall ? StoredShared : $"{name}_as")}};
+                {{(tall ? $"add.u32 %r12, %r11, {tileM / TensorTile * StageBytes};" : $"mov.u32 %r12, {name}_bs;")}}
                 ld.param.u32 %r58, [p_lda];
                 ld.param.u32 %r59, [p_ldb];
                 ld.param.u32 %r60, [p_ldc];
@@ -1071,18 +1091,57 @@ internal static partial class PtxKernels
         // decoding, the longest part of these kernels: the first pass has nothing to multiply yet.
         void StoredSteps()
         {
-            string started = code!.Truth();
+            string started = code!.Truth(), decodes = code.Truth();
             s.AppendLine(CultureInfo.InvariantCulture, $"""
                     sub.u32 %r30, %r62, {TensorK};
-                    mov.u32 %r34, {StageBytes};
+                    mov.u32 %r34, {stageBytes};
+                    setp.lt.u32 {decodes}, %r4, {TensorTile * TensorK / StoredTensorValues};
                     setp.ne.u32 {started}, %r4, %r4;
+                """);
+            // The input's panel: the tile's rows of a step's 32 values one after another, copied 16 bytes a load, a row's 64 bytes
+            // by four threads. What lies past the rows there are is zero (past the inner size the panels hold zeros themselves).
+            const int PanelBytes = 2 * TensorK, Copy = 16, Copies = PanelBytes / Copy;
+            int copies = tileM * Copies / threads;
+            string panels = code.Int64(), panelStep = code.Int64(), panel = code.Int64(), panelTo = code.Int32(), panelRow = code.Int32();
+            string[] panelWithin = [.. Enumerable.Range(0, copies).Select(_ => code.Truth())];
+            string[][] panelWords = [.. Enumerable.Range(0, copies).Select(_ => Enumerable.Range(0, 4).Select(_ => code.Int32()).ToArray())];
+            if (stored.Panels)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"""
+                        mul.wide.u32 {panels}, %r9, {PanelBytes};
+                        add.u64 {panels}, {panels}, %rd1;
+                        mul.wide.u32 {panel}, %r4, {Copy};
+                        add.u64 {panels}, {panels}, {panel};
+                        shl.b64 {panelStep}, %rd9, {(int)Math.Log2(PanelBytes / 4)};
+                        shr.u32 {panelRow}, %r4, {(int)Math.Log2(Copies)};
+                        and.b32 {panelTo}, %r4, {Copies - 1};
+                        shl.b32 {panelTo}, {panelTo}, {(int)Math.Log2(Copy)};
+                        mad.lo.u32 {panelTo}, {panelRow}, {a.Stride}, {panelTo};
+                        add.u32 {panelTo}, {panelTo}, %r11;
+                        add.u32 {panelRow}, {panelRow}, %r9;
+                    """);
+                foreach (string within in panelWithin)
+                {
+                    s.AppendLine($"    setp.lt.u32 {within}, {panelRow}, %r1;\n    add.u32 {panelRow}, {panelRow}, {threads / Copies};");
+                }
+            }
+
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
                 KLOOP:
                     add.u32 %r30, %r30, {TensorK};
                     setp.lt.u32 %p11, %r30, %r3;
                     @!%p11 bra.uni NOLOAD;
                 """);
-            Load(a, "%rd1", "%rd9", "%r13", "%r14", "%ga");
-            LoadStored();
+            if (stored.Panels)
+            {
+                LoadPanel();
+            }
+            else
+            {
+                Load(a, "%rd1", "%rd9", "%r13", "%r14", "%ga");
+            }
+
+            Decoders("READ_PAST", LoadStored);
             s.AppendLine($"""
                 NOLOAD:
                     @!{started} bra.uni NOPRODUCT;
@@ -1093,16 +1152,63 @@ internal static partial class PtxKernels
             s.AppendLine(CultureInfo.InvariantCulture, $"""
                 NOPRODUCT:
                     @!%p11 bra.uni KEND;
-                    xor.b32 %r34, %r34, {StageBytes};
+                    xor.b32 %r34, %r34, {stageBytes};
                 """);
-            Store(a, "%r15", "%ga");
-            StoreStored();
+            if (stored.Panels)
+            {
+                StorePanel();
+            }
+            else
+            {
+                Store(a, "%r15", "%ga");
+            }
+
+            Decoders("STORE_PAST", StoreStored);
             s.AppendLine($"""
                     setp.eq.u32 {started}, %r4, %r4;
                     bar.sync 0;
                     bra.uni KLOOP;
                 KEND:
                 """);
+
+            void LoadPanel()
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    shr.u32 {panelRow}, %r30, {(int)Math.Log2(TensorK)};\n    cvt.u64.u32 {panel}, {panelRow};\n    mad.lo.u64 {panel}, {panel}, {panelStep}, {panels};");
+                for (int i = 0; i < copies; i++)
+                {
+                    foreach (string word in panelWords[i])
+                    {
+                        s.AppendLine($"    mov.b32 {word}, 0;");
+                    }
+
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    @{panelWithin[i]} ld.global.v4.b32 {{{string.Join(", ", panelWords[i])}}}, [{panel}+{i * threads * Copy}];");
+                }
+            }
+
+            void StorePanel()
+            {
+                s.AppendLine($"    add.u32 %r35, {panelTo}, %r34;");
+                for (int i = 0; i < copies; i++)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    st.shared.v4.b32 [%r35+{i * (threads / Copies) * a.Stride}], {{{string.Join(", ", panelWords[i])}}};");
+                }
+            }
+
+            // A tall tile's weights are the warps' of a 128-row one: the threads past those go on to the product. Every one of them
+            // decoding half as many values would read each block's scales twice as often, and the reads are what these steps cost.
+            void Decoders(string past, Action work)
+            {
+                if (tall)
+                {
+                    s.AppendLine($"    @!{decodes} bra.uni {past};");
+                }
+
+                work();
+                if (tall)
+                {
+                    s.AppendLine($"{past}:");
+                }
+            }
         }
 
         void Steps()
@@ -1215,7 +1321,7 @@ internal static partial class PtxKernels
         }
 
         EmitTensorEpilogue(s, mode, half ? t => UndoShifts(t, mts) : packed == 1 ? t => ColumnScales(t, mts) : null, splitK: mode == 0, mts: mts,
-            residual: residual);
+            residual: residual, threads: threads);
         s.AppendLine("""
                 ret;
             }
@@ -1251,6 +1357,10 @@ internal static partial class PtxKernels
 
     // Values a thread decodes of a stored operand's tile at a time, and where its registers' declarations go once they are counted.
     private const int StoredTensorValues = 16;
+
+    // The shared memory a stored kernel takes at launch, declared by its module.
+    private const string StoredShared = "stored_smem";
+
     private const string StoredDeclarations = "//stored-declarations";
 
     // The epilogue of the tensor-core products (and of the 8-bit ones): c[row, col] = beta·c + f(acc), rows (lane >> 2)
@@ -1262,13 +1372,13 @@ internal static partial class PtxKernels
     // the last block of each output tile to finish (counted in p_cnt, which it leaves zero) adds the slots in split order
     // 0, 1, 2, … and runs the epilogue once, as one block without a split would: the scales, beta·c, the bias and the
     // residual applied once to the ordered sum, so a result never depends on which block finished first (rule 86).
-    // mts: the m16 slices of each warp (4: 64 rows, the 128-row tiles; 2: 32 rows, the 64-row tiles).
+    // mts: the m16 slices of each warp (4: 64 rows, the 128-row tiles and the tall ones, of `threads` threads; 2: 32 rows, the 64-row tiles).
     // residual (mode 0): aux (c's layout) added after the bias.
-    private static void EmitTensorEpilogue(StringBuilder s, int mode, Action<StringBuilder>? scale, bool splitK = false, int mts = 4, bool residual = false)
+    private static void EmitTensorEpilogue(StringBuilder s, int mode, Action<StringBuilder>? scale, bool splitK = false, int mts = 4, bool residual = false, int threads = TensorThreads)
     {
         if (splitK)
         {
-            SplitSum(s, mts);
+            SplitSum(s, mts, threads);
         }
 
         // Epilogue: c[row, col] = acc + beta · c (rows (lane >> 2) and +8 of each m16 tile, columns 2 (lane & 3) and +1
@@ -1493,9 +1603,9 @@ internal static partial class PtxKernels
     // then clears %psplit: the epilogue after it is the one of a product without a split. Uses %r22-%r29 and %rd27-%rd31
     // (free after the k loop), %p7 and %p15, %ga / %gb as load registers, and %r11 (the A tiles' shared memory, no
     // longer read) for the block's verdict.
-    private static void SplitSum(StringBuilder s, int mts)
+    private static void SplitSum(StringBuilder s, int mts, int threads)
     {
-        int vectors = 4 * mts, slotBytes = vectors * 16 * TensorThreads, rowBytes = 16 * TensorThreads;
+        int vectors = 4 * mts, slotBytes = vectors * 16 * threads, rowBytes = 16 * threads;
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 @!%psplit bra SPLIT_SUMMED;
                 ld.param.u64 %rd27, [p_ws];
@@ -1651,6 +1761,84 @@ internal static partial class PtxKernels
                 }
             }
         }
+    }
+
+    // round_panels_bf16: x [m, k] rounded to bfloat16 as a product's tiles round it, in the order they read it: for every 32 of the
+    // k values (the last ones filled with zeros) the m rows' one after another, 64 bytes a row. A warp takes 256 values of a row,
+    // every load and store a whole line. Grid: x = ⌈m / 8⌉, y = ⌈k / 256⌉.
+    private static void RoundPanels(StringBuilder sb)
+    {
+        const int Lines = 8;
+        var s = new StringBuilder();
+        for (int i = 0; i < Lines; i++)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                    add.u32 %r9, %r7, {TensorK * i};
+                    setp.lt.u32 %p1, %r9, %r2;
+                    mov.f32 %f{i}, 0f00000000;
+                    @%p1 ld.global.f32 %f{i}, [%rd3+{4 * TensorK * i}];
+                """);
+        }
+
+        for (int i = 0; i < Lines; i++)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $"""
+                    setp.lt.u32 %p1, %r8, %r2;
+                    cvt.rn.bf16x2.f32 %r9, %f{Lines}, %f{i};
+                    cvt.u16.u32 %h1, %r9;
+                    @%p1 st.global.b16 [%rd5], %h1;
+                    add.u32 %r8, %r8, {TensorK};
+                    add.u64 %rd5, %rd5, %rd6;
+                """);
+        }
+
+        sb.AppendLine(CultureInfo.InvariantCulture, $$"""
+            .visible .entry round_panels_bf16(
+                .param .u64 p_x, .param .u64 p_to, .param .u32 p_m, .param .u32 p_k
+            )
+            {
+                .reg .pred %p<3>;
+                .reg .b16 %h<2>;
+                .reg .b32 %r<12>;
+                .reg .f32 %f<{{Lines + 1}}>;
+                .reg .b64 %rd<10>;
+                ld.param.u64 %rd1, [p_x];
+                cvta.to.global.u64 %rd1, %rd1;
+                ld.param.u64 %rd2, [p_to];
+                cvta.to.global.u64 %rd2, %rd2;
+                ld.param.u32 %r1, [p_m];
+                ld.param.u32 %r2, [p_k];
+                mov.f32 %f{{Lines}}, 0f00000000;
+                mov.u32 %r3, %tid.x;
+                and.b32 %r4, %r3, 31;
+                shr.u32 %r3, %r3, 5;
+                mov.u32 %r5, %ctaid.x;
+                mad.lo.u32 %r5, %r5, 8, %r3;
+                setp.ge.u32 %p2, %r5, %r1;
+                @%p2 bra DONE;
+                mov.u32 %r6, %ctaid.y;
+                mul.lo.u32 %r8, %r6, {{TensorK * Lines}};
+                add.u32 %r7, %r8, %r4;
+                mul.wide.u32 %rd3, %r5, %r2;
+                cvt.u64.u32 %rd4, %r7;
+                add.u64 %rd3, %rd3, %rd4;
+                shl.b64 %rd3, %rd3, 2;
+                add.u64 %rd3, %rd3, %rd1;
+                mul.wide.u32 %rd6, %r1, {{2 * TensorK}};
+                mul.lo.u32 %r10, %r6, {{Lines}};
+                cvt.u64.u32 %rd7, %r10;
+                mul.lo.u64 %rd5, %rd7, %rd6;
+                mul.wide.u32 %rd8, %r5, {{2 * TensorK}};
+                add.u64 %rd5, %rd5, %rd8;
+                mul.wide.u32 %rd8, %r4, 2;
+                add.u64 %rd5, %rd5, %rd8;
+                add.u64 %rd5, %rd5, %rd2;
+            {{s}}
+            DONE:
+                ret;
+            }
+
+            """);
     }
 
     // line_shifts_{rows,cols}_f32: s[b · lines + i] = the shift of line i of batch entry b (grid y): the power of two 2^s

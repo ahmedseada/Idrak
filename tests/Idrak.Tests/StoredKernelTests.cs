@@ -17,6 +17,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: few rows (1, 3, 8 and 13) through large stored weights give the float32 weights' products on the device bit for bit, for block formats, tables, sub-byte codes and made-up blocks, whatever a row's length", OnTheDevice(StoredFewRowProducts)),
         ("stored kernels: many rows through stored weights, and the input's gradient, give the float32 weights' within rounding or bit for bit, tiles of every size alike", OnTheDevice(StoredTileProducts)),
         ("stored kernels: many rows through stored weights in bfloat16, float16 and fp8 (MixedPrecision) give the float32 weights' products in that precision bit for bit, and the input's gradient within rounding of that precision's or, where the device adds it faster in float32, of float32's", OnTheDevice(StoredReducedProducts)),
+        ("stored kernels: CUDA's tensor-core tiles of 64, 128 and 256 rows over stored weights, the input rounded once or by every tile, with and without scales and zero points, give the float32 weights' products in bfloat16 and float16 bit for bit, and one gradient", OnTheDevice(StoredTensorTiles)),
         ("stored kernels: many rows through packed int8, int4 and bfloat16 weights in float16 and fp8 give the expanded weights' products in that precision bit for bit, none of them in float32", PackedReducedProducts),
         ("stored kernels: scales and zero points of any layout (a value, a part of a step, more than a step, a whole row; blocks of rows) in every stored operation", OnTheDevice(StoredScaleLayouts)),
         ("stored kernels: scales and zero points at the ends of the float range (zeros, subnormals, just enough to give none, huge) keep every bit: expanded, gathered and in products", OnTheDevice(StoredScaleEnds)),
@@ -177,6 +178,85 @@ internal abstract partial class DesktopTests : Tests
                     }
 
                     Check(!device.Backend.Capabilities.StoresDecodedFormats || storedly <= plainly, $"{what}: {storedly} stored products ran in float32, {plainly} of the float32 weights'");
+                }
+            }
+        }
+    }
+
+    // Every height of the tensor cores' tile over stored rows, and the measured one: rows that fill part of a tile, exactly one tall
+    // tile and more than one, inner sizes that end within a step and that do not.
+    private static void StoredTensorTiles(Device device)
+    {
+        if (device.Backend is not CudaBackend)
+        {
+            return;
+        }
+
+        var random = new Random(131);
+        string[] names = ["q4_k", "q6_k", "q3_k"];
+        foreach (var type in ElementTypes.All.Where(t => names.Contains(t.Name)).Concat([ElementType.Int8, ElementType.Int4]).Concat(MadeUpTypes()).Where(t => WeightStorage.Multiplies(device.Backend, t)))
+        {
+            int unit = type.BlockSize == 1 && type.BlockBits < 8 ? 8 / type.BlockBits : type.BlockSize;
+            foreach (var (m, n, length, odd) in new[] { (60, 130, 700, 1), (150, 90, 512, 0), (256, 200, 300, 1), (530, 140, 1024, 0) })
+            {
+                int k = ((length + unit - 1) / unit | odd) * unit;
+                var (bytes, values) = RandomBlocks(type, n * k, random);
+                StoredScaling? scaling = null;
+                if (type == ElementType.Int8 || type == ElementType.Int4)
+                {
+                    // A scale and a zero point for 32 values of 4 rows.
+                    int across = (k + 31) / 32, count = (n + 3) / 4 * across;
+                    var layout = new StoredScales(4, 32, across);
+                    float[] s = [.. Enumerable.Range(0, count).Select(_ => 0.01f + random.NextSingle())], z = [.. Enumerable.Range(0, count).Select(_ => (float)random.Next(-3, 4))];
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        int at = layout.IndexOf(i / k, i % k);
+                        values[i] = (values[i] - z[at]) * s[at];
+                    }
+
+                    scaling = new StoredScaling(s, z, layout);
+                }
+
+                using var stored = StoredWeight.FromStored(type, bytes, k, n, scaling, device);
+                using var plain = Tensor.Persistent(Transposed(values, n, k), [k, n], device);
+                using var scope = new TensorScope();
+                using var none = Autograd.NoGrad();
+                var x = Tensor.From(RandomFloats(random, m * k), [m, k], device);
+                var g = Tensor.From(RandomFloats(random, m * n), [m, n], device);
+                var start = RandomFloats(random, m * k);
+                foreach (var precision in new[] { MatMulPrecision.BFloat16, MatMulPrecision.Float16 })
+                {
+                    using var mode = MixedPrecision.Use(precision);
+                    float[] want = x.MatMul(plain).ToArray(), gradient = [];
+                    foreach (var cut in new (int Rows, int Once)?[] { (128, 0), (64, 0), (256, 0), (128, 1), (64, 1), (256, 1), null })
+                    {
+                        try
+                        {
+                            CudaBackend.StoredTensorCut = cut;
+                            string what = $"{type} on {device} in {precision}, {(cut is { } c ? $"tiles of {c.Rows} rows, the input rounded {(c.Once > 0 ? "once" : "by each")}" : "the measured tiles")}";
+                            float[] have = stored.MatMul(x).ToArray();
+                            Check(SameFloats(want, have, out int at), $"{what}, [{m}, {k}] x [{k}, {n}]: output {at} is {have[Math.Min(at, have.Length - 1)]}, not {want[Math.Min(at, want.Length - 1)]}");
+                            using (device.Backend.ReuseQuantizedOperands())
+                            {
+                                // Two products of one input, the second from what the first kept of it.
+                                foreach (int time in new[] { 1, 2 })
+                                {
+                                    float[] again = stored.MatMul(x).ToArray();
+                                    Check(SameFloats(want, again, out at), $"{what}, product {time} of one input: output {at} is {again[Math.Min(at, again.Length - 1)]}, not {want[Math.Min(at, want.Length - 1)]}");
+                                }
+                            }
+
+                            var dx = Tensor.From(start, [m, k], device);
+                            device.Backend.StoredMatMulTransposed(g.Storage, stored.StoredValues.Storage, stored.Scales?.Storage, stored.Zeros?.Storage, dx.Storage, m, n, k, scaling?.Layout ?? default);
+                            float[] added = dx.ToArray();
+                            gradient = gradient.Length == 0 ? added : gradient;
+                            Check(SameFloats(gradient, added, out at), $"{what}, gradient [{m}, {n}] x [{n}, {k}]: value {at} is {added[Math.Min(at, added.Length - 1)]}, not {gradient[Math.Min(at, gradient.Length - 1)]}");
+                        }
+                        finally
+                        {
+                            CudaBackend.StoredTensorCut = null;
+                        }
+                    }
                 }
             }
         }

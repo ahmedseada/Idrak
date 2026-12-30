@@ -73,6 +73,9 @@ internal enum TuneOp : byte
     /// the variant is the block program.
     /// </summary>
     StoredExperts,
+
+    /// <summary>The tensor-core stored product's tile and how it reads its input (CudaBackend.StoredTensorTile); the variant is the block program.</summary>
+    StoredTensorRows,
 }
 
 /// <summary>
