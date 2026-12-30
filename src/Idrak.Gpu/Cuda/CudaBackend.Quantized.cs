@@ -1776,7 +1776,10 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
         int rows1 = batch * steps * heads, rows2 = batch * steps * kvHeads;
         int flags = (gainQ is not null ? 1 : 0) | (bfloat16 ? 2 : 0) | (position is not null ? 4 : 0);
         static ulong Optional(Storage? s) => s is null ? 0UL : P(s);
-        LaunchRows(K("norm_rope_heads_f32"), rows1 + 2 * rows2, P(q), Optional(gainQ), P(k), Optional(gainK), P(v), Optional(cos), Optional(sin),
+        // A head is often narrower than a row's block: a thread a value then, where the ones past them would only add zeros after
+        // the row's sum (its warps are added in order, so the values are the same) and keep other rows off the device.
+        int threads = Math.Clamp((cols + 31) / 32 * 32, 32, PtxKernels.RowThreads);
+        LaunchRows(K("norm_rope_heads_f32"), rows1 + 2 * rows2, threads, P(q), Optional(gainQ), P(k), Optional(gainK), P(v), Optional(cos), Optional(sin),
             Optional(positions), Optional(position), P(yq), P(yk), P(yv), U(cols), F(epsQ), F(offsetQ), U(heads), F(epsK), F(offsetK), U(kvHeads),
             U(steps), U(cos is null ? 0 : half), U(interleaved ? 1 : 0), U(rows1), U(rows2), U(flags), U(capacity), U(stride), U(rows1 + 2 * rows2));
         return true;

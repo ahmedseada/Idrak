@@ -17,6 +17,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] Decoder =
     [
         ("decoder: RMSNorm and rotary embedding gradients (finite differences)", DecoderGradients),
+        ("decoder: heads of any width normalized and laid out in one pass on CUDA are the separate normalization's bits, whatever part of a row's block they fill, and rotated within rounding", FusedHeadWidths),
         ("decoder: tiled and decoding attention match a direct computation (offsets, groups, odd head sizes)", AttentionKernels),
         ("decoder: attention over int8 and bfloat16 caches read in place gives its reference's bits whether the CPU splits the work by query rows or by positions and output elements: bfloat16 decoding and rows of different lengths as the float32 kernels over the widened cache, the multi-head attention layer's masked pass as the products over the expanded cache, int8 decoding as its one-row-at-a-time kernel (head sizes off the vector width, grouped rows, windows, soft caps, caches past 2048)", CacheAttentionBits),
         ("decoder: tiled attention gradients (finite differences through queries, keys and values)", AttentionGradients),
@@ -279,6 +280,77 @@ internal abstract partial class Tests
                 var fused = heads.RmsNormRope(headGain, 1e-6f, 0f, tcos, tsin, positions, half, interleaved).ToArray();
                 AssertClose(separate, fused, 1e-5f, $"fused norm + rope, half {half}, interleaved {interleaved}");
             }
+        }
+    }
+
+    // CUDA launches a head's row with as many threads as the head has values, up to a row's whole block: the row's sum must stay the
+    // whole block's (RmsNormAffine), so widths below a warp, between warps, a block exactly and more than one.
+    internal static void FusedHeadWidths(Device device)
+    {
+        if (device.Backend is not Idrak.Gpu.Cuda.CudaBackend)
+        {
+            return;
+        }
+
+        const int Steps = 5, Heads = 6, KeyHeads = 2;
+        var r = new Random(67);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => (float)(r.NextDouble() * 2 - 1))];
+        using var noGrad = Autograd.NoGrad();
+        using var positions = Tensor.From([.. Enumerable.Range(0, Steps).Select(i => (float)i)], [Steps], device);
+        foreach (int d in new[] { 6, 32, 48, 100, 128, 256, 300 })
+        {
+            using var q = Tensor.From(Values(Steps * Heads * d), [Steps, Heads, d], device);
+            using var k = Tensor.From(Values(Steps * KeyHeads * d), [Steps, KeyHeads, d], device);
+            using var v = Tensor.From(Values(Steps * KeyHeads * d), [Steps, KeyHeads, d], device);
+            using var queryGain = Tensor.From(Values(d), [d], device);
+            using var keyGain = Tensor.From(Values(d), [d], device);
+            using var cos = Tensor.From(Values(Steps * (d / 2)), [Steps, d / 2], device);
+            using var sin = Tensor.From(Values(Steps * (d / 2)), [Steps, d / 2], device);
+            foreach (bool rotated in new[] { false, true })
+            {
+                using var yq = Tensor.Zeros([KeyHeads, Heads / KeyHeads * Steps, d], device);
+                using var yk = Tensor.Zeros([KeyHeads, Steps, d], device);
+                using var yv = Tensor.Zeros([KeyHeads, Steps, d], device);
+                Check(device.Backend.NormRopeHeads(q.Storage, k.Storage, v.Storage, 1, Steps, Heads, KeyHeads, d, queryGain.Storage, 1e-5f, 0.5f, keyGain.Storage, 1e-6f, 0f,
+                    rotated ? cos.Storage : null, rotated ? sin.Storage : null, positions.Storage, rotated ? d / 2 : 0, false, yq.Storage, yk.Storage, yv.Storage, null,
+                    Steps, d, false), $"heads of {d}: the fused kernel ran");
+                foreach (var (name, input, gain, epsilon, offset, heads, fused) in new[]
+                {
+                    ("queries", q, queryGain, 1e-5f, 0.5f, Heads, yq.ToArray()), ("keys", k, keyGain, 1e-6f, 0f, KeyHeads, yk.ToArray()),
+                })
+                {
+                    using var normalized = input.RmsNormAffine(gain, epsilon, offset);
+                    using var turned = rotated ? normalized.Reshape(1, Steps, heads, d).Rope(cos, sin, positions, d / 2, false) : null;
+                    var expected = ByHead((turned ?? normalized).ToArray(), heads);
+                    if (rotated)
+                    {
+                        AssertClose(expected, fused, 1e-5f, $"heads of {d}, rotated: {name}");
+                    }
+                    else
+                    {
+                        Check(Bits(expected).SequenceEqual(Bits(fused)), $"heads of {d}: the {name}' bits are the separate normalization's");
+                    }
+                }
+
+                Check(Bits(ByHead(v.ToArray(), KeyHeads)).SequenceEqual(Bits(yv.ToArray())), $"heads of {d}: the values are copied");
+            }
+
+            // [steps, heads, d] laid out [heads, steps, d].
+            float[] ByHead(float[] rows, int heads)
+            {
+                var laid = new float[rows.Length];
+                for (int t = 0; t < Steps; t++)
+                {
+                    for (int h = 0; h < heads; h++)
+                    {
+                        rows.AsSpan((t * heads + h) * d, d).CopyTo(laid.AsSpan((h * Steps + t) * d));
+                    }
+                }
+
+                return laid;
+            }
+
+            static IEnumerable<int> Bits(float[] values) => values.Select(BitConverter.SingleToInt32Bits);
         }
     }
 
