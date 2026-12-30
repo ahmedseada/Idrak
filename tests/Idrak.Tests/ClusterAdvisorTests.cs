@@ -25,11 +25,11 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] ClusterAdvisorGroup =
     [
-        ("cluster: advisor on a slow link (10 MB/s, a model whose all-reduce is most of the step) suggests --wire bf16 once within the default tolerance (bf16's rounding step), with the network's share and the measured bf16 error in its reason, and accumulation, local SGD and top-k where bf16 alone leaves the share above the threshold", ClusterAdvisorSlowLink),
+        ("cluster: advisor on a slow link (10 MB/s, a model whose all-reduce is most of the step) suggests --wire bf16 once within the default tolerance (bf16's rounding step), with the network's share and the measured bf16 error in its reason, and accumulation, local SGD and top-k where bf16 alone leaves the share above the threshold", d => OverSlowLink(d, ClusterAdvisorSlowLink)),
         ("cluster: advisor on a fast link (a same-device link declared at 1 PB/s) suggests nothing: the network's share is under IDRAK_CLUSTER_SUGGEST_SHARE", ClusterAdvisorFastLink),
-        ("cluster: advisor a bf16 error above the tolerance stops the bf16 suggestion; the others are made on the whole network time", ClusterAdvisorBf16Refused),
-        ("cluster: advisor ring over two nodes of two ranks suggests the hierarchical collective; one bucket pinned for every gradient gets a bucket size that lets the network go during the backward pass", ClusterAdvisorHierarchicalAndBuckets),
-        ("cluster: advisor the run's losses and weights are the same bit for bit with the advisor on and off; nothing is measured without a listener when it is unset or off, and on it adds its two slice collectives once", ClusterAdvisorChangesNothing),
+        ("cluster: advisor a bf16 error above the tolerance stops the bf16 suggestion; the others are made on the whole network time", d => OverSlowLink(d, ClusterAdvisorBf16Refused)),
+        ("cluster: advisor ring over two nodes of two ranks suggests the hierarchical collective; one bucket pinned for every gradient gets a bucket size that lets the network go during the backward pass", d => OverSlowLink(d, ClusterAdvisorHierarchicalAndBuckets)),
+        ("cluster: advisor the run's losses and weights are the same bit for bit with the advisor on and off; nothing is measured without a listener when it is unset or off, and on it adds its two slice collectives once", d => OverSlowLink(d, ClusterAdvisorChangesNothing)),
         ("cluster: advisor cli cluster sim shows each suggestion once above the progress line, the run's log keeps them and idrak suggest RUN lists them", ClusterAdvisorCli),
     ];
 
@@ -111,15 +111,15 @@ internal abstract partial class DesktopTests : Tests
         + $"{m.GradientBytes / 1024.0:F0} KiB in {m.Buckets} bucket(s) of {m.BucketBytes / 1024.0:F0} KiB, {m.Steps} warm steps, {m.WorldSize} ranks on {m.Nodes} node(s), "
         + $"bf16 error {(m.BFloat16Error is { } e ? e.ToString("G3", CultureInfo.InvariantCulture) : "-")} on {m.SliceValues} values");
 
-    private static void ClusterAdvisorSlowLink(Device device)
+    // Runs a test over a link slow by declaration (10 MB/s): the steps' own time is measured, and on a busy or slow device it is
+    // long enough to bring a real link's share under the threshold.
+    private static void OverSlowLink(Device device, Action<Device, string> run)
     {
-        // A link slow by declaration (10 MB/s): the steps' own time is measured, and on a busy or slow device it is long
-        // enough to bring the share of a real link's under the threshold.
         const string Link = "a-slow-link";
         LinkProfiles.Register(new LinkProfile(Link, 1e7, TimeSpan.FromMilliseconds(0.1)));
         try
         {
-            ClusterAdvisorSlowLink(device, Link);
+            run(device, Link);
         }
         finally
         {
@@ -188,10 +188,10 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    private static void ClusterAdvisorBf16Refused(Device device)
+    private static void ClusterAdvisorBf16Refused(Device device, string link)
     {
         var options = AdvisorOptions() with { SuggestBFloat16Tolerance = 1e-9 };
-        var (seen, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), "ethernet-1g"), options);
+        var (seen, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), link), options);
         var m = seen.Measures.Single();
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"    the default tolerance ({ClusterSettingAdvisorTolerance:G3}) {(m.BFloat16Error <= ClusterSettingAdvisorTolerance ? "accepts" : "refuses")} the measured {m.BFloat16Error:G3}"));
@@ -204,10 +204,10 @@ internal abstract partial class DesktopTests : Tests
             $"accumulation by {factor} from the whole exposed time: {accumulate.Value} ({accumulate.Reason})");
     }
 
-    private static void ClusterAdvisorHierarchicalAndBuckets(Device device)
+    private static void ClusterAdvisorHierarchicalAndBuckets(Device device, string link)
     {
         var options = AdvisorOptions();
-        var (seen, _) = AdvisorRun(NodesOf([2, 2], device.ToString(), "ethernet-1g"), options);
+        var (seen, _) = AdvisorRun(NodesOf([2, 2], device.ToString(), link), options);
         var m = seen.Measures.Single();
         Console.WriteLine($"    ring over 2 nodes of 2: {Describe(m)}");
         var hierarchical = seen.Cluster.Where(s => s.Setting == "ClusterOptions.Collective").ToList();
@@ -215,7 +215,7 @@ internal abstract partial class DesktopTests : Tests
             $"hierarchical suggested for ring over 2 nodes: {string.Join(" | ", hierarchical.Select(s => s.Reason))}");
 
         var pinned = AdvisorOptions() with { BucketBytes = 64L << 20 };
-        var (buckets, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), "ethernet-1g"), pinned);
+        var (buckets, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), link), pinned);
         var b = buckets.Measures.Single();
         Console.WriteLine($"    one pinned bucket: {Describe(b)}");
         var size = buckets.Cluster.Where(s => s.Setting == "ClusterOptions.BucketBytes").ToList();
@@ -224,16 +224,17 @@ internal abstract partial class DesktopTests : Tests
             $"a bucket size under the gradients' {b.GradientBytes} B suggested for one pinned bucket: {string.Join(" | ", size.Select(s => $"{s.Value}: {s.Reason}"))}");
         Console.WriteLine($"    suggested bucket size {size[0].Value}: {size[0].Reason}");
 
-        var flat = AdvisorRun(NodesOf([2, 2], device.ToString(), "ethernet-1g"), AdvisorOptions() with { Collective = "hierarchical" }).Seen;
+        var flat = AdvisorRun(NodesOf([2, 2], device.ToString(), link), AdvisorOptions() with { Collective = "hierarchical" }).Seen;
         Check(flat.Cluster.All(s => s.Setting != "ClusterOptions.Collective"), "hierarchical set: not suggested again");
     }
 
-    private static void ClusterAdvisorChangesNothing(Device device)
+    private static void ClusterAdvisorChangesNothing(Device device, string link)
     {
-        var topology = NodesOf([1, 1], device.ToString(), "ethernet-1g");
+        var topology = NodesOf([1, 1], device.ToString(), link);
         var (on, onRanks) = AdvisorRun(topology, AdvisorOptions());
         var (off, offRanks) = AdvisorRun(topology, AdvisorOptions() with { Suggest = false });
-        Check(on.Measures.Count == 1 && on.Cluster.Count > 0 && off.Measures.Count == 0 && off.Suggestions.Count == 0, "measured with a listener, nothing with IDRAK_CLUSTER_SUGGEST=0");
+        Check(on.Measures.Count == 1 && on.Cluster.Count > 0, $"measured with a listener: {on.Measures.Count} measurement(s), {on.Cluster.Count} suggestion(s) ({string.Join("; ", on.Measures.Select(Describe))})");
+        Check(off.Measures.Count == 0 && off.Suggestions.Count == 0, $"nothing with IDRAK_CLUSTER_SUGGEST=0: {off.Measures.Count} measurement(s), {off.Suggestions.Count} suggestion(s)");
         for (int r = 0; r < onRanks.Length; r++)
         {
             Check(onRanks[r].Weights.SequenceEqual(offRanks[r].Weights) && onRanks[r].Losses.SequenceEqual(offRanks[r].Losses),
