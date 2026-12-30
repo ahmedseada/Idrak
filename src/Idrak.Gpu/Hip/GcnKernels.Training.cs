@@ -95,6 +95,7 @@ namespace Idrak.Gpu.Hip;
 // | group_reduce_part_f32  | a, b, part; outer, groups, inner, chunks, hasb                              | groups x chunks (or fewer)          | element               | 3     | 8     |
 // | group_reduce_final_f32 | part, suma, sumab; groups, chunks, hasb                                     | groups (or fewer)                   | chunk                 | 2     | 8     |
 // | group_scale_shift_f32  | x, scale, shift, y; groups, inner, flags, n                                 | element-wise                        | element               | 2     | 16    |
+// | softplus_decay_f32     | input, shift, lograte, output; columns, n                                   | single, n = rows x columns          | element               | 60    | 16    |
 // | weight_norm_f32        | gain, direction, weight; cols, n                                            | rows (or fewer)                     | element               | 3     | 12    |
 // | weight_norm_bwd_f32    | gain, direction, dweight, dgain, ddirection; cols, flags, n                 | rows (or fewer)                     | element               | 8     | 24    |
 // | attn_bwd_d_f32         | o, dout, dd; dim, n                                                         | single, n = rows (a work-item a row) | element              | 2     | 8     |
@@ -176,6 +177,7 @@ internal static partial class GcnKernels
         GroupReducePart(),
         GroupReduceFinal(),
         GroupScaleShift(),
+        SoftplusDecay(),
         WeightNorm(),
         WeightNormBackward(),
         .. TrainingAttention(),
@@ -1144,6 +1146,39 @@ internal static partial class GcnKernels
                 """));
             string accumulate = TrainingFlagMask(w, e.Values[2], 2);
             w.I(TrainingText($"v_cndmask_b32_e64 {e.Out[3]}, {v}, {sum}, {accumulate}"));
+        });
+
+    // output = exp(-(exp(lograte[c]) · softplus(input + shift[c]))), c = i mod columns: relu_f32's, abs_f32's, sigmoid_f32's,
+    // log_f32's and exp_f32's own steps one after another, so their bits.
+    private static GcnKernelSource SoftplusDecay() =>
+        TrainingElementwise("softplus_decay_f32", new(["input", "shift", "lograte", "output"], ["columns"], [0], [3])
+        {
+            Index = true,
+            Single = true,
+            Divisors = [0],
+        }, (w, e) =>
+        {
+            var (_, column) = TrainingDivMod(w, e.Index, e.Values[0], e.Reciprocals[0]);
+            string at = w.V(), shift = w.V(), rate = w.V(), x = w.V(), above = w.V(), size = w.V(), share = w.V(), log = w.V(), softplus = w.V();
+            w.I(TrainingText($"""
+                v_lshlrev_b32_e32 {at}, 2, {column}
+                global_load_dword {shift}, {at}, {e.Pointers[1]}
+                global_load_dword {rate}, {at}, {e.Pointers[2]}
+                v_add_f32_e32 {x}, {e.In[0]}, {shift}
+                v_cmp_ge_f32_e32 vcc, 0, {x}
+                v_cndmask_b32_e64 {above}, {x}, 0, vcc
+                v_and_b32_e32 {size}, 0x7fffffff, {x}
+                """));
+            w.Sigmoid(share, size);
+            w.Log(log, share);
+            string speed = w.V(), exponent = w.V();
+            w.Exp(speed, rate);
+            w.I(TrainingText($"""
+                v_sub_f32_e32 {softplus}, {above}, {log}
+                v_xor_b32_e32 {speed}, 0x80000000, {speed}
+                v_mul_f32_e32 {exponent}, {softplus}, {speed}
+                """));
+            w.Exp(e.Out[3], exponent);
         });
 
     // y[o, j] (+)= scale · Σ_d x[o, d, j] (n = outer · inner): a work-item an output, the dimension in order (the CPU's

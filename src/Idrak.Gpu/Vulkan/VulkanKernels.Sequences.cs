@@ -146,6 +146,23 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
+        // The element-wise kernels' sigmoid, log and exp in one invocation, every operation between them rounded on its own (the
+        // builder's), so the bits are those kernels' one after another.
+        yield return ("softplus_decay", () =>
+        {
+            var k = new KernelBuilder("softplus_decay", Block);
+            var (input, shift, logRate, output) = (k.Buffer("input"), k.Buffer("shift"), k.Buffer("logRate"), k.Buffer("output"));
+            var (n, columns) = (k.PushInt("n"), k.PushInt("columns"));
+            Grid(k, n, i =>
+            {
+                var c = i % columns;
+                var x = input[i] + shift[c];
+                var softplus = k.Max(x, k.Float(0f)) - k.Log(Sigmoid(k, k.Abs(x)));
+                output[i] = k.Exp(softplus * -k.Exp(logRate[c]));
+            });
+            return k.Build();
+        });
+
         // The history's positions, oldest first, each from the position `steps` later (its own while there is one, then the
         // input's), so an invocation reads a position before it writes it.
         yield return ("causal_history", () =>

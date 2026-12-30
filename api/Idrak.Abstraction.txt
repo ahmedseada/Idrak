@@ -2362,6 +2362,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public virtual void SoftmaxBackwardKernel(Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int rows, int cols, bool log)
   public virtual void SoftmaxCrossEntropyRowsKernel(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage weights, Idrak.Abstraction.Devices.Storage losses, int rows, int vocabulary, float scale)
   public virtual void SoftmaxKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int rows, int cols, bool log)
+  public virtual void SoftplusDecayKernel(Idrak.Abstraction.Devices.Storage input, Idrak.Abstraction.Devices.Storage shift, Idrak.Abstraction.Devices.Storage logRate, Idrak.Abstraction.Devices.Storage output, int rows, int columns)
   public virtual void StoredGatherKernel(Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary, Idrak.Abstraction.StoredScales layout)
   public virtual void StoredMatMulKernel(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.StoredScales layout)
   public virtual void StoredMatMulTransposedKernel(Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage dx, int m, int n, int k, Idrak.Abstraction.StoredScales layout)
@@ -2511,6 +2512,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void Softmax(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int rows, int cols, bool log)
   public void SoftmaxBackward(Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int rows, int cols, bool log)
   public void SoftmaxCrossEntropyRows(Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage weights, Idrak.Abstraction.Devices.Storage losses, int rows, int vocabulary, float scale)
+  public void SoftplusDecay(Idrak.Abstraction.Devices.Storage input, Idrak.Abstraction.Devices.Storage shift, Idrak.Abstraction.Devices.Storage logRate, Idrak.Abstraction.Devices.Storage output, int rows, int columns)
   public void StoredGather(Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary, Idrak.Abstraction.StoredScales layout)
   public void StoredMatMul(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.StoredScales layout)
   public void StoredMatMulTransposed(Idrak.Abstraction.Devices.Storage g, Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage dx, int m, int n, int k, Idrak.Abstraction.StoredScales layout)
@@ -6526,6 +6528,7 @@ public static class Idrak.Abstraction.Operations.OperationKernels
   nested Idrak.Abstraction.Operations.OperationKernels.Softmax (below)
   nested Idrak.Abstraction.Operations.OperationKernels.SoftmaxBackward (below)
   nested Idrak.Abstraction.Operations.OperationKernels.SoftmaxCrossEntropyRows (below)
+  nested Idrak.Abstraction.Operations.OperationKernels.SoftplusDecay (below)
   nested Idrak.Abstraction.Operations.OperationKernels.StoredGather (below)
   nested Idrak.Abstraction.Operations.OperationKernels.StoredMatMul (below)
   nested Idrak.Abstraction.Operations.OperationKernels.StoredMatMulTransposed (below)
@@ -6864,6 +6867,8 @@ public delegate void Idrak.Abstraction.Operations.OperationKernels.SoftmaxBackwa
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.SoftmaxCrossEntropyRows(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage logits, Idrak.Abstraction.Devices.Storage targets, Idrak.Abstraction.Devices.Storage weights, Idrak.Abstraction.Devices.Storage losses, int rows, int vocabulary, float scale)
 
+public delegate void Idrak.Abstraction.Operations.OperationKernels.SoftplusDecay(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage input, Idrak.Abstraction.Devices.Storage shift, Idrak.Abstraction.Devices.Storage logRate, Idrak.Abstraction.Devices.Storage output, int rows, int columns)
+
 public delegate void Idrak.Abstraction.Operations.OperationKernels.StoredGather(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage indices, Idrak.Abstraction.Devices.Storage y, int count, int dim, int vocabulary, Idrak.Abstraction.StoredScales layout)
 
 public delegate void Idrak.Abstraction.Operations.OperationKernels.StoredMatMul(Idrak.Abstraction.Devices.Backend backend, Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage weight, Idrak.Abstraction.Devices.Storage? scales, Idrak.Abstraction.Devices.Storage? zeros, Idrak.Abstraction.Devices.Storage y, int m, int n, int k, Idrak.Abstraction.StoredScales layout)
@@ -7060,6 +7065,7 @@ public static class Idrak.Abstraction.Operations.Ops
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.Softmax> Softmax
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SoftmaxBackward> SoftmaxBackward
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SoftmaxCrossEntropyRows> SoftmaxCrossEntropyRows
+  public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.SoftplusDecay> SoftplusDecay
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.StoredGather> StoredGather
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.StoredMatMul> StoredMatMul
   public static readonly Idrak.Abstraction.Operations.Operation<Idrak.Abstraction.Operations.OperationKernels.StoredMatMulTransposed> StoredMatMulTransposed
@@ -7909,6 +7915,7 @@ public sealed class Idrak.Abstraction.Tensor : System.IDisposable
   public Idrak.Abstraction.Tensor Silu(float scale)
   public Idrak.Abstraction.Tensor Sin()
   public Idrak.Abstraction.Tensor Softmax()
+  public Idrak.Abstraction.Tensor SoftplusDecay(Idrak.Abstraction.Tensor shift, Idrak.Abstraction.Tensor logRate)
   public Idrak.Abstraction.Tensor Sqrt()
   public Idrak.Abstraction.Tensor Square()
   public Idrak.Abstraction.Tensor Sum()

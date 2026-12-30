@@ -24,10 +24,11 @@ namespace Idrak.Gpu.Cuda;
 // | gated_delta_f32     | as gated_delta_K, keydim after keyrun                                                           | a column of a head        |
 // | causal_depthwise_f32| input, history, taps, output; steps, channels, kernel, dilation, silu; n                        | a channel of a step       |
 // | causal_history_f32  | input, history; steps, channels, before; n                                                      | a channel of a row        |
+// | softplus_decay_f32  | input, shift, lograte, output; columns; n                                                       | an element                |
 internal static partial class PtxKernels
 {
     /// <summary>The kernels of this file in the main module.</summary>
-    public static readonly string[] SequenceNames = ["gated_delta_f32", "causal_depthwise_f32", "causal_history_f32"];
+    public static readonly string[] SequenceNames = ["gated_delta_f32", "causal_depthwise_f32", "causal_history_f32", "softplus_decay_f32"];
 
     /// <summary>The largest key size whose memory column a thread keeps in registers through a run (a thread has at most 255).</summary>
     public const int DeltaKeysHeld = 192;
@@ -313,6 +314,33 @@ internal static partial class PtxKernels
             add.u32 %r8, %r8, 1;
             setp.lt.u32 %p2, %r8, %s_before;
             @%p2 bra CH_NEXT;
+            """);
+
+        // The steps of sigmoid_f32, log_f32 and exp_f32, each rounded on its own (.rn: ptxas fuses none), so the bits are those
+        // kernels' one after another. The three values are loaded together (rule 80).
+        Elementwise(sb, "softplus_decay_f32", ["input", "shift", "lograte", "output"], [("u32", "columns")],
+            $"""
+            rem.u32 %r4, %i, %s_columns;
+            mul.wide.u32 %rd1, %r4, 4;
+            add.u64 %rd2, %b_shift, %rd1;
+            add.u64 %rd3, %b_lograte, %rd1;
+            ld.global.f32 %f1, [%a_input];
+            ld.global.f32 %f2, [%rd2];
+            ld.global.f32 %f3, [%rd3];
+            add.rn.f32 %f1, %f1, %f2;
+            max.f32 %f4, %f1, {Zero};
+            abs.f32 %f5, %f1;
+            {SigmoidQuick("%f6", "%f5")}
+            lg2.approx.ftz.f32 %f6, %f6;
+            mul.rn.f32 %f6, %f6, {Ln2};
+            sub.rn.f32 %f4, %f4, %f6;
+            mul.rn.f32 %f3, %f3, {Log2E};
+            ex2.approx.ftz.f32 %f3, %f3;
+            neg.f32 %f3, %f3;
+            mul.rn.f32 %f4, %f4, %f3;
+            mul.rn.f32 %f4, %f4, {Log2E};
+            ex2.approx.ftz.f32 %f4, %f4;
+            st.global.f32 [%a_output], %f4;
             """);
     }
 }

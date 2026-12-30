@@ -55,6 +55,23 @@ internal sealed unsafe partial class CudaBackend
         return function;
     }))).Value;
 
+    public override void SoftplusDecayKernel(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        long n = (long)rows * columns;
+        if (n <= 0)
+        {
+            return;
+        }
+
+        if (n > int.MaxValue)
+        {
+            base.SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+            return;
+        }
+
+        Launch1D(K("softplus_decay_f32"), (int)n, P(input), P(shift), P(logRate), P(output), U(columns), U((int)n));
+    }
+
     public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation,
         bool silu)
     {

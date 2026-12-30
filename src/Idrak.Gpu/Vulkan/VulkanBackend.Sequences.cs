@@ -45,6 +45,23 @@ internal sealed partial class VulkanBackend
         DispatchKernel(kernel, GridGroups(columns), 1, 1, [queries, keys, values, decay, rate, state, output], constants.Bytes);
     }
 
+    public override void SoftplusDecayKernel(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        if (rows <= 0 || columns <= 0)
+        {
+            return;
+        }
+
+        if (!Fit(input, shift, logRate, output))
+        {
+            base.SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+            return;
+        }
+
+        Span<byte> push = stackalloc byte[8];
+        Grid("softplus_decay", rows * columns, [input, shift, logRate, output], new Push(push).I(rows * columns).I(columns).Bytes);
+    }
+
     public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation,
         bool silu)
     {
