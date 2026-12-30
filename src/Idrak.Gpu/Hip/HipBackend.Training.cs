@@ -27,7 +27,7 @@ internal sealed unsafe partial class HipBackend
     // Rows of a column sum one block adds (CUDA's 64): several chunks are folded in chunk order by fold_chunks_f32.
     private const int ColumnChunk = 64;
 
-    /// <summary>The cost of a training kernel from the table at the top of GcnKernels.Training.cs; (0, 0) for another.</summary>
+    /// <summary>The cost of a training kernel from the tables at the top of GcnKernels.Training.cs and GcnKernels.Sequences.cs; (0, 0) for another.</summary>
     internal static (double Flops, double Bytes) TrainingCost(string kernel) => kernel switch
     {
         "sigmoid_bwd_f32" or "tanh_bwd_f32" or "square_bwd_f32" => (3, 16),
@@ -67,6 +67,9 @@ internal sealed unsafe partial class HipBackend
         "norm_apply_f32" => (3, 16),
         "group_scale_shift_f32" => (2, 16),
         "softplus_decay_f32" => (60, 16),
+        "causal_depthwise_f32" => (2, 8),
+        "causal_step_f32" => (2, 16),
+        "causal_history_f32" => (0, 8),
         "weight_norm_f32" => (3, 12),
         "weight_norm_bwd_f32" => (8, 24),
         "attn_bwd_d_f32" => (2, 8),
