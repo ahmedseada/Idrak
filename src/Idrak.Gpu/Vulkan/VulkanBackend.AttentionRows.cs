@@ -141,10 +141,8 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
             }
 
             void Run(int c) => RunRowsAttention(c, format, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
-            if (Settle(key, WithWidth(Width, TiledDecode), fallback, Run))
-            {
-                chosen = Tune(key, candidates, fallback, Run);
-            }
+            bool settled = Settle(key, WithWidth(Width, TiledDecode), fallback, Run);
+            chosen = Tune(key, candidates, fallback, Run, settled);
         });
         return chosen;
     }

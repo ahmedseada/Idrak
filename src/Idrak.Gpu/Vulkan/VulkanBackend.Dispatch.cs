@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Diagnostics;
 using Idrak.Gpu.Abstractions;
 using static Idrak.Gpu.Vulkan.VulkanDriver;
 
@@ -249,6 +250,12 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     private void Enqueue(VulkanKernel kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> pushConstants,
         ReadOnlySpan<long> windows, Storage? counts, long countsOffset, ReadOnlySpan<Storage?> reads = default)
     {
+        if (t_named is { } named)
+        {
+            named.Add(kernel);                                                 // which kernels a run takes, not the run (BuildTogether)
+            return;
+        }
+
         int bindings = kernel.Bindings;
         lock (_gate)
         {
@@ -766,6 +773,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
 
         ThrowIfRefused(kernel);                                                // asked once per process (VulkanBackend.Refusals.cs)
+        long began = Stopwatch.GetTimestamp();
         var (module, layout) = ModuleOf(kernel);
         try
         {
@@ -778,6 +786,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         finally
         {
             vkDestroyShaderModule(_device, module, null);
+            t_building += Stopwatch.GetTimestamp() - began;                    // no part of what a candidate takes (VulkanBackend.KernelTrials.cs)
         }
     }
 

@@ -26,11 +26,76 @@ public static class Autograd
     [ThreadStatic]
     private static int t_firstPassDepth;
 
-    [ThreadStatic]
-    private static List<int>? t_recordedChoices;
+    // The choices of a pass: pairs of what a choice was for and the choice, in the order they were made. One left open is
+    // kept under the complement of what it is for until its last word comes (RecordChoice).
+    internal sealed class RecordedChoices(List<int> choices)
+    {
+        // How many are open: while none is, a choice is only added.
+        private int _open;
+
+        public void Add(int what, int choice, bool open)
+        {
+            if (!open && _open > 0)
+            {
+                for (int i = choices.Count - 2; i >= 0; i -= 2)
+                {
+                    if (choices[i] == what)
+                    {
+                        break;                                             // the last one for it has its last word: this is another
+                    }
+
+                    if (choices[i] == ~what)
+                    {
+                        (choices[i], choices[i + 1]) = (what, choice);
+                        _open--;
+                        return;
+                    }
+                }
+            }
+
+            _open += open ? 1 : 0;
+            choices.Add(open ? ~what : what);
+            choices.Add(choice);
+        }
+    }
+
+    // A recompute asks for the choices in the order its first pass made them, so the next one is the one asked for. One the
+    // recompute does not ask for again (a measured path whose outcome was kept too) is passed over; one asked for in another
+    // order takes the last the first pass made for it.
+    internal sealed class ReplayedChoices(IReadOnlyList<int> choices)
+    {
+        private int _next;
+
+        public bool TryTake(int what, out int choice)
+        {
+            for (int i = _next; i + 1 < choices.Count; i += 2)
+            {
+                if (choices[i] == what || choices[i] == ~what)
+                {
+                    (_next, choice) = (i + 2, choices[i + 1]);
+                    return true;
+                }
+            }
+
+            for (int i = _next - 2; i >= 0; i -= 2)
+            {
+                if (choices[i] == what || choices[i] == ~what)
+                {
+                    choice = choices[i + 1];
+                    return true;
+                }
+            }
+
+            choice = 0;
+            return false;
+        }
+    }
 
     [ThreadStatic]
-    private static Queue<int>? t_replayedChoices;
+    private static RecordedChoices? t_recordedChoices;
+
+    [ThreadStatic]
+    private static ReplayedChoices? t_replayedChoices;
 
     /// <summary>
     /// Whether a pass the backward pass runs again with recording (an activation checkpoint's first pass,
@@ -42,23 +107,24 @@ public static class Autograd
     /// <summary>
     /// Turns gradient recording off on this thread until disposed, for a pass the backward pass runs again with recording
     /// (activation checkpointing): operations compute as they do while recording (<see cref="IsFirstPass"/>), and each
-    /// choice that hangs on the device's state at the time (a measured path, the memory free) goes into
-    /// <paramref name="choices"/>, which <see cref="Replay"/> hands to the recompute in the same order.
+    /// choice that hangs on the device's state at the time (a measured path or kernel, the memory free;
+    /// <see cref="RecordChoice"/>) goes into <paramref name="choices"/>, which <see cref="Replay"/> hands to the recompute.
     /// </summary>
-    /// <param name="choices">Receives the pass's choices, in order.</param>
+    /// <param name="choices">Receives the pass's choices, in order: for each what it was for, then the choice.</param>
     public static ChoiceScope FirstPass(List<int> choices)
     {
         ArgumentNullException.ThrowIfNull(choices);
         var scope = new ChoiceScope(t_recordedChoices, t_replayedChoices, firstPass: true);
         t_disabledDepth++;
         t_firstPassDepth++;
-        t_recordedChoices = choices;                                       // a recompute's queue goes on being read
+        t_recordedChoices = new RecordedChoices(choices);                  // a recompute's go on being read
         return scope;
     }
 
     /// <summary>
-    /// Until disposed, the operations on this thread that make a choice <see cref="FirstPass"/> records take
-    /// <paramref name="choices"/> in order instead of choosing again (the recompute of a checkpointed pass).
+    /// Until disposed, the operations on this thread that make a choice <see cref="FirstPass"/> records take the one in
+    /// <paramref name="choices"/> instead of choosing again (the recompute of a checkpointed pass): it runs exactly the kernels
+    /// the first pass ran, whatever was measured in between.
     /// </summary>
     /// <param name="choices">What the first pass recorded.</param>
     public static ChoiceScope Replay(IReadOnlyList<int> choices)
@@ -66,16 +132,29 @@ public static class Autograd
         ArgumentNullException.ThrowIfNull(choices);
         var scope = new ChoiceScope(t_recordedChoices, t_replayedChoices, firstPass: false);
         t_recordedChoices = null;
-        t_replayedChoices = new Queue<int>(choices);
+        t_replayedChoices = new ReplayedChoices(choices);
         return scope;
     }
 
-    // The choice a recompute replays, if one is left to replay on this thread.
-    internal static bool TryReplayChoice(out int choice)
+    /// <summary>
+    /// Whether this thread runs a pass whose choices are kept or replayed (<see cref="FirstPass"/>, <see cref="Replay"/>). A
+    /// device (or an operation) that picks one of several kernels by what it measured, or by its state at the time, then asks
+    /// <see cref="TryReplayChoice"/> before it chooses and hands what it chose to <see cref="RecordChoice"/>; false, and
+    /// neither is needed, in every other pass.
+    /// </summary>
+    public static bool KeepsChoices => t_recordedChoices is not null || t_replayedChoices is not null;
+
+    /// <summary>
+    /// The choice the first pass made for <paramref name="what"/>, while its recompute runs on this thread; false when it made
+    /// none (choose then as in any pass). It is kept for a pass recorded inside the recompute too.
+    /// </summary>
+    /// <param name="what">What the choice is for: a number of the operation, its shape and its device (a hash), the same in both passes.</param>
+    /// <param name="choice">The choice.</param>
+    public static bool TryReplayChoice(int what, out int choice)
     {
-        if (t_replayedChoices is { Count: > 0 } replayed)
+        if (t_replayedChoices is { } replayed && replayed.TryTake(what, out choice))
         {
-            choice = replayed.Dequeue();
+            t_recordedChoices?.Add(what, choice, open: false);
             return true;
         }
 
@@ -83,17 +162,38 @@ public static class Autograd
         return false;
     }
 
-    // Keeps a choice for the recompute while a first pass records on this thread.
-    internal static void RecordChoice(int choice) => t_recordedChoices?.Add(choice);
+    /// <summary>
+    /// Keeps the choice made for <paramref name="what"/> for the recompute, while a first pass runs on this thread; nothing is
+    /// done otherwise.
+    /// </summary>
+    /// <param name="what">What the choice is for, as for <see cref="TryReplayChoice"/>.</param>
+    /// <param name="choice">The choice.</param>
+    /// <param name="open">
+    /// It may not be the last word (what runs unless a measurement that follows says otherwise): the next choice for
+    /// <paramref name="what"/> that is not open takes its place, and it stands when none comes.
+    /// </param>
+    public static void RecordChoice(int what, int choice, bool open = false) => t_recordedChoices?.Add(what, choice, open);
 
-    /// <summary>Restores what <see cref="FirstPass"/> or <see cref="Replay"/> changed when disposed.</summary>
+    /// <summary>
+    /// Until disposed, no choice made on this thread is kept or replayed: for runs that are not the pass's own (candidates
+    /// being timed).
+    /// </summary>
+    public static ChoiceScope PauseChoices()
+    {
+        var scope = new ChoiceScope(t_recordedChoices, t_replayedChoices, firstPass: false);
+        (t_recordedChoices, t_replayedChoices) = (null, null);
+        return scope;
+    }
+
+    /// <summary>Restores what <see cref="FirstPass"/>, <see cref="Replay"/> or <see cref="PauseChoices"/> changed when disposed.</summary>
     public readonly struct ChoiceScope : IDisposable
     {
-        private readonly List<int>? _recorded;
-        private readonly Queue<int>? _replayed;
+        private readonly RecordedChoices? _recorded;
+        private readonly ReplayedChoices? _replayed;
         private readonly bool _firstPass;
 
-        internal ChoiceScope(List<int>? recorded, Queue<int>? replayed, bool firstPass) => (_recorded, _replayed, _firstPass) = (recorded, replayed, firstPass);
+        internal ChoiceScope(RecordedChoices? recorded, ReplayedChoices? replayed, bool firstPass) =>
+            (_recorded, _replayed, _firstPass) = (recorded, replayed, firstPass);
 
         /// <inheritdoc />
         public void Dispose()

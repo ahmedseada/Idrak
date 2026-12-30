@@ -54,6 +54,9 @@ public static class AttentionPaths
 
 public sealed partial class Tensor
 {
+    // What AttentionFastest's choice of path is for, among a pass's choices (Autograd.RecordChoice).
+    private const int PathChoice = 0x61747470;
+
     /// <summary>
     /// <see cref="AttentionSpans"/>, or the same attention through the full scores (q · keysᵀ, softmax with the mask,
     /// · values) where that is faster on the device: the device measures both once per shape and precision and keeps the
@@ -92,8 +95,16 @@ public sealed partial class Tensor
         // A checkpoint's recompute takes the path its first pass took (the measured choice and the memory free may differ
         // by then), so both give the same bits (Autograd.FirstPass).
         int tables = q.Rank == 3 && q._shape[1] > 0 ? Math.Max(1, starts.Size / q._shape[1]) : 1;
-        bool composed = Autograd.TryReplayChoice(out int replayed) ? replayed != 0 : ComposedChosen(q, keys, values, starts, ends, scale, everyKey, mask, out tables);
-        Autograd.RecordChoice(composed ? 1 : 0);
+        bool composed;
+        if (Autograd.TryReplayChoice(PathChoice, out int replayed))
+        {
+            composed = replayed != 0;
+        }
+        else
+        {
+            composed = ComposedChosen(q, keys, values, starts, ends, scale, everyKey, mask, out tables);
+            Autograd.RecordChoice(PathChoice, composed ? 1 : 0);
+        }
         return composed
             ? ComposedAttention(q, keys, values, everyKey ? null : mask, scale, tables)
             : AttentionSpans(q, keys, values, starts, ends, scale);

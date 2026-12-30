@@ -178,6 +178,7 @@ internal static partial class MauiTests
         GpuStackBytes = 4096,
         WorkspaceShare = 0.25,
         TuningBudgetMs = 200,
+        TuningChangeGain = 0.25,
         TuningNeighbourOctaves = 2,
         LookupTables = "host",
         CpuVectors = CpuVectorPaths.Portable,
@@ -203,7 +204,8 @@ internal static partial class MauiTests
                   && ComputeResources.OffloadReturnHeadroom == 32L << 20, "memory limits in MiB to bytes");
             Check(ComputeResources.OffloadToHostMemory == !offload, "offload");
             Check(ComputeResources.GpuChunkBytes == 8L << 20 && ComputeResources.GpuStackBytes == 4096, "GPU chunk and stack");
-            Check(ComputeResources.WorkspaceShare == 0.25 && ComputeResources.TuningBudget == TimeSpan.FromMilliseconds(200) && ComputeResources.TuningNeighbourOctaves == 2,
+            Check(ComputeResources.WorkspaceShare == 0.25 && ComputeResources.TuningBudget == TimeSpan.FromMilliseconds(200) && ComputeResources.TuningChangeGain == 0.25
+                  && ComputeResources.TuningNeighbourOctaves == 2,
                 "workspace and tuning");
             Check(ComputeResources.LookupTables == LookupTablePlacement.HostMemory, $"lookup tables {ComputeResources.LookupTables}");
             Check(ComputeResources.CpuVectors == CpuVectorPaths.Portable, $"vector paths {ComputeResources.CpuVectors}");
@@ -307,7 +309,7 @@ internal static partial class MauiTests
         IdrakSetting Find(string key) => IdrakMauiSettings.Definitions.Single(s => s.Key == key);
         var options = new IdrakMauiOptions();
         foreach (var (key, text) in new[] { ("cpu_threads", "0"), ("cpu_threads", "two"), ("workspace_share", "1.5"), ("cache_folder", "relative/folder"), ("device", "vulkan:x"),
-                     ("theme", "blue"), ("offload", "maybe"), ("lookup_tables", "disk"), ("cpu_vectors", "fast"), ("tuning_budget_ms", "0"), ("unload_models_at", "never"), ("storage_headroom_mb", "-1"),
+                     ("theme", "blue"), ("offload", "maybe"), ("lookup_tables", "disk"), ("cpu_vectors", "fast"), ("tuning_budget_ms", "0"), ("tuning_change_gain", "1.5"), ("unload_models_at", "never"), ("storage_headroom_mb", "-1"),
                      ("packed_cache", "maybe"), ("packed_cache_folder", "relative/folder") })
         {
             bool refused = false;

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
@@ -326,8 +327,25 @@ internal sealed unsafe partial class CudaBackend
     // (decoding attention at filled lengths 64 ... capacity).
     // `ready` (cold): a short untimed run of the candidate between the flush and its timed one, for what stays in the cache
     // from call to call while the weights do not: its code, its tables, the input.
-    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0, Action<int>? ready = null) =>
-        TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts, ready);
+    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0, Action<int>? ready = null)
+    {
+        if (!Autograd.KeepsChoices)
+        {
+            return TryKnown(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts, ready);
+        }
+
+        if (Autograd.TryReplayChoice(What(key), out int choice))
+        {
+            return candidates.Contains(choice) ? choice : fallback;
+        }
+
+        choice = TryKnown(key, candidates, fallback, out int known) ? known : TuneMeasured(key, candidates, fallback, run, cold, part, parts, ready);
+        Autograd.RecordChoice(What(key), choice);                          // the last word, after what TryTuned kept
+        return choice;
+    }
+
+    // What the choice for `key` is for, among a checkpointed pass's choices (Autograd.RecordChoice).
+    private int What(TuneKey key) => HashCode.Combine(RuntimeHelpers.GetHashCode(this), key);
 
     // Measurements one at a time on a device: they share the timing events and the work stream, and two threads measuring
     // at once read each other's events (CUDA_ERROR_NOT_READY) and time each other's kernels. Reentrant: a candidate's first
@@ -343,7 +361,7 @@ internal sealed unsafe partial class CudaBackend
         lock (_measuring)
         {
             // Another thread may have measured it while this one waited.
-            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts, ready);
+            return TryKnown(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts, ready);
         }
     }
 
@@ -364,6 +382,7 @@ internal sealed unsafe partial class CudaBackend
     {
         MakeCurrent();
         using var use = UseStream();
+        using var paused = Autograd.PauseChoices();                        // the candidates' runs are not the pass's
         if (_tuneEvents.Start == IntPtr.Zero)
         {
             Check(cuEventCreate(out var start, 0), nameof(cuEventCreate));
@@ -396,8 +415,27 @@ internal sealed unsafe partial class CudaBackend
     // What Tune returns without measuring: the formula's choice with IDRAK_AUTOTUNE=0, a choice measured before or read
     // from the cache file (when one of `candidates`), the only candidate, or the formula's choice while nothing can be
     // measured. False when Tune would measure: per-token callers ask this first and prepare the candidates' runs (their
-    // closures, scratch memory) only then.
+    // closures, scratch memory) only then. In a checkpoint's recompute what its first pass ran, whatever is known now: a first
+    // pass may have had no room to measure (its formula's choice ran), and a call after it may have had.
     private bool TryTuned(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
+    {
+        if (!Autograd.KeepsChoices)
+        {
+            return TryKnown(key, candidates, fallback, out choice);
+        }
+
+        if (Autograd.TryReplayChoice(What(key), out choice))
+        {
+            choice = candidates.Contains(choice) ? choice : fallback;
+            return true;
+        }
+
+        bool known = TryKnown(key, candidates, fallback, out choice);
+        Autograd.RecordChoice(What(key), choice, open: true);              // Tune has the last word, when it comes to that
+        return known;
+    }
+
+    private bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
     {
         choice = fallback;
         if (!Autotune)

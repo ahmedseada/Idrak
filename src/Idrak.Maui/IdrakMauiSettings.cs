@@ -246,6 +246,8 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             IdrakSettingKind.Number, o => Text(o.WorkspaceShare), (o, t) => o.WorkspaceShare = Fraction(t), placeholder: "the library's", range: (0.05, 1, 0.05)),
         new("tuning_budget_ms", "Tuning budget (ms)", "How long one call may measure a kernel choice; the next calls go on with it (ComputeResources.TuningBudget, IDRAK_TUNE_BUDGET_MS).",
             IdrakSettingKind.Number, o => Text(o.TuningBudgetMs), (o, t) => o.TuningBudgetMs = Real(t, exclusiveMinimum: 0), placeholder: "the library's"),
+        new("tuning_change_gain", "Tuning change gain", "How much faster a kernel must be to replace the one in use, as a share of the time, from 0 to 1 (ComputeResources.TuningChangeGain, IDRAK_TUNE_CHANGE_GAIN).",
+            IdrakSettingKind.Number, o => Text(o.TuningChangeGain), (o, t) => o.TuningChangeGain = Share(t), placeholder: "the library's", range: (0, 1, 0.05)),
         new("tuning_neighbour_octaves", "Tuning reach (octaves)", "How far a measured choice reaches (ComputeResources.TuningNeighbourOctaves, IDRAK_TUNE_NEIGHBOUR_OCTAVES).",
             IdrakSettingKind.Number, o => Text(o.TuningNeighbourOctaves), (o, t) => o.TuningNeighbourOctaves = Real(t, minimum: 0), placeholder: "the library's"),
         new("lookup_tables", "Lookup tables", "Where frozen lookup tables live (ComputeResources.LookupTables, IDRAK_LOOKUP_TABLES).", IdrakSettingKind.Choice,
@@ -469,6 +471,12 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
     {
         double? share = Real(text, exclusiveMinimum: 0);
         return share > 1 ? throw new FormatException($"'{text}' is not in (0, 1].") : share;
+    }
+
+    private static double? Share(string text)
+    {
+        double? share = Real(text, minimum: 0);
+        return share > 1 ? throw new FormatException($"'{text}' is not from 0 to 1.") : share;
     }
 
     private static bool? Switch(string text) => text.ToLowerInvariant() switch

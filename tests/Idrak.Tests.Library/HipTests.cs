@@ -76,6 +76,9 @@ internal abstract partial class Tests
             Check(again.TryKnown(key, all, out int read) && read == E(8, 4), "a new start reads it back for the same device, driver and build");
             Check(!new HipTuningTable(identity, folder).TryKnown(key, HipBackend.PackedCandidates(4, null, 6, 3072), out _),
                 "a kept choice that is not among the shape's candidates now (a setting forces another depth) is not taken");
+            var classMate = HipBackend.PackedCandidates(4, null, 6, 3072);
+            Check(again.TryKnown(key, classMate, E(4, 6), out int own) && own == E(4, 6) && again.TryKnown(key, all, E(4, 6), out own) && own == E(8, 4),
+                "a shape of the class whose candidates do not hold the choice measured runs its formula's, and leaves the choice alone");
             Check(!new HipTuningTable(identity with { Driver = "HIP runtime 6.3.0; driver 2" }, folder).TryKnown(key, all, out _),
                 "another driver's (or device's, or build's) file is not read: measured again");
 

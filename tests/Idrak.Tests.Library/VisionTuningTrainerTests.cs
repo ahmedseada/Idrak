@@ -229,7 +229,7 @@ internal abstract partial class Tests
                 return [.. adapters.SelectMany(a => new[] { a.A.Grad!.ToArray(), a.B.Grad!.ToArray() })];
             }
 
-            var stored = Gradients(checkpointed: false);
+            var stored = Settled(() => Gradients(checkpointed: false));                    // two runs are compared: once no kernel is being measured
             var recomputed = Gradients(checkpointed: true);
             int differ = Enumerable.Range(0, stored.Length).Count(i => !stored[i].SequenceEqual(recomputed[i]));
             Check(differ == 0, $"{family}: {differ} of {stored.Length} adapter gradients differ between checkpointed and stored blocks (largest {Enumerable.Range(0, stored.Length).Max(i => MaxDifference(stored[i], recomputed[i])):G3})");
@@ -250,7 +250,7 @@ internal abstract partial class Tests
                         .. vision.Parameters.Select(p => p.ToArray())];
             }
 
-            var plain = Step(checkpointing: false);
+            var plain = Settled(() => Step(checkpointing: false));
             var checkpointed = Step(checkpointing: true);
             int differ = Enumerable.Range(0, plain.Length).Count(i => !plain[i].SequenceEqual(checkpointed[i]));
             Check(plain.Length == checkpointed.Length && differ == 0, $"{family}: {differ} of {plain.Length} trained tensors differ after a step with and without checkpointing");

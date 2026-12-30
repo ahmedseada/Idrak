@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Numerics;
 using Idrak.Abstraction.Operations;
 
@@ -30,7 +31,9 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     private VulkanKernel KernelAt(string name, int width, bool subgroups) =>
         GeneratedAt(name, width, subgroups && Limits.SubgroupReductions ? Math.Min(width, Limits.Butterfly) : 0) ?? Kernels.GetOrAdd((name, width, subgroups && Limits.SubgroupReductions ? Math.Min(width, Limits.Butterfly) : 0), static key =>
         {
+            long began = Stopwatch.GetTimestamp();
             var k = VulkanKernels.Get(key.Name, key.Width, key.Butterfly);
+            t_building += Stopwatch.GetTimestamp() - began;
             return new VulkanKernel(k.Words, k.Bindings, k.PushBytes, k.Name, k.Writes);
         });
 

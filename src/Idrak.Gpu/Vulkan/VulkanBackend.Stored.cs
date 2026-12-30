@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -296,7 +297,9 @@ internal sealed partial class VulkanBackend
             return known;
         }
 
+        long began = Stopwatch.GetTimestamp();
         var (kernel, tables) = VulkanKernels.Stored(spec, program);
+        t_building += Stopwatch.GetTimestamp() - began;
         return _storedKernels.GetOrAdd(key, new StoredProgram(new VulkanKernel(kernel.Words, kernel.Bindings, kernel.PushBytes, kernel.Name, kernel.Writes), TablesOf(tables)));
     }
 
@@ -759,15 +762,15 @@ internal sealed partial class VulkanBackend
     // block's scale for every value, and was never the fastest), the nearest to the formula's first, as many as the tuning's
     // budget lasts, its small tables bound and inside. It writes its output whole and reads none of it, so it
     // is run where it writes. `values`: the most of a row a pass may take, several times the program's own at the formula's
-    // number of them (0: never several).
-    private Reading MeasureReading(VulkanTuneKey key, StoredFormat format, long row, Reading formula, Action<Reading> run, int values = 0)
+    // number of them (0: never several). `settled`: as Tune's.
+    private Reading MeasureReading(VulkanTuneKey key, StoredFormat format, long row, Reading formula, Action<Reading> run, int values = 0, bool settled = true)
     {
         int fewest = format.Program(StoredFormat.MaxLanes, row)!.Lanes == 1 ? 0 : 1;
         int[] candidates = [.. Enumerable.Range(fewest, StoredFormat.LanePowers - fewest).Select(i => 1 << i)
             .OrderBy(lanes => Math.Abs(System.Numerics.BitOperations.Log2((uint)lanes) - System.Numerics.BitOperations.Log2((uint)formula.Lanes)))
             .SelectMany(lanes => PowersOfTwo(lanes == formula.Lanes ? values / lanes : 1).SelectMany(steps => new[] { new Reading(lanes, false, steps), new Reading(lanes, true, steps) }))
             .Where(reading => Reads(reading, format, row)).Select(reading => reading.Code)];
-        return Reading.Of(Tune(key, candidates, formula.Code, code => run(Reading.Of(code))));
+        return Reading.Of(Tune(key, candidates, formula.Code, code => run(Reading.Of(code)), settled));
     }
 
     // The key of a choice of where a kernel keeps its type's small tables: the type, the form, whether scaled, and the sizes.
@@ -885,8 +888,15 @@ internal sealed partial class VulkanBackend
             return chosen;
         }
 
+        bool asked = !Replayed;
         var kin = key with { B = TuneSizes.Class(m) };
-        return kin != key && TryTuned(kin, out chosen) && MatMay(chosen, m, outputs) ? Keep(key, chosen, [chosen]) : -1;
+        if (kin == key || !TryTuned(kin, out chosen) || !MatMay(chosen, m, outputs))
+        {
+            return -1;
+        }
+
+        // Kept only once the class's is: what it runs while it is being measured is no choice yet, and a recompute makes none.
+        return asked && !Open(kin) ? Keep(key, chosen, [chosen]) : chosen;
     }
 
     // Measures the float32 product (and its reduced-precision kernel) over a panel of the weights laid out as it reads them.
@@ -1192,7 +1202,8 @@ internal sealed partial class VulkanBackend
         {
             Fill(full, 1, Math.Max(0, capacity - steps));
             void Run(Reading reading) => AttendStored(reading, format, q, keys, values, full, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
-            return Settle(() => Run(formula)) ? MeasureReading(key, format, type.RowValues(dim), formula, Run) : formula;
+            bool settled = Settle(key, () => Run(formula));
+            return MeasureReading(key, format, type.RowValues(dim), formula, Run, settled: settled);
         }
         finally
         {
@@ -1259,10 +1270,8 @@ internal sealed partial class VulkanBackend
             }
 
             void Run(int c) => RunStoredAttention(c, cache, variantId, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
-            if (Settle(key, WithWidth(Width, TiledDecode), fallback, Run))
-            {
-                chosen = Tune(key, candidates, fallback, Run);
-            }
+            bool settled = Settle(key, WithWidth(Width, TiledDecode), fallback, Run);
+            chosen = Tune(key, candidates, fallback, Run, settled);
         });
         return chosen;
     }

@@ -134,10 +134,12 @@ public static class ComputeResources
 
     /// <summary>
     /// How long one call may stall while a kernel choice of its shape is measured (a backend that bounds its measurement:
-    /// Vulkan). The next calls of the shape go on where it ran out, each for as long at most, and run the best choice known
-    /// until then; a choice is stored once all its candidates were compared. Where the formula's choice alone takes more than
-    /// half of this, there is no room to compare another with it: it is used, and tried again ever more rarely. 500 ms by
-    /// default; IDRAK_TUNE_BUDGET_MS sets it in milliseconds.
+    /// Vulkan): this long for the candidates' runs, and as long again for the driver building their kernels, which it does once
+    /// a machine; where the candidates round differently they are all built in the first call, side by side, so that the choice
+    /// does not change after it. The next calls of the shape go on where it ran out; until then every call runs the best choice
+    /// the first one knew (<see cref="TuningChangeGain"/>), and a choice is stored once all its candidates were compared. Where
+    /// the formula's choice alone takes more than half of this, there is no room to compare another with it: it is used, and
+    /// tried again ever more rarely. 500 ms by default; IDRAK_TUNE_BUDGET_MS sets it in milliseconds.
     /// </summary>
     public static TimeSpan TuningBudget
     {
@@ -150,6 +152,29 @@ public static class ComputeResources
             }
 
             s_tuningBudget = value;
+        }
+    }
+
+    /// <summary>
+    /// How much faster a kernel must be, as a share of the time, to take the place of the one the calls of its shape run
+    /// already, where the two add in different orders. A shape's first call settles which kernel runs; when the device was busy
+    /// or the time ran out (<see cref="TuningBudget"/>), later calls go on comparing and may find a faster one. Taking it makes
+    /// equal calls before and after it differ in their last bits, once: so a kernel this much faster or more is taken at once,
+    /// and one less so (as any other) is stored for the processes that follow. Kernels that give the same bits take each
+    /// other's place whatever the gain. 0.1 (a tenth) by default; 0 takes every faster kernel, 1 none.
+    /// IDRAK_TUNE_CHANGE_GAIN sets it.
+    /// </summary>
+    public static double TuningChangeGain
+    {
+        get => s_tuningChangeGain;
+        set
+        {
+            if (!(value >= 0) || value > 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The gain a kernel is changed for is in [0, 1].");
+            }
+
+            s_tuningChangeGain = value;
         }
     }
 
@@ -247,6 +272,8 @@ public static class ComputeResources
     private static double s_tuningNeighbourOctaves = EnvironmentDouble("IDRAK_TUNE_NEIGHBOUR_OCTAVES") is { } octaves && octaves >= 0 ? octaves : 1;
 
     private static TimeSpan s_tuningBudget = TimeSpan.FromMilliseconds(EnvironmentDouble("IDRAK_TUNE_BUDGET_MS") is { } budget && budget > 0 ? budget : 500);
+
+    private static double s_tuningChangeGain = EnvironmentDouble("IDRAK_TUNE_CHANGE_GAIN") is { } gain && gain >= 0 && gain <= 1 ? gain : 0.1;
 
     private static double s_workspaceShare = EnvironmentDouble("IDRAK_WORKSPACE_SHARE") is { } share && share > 0 && share <= 1 ? share : 0.5;
 

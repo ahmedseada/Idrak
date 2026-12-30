@@ -220,9 +220,10 @@ internal sealed partial class VulkanBackend : IMemoryReport
                     }
                 }
 
-                if (Open(key))
+                int[] paths = [0, 1];
+                if (Begun(key))
                 {
-                    chosen = Tune(key, [0, 1], 0, Run);                    // a close call, still being measured
+                    chosen = Tune(key, paths, 0, Run);                     // a close call, still being measured
                     return;
                 }
 
@@ -231,12 +232,14 @@ internal sealed partial class VulkanBackend : IMemoryReport
                 // twice as fast as the other is kept at once. Tune's rounds settle closer calls, but cannot compare within its
                 // budget where a run is slow (a software driver at thousands of rows), which is where a clear winner matters
                 // most.
-                if (!Settle(() =>
+                bool settled = Settle(() =>
                 {
                     Run(0);
                     Run(1);
-                }))
+                });
+                if (!settled && Open(key))
                 {
+                    chosen = Tune(key, paths, 0, Run, settled);            // what runs until the choices the paths make are known
                     return;
                 }
 
@@ -244,6 +247,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
                 t_timing = true;
                 try
                 {
+                    using var paused = Autograd.PauseChoices();
                     spans = TimeRuns(0, 1, Run);
                     composed = TimeRuns(1, 1, Run);
                     if (composed * 2 < spans)
@@ -262,18 +266,18 @@ internal sealed partial class VulkanBackend : IMemoryReport
 
                 if (composed * 2 < spans || spans * 2 < composed)
                 {
-                    Interlocked.Increment(ref _measurements);
-                    chosen = Keep(key, composed < spans ? 1 : 0, [0, 1]);   // another rank's, when it stored one first
+                    chosen = TakeAtOnce(key, composed < spans ? 1 : 0, Math.Min(composed, spans) / Math.Max(composed, spans), paths, settled);   // another rank's, when it stored one first
                 }
                 else
                 {
-                    chosen = Tune(key, [0, 1], 0, Run);
+                    chosen = Tune(key, paths, 0, Run, settled);
                 }
             });
         }
         catch (ResourceLimitExceededException)
         {
-            return false;
+            Unmeasured(key, [0, 1], 0);
+            return false;                                                  // the path that needs no room for the scores
         }
 
         return chosen == 1;

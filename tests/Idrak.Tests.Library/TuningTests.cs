@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("tuning: every backend keeps one set of measured choices per power source (mains or battery, as the system reports it)", PowerSourceKeys),
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32 and bfloat16, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
+        ("tuning: a checkpoint's recompute measures nothing its first pass chose, not even where that pass could not measure, and gives its bits (products, a convolution, attention over rows, a softmax)", RecomputeMeasuresNothing),
         ("tuning: a convolution or a float32 product at a size class none measured takes the choice of the nearest measured class of its shape within ComputeResources.TuningNeighbourOctaves (IDRAK_TUNE_NEIGHBOUR_OCTAVES) instead of measuring, a class farther away is measured, 0 measures every class, and the lent choice gives the CPU's result; each measured tuning is a TuningCompleted telemetry event", ConvNeighbourClasses),
         ("kernel shapes: derived from the device's reported limits; today's cards (12.0 and 8.6) give today's PTX byte for byte, other limits valid PTX with the same kernels, or a reason they cannot run", KernelShapesFromLimits),
     ];
@@ -153,6 +154,24 @@ internal abstract partial class Tests
         }
     }
 
+    // The result of the first run that measures nothing. Where the device is busy or slow, a comparison of kernels goes on over the
+    // next calls (ComputeResources.TuningBudget; Vulkan), and what runs may change once when it ends: only then are choices lent
+    // to other shapes, and equal runs equal to the last bit.
+    internal static T Settled<T>(Func<T> run)
+    {
+        var tunings = new TuningCounter();
+        using var subscribed = Telemetry.Subscribe(tunings);
+        for (int call = 0; ; call++)
+        {
+            int before = tunings.Total;
+            var result = run();
+            if (tunings.Total == before || call == 100)
+            {
+                return result;
+            }
+        }
+    }
+
     internal static void ConvNeighbourClasses(Device device)
     {
         if (device.Backend is not (CudaBackend or Idrak.Gpu.Vulkan.VulkanBackend))
@@ -209,7 +228,7 @@ internal abstract partial class Tests
             Forget();
             using (Telemetry.Subscribe(tunings))
             {
-                Run(device, 4000);                                               // width class 4096: measured
+                Settled(() => Run(device, 4000));                                // width class 4096: measured, and only then lent
                 int first = tunings.Convolutions;
                 if (first == 0)
                 {
@@ -265,6 +284,83 @@ internal abstract partial class Tests
             Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = vulkanCache;
             ComputeResources.TuningNeighbourOctaves = reach;
             Forget();
+            File.Delete(cache);
+        }
+    }
+
+    // A pass that could not measure (its formulas' choices ran) and its recompute, which could: the recompute measures nothing
+    // and gives the first pass's bits, for a product, a convolution, attention over rows and a normalization; the same work
+    // outside it is measured then.
+    internal static void RecomputeMeasuresNothing(Device device)
+    {
+        var cuda = device.Backend as CudaBackend;
+        var vulkan = device.Backend as Idrak.Gpu.Vulkan.VulkanBackend;
+        if (cuda is null && vulkan is null)
+        {
+            return;                                                              // the CPU measures nothing
+        }
+
+        var r = new Random(29);
+        float[] values = [.. Enumerable.Range(0, 64 * 3000).Select(_ => r.NextSingle() * 2 - 1)];
+        using var layer = new Conv1d(64, 64, 5, padding: 2, device: device, random: new Random(5));
+        float[][] Work()
+        {
+            using var a = Tensor.From(values.AsSpan(0, 300 * 256), [300, 256], device);
+            using var b = Tensor.From(values.AsSpan(1000, 256 * 256), [256, 256], device);
+            using var product = a.MatMul(b);
+            using var few = a.Narrow(0, 0, 1).MatMul(b);
+            using var x = Tensor.From(values.AsSpan(0, 64 * 3000), [1, 64, 3000], device);
+            using var convolved = layer.Forward(x);
+            using var softmax = product.Softmax();
+            return [product.ToArray(), few.ToArray(), convolved.ToArray(), softmax.ToArray(), RowsAttention(device, 500, 9, bfloat16: false)];
+        }
+
+        bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning, vulkanAutotune = Idrak.Gpu.Vulkan.VulkanBackend.Autotune;
+        string? vulkanCache = Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile;
+        string cache = Path.Combine(Path.GetTempPath(), $"idrak-recompute-tuning-{Environment.ProcessId}.tsv");
+        var tunings = new TuningCounter();
+        void Measuring(bool on) => (CudaBackend.Autotune, Idrak.Gpu.Vulkan.VulkanBackend.Autotune) = (on, on);
+        try
+        {
+            CudaBackend.PersistTuning = false;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = cache;
+            cuda?.ForgetTuning();
+            vulkan?.ForgetTuning();
+            using (Telemetry.Subscribe(tunings))
+            {
+                List<int> pass = [];
+                Measuring(false);
+                float[][] first, again;
+                using (Autograd.FirstPass(pass))
+                {
+                    first = Work();
+                }
+
+                Measuring(true);
+                using (Autograd.Replay(pass))
+                {
+                    again = Work();
+                }
+
+                Check(pass.Count > 0 && tunings.Total == 0, $"a recompute measured {tunings.Total} choices its first pass had made ({pass.Count / 2} kept)");
+                for (int i = 0; i < first.Length; i++)
+                {
+                    int differ = first[i].Zip(again[i]).Count(v => BitConverter.SingleToInt32Bits(v.First) != BitConverter.SingleToInt32Bits(v.Second));
+                    Check(differ == 0, $"output {i}: {differ} of {first[i].Length} values differ between the first pass and its recompute on {device}");
+                }
+
+                Work();
+                Check(tunings.Total > 0, "the same work outside a recompute measures its choices");
+            }
+        }
+        finally
+        {
+            CudaBackend.Autotune = autotune;
+            CudaBackend.PersistTuning = persist;
+            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = vulkanAutotune;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = vulkanCache;
+            cuda?.ForgetTuning();
+            vulkan?.ForgetTuning();
             File.Delete(cache);
         }
     }
@@ -329,7 +425,7 @@ internal abstract partial class Tests
                     foreach (int steps in new[] { 1, 9 })
                     {
                         string what = $"{(bfloat16 ? "bfloat16" : "float32")} rows, {(steps == 1 ? "a decoding step" : $"{steps} prompt steps")}";
-                        RowsAttention(device, 1000, steps, bfloat16);           // class 1024: measured where the shape offers choices
+                        Settled(() => RowsAttention(device, 1000, steps, bfloat16));   // class 1024: measured where the shape offers choices
                         int first = tunings.Total;
                         var near = RowsAttention(device, 1010, steps, bfloat16);
                         Check(tunings.Total == first, $"{what}: a cache of 1010 positions (class 1024) after 1000 measured {tunings.Total - first} choices again");
