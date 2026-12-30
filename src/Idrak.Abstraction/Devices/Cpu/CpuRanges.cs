@@ -98,7 +98,7 @@ internal sealed partial class CpuBackend
                     Volatile.Write(ref _active, 0);                                      // open: the fields above are seen by every helper that joins
                     for (int i = 0; i < helpers; i++)
                     {
-                        ThreadPool.UnsafeQueueUserWorkItem(_helpers[i], preferLocal: false);
+                        _helpers[i].Queue();
                     }
 
                     Work();
@@ -171,9 +171,27 @@ internal sealed partial class CpuBackend
             }
         }
 
+        // Queued once at a time: one still waiting from an earlier call joins the call running when it starts. Queued again on
+        // every call, they piled up in the pool while other programs held the cores, and its queue grew.
         private sealed class Helper(Job job) : IThreadPoolWorkItem
         {
-            public void Execute() => job.Help();
+            private int _queued;
+
+            public void Queue()
+            {
+                if (Interlocked.Exchange(ref _queued, 1) == 0)
+                {
+                    ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+                }
+            }
+
+            // The mark is taken back before the call's state is read (a full fence each side): a caller that found it set opened
+            // its call before this read, so the helper sees it.
+            public void Execute()
+            {
+                Interlocked.Exchange(ref _queued, 0);
+                job.Help();
+            }
         }
     }
 }
