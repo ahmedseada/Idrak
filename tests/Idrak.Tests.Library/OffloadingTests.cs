@@ -4,8 +4,11 @@
 using Idrak;
 using Idrak.Gpu.Cuda;
 using Idrak.Layers;
+using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Optimizers;
+using Idrak.Text;
+using Idrak.Text.Abstractions;
 
 // Offloading to system memory (IMemoryOffload): the CPU optimizer step, moving tensors, staging layers' weights, cold
 // data first, and bringing tensors back.
@@ -26,6 +29,9 @@ internal abstract partial class Tests
         ("offloading: a lookup table placed while other threads keep reading it: an allocation at the limit outside any operation waits for their operations, moves the table and succeeds; their reads give the same sums before and after", LookupTablesUnderReaders),
         ("offloading: a frozen decoder's separate token table by LookupTables: host (system memory from the build), automatic (moved for good when an allocation finds the device at its limit, which then succeeds) and device (the allocation fails as before) give the same logits bit for bit; the table never counts as offloaded; auto, host and device parse", LookupTablePlacements),
         ("offloading: a device that can offload (IOffloadingBackend, as CUDA always is) with offloading off runs a transformer block's fused inference passes, giving the CPU's bits; with offloading on (ComputeResources.OffloadToHostMemory, or a storage offloaded) it runs the layers' own forwards, which stage offloaded weights", FusedPassesWithOffloadSupport),
+        ("offloading: a streamed model (WeightPlacements.Stream) changes nothing for others: a mixture of experts loaded before it, beside it or after it is disposed records its steps, the streamed one gives the same logits from system memory, and ComputeResources.OffloadToHostMemory stays as the user set it", StreamedModelAlone),
+        ("offloading: a streaming model (TensorOffloading.Stream) under a memory limit moves its own weights out and spills its own data, and trains to the ordinary run's weights with the setting off; an ordinary model beside it keeps its weights on the device and is refused past the limit as before", StreamedModelMakesItsOwnRoom),
+        ("offloading: a tuning session over a streamed model starts checkpointing and gives the ordinary session's losses; one over an ordinary model beside it holds its activations", StreamedModelTuned),
     ];
 
     internal static void FusedPassesWithOffloadSupport(Device device)
@@ -49,9 +55,16 @@ internal abstract partial class Tests
 
         // The block's output on `d`, and how many times its attention's own forward ran (none where the fused pass is taken:
         // it calls the attention's products directly).
-        float[] Run(Device d, out int attentionForwards)
+        float[] Run(Device d, out int attentionForwards, bool streams = false)
         {
-            using var block = new TransformerEncoderLayer(16, 2, ffDim: 32, dropout: 0f, device: d, random: new Random(32));
+            TransformerEncoderLayer Made()
+            {
+                using var streaming = streams ? TensorOffloading.Stream() : default;
+                return new TransformerEncoderLayer(16, 2, ffDim: 32, dropout: 0f, device: d, random: new Random(32));
+            }
+
+            using var block = Made();
+            Check(block.StreamsWeights == streams && !TensorOffloading.Streaming, $"a block made {(streams ? "inside" : "outside")} a streaming scope streams: {block.StreamsWeights}; the scope is {(TensorOffloading.Streaming ? "still open" : "over")}");
             using var input = Tensor.From(x, [2, 5, 16], d);
             int entered = 0;
             using var scope = new TensorScope();
@@ -89,13 +102,253 @@ internal abstract partial class Tests
             var offloaded = Run(capable, out int offloadedForwards);
             Check(onForwards == 1 && offloadedForwards == 1,
                 $"offloading on: the layers' own forwards run (the attention's {onForwards} times with OffloadToHostMemory, {offloadedForwards} with a storage offloaded)");
-            float worst = cpu.Zip(on, (a, b) => MathF.Abs(a - b)).Concat(cpu.Zip(offloaded, (a, b) => MathF.Abs(a - b))).Max();
+            backend.Offloaded = 0;
+            var streamed = Run(capable, out int streamedForwards, streams: true);
+            var beside = Run(capable, out int besideForwards);
+            Check(streamedForwards == 1 && besideForwards == 0 && !ComputeResources.OffloadToHostMemory && cpu.SequenceEqual(beside),
+                $"a block that streams runs its layers' own forwards ({streamedForwards}), one beside it the fused passes ({besideForwards} forwards), the setting still {ComputeResources.OffloadToHostMemory}");
+            float worst = cpu.Zip(on, (a, b) => MathF.Abs(a - b)).Concat(cpu.Zip(offloaded, (a, b) => MathF.Abs(a - b))).Concat(cpu.Zip(streamed, (a, b) => MathF.Abs(a - b))).Max();
             Check(worst <= 1e-5f, $"the passes one by one give the fused passes' values (largest difference {worst})");
         }
         finally
         {
             ComputeResources.OffloadToHostMemory = before;
             backend.Offloaded = 0;
+        }
+    }
+
+    internal static void StreamedModelAlone(Device device)
+    {
+        const string Name = "tiny-qwen35-moe";
+        int[] ids = HybridIds(Name);
+        PretrainedModel Load(string? placement) => PretrainedModel.Load(HybridModel(Name), new PretrainedOptions { Device = device, WeightPlacement = placement });
+        bool setting = ComputeResources.OffloadToHostMemory;
+        var faults = new FaultList();
+        try
+        {
+            ComputeResources.OffloadToHostMemory = false;
+            string placedByDefault = WeightPlacements.DefaultName;
+
+            // Alone first, before anything else has loaded: the streamed model gone, a mixture of experts after it.
+            using (var streamed = Load(WeightPlacements.Stream))
+            {
+                Check(streamed.Placement is { Stream: true } == (OffloadOf(device) is not null), $"streamed where the device can: {streamed.Placement}");
+            }
+
+            faults.Try("the setting", () => Check(!ComputeResources.OffloadToHostMemory && WeightPlacements.DefaultName == placedByDefault,
+                $"after a streamed model was loaded and disposed, OffloadToHostMemory is {ComputeResources.OffloadToHostMemory} (it was off) and a load's own placement '{WeightPlacements.DefaultName}' (it was '{placedByDefault}')"));
+            faults.Try("after a streamed model", () =>
+            {
+                using var after = Load(WeightPlacements.AllOnDevice);
+                HybridSteps("a mixture of experts loaded after a streamed model was disposed", after, ids, device);
+            });
+
+            // Beside one whose weights live in system memory, as those of a model that did not fit.
+            ComputeResources.OffloadToHostMemory = false;
+            using var before = Load(WeightPlacements.AllOnDevice);
+            float[] expected = HybridLogits(before, ids, device);
+            using (var streamed = Load(WeightPlacements.Stream))
+            {
+                if (OffloadOf(device) is { } offload)
+                {
+                    int moved = streamed.Network.Parameters().Concat(streamed.Network.Buffers()).Count(t => offload.MoveToHost(t.Storage, keep: true));
+                    Check(moved > 0 && offload.OffloadedCount > 0, $"{moved} of the streamed model's tensors in system memory");
+                }
+
+                faults.Try("the streamed model", () => AssertClose(expected, HybridLogits(streamed, ids, device), 2e-3f, "the streamed model's logits, its weights in system memory"));
+                faults.Try("before a streamed model", () => HybridSteps("a mixture of experts loaded before a streamed model", before, ids, device));
+                faults.Try("beside a streamed model", () =>
+                {
+                    using var beside = Load(WeightPlacements.AllOnDevice);
+                    HybridSteps("a mixture of experts loaded beside a streamed model", beside, ids, device);
+                    AssertClose(expected, HybridLogits(streamed, ids, device), 2e-3f, "the streamed model's logits after the other's steps");
+                });
+            }
+
+            // The user's own value, on or off, is still theirs after a streamed load.
+            foreach (bool own in new[] { true, false })
+            {
+                ComputeResources.OffloadToHostMemory = own;
+                using var streamed = Load(WeightPlacements.Stream);
+                faults.Try("the user's value", () => Check(ComputeResources.OffloadToHostMemory == own, $"OffloadToHostMemory set to {own} is {ComputeResources.OffloadToHostMemory} after a streamed load"));
+            }
+
+            faults.Throw();
+        }
+        finally
+        {
+            ComputeResources.OffloadToHostMemory = setting;
+            ComputeResources.ReleaseCachedMemory(device);
+        }
+    }
+
+    internal static void StreamedModelMakesItsOwnRoom(Device device)
+    {
+        if (OffloadOf(device) is not { } offload || device.Backend is not CudaBackend cuda)
+        {
+            return;
+        }
+
+        Sequential Streamed(int seed)
+        {
+            using var streaming = TensorOffloading.Stream();
+            return OffloadModel(device, seed);
+        }
+
+        float[] Outputs(Sequential model)
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var scope = new TensorScope();
+            return model.Forward(Tensor.From(Enumerable.Range(0, 8 * 16).Select(i => MathF.Sin(i * 0.37f)).ToArray(), [8, 16], device)).ToArray();
+        }
+
+        // Five steps of a model with 64 KiB beside its weights (or all the room there is), its last layer frozen or not.
+        (float[][] Weights, long Moved, int Away) Trained(Func<Sequential> make, bool limited, int frozen)
+        {
+            ComputeResources.ReleaseCachedMemory(device);
+            using var model = make();
+            model.Parameters().TakeLast(frozen).ToList().ForEach(p => p.RequiresGrad = false);
+            using var optimizer = new AdamW(model.Parameters().Where(p => p.RequiresGrad), 0.01f);
+            using var streaming = TensorOffloading.StreamFor(model);                // as a trainer runs a streaming model's steps
+            var (before, held) = (cuda.MovedToHost, ComputeResources.GpuMemoryLimit);
+            try
+            {
+                ComputeResources.GpuMemoryLimit = limited ? ComputeResources.GetMemoryUsage(device).InUse + (64L << 10) : held;
+                var weights = TrainSteps(model, optimizer, device, 5, 0f);
+                return (weights, cuda.MovedToHost - before, offload.OffloadedCount);
+            }
+            finally
+            {
+                ComputeResources.GpuMemoryLimit = held;
+            }
+        }
+
+        long? limit = ComputeResources.GpuMemoryLimit;
+        bool setting = ComputeResources.OffloadToHostMemory;
+        var headroom = ComputeResources.OffloadReturnHeadroom;
+        ComputeResources.ReleaseCachedMemory(device);
+        try
+        {
+            ComputeResources.OffloadToHostMemory = false;
+            int outside = offload.OffloadedOutsideStreams;
+            using (var ordinary = OffloadModel(device, 5))
+            using (var streamed = Streamed(6))
+            {
+                Check(streamed.StreamsWeights && streamed.Parameters().All(p => p.Storage.Streamed) && !ordinary.StreamsWeights && !ordinary.Parameters().Any(p => p.Storage.Streamed),
+                    "the modules and weights made in the scope are the streaming model's, the others not");
+                foreach (var p in ordinary.Parameters().Concat(streamed.Parameters()))
+                {
+                    p.RequiresGrad = false;
+                }
+
+                var (first, second) = (Outputs(ordinary), Outputs(streamed));
+                Check(offload.MoveToHost(streamed.Parameters().Last().Storage, keep: false), "a weight in system memory: the streaming model did not fit");
+                Check(offload.OffloadedCount > 0 && offload.OffloadedOutsideStreams == outside, $"it counts as the streaming model's ({offload.OffloadedCount} away, {offload.OffloadedOutsideStreams - outside} of them others')");
+
+                // 16 KiB of room and 32 KiB of headroom asked for, both models' largest weights alike and frozen.
+                ComputeResources.ReleaseCachedMemory(device);
+                ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (16L << 10);
+                ComputeResources.OffloadReturnHeadroom = 32L << 10;
+                long moved = cuda.MovedToHost;
+                TensorOffloading.BeforeInference(device, ordinary);
+                Check(cuda.MovedToHost == moved, $"nothing moves before the ordinary model's pass ({cuda.MovedToHost - moved})");
+                TensorOffloading.BeforeInference(device, streamed);
+                Check(cuda.MovedToHost > moved && offload.IsOffloaded(streamed.Parameters().ElementAt(2).Storage) && !ordinary.Parameters().Any(p => offload.IsOffloaded(p.Storage)),
+                    $"the streaming model's largest weight moved out ({cuda.MovedToHost - moved} moved), none of the ordinary one's");
+                AssertClose(second, Outputs(streamed), 1e-5f, "the streaming model's outputs, its weights in system memory");
+                AssertClose(first, Outputs(ordinary), 1e-5f, "the ordinary model's outputs beside it");
+
+                // Past the limit: refused as before outside the scope, in system memory inside it.
+                var large = new float[64 << 10];
+                _ = Failure<ResourceLimitExceededException>(() => Tensor.From(large, [large.Length], device).Dispose());
+                using (TensorOffloading.Stream())
+                using (var spilled = Tensor.From(large, [large.Length], device))
+                {
+                    Check(offload.IsOffloaded(spilled.Storage) && spilled.Storage.Streamed && offload.OffloadedOutsideStreams == outside, "the streaming model's own data goes to system memory");
+                }
+
+                // A weight moved on request is everyone's business, until a streaming model reads it as its own (one replaced after the load).
+                ComputeResources.GpuMemoryLimit = limit;
+                using var replaced = Tensor.Persistent(new float[256], [256], device);
+                Check(offload.MoveToHost(replaced.Storage, keep: true) && offload.OffloadedOutsideStreams == outside + 1, "a tensor moved on request counts for every model");
+                using (TensorOffloading.Stream())
+                {
+                    TensorOffloading.MarkCold(replaced.Storage, OffloadPriority.Frozen);
+                }
+
+                Check(replaced.Storage.Streamed && offload.OffloadedOutsideStreams == outside, "marked cold by a streaming model, it is that model's");
+            }
+
+            // Training with the setting off and the device full: the weights of a run with all the room there is, and as much moved
+            // out and kept in system memory as for an ordinary model with the setting on (with a frozen layer, cold data moves out).
+            ComputeResources.OffloadReturnHeadroom = headroom;
+            foreach (int frozen in new[] { 2, 0 })
+            {
+                var expected = Trained(() => OffloadModel(device, 9), limited: false, frozen);
+                ComputeResources.OffloadToHostMemory = true;
+                var everyone = Trained(() => OffloadModel(device, 9), limited: true, frozen);
+                ComputeResources.OffloadToHostMemory = false;
+                var own = Trained(() => Streamed(9), limited: true, frozen);
+                string run = $"{frozen} parameters frozen: {own.Moved} moved out and {own.Away} away for the streaming model, {everyone.Moved} and {everyone.Away} with the setting on, {expected.Moved} and {expected.Away} with room";
+                Check(own.Away > expected.Away && (own.Moved, own.Away) == (everyone.Moved, everyone.Away) && (frozen == 0 || own.Moved > 0), run);
+                for (int i = 0; i < expected.Weights.Length; i++)
+                {
+                    AssertClose(expected.Weights[i], own.Weights[i], 1e-4f, $"parameter {i} of the streaming model trained under the limit, {run}");
+                }
+            }
+
+            Check(!ComputeResources.OffloadToHostMemory && !TensorOffloading.Streaming && offload.OffloadedOutsideStreams == outside, "the setting is untouched and every scope over");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            ComputeResources.OffloadToHostMemory = setting;
+            ComputeResources.OffloadReturnHeadroom = headroom;
+            ComputeResources.ReleaseCachedMemory(device);
+        }
+    }
+
+    internal static void StreamedModelTuned(Device device)
+    {
+        if (OffloadOf(device) is null)
+        {
+            return;                                                              // nothing streams there
+        }
+
+        var spec = new DecoderSpec
+        {
+            Vocabulary = 260, Dim = 64, Layers = 2, Heads = 2, KvHeads = 1, HeadDim = 32, FfDim = 128, MaxPositions = 256,
+            Rope = new RopeSettings(10000f), NormEpsilon = 1e-6f, QkNorm = true, TieEmbeddings = true,
+        };
+        string folder = WriteChatModel(spec);
+        var random = new Random(5);
+        var sequences = Enumerable.Range(0, 4).Select(_ =>
+            new TrainingSequence([.. Enumerable.Range(0, 33).Select(_ => random.Next(256))], [.. Enumerable.Range(0, 33).Select(i => i > 16)])).ToList();
+        var options = new FineTuningOptions { Rank = 4, Alpha = 8, BatchTokens = 256, LearningRate = 1e-2f, Seed = 1 };
+        bool setting = ComputeResources.OffloadToHostMemory;
+        try
+        {
+            ComputeResources.OffloadToHostMemory = false;
+            using var streamed = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Stream });
+            using var ordinary = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.AllOnDevice });
+            (float[] Losses, string Settings, bool Own) Tuned(PretrainedModel model)
+            {
+                using var session = new FineTuningSession(model, options, totalSteps: 3);
+                float[] losses = [.. Enumerable.Range(0, 3).Select(_ => session.Step(sequences).Loss)];
+                return (losses, session.Settings, model.Network.TrainableParameters().All(p => p.Storage.Streamed));
+            }
+
+            var (losses, held, streams) = Tuned(streamed);
+            var (expected, activations, others) = Tuned(ordinary);
+            Check(held.StartsWith("checkpointing", StringComparison.Ordinal) && streams, $"the streamed model's session: {held}, its adapters its own: {streams}");
+            Check(activations.StartsWith("activations held", StringComparison.Ordinal) && !others, $"the ordinary model's session beside it: {activations}, its adapters streamed: {others}");
+            AssertClose(expected, losses, 1e-3f, "the losses of three steps");
+            Check(!ComputeResources.OffloadToHostMemory && !TensorOffloading.Streaming, "the setting is untouched and every scope over");
+        }
+        finally
+        {
+            ComputeResources.OffloadToHostMemory = setting;
+            Directory.Delete(folder, recursive: true);
         }
     }
 

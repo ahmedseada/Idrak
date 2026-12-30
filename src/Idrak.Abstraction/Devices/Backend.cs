@@ -282,6 +282,13 @@ public abstract class Storage
     /// <summary>Moved to system memory on request, to stay there (<see cref="IMemoryOffload.Rebalance"/> leaves it).</summary>
     public bool KeepOnHost { get; set; }
 
+    /// <summary>
+    /// Whether it is a streaming model's: made, or marked cold, while that model loaded or computed
+    /// (<see cref="TensorOffloading.Streaming"/>). Such a storage may go to system memory without
+    /// <see cref="ComputeResources.OffloadToHostMemory"/>, and changes nothing for other models when it does.
+    /// </summary>
+    public bool Streamed { get; internal set; } = TensorOffloading.Streaming;
+
     /// <summary>Whether the memory was given back by <see cref="Backend.Evict"/> (the values are recomputed on <see cref="Backend.Restore"/>).</summary>
     public bool Evicted { get; internal set; }
 

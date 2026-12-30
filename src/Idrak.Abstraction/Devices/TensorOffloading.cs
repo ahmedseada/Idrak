@@ -15,6 +15,12 @@ public static class TensorOffloading
     [ThreadStatic]
     private static object? t_layer;
 
+    // How many streaming scopes are open on this thread (Stream), and whether any was ever opened in the process.
+    [ThreadStatic]
+    private static int t_streams;
+
+    private static bool s_streamed;
+
     private static ITensorOffloadingHooks? s_hooks;
 
     /// <summary>The registered hooks, or null when none are (nothing stages weights).</summary>
@@ -37,15 +43,77 @@ public static class TensorOffloading
         set => t_layer = value;
     }
 
-    /// <summary>Whether offloading is on for a device's offload support: asked for, or something is offloaded already.</summary>
-    public static bool Active(IMemoryOffload offload) => ComputeResources.OffloadToHostMemory || offload.OffloadedCount > 0;
+    /// <summary>
+    /// Whether a model that streams its weights loads, computes or trains on this thread (inside <see cref="Stream"/> or
+    /// <see cref="StreamFor(Module)"/>). The modules and storages made meanwhile are that model's
+    /// (<see cref="Module.StreamsWeights"/>, <see cref="Storage.Streamed"/>).
+    /// </summary>
+    public static bool Streaming => t_streams > 0;
 
-    /// <summary>Raises a storage's offload priority (frozen weights, optimizer state go to system memory first); never lowers it.</summary>
+    // Whether anything ever streamed in this process: what a pass that does not stream checks before it looks further.
+    internal static bool EverStreamed => Volatile.Read(ref s_streamed);
+
+    /// <summary>
+    /// Whether what a full device has no room for may go to system memory here: for every model with
+    /// <see cref="ComputeResources.OffloadToHostMemory"/> (the user's setting, which nothing else changes), else only for the
+    /// model that streams on this thread (<see cref="Streaming"/>).
+    /// </summary>
+    public static bool Allowed => t_streams > 0 || ComputeResources.OffloadToHostMemory;
+
+    /// <summary>
+    /// Opens a scope in which one model streams its weights: until it is disposed (on the same thread), what a full device has
+    /// no room for goes to system memory, and the modules and storages made are the model's, which streams from then on wherever
+    /// it computes. A load whose placement streams opens it; other models keep their own behaviour.
+    /// </summary>
+    public static StreamingScope Stream()
+    {
+        if (!s_streamed)
+        {
+            Volatile.Write(ref s_streamed, true);
+        }
+
+        t_streams++;
+        return new StreamingScope(open: true);
+    }
+
+    /// <summary>
+    /// <see cref="Stream"/> when <paramref name="model"/> streams its weights (<see cref="Module.StreamsWeights"/>), else a scope
+    /// that does nothing: around work for a model outside its own passes (its caches, a sampler, a training step).
+    /// </summary>
+    public static StreamingScope StreamFor(Module model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        return model.StreamsWeights ? Stream() : default;
+    }
+
+    /// <summary><see cref="Stream"/> when <paramref name="storage"/> is a streaming model's (<see cref="Storage.Streamed"/>), else a scope that does nothing.</summary>
+    public static StreamingScope StreamFor(Storage storage)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        return storage.Streamed ? Stream() : default;
+    }
+
+    // Ends one scope of this thread (StreamingScope.Dispose).
+    internal static void EndStream() => t_streams--;
+
+    /// <summary>
+    /// Whether weights are staged here on a device that can offload: offloading is allowed (<see cref="Allowed"/>), or something
+    /// lives in system memory already that is no streaming model's (<see cref="IMemoryOffload.OffloadedOutsideStreams"/>).
+    /// </summary>
+    public static bool Active(IMemoryOffload offload) => Allowed || offload.OffloadedOutsideStreams > 0;
+
+    /// <summary>
+    /// Raises a storage's offload priority (frozen weights, optimizer state go to system memory first); never lowers it. Marked
+    /// while a model streams (<see cref="Streaming"/>), it is that model's from then on (<see cref="Storage.Streamed"/>): a weight
+    /// replaced after the load (packed, merged) included.
+    /// </summary>
     public static void MarkCold(Storage storage, OffloadPriority priority)
     {
-        if (storage.OffloadPriority < priority && storage.Backend.Offload is { } offload)
+        bool taken = t_streams > 0 && !storage.Streamed;
+        if ((taken || storage.OffloadPriority < priority) && storage.Backend.Offload is { } offload)
         {
-            offload.SetPriority(storage, priority);
+            storage.Streamed |= taken;
+            offload.SetPriority(storage, storage.OffloadPriority < priority ? priority : storage.OffloadPriority);
         }
     }
 
@@ -57,6 +125,7 @@ public static class TensorOffloading
     /// </summary>
     public static void BeforeInference(Device device, Module model)
     {
+        using var streaming = StreamFor(model);
         if (device.Backend.Offload is { } offload && Active(offload))
         {
             Hooks?.MarkFrozen(model);
@@ -71,6 +140,23 @@ public static class TensorOffloading
         if (device.Backend.Offload is { } offload && Active(offload))
         {
             offload.Rebalance();
+        }
+    }
+}
+
+/// <summary>The scope of a model that streams its weights (<see cref="TensorOffloading.Stream"/>); dispose it once, on the thread that opened it. The default one does nothing.</summary>
+public readonly struct StreamingScope : IDisposable
+{
+    private readonly bool _open;
+
+    internal StreamingScope(bool open) => _open = open;
+
+    /// <summary>Ends the scope.</summary>
+    public void Dispose()
+    {
+        if (_open)
+        {
+            TensorOffloading.EndStream();
         }
     }
 }

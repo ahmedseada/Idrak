@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Cluster;
+using Idrak.Abstraction.Devices;
 using Idrak.Datasets;
 using Idrak.Layers;
 using Idrak.Models;
@@ -355,6 +356,7 @@ public static partial class Pretrainer
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputFolder);
         Check(options);
+        using var streaming = TensorOffloading.StreamFor(model.Network);
         if (model.Network.Descendants().FirstOrDefault(m => m is Idrak.Layers.Linear { PackedWeight: not null } or Idrak.Layers.Linear { Adapter: not null } or Idrak.Layers.Embedding { Format: not "float32" }) is { } fixedLayer)
         {
             throw new InvalidOperationException($"Pretraining trains every weight, and {fixedLayer} is fixed: load the model with float32 weights ({Idrak.Abstraction.Generation.TypePolicies.EnvironmentVariable} or a weight format may name another type) and without adapters (merge them first).");

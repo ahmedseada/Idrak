@@ -148,6 +148,7 @@ public sealed partial class TextGenerator
                         values[i] = ids[i];
                     }
 
+                    using var streaming = TensorOffloading.StreamFor(Model);
                     using var noGrad = Autograd.NoGrad();
                     using var scope = new TensorScope();
                     Tensor logits;
@@ -297,6 +298,7 @@ public sealed partial class TextGenerator
                         input[pending + i] = ids[i];
                     }
 
+                    using var streaming = TensorOffloading.StreamFor(Model);
                     using var noGrad = Autograd.NoGrad();
                     using var scope = new TensorScope();
                     using var tensor = TokenIds.Of(input.AsSpan(0, fed), [1, fed], Device);
@@ -705,6 +707,7 @@ public sealed partial class TextGenerator
                     values[i] = source[i];
                 }
 
+                using var streaming = TensorOffloading.StreamFor(_owner.Model);
                 using var noGrad = Autograd.NoGrad();
                 using var scope = new TensorScope();
                 _decoding.Cancellation = count > 1 ? cancellationToken : CancellationToken.None;   // a long pass stops between layers

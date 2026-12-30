@@ -54,7 +54,7 @@ public sealed record WeightPlacementRequest(Device Device, int Layers, long Laye
 /// <summary>
 /// Where a decoder's weights go (<see cref="IWeightPlacement.Place"/>): its first <paramref name="DeviceLayers"/> layers on
 /// the device and the rest computed by the CPU from system memory, or (<paramref name="Stream"/>) every layer on the device
-/// with what does not fit kept in system memory and staged per pass (<see cref="ComputeResources.OffloadToHostMemory"/>).
+/// with what does not fit kept in system memory and staged per pass, for this model alone (<see cref="TensorOffloading.Stream"/>).
 /// </summary>
 /// <param name="Placement">The placement that chose it.</param>
 /// <param name="DeviceLayers">The layers on the device (the rest on the CPU).</param>
@@ -92,7 +92,8 @@ public interface IWeightPlacement : IKind
 /// that does not fit fails as before), <see cref="Split"/> (as Ollama and llama.cpp do: the first layers on the device as
 /// far as its measured free memory allows, the rest computed by the CPU from system memory, their key/value caches there
 /// too, so only the activations cross the bus, at each boundary), <see cref="Stream"/> (every layer on the device, what
-/// does not fit kept in system memory and staged per pass: <see cref="ComputeResources.OffloadToHostMemory"/>) and
+/// does not fit kept in system memory and staged per pass, as <see cref="ComputeResources.OffloadToHostMemory"/> does for every
+/// model, here for the loaded one alone) and
 /// <see cref="Auto"/> (the default: the device when the model fits, else split or stream, whichever the bus and the CPU
 /// measured at load make faster). A load takes the placement from its options, else <see cref="EnvironmentVariable"/>
 /// (IDRAK_WEIGHT_PLACEMENT), else <see cref="Auto"/>; a name nobody registered is refused with "not registered".

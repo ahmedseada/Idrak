@@ -102,6 +102,13 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     /// </summary>
     public Func<SamplerRequest, ITokenSampler> CreateSampler { get; set; } = TokenSamplers.Create;
 
+    // A sampler for this model: what it keeps on the device may go where a streaming model's weights may.
+    private ITokenSampler NewSampler(SamplerRequest request)
+    {
+        using var streaming = TensorOffloading.StreamFor(Model);
+        return CreateSampler(request);
+    }
+
     /// <summary>
     /// Keep the KV cache after each generation, so the next prompt that starts with the same tokens (the earlier turns of
     /// a conversation, a long system prompt or tool list) only processes what follows them. The cache stays allocated
@@ -744,7 +751,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             ? [.. Enumerable.Range(0, rows).SelectMany(r => ImagePrefill.Locate(tokens[r], given.Token, given.Features[r], sequence: r)
                 .Select(i => i with { Position = i.Position + starts[r] }))]
             : [];
-        using var sampler = CreateSampler(new SamplerRequest(Device, rows, SampledVocabulary(), limit + 1, 1, options) { Tokenizer = Tokenizer });   // no penalties here
+        using var sampler = NewSampler(new SamplerRequest(Device, rows, SampledVocabulary(), limit + 1, 1, options) { Tokenizer = Tokenizer });   // no penalties here
         // Rows of different lengths need a cache whose format attends from per-row starts (IRowStartsLayout: every built-in
         // but int8, and every element type's); another format decodes them in float32.
         var batchLayout = !padded || Layout is IRowStartsLayout ? Layout : KeyValueLayouts.For(KeyValueFormat.Float32);
@@ -772,6 +779,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         // A long prompt goes through in pieces (PrefillChunk); one with images in one pass, never cut inside an image.
         int prefillPiece = images.Count == 0 ? PrefillPiece(options, decoding, promptLength) : promptLength;
         long prefillStart = Telemetry.StartStage();
+        using (TensorOffloading.StreamFor(Model))
         using (Autograd.NoGrad())
         using (var scope = new TensorScope())
         {
@@ -875,7 +883,12 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         // The decoding step: run as it is first (the device measures its choices for these shapes, which it cannot while
         // recording), then recorded once and replayed, rows of one length and rows with starts alike (a one-token step's
         // positions advance on the device).
-        void Step() => sampler.Sample(Model.ForwardCached(sampler.Ids.Reshape(rows, 1), decoding));
+        void Step()
+        {
+            using var streaming = TensorOffloading.StreamFor(Model);
+            sampler.Sample(Model.ForwardCached(sampler.Ids.Reshape(rows, 1), decoding));
+        }
+
         ComputeGraph? graph = null;
         bool steppedOnce = false;
         try
@@ -1105,7 +1118,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         }
         else
         {
-            sampler = CreateSampler(request);
+            sampler = NewSampler(request);
             (held.Sampler, held.Request) = (sampler, request);
         }
 
@@ -1207,6 +1220,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                 void Prefill(int keep)
                 {
+                    using var streaming = TensorOffloading.StreamFor(Model);
                     using var noGrad = Autograd.NoGrad();
                     using var scope = new TensorScope();
                     int start = SafeStart(history.Count - keep);               // an image is read whole or not at all
@@ -1223,7 +1237,11 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     }
                 }
 
-                void Step() => sampler.Sample(Model.ForwardCached(sampler.Ids.Reshape(1, 1), decoding));
+                void Step()
+                {
+                    using var streaming = TensorOffloading.StreamFor(Model);
+                    sampler.Sample(Model.ForwardCached(sampler.Ids.Reshape(1, 1), decoding));
+                }
 
                 void RunStep()
                 {
@@ -1247,6 +1265,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                 {
                     if (kept is not null && shared > 0 && shared <= decoding.Length)
                     {
+                        using var streaming = TensorOffloading.StreamFor(Model);
                         using var noGrad = Autograd.NoGrad();
                         using var scope = new TensorScope();
                         decoding.Truncate(shared);

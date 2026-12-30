@@ -84,6 +84,7 @@ internal sealed class ProfileCommand : Command
         var cache = ModelChoices.CacheLayout(choice, model);                    // --kv, else the cache in the run's type
         string kv = cache.Name;
         TensorOffloading.BeforeInference(device, network);                               // as generation does: room when offloaded
+        using var streaming = TensorOffloading.StreamFor(network);                       // its layers are run one by one below
         using var decoding = new DecodingContext(device, 1, promptTokens + 5, cache);
         using var noGrad = Autograd.NoGrad();
         using (var scope = new TensorScope())

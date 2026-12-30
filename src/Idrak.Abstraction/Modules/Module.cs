@@ -30,11 +30,20 @@ public abstract class Module : ITensorOwner
     public bool IsTraining { get; private set; } = true;
 
     /// <summary>
+    /// Whether its model streams its weights: what a full device has no room for lives in system memory and is staged for each
+    /// pass, for this model alone (<see cref="TensorOffloading.Stream"/>). True for every module made while such a model loads.
+    /// </summary>
+    public bool StreamsWeights { get; protected set; } = TensorOffloading.Streaming;
+
+    /// <summary>
     /// Computes the module's output for a batch of inputs, recording gradients when autograd is on.
     /// Publishes a <see cref="LayerForward"/> event when <see cref="TelemetryLevel.Layers"/> is enabled.
     /// </summary>
     public Tensor Forward(Tensor input)
     {
+        // A model that streams its weights does so for its own passes only (one field read for every other).
+        using var streaming = StreamsWeights ? TensorOffloading.Stream() : default;
+
         // A sharded run's layer gathers its weights from the ranks that hold them (one thread-static read
         // when nobody listens).
         using var gathered = ForwardHooks.Enter(this);

@@ -6,7 +6,8 @@ using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
 
-// Offloading (ComputeResources.OffloadToHostMemory): CUDA's implementation of IMemoryOffload. An offloaded storage lives
+// Offloading (ComputeResources.OffloadToHostMemory for every model, a streaming model for itself alone:
+// TensorOffloading.Stream): CUDA's implementation of IMemoryOffload. An offloaded storage lives
 // in pinned system memory mapped into the GPU's address space, so every kernel can still read and write it (over PCIe).
 //
 // - Moving: a storage moves by an asynchronous copy on the work stream and a swap of its address; the old block goes back
@@ -39,6 +40,8 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     private readonly HashSet<CudaStorage> _cold = [];
     private readonly HashSet<CudaStorage> _away = [];
     private int _awayCount;
+    private readonly HashSet<CudaStorage> _awayApart = [];                 // those of _away that are no streaming model's
+    private int _awayApartCount;
     private long _spilled;
     private long _peakSpill;                                               // the largest spill since the last explicit return
 
@@ -61,6 +64,8 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     public int OffloadedCount => Volatile.Read(ref _awayCount);
 
+    public int OffloadedOutsideStreams => Volatile.Read(ref _awayApartCount);
+
     // Under the pool lock.
     private bool Movable => Volatile.Read(ref _liveGraphs) == 0 && _captureFree is null;
 
@@ -70,12 +75,27 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     {
         _away.Add(s);
         _awayCount = _away.Count;
+        if (!s.Streamed)
+        {
+            _awayApart.Add(s);
+            _awayApartCount = _awayApart.Count;
+        }
     }
 
     private void RemoveAwayLocked(CudaStorage s)
     {
         _away.Remove(s);
         _awayCount = _away.Count;
+        _awayApart.Remove(s);
+        _awayApartCount = _awayApart.Count;
+    }
+
+    // Under the pool lock: the storages that may leave for system memory, the first to go first. While the setting is on (or
+    // nothing streams: storages moved on request) any cold one; a streaming model makes room with its own only.
+    private CudaStorage[] ColdLocked()
+    {
+        bool own = TensorOffloading.Streaming && !(_offload ?? ComputeResources.OffloadToHostMemory);
+        return [.. _cold.Where(c => !own || c.Streamed).OrderByDescending(c => c.OffloadPriority).ThenByDescending(c => c.Length)];
     }
 
     // A move of live storages (Backend.BeginMove): Began false when it may not run now. Disposing it ends the move.
@@ -119,6 +139,11 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         lock (_pool)
         {
             s.OffloadPriority = priority;
+            if (s.Streamed && _awayApartCount > 0 && _awayApart.Remove(s))
+            {
+                _awayApartCount = _awayApart.Count;                        // a streaming model's from now on (TensorOffloading.MarkCold)
+            }
+
             if (!s.Alive || s.Evicted || s.Pointer == 0)
             {
                 return;
@@ -230,8 +255,15 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
                 return 0;
             }
 
-            (spilled, _spilled) = (_spilled, 0);
-            _peakSpill = makeRoom ? Math.Max(_peakSpill, spilled) : 0;
+            if (makeRoom && !Offloading)
+            {
+                spilled = 0;                                               // nothing of the caller's spills: another model's makes room itself
+            }
+            else
+            {
+                (spilled, _spilled) = (_spilled, 0);
+                _peakSpill = makeRoom ? Math.Max(_peakSpill, spilled) : 0;
+            }
         }
 
         int moved = 0;
@@ -241,7 +273,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             CudaStorage[] cold;
             lock (_pool)
             {
-                cold = [.. _cold.OrderByDescending(c => c.OffloadPriority).ThenByDescending(c => c.Length)];
+                cold = ColdLocked();
             }
 
             long freed = 0;
@@ -340,7 +372,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
                 return 0;
             }
 
-            cold = [.. _cold.OrderByDescending(c => c.OffloadPriority).ThenByDescending(c => c.Length)];
+            cold = ColdLocked();
         }
 
         DropPrefetches(all: true);

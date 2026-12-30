@@ -262,7 +262,8 @@ public static class ComputeResources
     /// When a GPU is full (or at <see cref="GpuMemoryLimit"/>), place new tensors in pinned system memory that the GPU
     /// reads and writes directly over PCIe, instead of failing: larger models and training runs work, slower for the data
     /// kept there. Off by default (then a full GPU raises <see cref="ResourceLimitExceededException"/>); the environment
-    /// variable IDRAK_OFFLOAD=1 turns it on.
+    /// variable IDRAK_OFFLOAD=1 turns it on. It holds for every model of the process and only the user sets it: a model whose
+    /// weight placement streams does the same for itself alone (<see cref="TensorOffloading.Stream"/>).
     /// </summary>
     public static bool OffloadToHostMemory { get; set; } = Environment.GetEnvironmentVariable("IDRAK_OFFLOAD") is "1" or "true";
 

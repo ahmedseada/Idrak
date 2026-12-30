@@ -1034,6 +1034,10 @@ public sealed partial class Tensor : IDisposable
     private void BackwardNodes(List<Storage> reads, List<Storage> held, bool retainGraph)
     {
         var order = TopologicalOrder();
+        // A graph with results of a streaming model is that model's: what its gradients have no room for goes to system memory.
+        using var streaming = TensorOffloading.EverStreamed && !TensorOffloading.Streaming && order.Exists(n => n._storage is { Streamed: true })
+            ? TensorOffloading.Stream()
+            : default;
         using var staging = TensorOffloading.Hooks is { } hooks && Device.Backend.Offload is { OffloadedCount: > 0 }
             ? hooks.ForBackward(Device, order.ConvertAll(n => n._stage))                  // the layer each node was recorded under
             : null;
