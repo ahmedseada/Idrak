@@ -108,13 +108,14 @@ internal static unsafe partial class VulkanDriver
         string work = commands > 0
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $" while it ran a batch of {commands:N0} command{(commands == 1 ? "" : "s")}{(last.Length > 0 ? $", the last recorded '{last}'" : "")}")
-            : last.Length > 0 ? $" while it ran '{last}'" : "";
+            : last.Length > 0 ? $" while it ran '{last}'" : " (while it ran none of this process's batches that is known)";
         string retry = retryOnHost
             ? "The host retry is on (IDRAK_RETRY_ON_HOST): an operation whose kernel fails when it is launched runs again on the CPU, but one whose failure shows at a later wait, and every tensor the device held, cannot be recovered."
             : "Set IDRAK_RETRY_ON_HOST=vulkan (or Backend.RetryOnHost = true) to run an operation whose kernel fails when it is launched on the CPU instead; a failure that shows at a later wait, and every tensor the device held, cannot be recovered.";
         return $"{call} failed: {Describe(ErrorDeviceLost)}: {device ?? "the device"} was lost{work}. A lost device keeps nothing it held and fails every later call: "
             + $"continue on another device (cpu) or in a new process. {retry} A kernel that runs past the driver's time limit is a frequent cause: "
-            + "IDRAK_VULKAN_WIDTH=<a power of two> forces another workgroup width, to see whether the measured one is the cause.";
+            + "IDRAK_VULKAN_WIDTH=<a power of two> forces another workgroup width, to see whether the measured one is the cause. "
+            + "Another program's work on the same device can be the cause too.";
     }
 
     // The specification's name for a result code, with the code.

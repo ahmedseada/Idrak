@@ -200,6 +200,9 @@ internal abstract partial class Tests
 
             Check(VulkanDriver.DeviceLostMessage("vkQueueSubmit", "d", 1, "", retryOnHost: true).Contains("The host retry is on", StringComparison.Ordinal),
                 "with the host retry on, the message says so");
+            message = VulkanDriver.DeviceLostMessage("vkQueueSubmit", "d", 0, "", retryOnHost: false);
+            Check(message.Contains("none of this process's batches", StringComparison.Ordinal) && !message.Contains("the last recorded", StringComparison.Ordinal),
+                $"lost with no work of this process running, the message blames none of it: {message}");
             using (DeviceException.Handled())
             {
                 var lost = Failure<VulkanException>(() => VulkanDriver.Check(VulkanDriver.ErrorDeviceLost, "vkAllocateMemory"));

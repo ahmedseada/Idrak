@@ -602,7 +602,8 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         Check(vkEndCommandBuffer(batch.Commands), nameof(vkEndCommandBuffer));
         IntPtr commands = batch.Commands;
         var submit = new VkSubmitInfo { SType = StructureSubmitInfo, CommandBufferCount = 1, CommandBuffers = &commands };
-        CheckWork(vkQueueSubmit(_queue, 1, &submit, batch.Fence), nameof(vkQueueSubmit), batch);
+        int submitted = vkQueueSubmit(_queue, 1, &submit, batch.Fence);
+        CheckWork(submitted, nameof(vkQueueSubmit), submitted == ErrorDeviceLost ? Running() : batch);
         _inFlight.Enqueue(batch);
         Submissions++;
         _recording++;
@@ -663,13 +664,29 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         _free.Push(batch);
     }
 
-    // The result of submitting or waiting for `batch`: a lost device names the batch's work (its last command) and the
-    // ways around it (VulkanDriver.DeviceLostMessage); any other failure as Check reports it.
-    private void CheckWork(int result, string call, Batch batch)
+    // The batch the device was running when a submit found it lost: the oldest one whose fence has not signaled (the batch
+    // being submitted never started); null when all had finished, so that none of this process's work was running.
+    private Batch? Running()
+    {
+        foreach (var batch in _inFlight)
+        {
+            ulong fence = batch.Fence;
+            if (vkWaitForFences(_device, 1, &fence, 1, 0) != Success)
+            {
+                return batch;
+            }
+        }
+
+        return null;
+    }
+
+    // The result of submitting or waiting for work: a lost device names what it was running (`batch`: its last command) and
+    // the ways around it (VulkanDriver.DeviceLostMessage); any other failure as Check reports it.
+    private void CheckWork(int result, string call, Batch? batch)
     {
         if (result == ErrorDeviceLost)
         {
-            throw new VulkanException(DeviceLostMessage(call, Name, batch.Count, batch.Last, RetryOnHost));
+            throw new VulkanException(DeviceLostMessage(call, Name, batch?.Count ?? 0, batch?.Last ?? "", RetryOnHost));
         }
 
         Check(result, call);
