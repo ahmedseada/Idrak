@@ -800,7 +800,7 @@ internal abstract partial class DesktopTests : Tests
             string written = Path.Combine(root, "written-by-git.txt");
             foreach (var (command, says) in new[]
                      {
-                         ($"git log --output={written}", $"'--output={written}' is not allowed (--output)"), ("git log --outp x.txt", "'--outp' is not allowed (--output)"),
+                         ($"git log \"--output={written}\"", $"'--output={written}' is not allowed (--output)"), ("git log --outp x.txt", "'--outp' is not allowed (--output)"),
                          ("git diff --ext-diff", "(--ext-diff)"), ("git grep -iOvim class", "'-iOvim' is not allowed: it holds -O"), ("git diff --no-index a b", "(--no-index)"),
                          ("git blame --contents a x", "(--contents)"), ("git -c core.pager=evil log", "'-c' is not allowed before the subcommand"),
                          ("git --exec-path=/tmp log", "before the subcommand"), ("git push", "only git status"),
