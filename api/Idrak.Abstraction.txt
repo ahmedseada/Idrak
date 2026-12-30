@@ -32,12 +32,16 @@ public static class Idrak.Abstraction.Autograd
   nested Idrak.Abstraction.Autograd.ChoiceScope (below)
   nested Idrak.Abstraction.Autograd.NoGradScope (below)
   public static Idrak.Abstraction.Autograd.ChoiceScope FirstPass(System.Collections.Generic.List<int> choices)
+  public static Idrak.Abstraction.Autograd.ChoiceScope PauseChoices()
   public static Idrak.Abstraction.Autograd.ChoiceScope Replay(System.Collections.Generic.IReadOnlyList<int> choices)
   public static Idrak.Abstraction.Autograd.NoGradScope NoGrad()
   public static Idrak.Abstraction.DifferentiableFunction Function(string name, System.Func<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor>, Idrak.Abstraction.Tensor> forward, System.Func<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor>, Idrak.Abstraction.Tensor, Idrak.Abstraction.Tensor, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor?>> backward)
   public static System.IDisposable OnGradientReady(System.Action<Idrak.Abstraction.Tensor, bool> ready)
   public static bool IsEnabled { get; }
   public static bool IsFirstPass { get; }
+  public static bool KeepsChoices { get; }
+  public static bool TryReplayChoice(int what, out int choice)
+  public static void RecordChoice(int what, int choice, bool open = false)
 
 public readonly struct Idrak.Abstraction.Autograd.ChoiceScope : System.IDisposable
   public void Dispose()
@@ -1083,6 +1087,7 @@ public static class Idrak.Abstraction.ComputeResources
   public static bool PackedWeightCache { get; set; }
   public static bool PrefetchOffloadedWeights { get; set; }
   public static bool ReturnOffloadedTensors { get; set; }
+  public static double TuningChangeGain { get; set; }
   public static double TuningNeighbourOctaves { get; set; }
   public static double WorkspaceShare { get; set; }
   public static int CpuProductKChunk { get; set; }
