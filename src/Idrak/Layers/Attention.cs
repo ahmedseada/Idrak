@@ -742,7 +742,7 @@ public sealed class TransformerEncoderLayer : Module, ICachedModule
     // The fused inference passes: no gradient, not a checkpointed pass's first run (its values must be the recompute's),
     // offloading off and no per-layer telemetry. They call the inner layers' products, not their Forward, so no staging hook
     // would bring an offloaded weight to the device. Offloading counts as on as TensorOffloading.Active says
-    // (ComputeResources.OffloadToHostMemory, or anything offloaded already), not merely where a device can offload: CUDA
+    // (ComputeResources.OffloadToHostMemory, a model that streams, or storages moved on request), not merely where a device can: CUDA
     // always can.
     private static bool FusedPasses(Tensor input) =>
         !Autograd.IsEnabled && !Checkpointing.FirstPass && !(input.Device.Backend.Offload is { } offload && TensorOffloading.Active(offload))

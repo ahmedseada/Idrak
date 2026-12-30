@@ -441,6 +441,7 @@ public sealed class ChatGenerator(TextGenerator generator, IChatTemplate? templa
     // once more, so a full device never leaves every later prompt with images failing the same way.
     private IReadOnlyList<ImageFeatures> EncodeImages(IVisionEncoder encoder, IReadOnlyList<ImageData> images, VisionOptions? options)
     {
+        using var streaming = TensorOffloading.StreamFor(Generator.Model);
         long start = Telemetry.StartStage();
         IReadOnlyList<ImageFeatures> features;
         try
@@ -642,6 +643,7 @@ public sealed class ChatGenerator(TextGenerator generator, IChatTemplate? templa
             {
                 foreach (var (source, parts) in soft)
                 {
+                    using var streaming = TensorOffloading.StreamFor(Generator.Model);
                     long start = Telemetry.StartStage();
                     var own = source.Encode(parts);
                     encoded.AddRange(own);

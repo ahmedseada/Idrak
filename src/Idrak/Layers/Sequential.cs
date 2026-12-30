@@ -29,7 +29,11 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
     }
 
     /// <summary>Creates a container from the given layers.</summary>
-    public Sequential(params IEnumerable<Module> modules) => _modules.AddRange(modules);
+    public Sequential(params IEnumerable<Module> modules)
+    {
+        _modules.AddRange(modules);
+        StreamsWeights |= _modules.Exists(m => m.StreamsWeights);          // layers of a streaming model stream in a container of their own too
+    }
 
     /// <summary>The number of layers.</summary>
     public int Count => _modules.Count;
@@ -46,7 +50,11 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
     public MatMulPrecision? Precision { get; set; }
 
     /// <summary>Appends a layer.</summary>
-    public void Add(Module module) => _modules.Add(module ?? throw new ArgumentNullException(nameof(module)));
+    public void Add(Module module)
+    {
+        _modules.Add(module ?? throw new ArgumentNullException(nameof(module)));
+        StreamsWeights |= module.StreamsWeights;
+    }
 
     // Puts `module` where `stand` stands (a lazy layer replaced by the layer it built, DecoderLayers); false when it is not here.
     internal bool Replace(Module stand, Module module)
@@ -81,6 +89,7 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
     // before(i, x): what layer i reads instead of x (images put into a prompt's embeddings), inside the layer's scope.
     internal Tensor Run(Tensor input, int layers, Func<int, Tensor, Tensor>? before)
     {
+        using var streaming = TensorOffloading.StreamFor(this);
         using var precision = MixedPrecision.Prefer(Precision);            // the run's element type, unless the caller chose
 
         // Inference (nothing recorded, no per-layer telemetry, no graph being recorded: the folded weights are freed as soon
@@ -197,6 +206,7 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
         ArgumentOutOfRangeException.ThrowIfNegative(layers);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(layers, _modules.Count);
         int steps = input.Shape[1];
+        using var streaming = TensorOffloading.StreamFor(this);
         using var precision = MixedPrecision.Prefer(Precision);            // the run's element type, unless the caller chose
         using var step = context.OpenStep(steps);
         bool outermost = step.Opened;

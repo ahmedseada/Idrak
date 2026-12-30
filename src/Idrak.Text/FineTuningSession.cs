@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using Idrak.Abstraction.Cluster;
+using Idrak.Abstraction.Devices;
 using Idrak.Generation;
 using Idrak.Layers;
 using Idrak.Models;
@@ -112,6 +113,7 @@ public sealed class FineTuningSession : IDisposable
         _defaultCustom = custom;
         _trace = trace;
         Options = options;
+        using var streaming = TensorOffloading.StreamFor(model.Network);
         try
         {
             // The image side first (its family registered, a vision part at all), before anything else runs.
@@ -442,6 +444,7 @@ public sealed class FineTuningSession : IDisposable
 
         ReleaseGenerators();
         var network = Model.Network;
+        using var streaming = TensorOffloading.StreamFor(network);
         bool wasTraining = network.IsTraining;
         var all = FineTuner.MakeBatches(Model, sequences, Options, random: null);
         for (int p = 0; p < parts; p++)

@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Cluster;
+using Idrak.Abstraction.Devices;
 using Idrak.Data;
 using Idrak.Datasets.Abstractions;
 using Idrak.Diagnostics;
@@ -870,7 +871,8 @@ public sealed record FineTuningOptions
     /// activation memory for about a third more compute): needed for long sequences, large batches or large models on
     /// small devices. Null (the default): off while the activations fit, turned on for the rest of training the first time
     /// a step runs out of device memory (that step is run again); on when <see cref="ComputeResources.OffloadToHostMemory"/>
-    /// is set (a full device then spills to system memory instead of failing, which is slower than recomputing).
+    /// is set or the model streams its weights (a full device then spills to system memory instead of failing, which is slower
+    /// than recomputing).
     /// </summary>
     public bool? Checkpointing { get; init; }
 
@@ -1258,6 +1260,7 @@ public static class FineTuner
         bool pairs, CustomLoss? custom, FineTuningOptions options, string? outputFolder, IProgress<FineTuningProgress>? progress, CancellationToken cancellationToken,
         Action<string>? trace)
     {
+        using var streaming = TensorOffloading.StreamFor(model.Network);        // evaluations and saves between the steps too
         using var session = new FineTuningSession(model, options, train, evaluation, pairs, custom, trace);
         options = session.Options;
         var vision = options.Vision;
@@ -1578,7 +1581,7 @@ public static class FineTuner
         // pass is the token cross-entropy's; a loss of one's own runs ordinary steps. Experts' routing is read back to the
         // host on every pass, which a recording cannot.
         private readonly bool _graphsBase = options.CudaGraphs && options.GradientAccumulation <= 1
-            && !ComputeResources.OffloadToHostMemory && !options.HostOptimizer
+            && !Offloads(model) && !options.HostOptimizer
             && model.Device.Backend.SupportsGraphs
             && Recordable(optimizer) && sync is not IShardedGradientSync   // a sharded update gathers and sends, which a recording cannot
             && !model.Network.Descendants().Any(m => m is Dropout { Probability: > 0f } or MixtureOfExperts);   // a recorded pass would reuse dropout masks
@@ -1592,8 +1595,11 @@ public static class FineTuner
         // buffers); an optimizer that updates in place (IInPlaceOptimizer: the built-in AdamW) keeps them by construction.
         private readonly bool _checkGradients = options.Optimizer is not null && optimizer is not IInPlaceOptimizer;
         private Tensor?[] _gradients = [];
-        private readonly bool _automatic = options.Checkpointing is null && !ComputeResources.OffloadToHostMemory;
-        private FineTuningOptions _options = options with { Checkpointing = options.Checkpointing ?? ComputeResources.OffloadToHostMemory };
+        private readonly bool _automatic = options.Checkpointing is null && !Offloads(model);
+        private FineTuningOptions _options = options with { Checkpointing = options.Checkpointing ?? Offloads(model) };
+
+        // Whether what the run has no room for goes to system memory: the user's setting, or a model that streams its weights.
+        private static bool Offloads(PretrainedModel model) => ComputeResources.OffloadToHostMemory || model.Network.StreamsWeights;
 
         // The recorded steps: one graph per batch shape (rows and positions, and whether it holds images: a graph with images
         // holds the features of up to the run's most image tokens, so one serves every batch of its rows and positions), each
@@ -1604,8 +1610,8 @@ public static class FineTuner
         private bool? _graphs;
         private bool _toldImages;
 
-        private readonly bool _automaticRecompute = options.RecomputeFeedForward is null && options.Checkpointing is null && !ComputeResources.OffloadToHostMemory;
-        private readonly bool _automaticBFloat16 = options.BFloat16Activations is null && options.Checkpointing is null && !ComputeResources.OffloadToHostMemory;
+        private readonly bool _automaticRecompute = options.RecomputeFeedForward is null && options.Checkpointing is null && !Offloads(model);
+        private readonly bool _automaticBFloat16 = options.BFloat16Activations is null && options.Checkpointing is null && !Offloads(model);
 
         /// <summary>Whether steps run with activation checkpointing (it can turn on during training, see <see cref="FineTuningOptions.Checkpointing"/>).</summary>
         public bool Checkpointing => _options.Checkpointing == true;
@@ -1617,7 +1623,7 @@ public static class FineTuner
         // Choosing by speed after the first out-of-memory step: the lightest setting that fits (recomputed feed-forward
         // activations, then also bfloat16 ones) is timed over a step, then checkpointing is, and the faster is kept.
         private readonly bool _choose = options.Checkpointing is null && options.RecomputeFeedForward is null && options.BFloat16Activations is null
-            && !ComputeResources.OffloadToHostMemory;
+            && !Offloads(model);
         private int _probe;                         // 0: not measuring; 1: the fitting setting; 2: checkpointing; 3: chosen
         private int _probeSteps;
         private double _lightSeconds;
@@ -1625,6 +1631,7 @@ public static class FineTuner
 
         public (float Loss, long Tokens) Run(IReadOnlyList<Batch> group, CancellationToken cancellationToken, Func<int, string> label, bool graphs = true)
         {
+            using var streaming = TensorOffloading.StreamFor(model.Network);    // the step's own work with it: losses, gradients, the update
             if (group.Count == 0)
             {
                 // Data parallel: this rank has none of the step's rows; it adds nothing to the sum and updates with the others.

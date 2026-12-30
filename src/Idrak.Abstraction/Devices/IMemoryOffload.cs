@@ -50,6 +50,13 @@ public interface IMemoryOffload
     /// <summary>Storages that live in system memory now (a quick test for "is there anything to stage or bring back").</summary>
     int OffloadedCount { get; }
 
+    /// <summary>
+    /// Of <see cref="OffloadedCount"/>, the storages that are no streaming model's (<see cref="Storage.Streamed"/>): moved on
+    /// request, or placed there while <see cref="ComputeResources.OffloadToHostMemory"/> was on. A model that does not stream
+    /// stages its weights for these only. By default all of them (a device that does not tell them apart).
+    /// </summary>
+    int OffloadedOutsideStreams => OffloadedCount;
+
     /// <summary>Whether <paramref name="storage"/> lives in system memory (a staged copy on the device counts as offloaded).</summary>
     bool IsOffloaded(Storage storage);
 
@@ -69,7 +76,9 @@ public interface IMemoryOffload
     /// Called between steps. With <paramref name="makeRoom"/>, when the last step put its own data in system memory
     /// because the device was full, moves as much cold data (optimizer state, then frozen weights) out instead. Otherwise
     /// brings offloaded storages back while the device keeps its headroom (<see cref="ComputeResources.OffloadReturnHeadroom"/>) free,
-    /// hottest first (storages moved with keep = true stay). Returns how many moved.
+    /// hottest first (storages moved with keep = true stay). Returns how many moved. A streaming model
+    /// (<see cref="TensorOffloading.Streaming"/>) makes room with storages of its own only (<see cref="Storage.Streamed"/>),
+    /// unless the setting is on; so does <see cref="KeepFree"/>.
     /// </summary>
     int Rebalance(bool makeRoom = true);
 

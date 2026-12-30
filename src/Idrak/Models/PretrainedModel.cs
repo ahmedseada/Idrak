@@ -722,13 +722,11 @@ public sealed class PretrainedModel : IDisposable
             {
                 notes.Add($"placement {plan}.");
             }
-
-            if (plan.Stream)
-            {
-                ComputeResources.OffloadToHostMemory = true;                  // today's staging (IMemoryOffload) holds what does not fit
-            }
         }
 
+        // A plan that streams is this model's alone: the modules and weights made until the load ends are its own and may go to
+        // system memory (IMemoryOffload), and its passes stage them; no other model and no setting changes.
+        using var streaming = plan is { Stream: true } ? TensorOffloading.Stream() : default;
         using var adapter = options.MergeAdapter is not { } adapterFolder ? null : new AdapterMerge(adapterFolder)
         {
             Layout = (architecture as IPublishedLayoutArchitecture)?.LayoutOf(config, opened.Names.ToDictionary(n => n, n => (IReadOnlyList<int>)opened.ShapeOf(n), StringComparer.Ordinal)),
@@ -1231,6 +1229,7 @@ public sealed class PretrainedModel : IDisposable
             throw new InvalidOperationException($"The model has no '{kind}' part ({(_partTensors.Count == 0 ? "none" : string.Join(", ", _partTensors.Keys))}).");
         }
 
+        using var streaming = TensorOffloading.StreamFor(Network);
         var part = ModelParts.Get(kind);
         var format = CheckpointFormats.For(Folder);
         using var tensors = format.Open(Folder);
@@ -1275,6 +1274,7 @@ public sealed class PretrainedModel : IDisposable
             options = options with { TrainedParts = [.. options.TrainedParts.Union(parts.PartsOf(_vision.Keys), StringComparer.OrdinalIgnoreCase)] };
         }
 
+        using var streaming = TensorOffloading.StreamFor(Network);              // the encoder of a model that streams streams too
         IVisionEncoder encoder;
         using (options.Device!.Backend.LongLivedAllocations())                  // the encoder's weights live as long as it
         {
@@ -1665,6 +1665,7 @@ public sealed class PretrainedModel : IDisposable
     /// </summary>
     public int LoadAdapter(string folder)
     {
+        using var streaming = TensorOffloading.StreamFor(Network);
         var config = PeftAdapterConfig.Read(folder);
         var partStored = _partTensors.Values.SelectMany(t => t).ToHashSet(StringComparer.Ordinal);
         config.CheckModulesToSave((Vision?.StoredTensors ?? Enumerable.Empty<string>()).Concat(partStored).ToHashSet(StringComparer.Ordinal));

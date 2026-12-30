@@ -987,7 +987,6 @@ internal abstract partial class Tests
     {
         string folder = TempFolder();
         var faults = new FaultList();
-        bool offloading = ComputeResources.OffloadToHostMemory;                  // a streamed load turns it on for the process
         try
         {
             string typed = Path.Combine(folder, "typed"), plain = Path.Combine(folder, "plain");
@@ -1020,7 +1019,6 @@ internal abstract partial class Tests
                         using var context = new DecodingContext(device, 1, 64);
                         AssertClose(expected, HybridFed(model, ids, device, context, 9, 1, 1, 29), 2e-3f, $"{what}, cached");
                     });
-                    ComputeResources.OffloadToHostMemory = offloading;
                 }
             }
 
@@ -1028,7 +1026,6 @@ internal abstract partial class Tests
         }
         finally
         {
-            ComputeResources.OffloadToHostMemory = offloading;
             Directory.Delete(folder, recursive: true);
         }
     }

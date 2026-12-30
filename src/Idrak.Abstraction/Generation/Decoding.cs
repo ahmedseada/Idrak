@@ -500,6 +500,9 @@ public sealed partial class DecodingContext : IDisposable
         return (int)Math.Min(Capacity, wanted);
     }
 
+    // Whether a model that streams its weights decodes with the context (TensorOffloading.Streaming, seen as its steps begin).
+    private bool _streams;
+
     /// <summary>
     /// Makes room for <paramref name="positions"/> positions in the caches of the context's capacity (at most
     /// <see cref="Capacity"/>): grows them when they hold fewer (at least doubling, so a reply of n tokens grows them about
@@ -510,6 +513,7 @@ public sealed partial class DecodingContext : IDisposable
     /// <exception cref="InvalidOperationException">They would grow while a step is being recorded.</exception>
     public bool Reserve(int positions)
     {
+        _streams |= TensorOffloading.Streaming;
         positions = Math.Min(positions, Capacity);
         if (positions <= _slots)
         {
@@ -529,6 +533,7 @@ public sealed partial class DecodingContext : IDisposable
             throw new InvalidOperationException($"The caches would grow from {_slots} to {slots} slots while a step is recorded: call Reserve before CaptureStep.");
         }
 
+        using (_streams ? TensorOffloading.Stream() : default)              // grown between steps too, a streaming model's go where its weights may
         using (Device.Backend.LongLivedAllocations())                      // a read's caches live as long as it
         {
             foreach (var cache in _caches.Values)

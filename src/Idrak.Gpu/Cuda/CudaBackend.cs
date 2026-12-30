@@ -344,8 +344,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     // and cap on the device's primary context.
     internal static CudaBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => new(ordinal, options);
 
-    // Whether allocations past the limit go to pinned host memory: this backend's own choice, else the process's.
-    private bool Offloading => _offload ?? ComputeResources.OffloadToHostMemory;
+    // Whether allocations past the limit go to pinned host memory: this backend's own choice, else the process's, else that of
+    // the model this thread computes for (TensorOffloading.Allowed).
+    private bool Offloading => _offload ?? TensorOffloading.Allowed;
 
     private readonly bool? _offload;
 

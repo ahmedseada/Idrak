@@ -2752,6 +2752,7 @@ public interface Idrak.Abstraction.Devices.IMeasuredChoicesProvider
 public interface Idrak.Abstraction.Devices.IMemoryOffload
   public (default) bool PlaceOnHost(Idrak.Abstraction.Devices.Storage storage)
   public (default) int KeepFree()
+  public (default) int OffloadedOutsideStreams { get; }
   public (default) void MarkLookupTable(Idrak.Abstraction.Devices.Storage storage)
   public System.IDisposable? Stage(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Devices.Storage> storages)
   public bool IsOffloaded(Idrak.Abstraction.Devices.Storage storage)
@@ -2959,6 +2960,7 @@ public abstract class Idrak.Abstraction.Devices.Storage
   public bool Alive { get; }
   public bool Evicted { get; }
   public bool KeepOnHost { get; set; }
+  public bool Streamed { get; }
   public int Length { get; }
   public int Version { get; }
   public long ByteLength { get; }
@@ -2974,9 +2976,17 @@ public static class Idrak.Abstraction.Devices.StorageTracking
   public static string Describe(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Devices.LiveStorage> storages, int top = 24)
   public static void Name(Idrak.Abstraction.Devices.Storage storage, string owner)
 
+public readonly struct Idrak.Abstraction.Devices.StreamingScope : System.IDisposable
+  public void Dispose()
+
 public static class Idrak.Abstraction.Devices.TensorOffloading
   public static Idrak.Abstraction.Devices.ITensorOffloadingHooks? Hooks { get; }
+  public static Idrak.Abstraction.Devices.StreamingScope Stream()
+  public static Idrak.Abstraction.Devices.StreamingScope StreamFor(Idrak.Abstraction.Devices.Storage storage)
+  public static Idrak.Abstraction.Devices.StreamingScope StreamFor(Idrak.Abstraction.Module model)
   public static bool Active(Idrak.Abstraction.Devices.IMemoryOffload offload)
+  public static bool Allowed { get; }
+  public static bool Streaming { get; }
   public static object? CurrentLayer { get; set; }
   public static void BeforeInference(Idrak.Abstraction.Device device, Idrak.Abstraction.Module model)
   public static void MarkCold(Idrak.Abstraction.Devices.Storage storage, Idrak.Abstraction.Devices.OffloadPriority priority)
@@ -6209,6 +6219,7 @@ public abstract class Idrak.Abstraction.Module : Idrak.Abstraction.Modules.ITens
   public Idrak.Abstraction.Tensor Forward(Idrak.Abstraction.Tensor input)
   public Idrak.Abstraction.Tensor Predict(Idrak.Abstraction.Tensor input)
   public bool IsTraining { get; }
+  public bool StreamsWeights { get; protected set; }
   public float[,] Predict(float[,] input)
   public long ParameterCount { get; }
   public string DisplayName { get; }

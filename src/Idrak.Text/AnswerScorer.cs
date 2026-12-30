@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Devices;
 using Idrak.Generation;
 using Idrak.Layers;
 using Idrak.Models;
@@ -218,6 +219,7 @@ public sealed class AnswerScorer
         }
 
         var scores = new double[rows];
+        using (TensorOffloading.StreamFor(_model.Network))
         using (Autograd.NoGrad())
         using (new TensorScope())
         {
@@ -279,6 +281,7 @@ public sealed class AnswerScorer
 
         var device = _model.Device;
         int layers = _modules.Count - 1;
+        using var streaming = TensorOffloading.StreamFor(_model.Network);
         using var context = new DecodingContext(device, live.Length, end + Math.Max(1, longestAnswer));
         context.SetRowStarts([.. shared.Select(c => end - c)]);
         using (Autograd.NoGrad())

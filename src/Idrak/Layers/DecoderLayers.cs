@@ -84,6 +84,7 @@ internal sealed class DecoderLayers
             }
 
             var lazy = (LazyLayer)_slots[i];
+            using var streaming = TensorOffloading.StreamFor(lazy);        // built after the load, for the same model
             var block = _build!(i, Target(i));
             block.Name = lazy.Name;
             block.Layers = this;

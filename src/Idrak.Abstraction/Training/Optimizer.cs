@@ -123,7 +123,11 @@ public abstract class Optimizer : IOptimizer
     public void ZeroGrad()
     {
         // Between steps: with offloading on, cold data makes room for the next step, or offloaded tensors come back.
-        TensorOffloading.StepBoundary(Parameters[0].Device);
+        using (TensorOffloading.StreamFor(Parameters[0].Storage))
+        {
+            TensorOffloading.StepBoundary(Parameters[0].Device);
+        }
+
         if (GradientsZeroed)
         {
             GradientsZeroed = false;
@@ -370,7 +374,11 @@ public abstract class Optimizer : IOptimizer
     /// Allocates a zeroed state buffer shaped like <paramref name="parameter"/>, outside any <see cref="TensorScope"/>.
     /// It is marked as optimizer state: when offloading, the first data to move to system memory.
     /// </summary>
-    protected static Tensor CreateState(Tensor parameter) => CreateState(parameter.Shape, parameter.Device);
+    protected static Tensor CreateState(Tensor parameter)
+    {
+        using var streaming = TensorOffloading.StreamFor(parameter.Storage);  // the state of a streaming model's weight is its own
+        return CreateState(parameter.Shape, parameter.Device);
+    }
 
     /// <summary>Allocates a zeroed optimizer-state buffer of <paramref name="shape"/> (see <see cref="CreateState(Tensor)"/>).</summary>
     protected static Tensor CreateState(ReadOnlySpan<int> shape, Device device)

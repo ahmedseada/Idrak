@@ -170,6 +170,7 @@ public static class ModuleExtensions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rank);
         ArgumentNullException.ThrowIfNull(targets);
         random ??= Random.Shared;
+        using var streaming = TensorOffloading.StreamFor(model);
         if (freezeBase)
         {
             model.Freeze();
