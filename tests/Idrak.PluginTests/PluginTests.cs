@@ -187,46 +187,60 @@ public static class PluginTests
     private static void PackedFormat(Device device)
     {
         PackedWeightFormats.Register(RoundedFormat.Instance);
-        Check(PackedWeightFormats.Names.Contains(RoundedWeight.FormatName), "registered");
-        var random = new Random(7);
-        const int Rows = 24, Columns = 10, Batch = 5;
-        var values = Enumerable.Range(0, Rows * Columns).Select(_ => random.NextSingle() * 0.2f - 0.1f).ToArray();
-        var inputs = Enumerable.Range(0, Batch * Rows).Select(_ => random.NextSingle() * 2f - 1f).ToArray();
-        var bias = Enumerable.Range(0, Columns).Select(i => 0.01f * i).ToArray();
-        using var linear = Linear.FromPacked(PackedWeightFormats.Pack(RoundedWeight.FormatName, values, Rows, Columns, device), Tensor.Persistent(bias, [Columns], device));
-        var weight = (RoundedWeight)linear.PackedWeight!;
-        using var scope = new TensorScope();
-        var expanded = weight.Dequantize();
-        var x = Tensor.From(inputs, [Batch, Rows], device, requiresGrad: true);
-        var reference = Tensor.From(inputs, [Batch, Rows], device, requiresGrad: true);
-        var y = linear.Forward(x);
-        var expected = reference.MatMul(expanded) + Tensor.From(bias, [Columns], device);
-        CheckClose(expected.ToArray(), y.ToArray(), 1e-4f, "the product");
-        y.Sum().Backward();
-        expected.Sum().Backward();
-        CheckClose(reference.Grad!.ToArray(), x.Grad!.ToArray(), 1e-4f, "the input's gradient");
-        Check(weight.Products > 0 && linear.ToString()!.Contains(RoundedWeight.FormatName, StringComparison.Ordinal), $"through the format: {linear}");
+        try
+        {
+            Check(PackedWeightFormats.Names.Contains(RoundedWeight.FormatName), "registered");
+            var random = new Random(7);
+            const int Rows = 24, Columns = 10, Batch = 5;
+            var values = Enumerable.Range(0, Rows * Columns).Select(_ => random.NextSingle() * 0.2f - 0.1f).ToArray();
+            var inputs = Enumerable.Range(0, Batch * Rows).Select(_ => random.NextSingle() * 2f - 1f).ToArray();
+            var bias = Enumerable.Range(0, Columns).Select(i => 0.01f * i).ToArray();
+            using var linear = Linear.FromPacked(PackedWeightFormats.Pack(RoundedWeight.FormatName, values, Rows, Columns, device), Tensor.Persistent(bias, [Columns], device));
+            var weight = (RoundedWeight)linear.PackedWeight!;
+            using var scope = new TensorScope();
+            var expanded = weight.Dequantize();
+            var x = Tensor.From(inputs, [Batch, Rows], device, requiresGrad: true);
+            var reference = Tensor.From(inputs, [Batch, Rows], device, requiresGrad: true);
+            var y = linear.Forward(x);
+            var expected = reference.MatMul(expanded) + Tensor.From(bias, [Columns], device);
+            CheckClose(expected.ToArray(), y.ToArray(), 1e-4f, "the product");
+            y.Sum().Backward();
+            expected.Sum().Backward();
+            CheckClose(reference.Grad!.ToArray(), x.Grad!.ToArray(), 1e-4f, "the input's gradient");
+            Check(weight.Products > 0 && linear.ToString()!.Contains(RoundedWeight.FormatName, StringComparison.Ordinal), $"through the format: {linear}");
+        }
+        finally
+        {
+            PackedWeightFormats.Unregister(RoundedWeight.FormatName);
+        }
     }
 
     private static void CacheFormat(Device device)
     {
         var layout = new ScaledLayout();
         KeyValueLayouts.Register(layout);
-        Check(KeyValueLayouts.Get(ScaledLayout.FormatName) == layout, "registered");
-        var tokenizer = new CharTokenizer("abcdefghijklmnopqrstuvwxyz .,");
-        var random = new Random(4);
-        using var model = new Sequential
+        try
         {
-            new Embedding(tokenizer.VocabularySize, 16, device, random),
-            new PositionalEncoding(32, 16, device),
-            new TransformerEncoderLayer(16, 2, dropout: 0f, causal: true, device: device, random: random),
-            new LayerNorm(16, device: device),
-            new Linear(16, tokenizer.VocabularySize, device: device, random: random),
-        };
-        var options = new GenerationOptions { Temperature = 0f, TopK = 1, RepeatPenalty = 1f, NumPredict = 10 };
-        string expected = new TextGenerator(model, tokenizer, 32) { KeepCache = false }.Generate("abc", options).Text;
-        string actual = new TextGenerator(model, tokenizer, 32) { KeepCache = false, CacheLayout = layout }.Generate("abc", options).Text;
-        Check(actual == expected && layout.Writes > 0, $"with the format '{actual}', float32 cache '{expected}'");
+            Check(KeyValueLayouts.Get(ScaledLayout.FormatName) == layout, "registered");
+            var tokenizer = new CharTokenizer("abcdefghijklmnopqrstuvwxyz .,");
+            var random = new Random(4);
+            using var model = new Sequential
+            {
+                new Embedding(tokenizer.VocabularySize, 16, device, random),
+                new PositionalEncoding(32, 16, device),
+                new TransformerEncoderLayer(16, 2, dropout: 0f, causal: true, device: device, random: random),
+                new LayerNorm(16, device: device),
+                new Linear(16, tokenizer.VocabularySize, device: device, random: random),
+            };
+            var options = new GenerationOptions { Temperature = 0f, TopK = 1, RepeatPenalty = 1f, NumPredict = 10 };
+            string expected = new TextGenerator(model, tokenizer, 32) { KeepCache = false }.Generate("abc", options).Text;
+            string actual = new TextGenerator(model, tokenizer, 32) { KeepCache = false, CacheLayout = layout }.Generate("abc", options).Text;
+            Check(actual == expected && layout.Writes > 0, $"with the format '{actual}', float32 cache '{expected}'");
+        }
+        finally
+        {
+            KeyValueLayouts.Unregister(ScaledLayout.FormatName);
+        }
     }
 
     // Full-batch training; the first and the last loss.

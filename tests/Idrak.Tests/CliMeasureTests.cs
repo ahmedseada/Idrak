@@ -101,7 +101,9 @@ internal abstract partial class DesktopTests : Tests
                   && (long?)json["host_fallbacks"] == json["results"]!.AsArray().Sum(r => (long)r!["host_fallbacks"]!),
                 $"whether the device's kernels are unavailable, and its host fallbacks over the measurements: {json["kernels_unavailable"]}, {json["host_fallbacks"]}");
             var results = json["results"]!.AsArray();
-            Check(results.Count == 4 + 6 + 6, $"4 matmul, 6 gemv and 6 attention results, got {results.Count}");
+            // Attention over every cache format, those of an app among them: a test before this one may have registered some.
+            int caches = new[] { "float32", "int8", "bfloat16" }.Union(KeyValueLayouts.Names, StringComparer.OrdinalIgnoreCase).Count();
+            Check(results.Count == 4 + 6 + 2 * caches, $"4 matmul, 6 gemv and {2 * caches} attention results, got {results.Count}");
             foreach (var r in results)
             {
                 Check(r!["name"] is not null && (double)r["value"]! > 0 && r["unit"] is not null, $"result {r.ToJsonString()}");
