@@ -40,6 +40,21 @@ internal abstract partial class Tests
         return [.. all];
     }
 
+    // Feeds an unpaged cache of `layout` the passes of a test until no kernel is being measured: the caches compared after it, bit
+    // for bit, are then fed through the same kernels. On a busy device a comparison (the tiled attention kernel with the decoding
+    // one, which add in other orders) else ends between two of them. Each pass starts from a cache cut to its first position.
+    private static void PagedSettle(Sequential network, IKeyValueLayout layout, int capacity, int[] ids, Device device, params (int From, int To, bool Steps)[] passes) => Settled(() =>
+    {
+        using var context = new DecodingContext(device, 1, capacity, layout);
+        foreach (var (from, to, steps) in passes)
+        {
+            context.Truncate(from);
+            PagedFeed(network, context, ids, from, to, steps, device);
+        }
+
+        return true;
+    });
+
     private static string PagedGap(float[] a, float[] b) =>
         a.Length != b.Length ? $"lengths {a.Length} and {b.Length}" : string.Create(CultureInfo.InvariantCulture, $"largest gap {Gap(a, b):G3}, {a.Zip(b).Count(p => p.First != p.Second)} differ");
 
@@ -53,6 +68,7 @@ internal abstract partial class Tests
         {
             var layout = KeyValueLayouts.For(format);
             using var pool = new KeyValuePages(device, layout, pageTokens: 8);
+            PagedSettle(network, layout, Capacity, PagedIds(0, 52), device, (0, 40, false), (40, 52, true), (24, 30, false), (30, 38, true), (20, 30, false));
 
             // A: its prompt in one pass, then 8 steps; unpaged and paged alike.
             using var referenceA = new DecodingContext(device, 1, Capacity, layout);
@@ -105,6 +121,7 @@ internal abstract partial class Tests
         int[] prompt = PagedIds(0, Prompt);
         int[][] ids = [.. Enumerable.Range(0, Requests).Select(r => prompt.Concat(PagedIds(500 + (r * 50), Own)).ToArray())];
         var layout = KeyValueLayouts.For(KeyValueFormat.Float32);
+        PagedSettle(network, layout, capacity, ids[0], device, (0, Prompt, false), (Prompt, Prompt + Own, true));
 
         // Unpaged: every request its own cache of the prompt and its tokens (the prompt's rows as one pass computed them).
         var backend = device.Backend;
