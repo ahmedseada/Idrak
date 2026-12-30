@@ -185,13 +185,14 @@ internal static class OperationIndex
     public const int AttentionStored = 169;
     public const int GatedDelta = 170;
     public const int CausalDepthwise = 171;
-    public const int RmsNormGroups = 172;
-    public const int SiluScaled = 173;
-    public const int GatedGroupSum = 174;
-    public const int AddGatedGroups = 175;
+    public const int SoftplusDecay = 172;
+    public const int RmsNormGroups = 173;
+    public const int SiluScaled = 174;
+    public const int GatedGroupSum = 175;
+    public const int AddGatedGroups = 176;
 
     /// <summary>The number of operations.</summary>
-    public const int Count = 176;
+    public const int Count = 177;
 }
 
 /// <summary>
@@ -1574,6 +1575,16 @@ public static class OperationKernels
     public delegate void CausalDepthwise(Backend backend, Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation, bool silu);
 
     /// <summary>
+    /// A kernel for <see cref="Ops.SoftplusDecay"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// The share of a state that a step of each column keeps: output[r, c] = exp(-(exp(<paramref name="logRate"/>[c]) ·
+    /// softplus(<paramref name="input"/>[r, c] + <paramref name="shift"/>[c]))), between 0 and 1. softplus(x) = log(1 + e^x) is
+    /// max(x, 0) - log(sigmoid(|x|)), which no x overflows. Each step is rounded on its own and is the device's own function
+    /// (<see cref="Backend.Unary"/>, <see cref="Backend.Binary"/>, <see cref="Backend.GroupScaleShift"/>), so the result has the bits of those
+    /// operations one after another. <paramref name="input"/> and <paramref name="output"/> are [rows, columns].
+    /// </summary>
+    public delegate void SoftplusDecay(Backend backend, Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns);
+
+    /// <summary>
     /// A kernel for <see cref="Ops.RmsNormGroups"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
     /// y[r, j] = x[r, j] · inv[r] · (gain[(r % groups) · cols + j] + offset) with inv[r] = 1 / sqrt(mean(x[r]²) + eps): the RMS
     /// normalization of <see cref="Backend.RmsNormAffine"/> with a gain for each of the <paramref name="groups"/> rows that belong
@@ -2810,6 +2821,15 @@ public static partial class Ops
     public static readonly Operation<OperationKernels.CausalDepthwise> CausalDepthwise = new("CausalDepthwise", OperationIndex.CausalDepthwise, KernelSource.Host);
 
     /// <summary>
+    /// The share of a state that a step of each column keeps: output[r, c] = exp(-(exp(<c>logRate</c>[c]) ·
+    /// softplus(<c>input</c>[r, c] + <c>shift</c>[c]))), between 0 and 1. softplus(x) = log(1 + e^x) is
+    /// max(x, 0) - log(sigmoid(|x|)), which no x overflows. Each step is rounded on its own and is the device's own function
+    /// (<see cref="Backend.Unary"/>, <see cref="Backend.Binary"/>, <see cref="Backend.GroupScaleShift"/>), so the result has the bits of those
+    /// operations one after another. <c>input</c> and <c>output</c> are [rows, columns].
+    /// </summary>
+    public static readonly Operation<OperationKernels.SoftplusDecay> SoftplusDecay = new("SoftplusDecay", OperationIndex.SoftplusDecay, KernelSource.Host);
+
+    /// <summary>
     /// y[r, j] = x[r, j] · inv[r] · (gain[(r % groups) · cols + j] + offset) with inv[r] = 1 / sqrt(mean(x[r]²) + eps): the RMS
     /// normalization of <see cref="Backend.RmsNormAffine"/> with a gain for each of the <c>groups</c> rows that belong
     /// together. y may be x.
@@ -3008,6 +3028,7 @@ public static partial class Ops
         AttentionStored,
         GatedDelta,
         CausalDepthwise,
+        SoftplusDecay,
         RmsNormGroups,
         SiluScaled,
         GatedGroupSum,

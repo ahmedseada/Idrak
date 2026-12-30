@@ -101,7 +101,7 @@ public sealed class GatedDeltaMixer : SequenceMixer, INamedWeights
             var q = UnitLength(mixed.Narrow(2, 0, keys).Reshape(n, t, keyHeads, keyDim));
             var k = UnitLength(mixed.Narrow(2, keys, keys).Reshape(n, t, keyHeads, keyDim));
             var v = mixed.Narrow(2, 2 * keys, heads * valueDim).Reshape(n, t, heads, valueDim);
-            var read = Tensor.GatedDelta(q, k, v, Decay(small[1], heads), small[0].Sigmoid(), memory, Shape.KeyRun);
+            var read = Tensor.GatedDelta(q, k, v, small[1].SoftplusDecay(_decayBias, _logDecay), small[0].Sigmoid(), memory, Shape.KeyRun);
 
             // The queries are 1/√(key size) of unit length by definition; what they read is normalized next, so the factor
             // is the epsilon's instead of a pass over the queries.
@@ -116,15 +116,6 @@ public sealed class GatedDeltaMixer : SequenceMixer, INamedWeights
                 memory.Dispose();
             }
         }
-    }
-
-    // exp(-exp(a_log) · softplus(a + dt)): what each head keeps of its memory. softplus(x) as max(x, 0) - log sigmoid(|x|),
-    // which no x overflows.
-    private Tensor Decay(Tensor a, int heads)
-    {
-        var x = a.GroupAffine(null, _decayBias, heads, 1);
-        var softplus = x.Relu() - x.Abs().Sigmoid().Log();
-        return softplus.GroupAffine(-_logDecay.Exp(), null, heads, 1).Exp();
     }
 
     // x / sqrt(sum(x²) + epsilon) over the last dimension.

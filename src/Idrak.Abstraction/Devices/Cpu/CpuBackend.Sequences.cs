@@ -162,6 +162,64 @@ internal sealed partial class CpuBackend
         }
     }
 
+    public override void SoftplusDecayKernel(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        if (rows <= 0 || columns <= 0)
+        {
+            return;
+        }
+
+        float[] rates = ArrayPool<float>.Shared.Rent(columns);
+        try
+        {
+            // -exp(logRate), the same for every row: made once.
+            new ExpLoop(D(logRate), rates).Execute(0, columns);
+            for (int c = 0; c < columns; c++)
+            {
+                rates[c] = -rates[c];
+            }
+
+            RunRows(new SoftplusDecayRows(D(input), D(shift), rates, D(output), columns), rows, 24L * rows * columns);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rates);
+        }
+    }
+
+    // Rows [start, end): the lanes and the tail the same operations, those of the element-wise loops (SigmoidLoop, LogLoop,
+    // ExpLoop) in one walk over the row.
+    private readonly struct SoftplusDecayRows(float[] input, float[] shift, float[] rates, float[] output, int columns) : IRangeKernel
+    {
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public void Execute(int start, int end)
+        {
+            int w = Vector<float>.Count, lanes = columns - columns % w;
+            var one = Vector<float>.One;
+            ReadOnlySpan<float> moved = shift.AsSpan(0, columns), rate = rates.AsSpan(0, columns);
+            for (int r = start; r < end; r++)
+            {
+                var x = input.AsSpan(r * columns, columns);
+                var y = output.AsSpan(r * columns, columns);
+                for (int c = 0; c < lanes; c += w)
+                {
+                    var v = new Vector<float>(x[c..]) + new Vector<float>(moved[c..]);
+                    var share = one / (one + CpuMath.Exp(-Vector.Abs(v)));
+                    var softplus = Vector.Max(v, Vector<float>.Zero) - CpuMath.Log(share);
+                    CpuMath.Exp(softplus * new Vector<float>(rate[c..])).CopyTo(y[c..]);
+                }
+
+                for (int c = lanes; c < columns; c++)
+                {
+                    float v = x[c] + moved[c];
+                    float share = 1f / (1f + CpuMath.Exp(-MathF.Abs(v)));
+                    float softplus = MathF.Max(v, 0f) - CpuMath.Log(share);
+                    y[c] = CpuMath.Exp(softplus * rate[c]);
+                }
+            }
+        }
+    }
+
     public override void CausalDepthwiseKernel(Storage input, Storage history, Storage taps, Storage output, int batch, int steps, int channels, int tapCount, int dilation,
         bool silu)
     {

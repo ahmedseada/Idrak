@@ -146,4 +146,36 @@ public sealed partial class Tensor
         Backend.CausalDepthwise(Storage, history.Storage, taps.Storage, y.Storage, batch, steps, channels, kernel, dilation, silu);
         return Traced("causal_depthwise", y, start);
     }
+
+    /// <summary>
+    /// What each step keeps of a state that forgets at a learned rate: exp(-(exp(logRate) · softplus(this + shift))) over the
+    /// last dimension's columns, between 0 and 1 (<see cref="Devices.Backend.SoftplusDecayKernel"/>).
+    /// </summary>
+    /// <param name="shift">Added to each column, one value a column.</param>
+    /// <param name="logRate">The logarithm of each column's rate, one value a column.</param>
+    /// <exception cref="ArgumentException">Shapes that do not agree.</exception>
+    public Tensor SoftplusDecay(Tensor shift, Tensor logRate)
+    {
+        ArgumentNullException.ThrowIfNull(shift);
+        ArgumentNullException.ThrowIfNull(logRate);
+        CheckSameDevice(this, shift);
+        CheckSameDevice(this, logRate);
+        int columns = Rank == 0 ? 0 : _shape[^1];
+        if (columns == 0 || shift.Size != columns || logRate.Size != columns)
+        {
+            throw new ArgumentException($"A decay of {FormatShape(_shape)} takes a shift and a rate for each of its last dimension's {columns} columns; got {shift.Size} and {logRate.Size}.");
+        }
+
+        if (WillRecord(this, shift) || WillRecord(logRate))
+        {
+            var x = GroupAffine(null, shift, columns, 1);
+            var softplus = x.Relu() - x.Abs().Sigmoid().Log();
+            return softplus.GroupAffine(-logRate.Exp(), null, columns, 1).Exp();
+        }
+
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        var y = Empty(_shape, Device);
+        Backend.SoftplusDecay(Storage, shift.Storage, logRate.Storage, y.Storage, Size / columns, columns);
+        return Traced("softplus_decay", y, start);
+    }
 }

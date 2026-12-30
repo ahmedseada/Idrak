@@ -20044,6 +20044,136 @@ public abstract partial class Backend
     }
 
     /// <summary>
+    /// The share of a state that a step of each column keeps: output[r, c] = exp(-(exp(<paramref name="logRate"/>[c]) ·
+    /// softplus(<paramref name="input"/>[r, c] + <paramref name="shift"/>[c]))), between 0 and 1. softplus(x) = log(1 + e^x) is
+    /// max(x, 0) - log(sigmoid(|x|)), which no x overflows. Each step is rounded on its own and is the device's own function
+    /// (<see cref="Unary"/>, <see cref="Binary"/>, <see cref="GroupScaleShift"/>), so the result has the bits of those
+    /// operations one after another. <paramref name="input"/> and <paramref name="output"/> are [rows, columns].
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.SoftplusDecay"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>SoftplusDecayKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SoftplusDecay(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        if (input.Typed || shift.Typed || logRate.Typed || output.Typed)
+        {
+            SoftplusDecayValues(input, shift, logRate, output, rows, columns);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            SoftplusDecayGuarded(input, shift, logRate, output, rows, columns);
+        }
+        else
+        {
+            SoftplusDecayRegistered(input, shift, logRate, output, rows, columns);
+        }
+    }
+
+    // SoftplusDecay with a value storage of another type than float32: each one the kernel does not take converted once for the
+    // call, counted, and converted back when the kernel changed it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SoftplusDecayValues(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        using var valueConversions = new ValueConversions(this, Ops.SoftplusDecay, OperationIndex.SoftplusDecay);
+        var inputValue = valueConversions.In(input);
+        var shiftValue = valueConversions.In(shift);
+        var logRateValue = valueConversions.In(logRate);
+        var outputValue = valueConversions.In(output);
+        SoftplusDecayRun(inputValue, shiftValue, logRateValue, outputValue, rows, columns);
+        valueConversions.Done();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SoftplusDecayRun(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            SoftplusDecayGuarded(input, shift, logRate, output, rows, columns);
+        }
+        else
+        {
+            SoftplusDecayRegistered(input, shift, logRate, output, rows, columns);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SoftplusDecayRegistered(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        using var operation = EnterOperation();
+        if (Kernel(OperationIndex.SoftplusDecay) is OperationKernels.SoftplusDecay kernel)
+        {
+            kernel(this, input, shift, logRate, output, rows, columns);
+            return;
+        }
+
+        if (!RetryOnHost)
+        {
+            if (RefusedKernelsFallBack)
+            {
+                SoftplusDecayGuarded(input, shift, logRate, output, rows, columns);
+            }
+            else
+            {
+                SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+            }
+
+            return;
+        }
+
+        if (!OwnsKernel(OperationIndex.SoftplusDecay))
+        {
+            SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+            return;
+        }
+
+        var retry = new HostRetry(Ops.SoftplusDecay);
+        try
+        {
+            SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+        }
+        catch (DeviceException failure)
+        {
+            retry.Failed(this, failure);
+            SoftplusDecayOnHost(input, shift, logRate, output, rows, columns);
+        }
+        finally
+        {
+            retry.End();
+        }
+    }
+
+    // SoftplusDecay on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SoftplusDecayGuarded(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        try
+        {
+            SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SoftplusDecay))
+        {
+            FellBack(Ops.SoftplusDecay.Name, refused, "the host");
+            SoftplusDecayOnHost(input, shift, logRate, output, rows, columns);
+        }
+    }
+
+    // The host fallback of SoftplusDecay (the default body of SoftplusDecayKernel), for RetryOnHost.
+    private void SoftplusDecayOnHost(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        using var h = new HostCall(this, nameof(SoftplusDecay));
+        CpuBackend.Instance.SoftplusDecay(h[input], h[shift], h[logRate], h[output], rows, columns);
+    }
+
+    /// <summary>
     /// y[r, j] = x[r, j] · inv[r] · (gain[(r % groups) · cols + j] + offset) with inv[r] = 1 / sqrt(mean(x[r]²) + eps): the RMS
     /// normalization of <see cref="RmsNormAffine"/> with a gain for each of the <paramref name="groups"/> rows that belong
     /// together. y may be x.
@@ -20660,6 +20790,7 @@ public abstract partial class Backend
         own[OperationIndex.AttentionStored] = Overrides(b.AttentionStoredKernel);
         own[OperationIndex.GatedDelta] = Overrides(b.GatedDeltaKernel);
         own[OperationIndex.CausalDepthwise] = Overrides(b.CausalDepthwiseKernel);
+        own[OperationIndex.SoftplusDecay] = Overrides(b.SoftplusDecayKernel);
         own[OperationIndex.RmsNormGroups] = Overrides(b.RmsNormGroupsKernel);
         own[OperationIndex.SiluScaled] = Overrides(b.SiluScaledKernel);
         own[OperationIndex.GatedGroupSum] = Overrides(b.GatedGroupSumKernel);

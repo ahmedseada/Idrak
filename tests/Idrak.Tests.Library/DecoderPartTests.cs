@@ -162,6 +162,28 @@ internal abstract partial class Tests
         GradCheck(device, [batch, steps, heads], x => Loss(Tensor.GatedDelta(q, k, v, x, rate, Start())), scale: 0.5f);
         GradCheck(device, [batch, steps, heads], x => Loss(Tensor.GatedDelta(q, k, v, decay, x, Start())), scale: 0.5f);
 
+        // What a step keeps: one pass gives the bits of the operations it is made of, which a recorded pass runs.
+        foreach (int columns in new[] { 1, heads, 67 })
+        {
+            var (input, shift, logRate) = (Of([batch, steps, columns], 30f), Of([columns], 2f), Of([columns], 2f));
+            Tensor kept;
+            using (Autograd.NoGrad())
+            {
+                kept = input.SoftplusDecay(shift, logRate);
+            }
+
+            using (var recorded = Tensor.From(input.ToArray(), input.Shape, device, requiresGrad: true))
+            {
+                AssertClose(recorded.SoftplusDecay(shift, logRate).ToArray(), kept.ToArray(), 0f, $"the share {columns} columns keep, bit for bit");
+            }
+
+            var part = Of([batch, steps, columns]);
+            GradCheck(device, [batch, steps, columns], x => (x.SoftplusDecay(shift, logRate) * part).Sum());
+            GradCheck(device, [columns], x => (input.SoftplusDecay(x, logRate) * part).Sum());
+            GradCheck(device, [columns], x => (input.SoftplusDecay(shift, x) * part).Sum());
+            _ = Failure<ArgumentException>(() => input.SoftplusDecay(Of([columns + 1]), logRate));
+        }
+
         foreach (var (kernel, dilation) in new[] { (4, 1), (3, 2), (1, 1) })
         {
             int channels = 11, before = (kernel - 1) * dilation;

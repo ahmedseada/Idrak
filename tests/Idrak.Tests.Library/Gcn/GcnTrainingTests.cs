@@ -27,7 +27,7 @@ internal abstract partial class Tests
         ("gcn kernels: training: CUDA's order: norm_stats_f32, group_reduce_f32 and their split forms (norm_stats_part_f32 + norm_stats_final_f32, group_reduce_part_f32 + group_reduce_final_f32, three chunks a group) equal a C# model of CUDA's halving tree and Chan merge bit for bit", AlsoInexact(GcnTrainingGroupsCudaOrder)),
         ("gcn kernels: training: the 13 unary backward kernels (sigmoid, tanh, ReLU, square, abs, exp, log, both GELUs, sqrt, sin, cos, SiLU) equal the CPU's dx += dy · op'(x) over 1 to 4,099 elements and 1,003 misaligned, the same bits on two grids and wave orders", GcnTrainingUnary),
         ("gcn kernels: training: extremum_bwd_f32 (max and min, ties to a, either gradient alone), where_bwd_f32 (NaN and ±0 conditions), clamp_bwd_f32 and leaky_relu_bwd_f32 equal the CPU's bit for bit; pow_bwd_f32 (odd, even, fractional and negative powers of negative and positive bases) and gated_act_bwd_f32 (every kind, added and written) within tolerance; the same bits on two grids and wave orders", GcnTrainingSelections),
-        ("gcn kernels: training: norm_apply_f32, norm_bwd_f32, group_scale_shift_f32 (every flag), broadcast_axis_f32, and sum_axis_f32 equal the CPU's over groups of 1 to 400 elements (aligned and not), the same bits on two grids and wave orders", GcnTrainingGroups),
+        ("gcn kernels: training: norm_apply_f32, norm_bwd_f32, group_scale_shift_f32 (every flag), softplus_decay_f32, broadcast_axis_f32, and sum_axis_f32 equal the CPU's over groups of 1 to 400 elements (aligned and not), the same bits on two grids and wave orders; softplus_decay_f32 gives the bits of the ten kernels it stands for", GcnTrainingGroups),
         ("gcn kernels: training: sgd_momentum_f32, adam_f32, dropout_f32 (forward and backward, the CPU's mask bit for bit), add_dropout_f32 and clip_factor_f32 (0, negative, tiny, huge, ∞ and NaN sums) equal the CPU's, the same bits on two grids and wave orders", GcnTrainingOptimizers),
         ("gcn kernels: training: adam8_f32 equals the CPU's 8-bit Adam (the parameters within tolerance, every moment's code and the block scales bit for bit) over 700 elements (a partial last block), the same bits on two grids and wave orders", AlsoInexact(GcnTrainingAdam8)),
         ("gcn kernels: training: multi_sumsq_f32, sum_blocks_f32, clip_factor_f32 and multi_adamw_f32 equal the CPU's fused AdamW over three tensors (5,000, 300 and 1 elements; with and without clipping; the gradients zeroed), the same bits on two grids and wave orders", AlsoInexact(GcnTrainingFusedAdamW)),
@@ -154,8 +154,8 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = GcnKernels.Training.Select(k => k.Name).ToArray();
-        Check(names.Length == 58 && names.Distinct().Count() == names.Length,
-            $"58 training kernels (gated_act_bwd_bf16_f32 and maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32 among them), each once ({names.Length}): {string.Join(", ", names)}");
+        Check(names.Length == 59 && names.Distinct().Count() == names.Length,
+            $"59 training kernels (gated_act_bwd_bf16_f32 and maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32 among them), each once ({names.Length}): {string.Join(", ", names)}");
         foreach (string name in names)
         {
             Check(GcnKernels.All.Count(k => k.Name == name) == 1, $"GcnKernels.All lists {name} once");
@@ -310,6 +310,31 @@ internal abstract partial class Tests
                             (b, s) => b.GroupScaleShiftKernel(s[0], scale ? s[1] : null, shift ? s[2] : null, s[3], n, groups, inner, accumulate),
                             (m, a, grid, seed) => TrainingDispatch("group_scale_shift_f32", isa, m, (grid, 1), seed, a[0], scale ? a[1] : a[0], shift ? a[2] : a[0], a[3],
                                 (ulong)groups, (ulong)inner, (ulong)flags, (ulong)n), (1, blocks + 1), worst, "group_scale_shift_f32", pad: pad);
+                    }
+
+                    // softplus_decay_f32 over [outer · inner, groups], then the kernels it stands for one after another.
+                    float[][] decay = [TrainingRandom(random, n, -30, 30), TrainingRandom(random, groups, -2, 2), TrainingRandom(random, groups, -3, 2), new float[n]];
+                    TrainingCase($"softplus_decay_f32 {shape}", decay, [3], (b, s) => b.SoftplusDecayKernel(s[0], s[1], s[2], s[3], outer * inner, groups),
+                        (m, a, grid, seed) => TrainingDispatch("softplus_decay_f32", isa, m, (grid, 1), seed, a[0], a[1], a[2], a[3], (ulong)groups, (ulong)n),
+                        (1, blocks + 1), worst, "softplus_decay_f32", pad: pad);
+                    if (pad == 0)
+                    {
+                        float[] whole = RowsOnGcn(decay, (m, a) => TrainingDispatch("softplus_decay_f32", isa, m, (1, 1), 1, a[0], a[1], a[2], a[3], (ulong)groups, (ulong)n))[3];
+                        float[] steps = RowsOnGcn([.. decay, new float[n], new float[groups]], (m, a) =>
+                        {
+                            void Step(string kernel, params ulong[] values) => TrainingDispatch(kernel, isa, m, (1, 1), 1, values);
+                            Step("group_scale_shift_f32", a[0], a[0], a[1], a[0], (ulong)groups, 1, 2, (ulong)n);
+                            Step("relu_f32", a[0], a[3], (ulong)n);
+                            Step("abs_f32", a[0], a[4], (ulong)n);
+                            Step("sigmoid_f32", a[4], a[4], (ulong)n);
+                            Step("log_f32", a[4], a[4], (ulong)n);
+                            Step("sub_f32", a[3], a[4], a[3], (ulong)n);
+                            Step("exp_f32", a[2], a[5], (ulong)groups);
+                            Step("affine_f32", a[5], a[5], Bits(-1f), Bits(0f), (ulong)groups);
+                            Step("group_scale_shift_f32", a[3], a[5], a[3], a[3], (ulong)groups, 1, 1, (ulong)n);
+                            Step("exp_f32", a[3], a[3], (ulong)n);
+                        })[3];
+                        RowsSameBits([whole], [steps], $"softplus_decay_f32 {shape}: the kernels it stands for");
                     }
 
                     // broadcast_axis_f32 and sum_axis_f32 over [outer, groups as the axis, inner].

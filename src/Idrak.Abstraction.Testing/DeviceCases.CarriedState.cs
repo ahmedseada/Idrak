@@ -6,7 +6,8 @@ using Idrak.Abstraction.Devices;
 namespace Idrak.Abstraction.Testing;
 
 // The cases of layers that carry a state along a sequence: the recurrence of a gated linear attention and the causal
-// convolution of each channel, one step and runs of them, against plain loops in double.
+// convolution of each channel, one step and runs of them, and the share of a state each step keeps, against plain loops in
+// double.
 public static partial class DeviceCases
 {
     private static void CarriedStates(DeviceCaseContext c)
@@ -23,6 +24,8 @@ public static partial class DeviceCases
             {
                 CausalDepthwiseRun(c, batch, steps, c.Size(1, 200), c.Size(1, 5), c.Size(1, 4), silu);
             }
+
+            SoftplusDecayRun(c, batch * steps, c.Size(1, 70));
         }
     }
 
@@ -71,6 +74,27 @@ public static partial class DeviceCases
         string what = $"gated delta: {batch} x {steps} steps, {heads} heads over {keyHeads}, {keyRun} to each in turn, memories of {keyDim} x {valueDim}";
         c.ExpectClose(expected, Read(output), 1e-4f, what);
         c.ExpectClose([.. memory.Select(v => (float)v)], Read(state), 1e-4f, $"{what}: the memories afterwards");
+    }
+
+    // exp(-e^rate · log(1 + e^(x + shift))), a few of the inputs far enough out that e^x overflows or vanishes.
+    private static void SoftplusDecayRun(DeviceCaseContext c, int rows, int columns)
+    {
+        float[] input = c.Values(rows * columns, 6f), shift = c.Values(columns, 2f), logRate = c.Values(columns, 2f);
+        for (int i = 0; i < input.Length; i += 11)
+        {
+            input[i] *= 20f;
+        }
+
+        var output = Random(c, input.Length);
+        c.Backend.SoftplusDecay(c.Storage(input), c.Storage(shift), c.Storage(logRate), output, rows, columns);
+        var expected = new float[input.Length];
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double x = (double)input[i] + shift[i % columns];
+            expected[i] = (float)Math.Exp(-Math.Exp(logRate[i % columns]) * (Math.Max(x, 0) + Math.Log(1 + Math.Exp(-Math.Abs(x)))));
+        }
+
+        c.ExpectClose(expected, Read(output), 1e-5f, $"softplus decay: {rows} x {columns}");
     }
 
     private static void CausalDepthwiseRun(DeviceCaseContext c, int batch, int steps, int channels, int kernel, int dilation, bool silu)

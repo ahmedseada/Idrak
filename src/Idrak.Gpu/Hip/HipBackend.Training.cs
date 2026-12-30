@@ -66,6 +66,7 @@ internal sealed unsafe partial class HipBackend
         "group_reduce_final_f32" => (2, 8),
         "norm_apply_f32" => (3, 16),
         "group_scale_shift_f32" => (2, 16),
+        "softplus_decay_f32" => (60, 16),
         "weight_norm_f32" => (3, 12),
         "weight_norm_bwd_f32" => (8, 24),
         "attn_bwd_d_f32" => (2, 8),
@@ -824,6 +825,22 @@ internal sealed unsafe partial class HipBackend
 
         int flags = (scale is null ? 0 : 1) | (shift is null ? 0 : 2) | (accumulate ? 4 : 0);
         LaunchPointwise(f, n, P(x), P(scale ?? x), P(shift ?? x), P(y), U(groups), U(inner), U(flags), U(n));
+    }
+
+    public override void SoftplusDecayKernel(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        if (rows <= 0 || columns <= 0)
+        {
+            return;
+        }
+
+        if (PointwiseKernel("softplus_decay_f32", (long)rows * columns) is not { } f)
+        {
+            base.SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+            return;
+        }
+
+        LaunchPointwise(f, rows * columns, P(input), P(shift), P(logRate), P(output), U(columns), U(rows * columns));
     }
 
     public override void WeightNormKernel(Storage gain, Storage direction, Storage weight, int rows, int columns)

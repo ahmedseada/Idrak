@@ -6,9 +6,9 @@ using Idrak.Abstraction.Devices.Cpu;
 namespace Idrak.Abstraction.Devices;
 
 // The operations of layers that carry a state along a sequence instead of attending over its positions: the
-// recurrence of a gated linear attention and a causal convolution over each channel. Each takes a run of steps and
-// updates its state in place, so a prompt's pass and a decoding step are the same call and a recorded step replays over
-// its state. Their default bodies are the host fallback. tools/operations/generate.py reads this file after
+// recurrence of a gated linear attention, a causal convolution over each channel and the share of a state each step keeps.
+// The first two take a run of steps and update their state in place, so a prompt's pass and a decoding step are the same
+// call and a recorded step replays over its state. Their default bodies are the host fallback. tools/operations/generate.py reads this file after
 // Backend.Stored.cs: its operations come after those in the slot order.
 public abstract partial class Backend
 {
@@ -44,5 +44,18 @@ public abstract partial class Backend
     {
         using var h = new HostCall(this, nameof(CausalDepthwise));
         CpuBackend.Instance.CausalDepthwise(h[input], h[history], h[taps], h[output], batch, steps, channels, tapCount, dilation, silu);
+    }
+
+    /// <summary>
+    /// The share of a state that a step of each column keeps: output[r, c] = exp(-(exp(<paramref name="logRate"/>[c]) ·
+    /// softplus(<paramref name="input"/>[r, c] + <paramref name="shift"/>[c]))), between 0 and 1. softplus(x) = log(1 + e^x) is
+    /// max(x, 0) - log(sigmoid(|x|)), which no x overflows. Each step is rounded on its own and is the device's own function
+    /// (<see cref="Unary"/>, <see cref="Binary"/>, <see cref="GroupScaleShift"/>), so the result has the bits of those
+    /// operations one after another. <paramref name="input"/> and <paramref name="output"/> are [rows, columns].
+    /// </summary>
+    public virtual void SoftplusDecayKernel(Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns)
+    {
+        using var h = new HostCall(this, nameof(SoftplusDecay));
+        CpuBackend.Instance.SoftplusDecay(h[input], h[shift], h[logRate], h[output], rows, columns);
     }
 }

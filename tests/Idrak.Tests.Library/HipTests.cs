@@ -1100,6 +1100,7 @@ internal abstract partial class Tests
                 Both($"group scale and shift {no}x{ng}x{ni}", [Values(gn), Values(ng), Values(ng)], [gn], (k, s) => k.GroupScaleShift(s[0], s[1], s[2], s[3], gn, ng, ni, true), 1e-3f, wired: true);
             }
 
+            Both("softplus decay", [Values(40 * 64), Values(64), Values(64)], [40 * 64], (k, s) => k.SoftplusDecay(s[0], s[1], s[2], s[3], 40, 64), 1e-3f, wired: true);
             Both("weight norm", [Values(5, 0.5f, 2f), Values(5 * 300)], [5 * 300], (k, s) => k.WeightNorm(s[0], s[1], s[2], 5, 300), 1e-3f, wired: true);
             Both("weight norm gradient", [Values(5, 0.5f, 2f), Values(5 * 300), Values(5 * 300)], [5, 5 * 300],
                 (k, s) => k.WeightNormBackward(s[0], s[1], s[2], s[3], s[4], 5, 300), 1e-3f, wired: true);

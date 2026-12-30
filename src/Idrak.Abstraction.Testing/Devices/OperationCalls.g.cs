@@ -15,7 +15,7 @@ namespace Idrak.Abstraction.Testing.Devices;
 internal static class OperationCalls
 {
     // The operations this file knows; Ops.All.Count when it is current.
-    public const int Count = 176;
+    public const int Count = 177;
 
     // The parameter names of each operation (after the backend), by operation index.
     public static readonly string[][] Parameters =
@@ -192,6 +192,7 @@ internal static class OperationCalls
         ["q", "keys", "values", "position", "y", "heads", "rowsPerHead", "steps", "capacity", "dim", "scale", "tiled", "type", "variant"],
         ["queries", "keys", "values", "decay", "rate", "state", "output", "batch", "steps", "keyHeads", "heads", "keyDim", "valueDim", "keyRun"],
         ["input", "history", "taps", "output", "batch", "steps", "channels", "tapCount", "dilation", "silu"],
+        ["input", "shift", "logRate", "output", "rows", "columns"],
         ["x", "gain", "y", "rows", "groups", "cols", "eps", "offset"],
         ["x", "y", "n", "scale"],
         ["x", "gates", "y", "outer", "groups", "inner", "scale"],
@@ -2472,6 +2473,19 @@ internal static class OperationCalls
                 recorder.Exit(call);
             }
         })),
+        Kernels.Register(Ops.SoftplusDecay, kind, (OperationKernels.SoftplusDecay)((Backend backend, Storage input, Storage shift, Storage logRate, Storage output, int rows, int columns) =>
+        {
+            var call = recorder.Enter(backend, Ops.SoftplusDecay, [input, shift, logRate, output, rows, columns]);
+            try
+            {
+                backend.SoftplusDecayKernel(input, shift, logRate, output, rows, columns);
+                CallRecorder.Returned(call, null);
+            }
+            finally
+            {
+                recorder.Exit(call);
+            }
+        })),
         Kernels.Register(Ops.RmsNormGroups, kind, (OperationKernels.RmsNormGroups)((Backend backend, Storage x, Storage gain, Storage y, int rows, int groups, int cols, float eps, float offset) =>
         {
             var call = recorder.Enter(backend, Ops.RmsNormGroups, [x, gain, y, rows, groups, cols, eps, offset]);
@@ -3018,15 +3032,18 @@ internal static class OperationCalls
                     backend.CausalDepthwise((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (int)a[4]!, (int)a[5]!, (int)a[6]!, (int)a[7]!, (int)a[8]!, (bool)a[9]!);
                     return null;
                 case 172:
-                    backend.RmsNormGroups((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (int)a[3]!, (int)a[4]!, (int)a[5]!, (float)a[6]!, (float)a[7]!);
+                    backend.SoftplusDecay((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (int)a[4]!, (int)a[5]!);
                     return null;
                 case 173:
-                    backend.SiluScaled((Storage)a[0]!, (Storage)a[1]!, (int)a[2]!, (float)a[3]!);
+                    backend.RmsNormGroups((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (int)a[3]!, (int)a[4]!, (int)a[5]!, (float)a[6]!, (float)a[7]!);
                     return null;
                 case 174:
-                    backend.GatedGroupSum((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (int)a[3]!, (int)a[4]!, (int)a[5]!, (float)a[6]!);
+                    backend.SiluScaled((Storage)a[0]!, (Storage)a[1]!, (int)a[2]!, (float)a[3]!);
                     return null;
                 case 175:
+                    backend.GatedGroupSum((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (int)a[3]!, (int)a[4]!, (int)a[5]!, (float)a[6]!);
+                    return null;
+                case 176:
                     backend.AddGatedGroups((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (int)a[4]!, (int)a[5]!, (int)a[6]!, (float)a[7]!, (float)a[8]!);
                     return null;
                 default:
