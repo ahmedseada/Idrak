@@ -63,6 +63,21 @@ internal abstract partial class DesktopTests : Tests
         return GC.GetTotalAllocatedBytes(precise: true) - before;
     }
 
+    // The same for `action` done up to three times (`fresh` before each) until it takes less than `limit`; the least of them.
+    // The first use of a kernel builds it, which takes megabytes once and has nothing to do with the weights, and which kernels
+    // are built already depends on the tests before; what holds a whole matrix takes its bytes every time.
+    private static long HostAllocated(long limit, Action action, Action? fresh = null)
+    {
+        long least = long.MaxValue;
+        for (int turn = 0; turn < 3 && least >= limit; turn++)
+        {
+            fresh?.Invoke();
+            least = Math.Min(least, HostAllocated(action));
+        }
+
+        return least;
+    }
+
     // A linear layer [inputs, outputs] of each kind of weight one can hold on the device.
     private static IEnumerable<(string Kind, Linear Layer)> LayersOfEveryKind(int inputs, int outputs, ElementType made, Device device)
     {
@@ -182,13 +197,19 @@ internal abstract partial class DesktopTests : Tests
         const int Outputs = 2048, Inputs = 3072;
         long whole = (long)Outputs * Inputs * sizeof(float);
         var q8 = ElementTypes.Get("q8_0");
-        using var stored = new Sequential(Linear.FromPacked(StoredWeight.FromStored(q8, RandomBlocks(q8, Inputs * Outputs, new Random(61)).Bytes, Inputs, Outputs, null, device)));
-        using var floats = new Sequential(new Linear(Inputs, Outputs, bias: false, device: device, random: new Random(1)));
+        Sequential Stored() => new(Linear.FromPacked(StoredWeight.FromStored(q8, RandomBlocks(q8, Inputs * Outputs, new Random(61)).Bytes, Inputs, Outputs, null, device)));
+        Sequential Floats() => new(new Linear(Inputs, Outputs, bias: false, device: device, random: new Random(1)));
         WithPieces(256 << 10, () =>
         {
-            foreach (var (kind, model) in new[] { ("a layer kept as q8_0", stored), ("a float32 layer", floats) })
+            foreach (var (kind, make) in new (string, Func<Sequential>)[] { ("a layer kept as q8_0", Stored), ("a float32 layer", Floats) })
             {
-                long allocated = HostAllocated(() => Check(model.AddDora(4, 8, _ => true, freezeBase: true, new Random(2)) == 1, "a DoRA adapter added"));
+                Sequential? model = null;
+                long allocated = HostAllocated(whole / 4, () => Check(model!.AddDora(4, 8, _ => true, freezeBase: true, new Random(2)) == 1, "a DoRA adapter added"), fresh: () =>
+                {
+                    model?.Dispose();
+                    model = make();
+                });
+                model!.Dispose();
                 Check(allocated < whole / 4, $"adding DoRA to {kind} allocated {allocated:N0} bytes on the host for a matrix of {whole:N0}");
             }
         });
@@ -588,8 +609,9 @@ internal abstract partial class DesktopTests : Tests
                     {
                         using var store = open();
                         Tensor? loaded = null;
-                        long allocated = HostAllocated(() => loaded = StoredWeights.Load(store, "w", device, transposed: transposed));
-                        Check(allocated < (host ? whole + whole / 4 : whole / 4), $"{what}{(transposed ? ", transposed" : "")}: loading allocated {allocated:N0} bytes on the host for a matrix of {whole:N0}");
+                        long limit = host ? whole + whole / 4 : whole / 4;
+                        long allocated = HostAllocated(limit, () => loaded = StoredWeights.Load(store, "w", device, transposed: transposed), fresh: () => loaded?.Dispose());
+                        Check(allocated < limit, $"{what}{(transposed ? ", transposed" : "")}: loading allocated {allocated:N0} bytes on the host for a matrix of {whole:N0}");
                         AssertSameBits(loaded!.ToArray(), transposed ? Transposed(large, Tall, Wide) : large, $"the large matrix from {what}{(transposed ? ", transposed" : "")}");
                         loaded.Dispose();
                     }
@@ -662,7 +684,8 @@ internal abstract partial class DesktopTests : Tests
             WithPieces(256 << 10, () =>
             {
                 Linear? layer = null;
-                long allocated = HostAllocated(() => layer = StoredWeights.Linear(store, "w", EncoderWeights.AsStored, device));
+                long limit = device.Type == DeviceType.Cpu ? whole + whole / 4 : whole / 4;
+                long allocated = HostAllocated(limit, () => layer = StoredWeights.Linear(store, "w", EncoderWeights.AsStored, device), fresh: () => layer?.Dispose());
                 using var made = layer!;
                 using var expected = BFloat16Weight.FromValues(store.ReadTransposed("w.weight"), Wide, Tall, device);
                 var some = new ushort[3 * Wide];
@@ -670,7 +693,7 @@ internal abstract partial class DesktopTests : Tests
                 AssertSameBits([.. some.Select(BFloat16Value)], store.Read("w.weight").AsSpan(5 * Wide, 3 * Wide).ToArray(), "rows 5 to 7");
                 Check(((IPackableLinear)made).PackedWeight is BFloat16Weight, $"kept as bfloat16: {made}");
                 AssertSameBits(((BFloat16Weight)((IPackableLinear)made).PackedWeight!).Packed.ToArray(), expected.Packed.ToArray(), "a large bfloat16 layer");
-                Check(allocated < (device.Type == DeviceType.Cpu ? whole + whole / 4 : whole / 4), $"loading a bfloat16 layer allocated {allocated:N0} bytes on the host for weights of {whole:N0}");
+                Check(allocated < limit, $"loading a bfloat16 layer allocated {allocated:N0} bytes on the host for weights of {whole:N0}");
             });
         }
         finally

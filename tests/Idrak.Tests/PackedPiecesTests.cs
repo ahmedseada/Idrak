@@ -431,7 +431,7 @@ internal abstract partial class DesktopTests : Tests
                     }
 
                     string path = Path.Combine(folder, "large.onnx");
-                    long allocated = HostAllocated(() => OnnxExport.For(layer).Input(Side).Save(path));
+                    long allocated = HostAllocated(whole / 4, () => OnnxExport.For(layer).Input(Side).Save(path));
                     Check(new FileInfo(path).Length > whole, "the file holds the weight");
                     Check(allocated < whole / 4, $"exporting {kind} allocated {allocated:N0} bytes on the host for a matrix of {whole:N0}");
                 }
@@ -637,10 +637,11 @@ internal abstract partial class DesktopTests : Tests
                     {
                         using var store = PyTorchCheckpointReader.Open(path);
                         Tensor? loaded = null;
-                        long allocated = HostAllocated(() => loaded = StoredWeights.Load(store, name, device));
+                        long limit = device.Type == DeviceType.Cpu ? whole + whole / 4 : whole / 4;
+                        long allocated = HostAllocated(limit, () => loaded = StoredWeights.Load(store, name, device), fresh: () => loaded?.Dispose());
                         using var owned = loaded!;
                         AssertSameBits(owned.ToArray(), expected, $"{name} loaded in pieces of {piece:N0} bytes");
-                        Check(piece > whole / 8 || allocated < (device.Type == DeviceType.Cpu ? whole + whole / 4 : whole / 4), $"{name}: loading allocated {allocated:N0} bytes on the host for a tensor of {whole:N0}");
+                        Check(piece > whole / 8 || allocated < limit, $"{name}: loading allocated {allocated:N0} bytes on the host for a tensor of {whole:N0}");
                     });
                 }
             }
@@ -701,10 +702,12 @@ internal abstract partial class DesktopTests : Tests
                 WithPieces(16L * inputs * sizeof(float), () =>
                 {
                     float[] squares = [];
-                    long allocated = HostAllocated(() => squares = DoraAdapter.SquaredNorms(outside));
+                    long limit = (long)inputs * outputs * sizeof(float) / 4;
+                    long allocated = HostAllocated(inputs * outputs < 1 << 20 ? long.MaxValue : limit, () => squares = DoraAdapter.SquaredNorms(outside),
+                        fresh: () => outside = new OutsideLayer(w, inputs, outputs, byOutputs));
                     AssertSameBits(squares, expected, $"‖W‖² of a layer from outside [{inputs}, {outputs}], {(byOutputs ? "by outputs" : "whole")}");
                     Check(byOutputs ? outside is { Wholes: 0, Parts: > 0 } : outside is { Wholes: 1, Parts: 0 }, $"its weights were asked whole {outside.Wholes} times and by outputs {outside.Parts}");
-                    Check(inputs * outputs < 1 << 20 || allocated < (long)inputs * outputs * sizeof(float) / 4, $"its norms allocated {allocated:N0} bytes for a matrix of {(long)inputs * outputs * sizeof(float):N0}");
+                    Check(inputs * outputs < 1 << 20 || allocated < limit, $"its norms allocated {allocated:N0} bytes for a matrix of {(long)inputs * outputs * sizeof(float):N0}");
                     var saved = SavedTensor.From("w", outside);
                     AssertSameBits(saved.ToArray(), Transposed(w, inputs, outputs), "its weights as a file holds them");
                 });
