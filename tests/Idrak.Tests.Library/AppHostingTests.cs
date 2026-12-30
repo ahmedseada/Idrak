@@ -217,7 +217,10 @@ internal abstract partial class Tests
             return;
         }
 
-        // On a device: the budget read where the device reports it, the heap's bound otherwise.
+        // On a device: the budget read where the device reports it, the heap's bound otherwise. A device that starts holds no
+        // memory, so the usage is read while a tensor is held.
+        using var held = Tensor.From(new float[4 << 20], [4 << 20], device);
+        vulkan.Synchronize();
         var usage = vulkan.GetMemoryUsage();
         long bound = Math.Max(0, vulkan.StorageHeapBytes - usage.InUse - vulkan.MemoryReserve);
         long? available = vulkan.AvailableMemory(), free = vulkan.FreeMemory();
