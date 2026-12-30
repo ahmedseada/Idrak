@@ -25,7 +25,7 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] ClusterAdvisorGroup =
     [
-        ("cluster: advisor on a slow link (ethernet-1g, a model whose all-reduce is most of the step) suggests --wire bf16 once within the default tolerance (bf16's rounding step), with the network's share and the measured bf16 error in its reason, and accumulation, local SGD and top-k where bf16 alone leaves the share above the threshold", ClusterAdvisorSlowLink),
+        ("cluster: advisor on a slow link (10 MB/s, a model whose all-reduce is most of the step) suggests --wire bf16 once within the default tolerance (bf16's rounding step), with the network's share and the measured bf16 error in its reason, and accumulation, local SGD and top-k where bf16 alone leaves the share above the threshold", ClusterAdvisorSlowLink),
         ("cluster: advisor on a fast link (a same-device link declared at 1 PB/s) suggests nothing: the network's share is under IDRAK_CLUSTER_SUGGEST_SHARE", ClusterAdvisorFastLink),
         ("cluster: advisor a bf16 error above the tolerance stops the bf16 suggestion; the others are made on the whole network time", ClusterAdvisorBf16Refused),
         ("cluster: advisor ring over two nodes of two ranks suggests the hierarchical collective; one bucket pinned for every gradient gets a bucket size that lets the network go during the backward pass", ClusterAdvisorHierarchicalAndBuckets),
@@ -113,8 +113,24 @@ internal abstract partial class DesktopTests : Tests
 
     private static void ClusterAdvisorSlowLink(Device device)
     {
+        // A link slow by declaration (10 MB/s): the steps' own time is measured, and on a busy or slow device it is long
+        // enough to bring the share of a real link's under the threshold.
+        const string Link = "a-slow-link";
+        LinkProfiles.Register(new LinkProfile(Link, 1e7, TimeSpan.FromMilliseconds(0.1)));
+        try
+        {
+            ClusterAdvisorSlowLink(device, Link);
+        }
+        finally
+        {
+            LinkProfiles.Unregister(Link);
+        }
+    }
+
+    private static void ClusterAdvisorSlowLink(Device device, string link)
+    {
         var options = AdvisorOptions();                                   // the default tolerance: bfloat16's rounding step, 2^-7
-        var (seen, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), "ethernet-1g"), options);
+        var (seen, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), link), options);
         Check(seen.Measures.Count == 1, $"rank 0 asked the advisors once: {seen.Measures.Count} measurement(s)");
         var m = seen.Measures[0];
         Console.WriteLine($"    slow link: {Describe(m)}");
