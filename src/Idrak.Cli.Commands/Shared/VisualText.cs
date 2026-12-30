@@ -424,7 +424,8 @@ internal static class VisualText
 /// terminal is broken at spaces before it is reordered, as the bidirectional algorithm reorders each displayed line on
 /// its own (otherwise the terminal would wrap the reordered text and the rows would read in the wrong order).
 /// <see cref="Flush"/> keeps a held line held (streams flush after every token); <see cref="RenderPending"/> renders it
-/// (a question waiting for its answer, and the end of the run).
+/// (a question waiting for its answer, and the end of the run). Threads may share it: each write, and each line written
+/// whole, ends before the next begins.
 /// </summary>
 internal sealed class VisualWriter(TextWriter inner, int width = 0, bool rightAlign = false) : TextWriter
 {
@@ -438,6 +439,15 @@ internal sealed class VisualWriter(TextWriter inner, int width = 0, bool rightAl
     public TextWriter Inner => inner;
 
     public override void Write(char value)
+    {
+        lock (_held)
+        {
+            Take(value);
+        }
+    }
+
+    // One character, by the thread that holds the writer.
+    private void Take(char value)
     {
         if (value == '\n')
         {
@@ -534,22 +544,25 @@ internal sealed class VisualWriter(TextWriter inner, int width = 0, bool rightAl
     // takes the character path, which decides what to hold.
     public override void Write(ReadOnlySpan<char> buffer)
     {
-        while (buffer.Length > 0)
+        lock (_held)
         {
-            if (_held.Length == 0 && _escape == 0 && !rightAlign)
+            while (buffer.Length > 0)
             {
-                int run = buffer.IndexOfAnyExcept(Plain);
-                run = run < 0 ? buffer.Length : run;
-                if (run > 0)
+                if (_held.Length == 0 && _escape == 0 && !rightAlign)
                 {
-                    PassRun(buffer[..run]);
-                    buffer = buffer[run..];
-                    continue;
+                    int run = buffer.IndexOfAnyExcept(Plain);
+                    run = run < 0 ? buffer.Length : run;
+                    if (run > 0)
+                    {
+                        PassRun(buffer[..run]);
+                        buffer = buffer[run..];
+                        continue;
+                    }
                 }
-            }
 
-            Write(buffer[0]);
-            buffer = buffer[1..];
+                Take(buffer[0]);
+                buffer = buffer[1..];
+            }
         }
     }
 
@@ -590,8 +603,11 @@ internal sealed class VisualWriter(TextWriter inner, int width = 0, bool rightAl
 
     public override void WriteLine(string? value)
     {
-        Write(value);
-        Write('\n');
+        lock (_held)
+        {
+            Write(value);
+            Take('\n');
+        }
     }
 
     public override void WriteLine() => Write('\n');
@@ -602,14 +618,17 @@ internal sealed class VisualWriter(TextWriter inner, int width = 0, bool rightAl
     /// <summary>Renders the held part of the line now (before a question waits for its answer, and at the end).</summary>
     public void RenderPending()
     {
-        if (_held.Length > 0)
+        lock (_held)
         {
-            string text = _held.ToString();
-            _held.Clear();
-            inner.Write(Render(text));
-        }
+            if (_held.Length > 0)
+            {
+                string text = _held.ToString();
+                _held.Clear();
+                inner.Write(Render(text));
+            }
 
-        inner.Flush();
+            inner.Flush();
+        }
     }
 
     // The held text in visual order, broken into rows that fit the terminal.

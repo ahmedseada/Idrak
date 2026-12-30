@@ -158,6 +158,9 @@ internal static class CommandLine
 
     private static int RunOn(IReadOnlyList<string> args, TextWriter output, TextWriter error, CommandHost host, CancellationToken cancellation)
     {
+        bool one = ReferenceEquals(output, error);                             // one writer for both: one turn for both
+        output = OneAtATime(output);
+        error = one ? output : OneAtATime(error);
         var commands = CommandTable.All;
         try
         {
@@ -185,6 +188,12 @@ internal static class CommandLine
             return Dispatch(commands, args, output, error, host, cancellation);
         }
     }
+
+    // The caller's writer, each write to it whole before the next. A command writes from several threads (the ranks of a
+    // simulated cluster, the library's own lines), and a writer of the caller's, a StringWriter or a file, takes one at a time.
+    // The console's writers are that already, and stay the ones the console is known by.
+    private static TextWriter OneAtATime(TextWriter writer) =>
+        writer is Shared.VisualWriter || ReferenceEquals(writer, TextWriter.Null) ? writer : TextWriter.Synchronized(writer);
 
     // Runs the command args name, once the language and the rendering are set up.
     private static int Dispatch(IReadOnlyList<Command> commands, IReadOnlyList<string> args, TextWriter output, TextWriter error, CommandHost host,

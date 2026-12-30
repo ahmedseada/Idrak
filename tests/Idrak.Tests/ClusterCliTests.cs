@@ -10,6 +10,7 @@ using System.Text.Json.Nodes;
 using Idrak;
 using Idrak.Abstraction.Cluster;
 using Idrak.Cli;
+using Idrak.Cli.Shared;
 using Idrak.Cluster;
 using Idrak.Layers;
 using Idrak.Networking.Abstractions;
@@ -36,6 +37,7 @@ internal abstract partial class DesktopTests : Tests
         ("cluster: cli cluster sim runs train and tune on two ranks (rank 0 writing the run) and --check-prediction prints the probes' rows with the predicted step beside the measured, also over a link cheaper than the clock's tick", ClusterCliSimTrainTune),
         ("cluster: cli cluster sim --placement pipeline runs pretrain as a pipeline; another command with it is a usage error", ClusterCliSimPipeline),
         ("cluster: cli profile --cluster shows a token's hops through a simulated pipeline", ClusterCliProfileHops),
+        ("cluster: cli a caller's own writer gets one write at a time though several ranks write, and right-to-left lines stay whole", ClusterCliOneWriteAtATime),
         ("cluster: cli --cluster on the training commands: a one-worker node needs no rank, a two-worker node names the missing --rank (IDRAK_RANK on tune, whose --rank stays the adapter's), a contradicting world size names both, --world-size without --coordinator names it", ClusterCliHandStarted),
     ];
 
@@ -45,6 +47,100 @@ internal abstract partial class DesktopTests : Tests
         using var error = new StringWriter(CultureInfo.InvariantCulture);
         int code = CommandLine.Run(args, output, error);
         return (code, output.ToString(), error.ToString());
+    }
+
+    // A writer that takes one write at a time, as a StringWriter does, and counts the writes that came while another was
+    // under way. Each takes a moment, so two threads that write at once do meet.
+    private sealed class CountingOverlaps : TextWriter
+    {
+        private readonly StringBuilder _text = new();
+        private int _inside;
+
+        public int Overlaps;
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value) => Write(new ReadOnlySpan<char>(in value));
+
+        public override void Write(string? value) => Write(value.AsSpan());
+
+        public override void Write(char[] buffer, int index, int count) => Write(buffer.AsSpan(index, count));
+
+        public override void Write(ReadOnlySpan<char> buffer)
+        {
+            if (Interlocked.Increment(ref _inside) > 1)
+            {
+                Interlocked.Increment(ref Overlaps);
+            }
+
+            Thread.Sleep(1);
+            lock (_text)
+            {
+                _text.Append(buffer);
+            }
+
+            Interlocked.Decrement(ref _inside);
+        }
+
+        public override void WriteLine(string? value) => Write(value + "\n");
+
+        public override string ToString()
+        {
+            lock (_text)
+            {
+                return _text.ToString();
+            }
+        }
+    }
+
+    // A caller's own writers are written to by one thread at a time, though the ranks of a simulated cluster all write; and
+    // through the right-to-left renderer the lines of several threads stay whole.
+    private static void ClusterCliOneWriteAtATime(Device device)
+    {
+        if (!FirstRun(nameof(ClusterCliOneWriteAtATime)))
+        {
+            return;
+        }
+
+        _ = device;
+        string folder = TempFolder("cluster-cli-one-write");
+        try
+        {
+            string topology = Path.Combine(folder, "four.json");
+            File.WriteAllText(topology, DpTopology(Device.Cpu, 4).ToJson());
+            string[] args = ["profile", TinyLlama, "--cluster", topology, "--steps", "1", "--prompt-tokens", "4", "-d", "cpu"];
+            foreach (bool one in new[] { false, true })
+            {
+                using var output = new CountingOverlaps();
+                using var own = new CountingOverlaps();
+                var error = one ? output : own;                                // a caller may give one writer for both
+                int code = CommandLine.Run(args, output, error);
+                Check(code == 0, $"profile over four ranks, {(one ? "one writer for both" : "two writers")}: {code} {error}");
+                Check(output.Overlaps + own.Overlaps == 0,
+                    $"no write begins while another is under way ({(one ? "one writer for both" : "two writers")}): {output.Overlaps} + {own.Overlaps} did\n{error}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        const int Threads = 4, Lines = 200;
+        using var inner = new StringWriter(CultureInfo.InvariantCulture);
+        using var visual = new VisualWriter(inner);
+        string[] texts = [.. Enumerable.Range(0, Threads).Select(t => $"{t}: \u0633\u0637\u0631 {new string((char)('a' + t), 20)}")];
+        var threads = texts.Select(text => new Thread(() =>
+        {
+            for (int i = 0; i < Lines; i++)
+            {
+                visual.WriteLine(text);
+            }
+        })).ToArray();
+        Array.ForEach(threads, t => t.Start());
+        Array.ForEach(threads, t => t.Join());
+        var counts = inner.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).CountBy(line => line).ToDictionary();
+        Check(counts.Count == Threads && counts.Values.All(n => n == Lines),
+            $"right-to-left lines written by {Threads} threads stay whole: {counts.Count} different lines, {string.Join(", ", counts.Values.Take(8))} of each");
     }
 
     // Runs `body` with the environment variables given (null: unset), putting the earlier values back after.
