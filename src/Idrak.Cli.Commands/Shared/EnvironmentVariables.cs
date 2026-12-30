@@ -233,6 +233,7 @@ internal static class EnvironmentVariables
         new("IDRAK_VULKAN_PUSH_DESCRIPTORS", Vulkan, "measured", "1 or 0: pushed descriptors or descriptor sets", OnDevice),
         new("IDRAK_VULKAN_BATCH_COMMANDS", Vulkan, "measured", "Commands recorded per submitted batch", OnDevice),
         new("IDRAK_VULKAN_IN_FLIGHT", Vulkan, "measured", "Batches in flight at once", OnDevice),
+        new("IDRAK_VULKAN_BATCH_MS", Vulkan, "100", "Longest a submitted batch is meant to hold the device, in ms (0: no limit), so a device that also draws the screen is not held or reset", OnDevice),
         new("IDRAK_VULKAN_BARRIERS", Vulkan, "where storages are shared", "all: a barrier before every command (diagnostics: results that change with it point to a missed dependency)", OnDevice),
         new("IDRAK_VULKAN_GRAPHS", Vulkan, "on", "0 or false: no recorded graphs on Vulkan; steps run directly (diagnostics)", OnDevice),
         new("IDRAK_VULKAN_BARRIER_KERNELS", Vulkan, "none", "Kernel names (comma-separated; copy and fill for copies and fills): a barrier before each of their commands (diagnostics)", OnDevice),

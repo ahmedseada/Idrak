@@ -8,7 +8,8 @@ using static Idrak.Gpu.Vulkan.VulkanDriver;
 namespace Idrak.Gpu.Vulkan;
 
 // The queue: commands (dispatches, copies, fills) are recorded into the current batch's command buffer; a batch is
-// submitted when the host needs its results, before it waits, or when it grows long. Each batch has a fence, its command
+// submitted when the host needs its results, before it waits, or when it grows long (in commands, or in the time the device
+// is expected to take over them: VulkanBackend.BatchTime.cs). Each batch has a fence, its command
 // buffer and (without push descriptors) its descriptor pools, recycled when the fence signals. Batches are numbered: a
 // block remembers the last batch that used it, and the host reads or writes a block only after that batch has finished.
 //
@@ -153,7 +154,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     /// <summary>When set, counts the dispatches by kernel name (for tests and diagnostics).</summary>
     internal System.Collections.Concurrent.ConcurrentDictionary<string, long>? DispatchesByKernel;
 
-    private sealed class Batch
+    private sealed class Batch(BatchTally tally)
     {
         public IntPtr Commands;
         public ulong Fence;
@@ -163,6 +164,8 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         public bool Recording;
         public int Count;
         public string Last = "";                                               // the last command recorded by name (a lost device names it)
+        public readonly BatchTally Tally = tally;                              // how long its commands are expected to take (VulkanBackend.BatchTime.cs)
+        public long Sent;                                                      // when it was submitted (Stopwatch ticks)
     }
 
     // What a batch's last command is called when it replayed a recorded graph.
@@ -177,7 +180,11 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         public uint Descriptors = descriptors;
     }
 
-    private sealed record Pipeline(ulong Handle, ulong Layout, VulkanBackend Owner);
+    private sealed record Pipeline(ulong Handle, ulong Layout, VulkanBackend Owner)
+    {
+        // What a dispatch of it takes, by its workgroups (VulkanBackend.BatchTime.cs).
+        public readonly CommandTime[] Times = new CommandTime[TimeClasses];
+    }
 
     // A plug-in's kernel (VulkanKernel.Dispatch): every storage bound whole.
     void IVulkanKernelDispatcher.Dispatch(VulkanKernel kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages,
@@ -362,6 +369,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
 
             Dispatches++;
             DispatchesByKernel?.AddOrUpdate(kernel.Name, 1, static (_, n) => n + 1);
+            Expect(pipeline.Times, (ulong)groupsX * groupsY * groupsZ);
             Recorded();
             if (CheckNan)
             {
@@ -420,7 +428,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
 
     private Batch NewBatch()
     {
-        var batch = new Batch();
+        var batch = new Batch(new BatchTally(++_tallies));
         var allocate = new VkCommandBufferAllocateInfo
         {
             SType = StructureCommandBufferAllocateInfo,
@@ -543,10 +551,12 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         return batch.Commands;
     }
 
-    // After a command: a long batch goes to the device now, so it starts working while more is recorded.
+    // After a command: a long batch goes to the device now, so it starts working while more is recorded, and so that it does
+    // not hold the device for long (VulkanBackend.BatchTime.cs).
     private void Recorded()
     {
-        if (++_batch.Count >= _maxBatchCommands)
+        _batch.Count++;
+        if (IsFull(_batch))
         {
             Submit();
         }
@@ -561,6 +571,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         _commandBlocks.AsSpan(0, 2).Clear();
         var region = new VkBufferCopy { SourceOffset = (ulong)sourceOffset, DestinationOffset = (ulong)destinationOffset, Size = (ulong)bytes };
         vkCmdCopyBuffer(commands, source.Buffer, destination.Buffer, 1, &region);
+        Expect(_copyTimes, (ulong)bytes);
         Recorded();
     }
 
@@ -573,6 +584,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         // commands on Mesa's software driver). Fills are rare (a zeroed allocation of a busy block), so it costs little.
         var commands = Record(new ReadOnlySpan<VulkanBlock>(in block), writes: 1, "fill", forceBarrier: block.LastUse > _completed);
         vkCmdFillBuffer(commands, block.Buffer, 0, WholeSize, 0);
+        Expect(_fillTimes, (ulong)block.Reserved);
         Recorded();
     }
 
@@ -602,6 +614,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         Check(vkEndCommandBuffer(batch.Commands), nameof(vkEndCommandBuffer));
         IntPtr commands = batch.Commands;
         var submit = new VkSubmitInfo { SType = StructureSubmitInfo, CommandBufferCount = 1, CommandBuffers = &commands };
+        batch.Sent = Stopwatch.GetTimestamp();
         int submitted = vkQueueSubmit(_queue, 1, &submit, batch.Fence);
         CheckWork(submitted, nameof(vkQueueSubmit), submitted == ErrorDeviceLost ? Running() : batch);
         _inFlight.Enqueue(batch);
@@ -650,7 +663,9 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     private void Retire(Batch batch)
     {
         ulong fence = batch.Fence;
+        bool running = vkWaitForFences(_device, 1, &fence, 1, 0) == VulkanDriver.Timeout;     // else it had finished before the host looked
         CheckWork(vkWaitForFences(_device, 1, &fence, 1, ulong.MaxValue), nameof(vkWaitForFences), batch);
+        Learn(batch, waited: running);
         Check(vkResetFences(_device, 1, &fence), nameof(vkResetFences));
         foreach (var pool in batch.Pools)
         {
@@ -660,6 +675,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
 
         Check(vkResetCommandBuffer(batch.Commands, 0), nameof(vkResetCommandBuffer));
         (batch.Pool, batch.Recording, batch.Count) = (0, false, 0);
+        batch.Tally.Clear(++_tallies);
         _completed = Math.Max(_completed, batch.Number);
         _free.Push(batch);
     }

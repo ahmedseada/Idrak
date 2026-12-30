@@ -26,8 +26,8 @@ internal abstract partial class Tests
     // Commands recorded on the backend directly: y = a + k (k uploaded during the recording into a storage it allocates),
     // then enough additions of 1 to need several command buffers, then acc += y, with y zeroed when allocated and freed
     // during the recording. Each replay adds to acc; work queued between replays, and host writes to a storage the graph
-    // reads, keep their order. Reading device memory while recording fails. Through mapped memory and staging, and with
-    // descriptor sets instead of pushed descriptors.
+    // reads, keep their order. Reading device memory while recording fails. Through mapped memory and staging, with
+    // descriptor sets instead of pushed descriptors, and with a replay cut into several batches by the time it takes.
     internal static void VulkanGraphCommands(Device device)
     {
         if (device.Type != DeviceType.Vulkan || VulkanKernelsOff)
@@ -37,11 +37,12 @@ internal abstract partial class Tests
 
         var backend = (VulkanBackend)device.Backend;
         VulkanGraphCommands(backend, $"{device} ({(backend.UnifiedMemory ? "mapped" : "staging")}, {(backend.PushDescriptors ? "pushed descriptors" : "descriptor sets")})");
-        foreach (var (mapped, push, what) in new[] { (false, (bool?)null, "staging"), (true, false, "descriptor sets") })
+        foreach (var (mapped, push, cut, what) in new[] { (false, (bool?)null, false, "staging"), (true, false, false, "descriptor sets"), (true, null, true, "batches cut by time") })
         {
             var separate = VulkanBackend.CreateSeparate(device.Ordinal, preferMapped: mapped, pushDescriptors: push);
             try
             {
+                separate.BatchMs = cut ? 1e-4 : separate.BatchMs;
                 VulkanGraphCommands(separate, $"{device} ({what})");
             }
             finally

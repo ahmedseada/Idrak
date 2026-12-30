@@ -113,7 +113,8 @@ internal static unsafe partial class VulkanDriver
             ? "The host retry is on (IDRAK_RETRY_ON_HOST): an operation whose kernel fails when it is launched runs again on the CPU, but one whose failure shows at a later wait, and every tensor the device held, cannot be recovered."
             : "Set IDRAK_RETRY_ON_HOST=vulkan (or Backend.RetryOnHost = true) to run an operation whose kernel fails when it is launched on the CPU instead; a failure that shows at a later wait, and every tensor the device held, cannot be recovered.";
         return $"{call} failed: {Describe(ErrorDeviceLost)}: {device ?? "the device"} was lost{work}. A lost device keeps nothing it held and fails every later call: "
-            + $"continue on another device (cpu) or in a new process. {retry} A kernel that runs past the driver's time limit is a frequent cause: "
+            + $"continue on another device (cpu) or in a new process. {retry} Work that holds the device past the driver's time limit is a frequent cause: "
+            + "a lower IDRAK_VULKAN_BATCH_MS submits it in shorter batches, and "
             + "IDRAK_VULKAN_WIDTH=<a power of two> forces another workgroup width, to see whether the measured one is the cause. "
             + "Another program's work on the same device can be the cause too.";
     }

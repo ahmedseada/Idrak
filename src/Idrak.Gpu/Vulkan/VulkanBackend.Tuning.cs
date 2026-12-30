@@ -13,7 +13,8 @@ namespace Idrak.Gpu.Vulkan;
 // descriptors, how many commands a batch takes before it is submitted, and how many submitted batches the host runs
 // ahead of. A few tens of milliseconds, once: the results are kept on disk per device and driver (deviceUUID,
 // driverUUID, driver version), so later processes read them, and a new driver measures again. Each keeps an
-// environment override (IDRAK_VULKAN_PUSH_DESCRIPTORS, IDRAK_VULKAN_BATCH_COMMANDS, IDRAK_VULKAN_IN_FLIGHT).
+// environment override (IDRAK_VULKAN_PUSH_DESCRIPTORS, IDRAK_VULKAN_BATCH_COMMANDS, IDRAK_VULKAN_IN_FLIGHT). How long a batch
+// may take the device is learned as it runs (VulkanBackend.BatchTime.cs).
 //
 // The cache is a tab-separated text file, one line per device, driver and choice (key, value, device name for people
 // reading it), in the library's cache folder (ComputeResources.CacheFolder: IDRAK_CACHE or ~/.cache/idrak) under

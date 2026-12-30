@@ -17,6 +17,7 @@ internal abstract partial class Tests
         ("vulkan runtime: mapped memory, staging and page sizes come from the reported heaps and limits", VulkanSizesFromReport),
         ("vulkan runtime: storage memory candidates come from the reported heaps (host memory only on shared-memory devices, listed a second time on it when larger than their own); the cost model favors device reads", VulkanMappedByDeviceType),
         ("vulkan runtime: descriptor mode, batch size and batches in flight are measured at start, cached per device and driver, overridable", VulkanRuntimeMeasured),
+        ("vulkan runtime: a batch is submitted once the time its commands are expected to take reaches the limit, which changes no result; no limit leaves the measured batch size", VulkanBatchTime),
         ("vulkan runtime: no vendor ids or card names in the code of src/Idrak.Gpu/Vulkan (comments may say where something was measured)", VulkanNoVendorNames),
     ];
 
@@ -348,6 +349,45 @@ internal abstract partial class Tests
             File.Delete(file);
         }
     }
+
+    // A chain of additions in place, each after the one before it: without a limit, under one no command stays within, and
+    // under one no batch reaches.
+    internal static void VulkanBatchTime(Device device) => ForEachVulkan(device, separateOnly: true, (backend, label) =>
+    {
+        const int N = 4096, Steps = 96;
+        Check(backend.BatchMs > 0, $"{label}: batches of at most {backend.BatchMs} ms");
+        long Submissions(double limit)
+        {
+            backend.BatchMs = limit;
+            Storage x = backend.Allocate(N, zeroed: true), one = backend.Allocate(N, zeroed: false);
+            try
+            {
+                backend.Upload(Enumerable.Repeat(1f, N).ToArray(), one);
+                long before = backend.Submissions;
+                for (int step = 0; step < Steps; step++)
+                {
+                    QueueAxpb(backend, x, one, x, N, 1f);
+                }
+
+                var sum = new float[N];
+                backend.Download(x, sum);
+                Check(sum.All(v => v == Steps), $"{label}, at most {limit} ms: {Steps} in-place dispatches give {Steps} (got {sum[0]}, {sum[^1]})");
+                return backend.Submissions - before;
+            }
+            finally
+            {
+                x.Release();
+                one.Release();
+            }
+        }
+
+        long open = Submissions(0);
+        Check(double.IsPositiveInfinity(backend.BatchMs), $"{label}: 0 is no limit");
+        long first = Submissions(1e-4), cut = Submissions(1e-4), wide = Submissions(1e9);
+        Check(first >= Steps / 32 && cut >= Steps / 32 && cut >= open, $"{label}: {first} then {cut} batches under a limit every command exceeds, {open} without one");
+        Check(wide <= open + 1, $"{label}: {wide} batches under a limit none reaches, {open} without one");
+        Console.WriteLine($"    {label}: {Steps} commands in {open} batches, {first} then {cut} cut by time");
+    });
 
     internal static void VulkanNoVendorNames(Device device)
     {

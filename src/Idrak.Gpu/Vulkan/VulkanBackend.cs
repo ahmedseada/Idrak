@@ -260,6 +260,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         ChooseWidth();                                                     // on the storage memory kept (VulkanBackend.WidthProbe.cs)
         var (native, report) = NativeTypesReported();                      // the types its products compute natively
         StartStored();                                                     // whether its floats are the CPU's (VulkanBackend.Stored.cs)
+        BatchMs = BatchTimeSetting();                                      // from here on (VulkanBackend.BatchTime.cs)
         Capabilities = Capabilities with { NativeTypes = native, NativeReport = report, StoresDecodedFormats = _storesDecoded, SpanAttentionHeadDim = SpanHeadDim };
     }
 

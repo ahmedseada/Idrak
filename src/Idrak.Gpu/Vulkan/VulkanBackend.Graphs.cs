@@ -10,8 +10,8 @@ namespace Idrak.Gpu.Vulkan;
 // (dispatches with their pushed descriptors or descriptor sets, push constants, fills, copies, and the barriers between
 // dependent commands) go into secondary command buffers instead of the queue's batches, and nothing runs. Replaying
 // executes those command buffers from the current batch (one vkCmdExecuteCommands), so the host records nothing per
-// replay. A recording longer than a batch (the measured commands per batch) continues in a further command buffer; a
-// replay executes them all in order.
+// replay. A recording longer than a batch (the measured commands per batch, or the time one may take the device) continues in
+// a further command buffer; a replay executes them all in order, over several batches where the device takes long over them.
 //
 // A recorded step must stay valid when replayed later: what changes between replays lives in device memory (decoding
 // positions, the sampler's step), and the storages it uses stay where they are. Storages the recording frees belong to the
@@ -74,15 +74,17 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
         public readonly HashSet<VulkanBlock> Blocks = [];
         public readonly Dictionary<int, Stack<VulkanBlock>> Free = [];
         public readonly int Thread = thread;
+        public readonly List<CommandTime> Times = [];                          // what each command buffer is expected to take
         public Batch Normal = normal;
         public int Total;
     }
 
-    // A recorded graph: its command buffers, in order, the descriptor pools their sets come from, the blocks it uses
-    // and the commands it holds.
-    private sealed class Graph(IntPtr[] commands, List<DescriptorPool> pools, VulkanBlock[] blocks, int count)
+    // A recorded graph: its command buffers, in order, and what each takes the device, the descriptor pools their sets come
+    // from, the blocks it uses and the commands it holds.
+    private sealed class Graph(IntPtr[] commands, CommandTime[] times, List<DescriptorPool> pools, VulkanBlock[] blocks, int count)
     {
         public readonly IntPtr[] Commands = commands;
+        public readonly CommandTime[] Times = times;
         public readonly List<DescriptorPool> Pools = pools;
         public readonly VulkanBlock[] Blocks = blocks;
         public readonly int Count = count;
@@ -106,7 +108,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
 
             DestroyAbandonedGraphs();                                      // recordings dropped one after another do not add up
             Submit();                                                      // what was queued before runs on its own
-            var batch = new Batch { Recording = true, Number = _recording };
+            var batch = new Batch(new BatchTally(++_tallies)) { Recording = true, Number = _recording };
             batch.Commands = BeginSecondary();
             lock (_pool)
             {
@@ -137,8 +139,8 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
             var commands = capture.Batch.Commands;
             GraphBarrier(commands, toHost: true);                          // before whatever follows the replay
             Check(vkEndCommandBuffer(commands), nameof(vkEndCommandBuffer));
-            capture.Total += capture.Batch.Count;
-            var graph = new Graph([.. capture.Commands], capture.Batch.Pools, [.. capture.Blocks], capture.Total);
+            EndPart(capture);
+            var graph = new Graph([.. capture.Commands], [.. capture.Times], capture.Batch.Pools, [.. capture.Blocks], capture.Total);
             var owned = StopCapture(capture);
             Interlocked.Increment(ref _liveGraphs);
             return (GCHandle.ToIntPtr(GCHandle.Alloc(graph)), IntPtr.Zero, owned);
@@ -193,10 +195,28 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
                 throw new InvalidOperationException("A graph cannot be replayed while another is being recorded.");
             }
 
-            var commands = Record([], 0);                                  // begins the batch when needed
             fixed (IntPtr* recorded = graph.Commands)
             {
-                vkCmdExecuteCommands(commands, (uint)graph.Commands.Length, recorded);
+                for (int from = 0, to; from < graph.Commands.Length; from = to)
+                {
+                    if (from > 0)
+                    {
+                        _batch.Last = ReplayedGraph;
+                        Submit();                                              // the parts so far take the device long enough
+                    }
+
+                    var commands = Record([], 0);                          // begins the batch when needed
+                    to = from;
+                    do
+                    {
+                        if (!double.IsInfinity(_batchMs))
+                        {
+                            Expect(graph.Times, to);
+                        }
+                    }
+                    while (++to < graph.Commands.Length && _batch.Tally.Ms < _batchMs);
+                    vkCmdExecuteCommands(commands, (uint)(to - from), recorded + from);
+                }
             }
 
             // The graph ends with a barrier, so nothing queued next depends on a command before it without one; the
@@ -211,7 +231,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
             Replays++;
             _batch.Count += graph.Count;
             _batch.Last = ReplayedGraph;                                       // what a lost device names
-            if (_batch.Count >= _maxBatchCommands)
+            if (IsFull(_batch))
             {
                 Submit();
             }
@@ -316,17 +336,26 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend, ILong
     private void ContinueCapture(Capture capture)
     {
         var batch = capture.Batch;
-        if (batch.Count < _maxBatchCommands)
+        if (!IsFull(batch))
         {
             return;
         }
 
         Check(vkEndCommandBuffer(batch.Commands), nameof(vkEndCommandBuffer));
-        capture.Total += batch.Count;
-        batch.Count = 0;
+        EndPart(capture);
         batch.Commands = BeginSecondary();
         capture.Commands.Add(batch.Commands);
         _boundPipeline = 0;
+    }
+
+    // Counts the command buffer just recorded to the graph: its commands, and what they are expected to take.
+    private void EndPart(Capture capture)
+    {
+        var batch = capture.Batch;
+        capture.Total += batch.Count;
+        capture.Times.Add(new CommandTime { Ms = batch.Tally.Ms });
+        batch.Count = 0;
+        batch.Tally.Clear(++_tallies);
     }
 
     // The blocks a command of the recording uses become the graph's (called by Record for the recording's batch).
