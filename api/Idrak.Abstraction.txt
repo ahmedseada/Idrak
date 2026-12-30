@@ -2699,6 +2699,7 @@ public interface Idrak.Abstraction.Devices.IFusedPackedKernels
 public interface Idrak.Abstraction.Devices.IGraphCaptureBackend
   public (default) bool CaptureEnabled { get; }
   public (default) bool CaptureReady { get; }
+  public (default) void AbandonGraph(nint executable, nint graph, System.Collections.Generic.List<Idrak.Abstraction.Devices.Storage> owned)
   public (nint, nint, System.Collections.Generic.List<Idrak.Abstraction.Devices.Storage>) EndCapture()
   public System.Collections.Generic.List<Idrak.Abstraction.Devices.Storage> AbortCapture()
   public void BeginCapture()

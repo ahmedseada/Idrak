@@ -17,6 +17,8 @@ namespace Idrak.Abstraction;
 /// time, so anything that changes between replays must live in device memory (e.g. a position counter updated by
 /// the step itself). The step must not copy data from the host or read results back while recording, and the
 /// tensors it uses (weights, caches, input and output buffers) must stay alive and on the same device.
+/// Dispose a graph that is done with: while one exists, a device that keeps tensors in system memory moves none. One that
+/// is dropped instead is destroyed some time after the garbage collector finds it.
 /// </remarks>
 public sealed class ComputeGraph : IDisposable
 {
@@ -39,7 +41,17 @@ public sealed class ComputeGraph : IDisposable
         _tensors = tensors;
         _owned = owned;
         FailureReason = failure;
+        if (_graphs is null)
+        {
+            GC.SuppressFinalize(this);                                     // nothing on the device
+        }
     }
+
+    /// <summary>
+    /// Hands the graph to its device if it was never disposed: the device, which keeps memory for it and moves no tensor while
+    /// it exists, destroys it at a point where it may wait (this thread may not).
+    /// </summary>
+    ~ComputeGraph() => _graphs?.AbandonGraph(_executable, _graph, _owned);
 
     [ThreadStatic]
     private static int t_capturing;
@@ -151,6 +163,7 @@ public sealed class ComputeGraph : IDisposable
         if (_graphs is { } graphs)
         {
             graphs.ReplayGraph(_executable);
+            GC.KeepAlive(this);                                            // not found dead, and destroyed, while it is launched
             return;
         }
 
@@ -170,6 +183,7 @@ public sealed class ComputeGraph : IDisposable
         }
 
         _disposed = true;
+        GC.SuppressFinalize(this);
         if (_graphs is { } graphs)
         {
             _device.Backend.Synchronize();

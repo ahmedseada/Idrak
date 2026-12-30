@@ -141,6 +141,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         MakeCurrent();
         try
         {
+            DestroyAbandonedGraphs();                              // recordings dropped one after another do not add up
             _streamGate.EnterWriteLock();                          // other threads' stream work waits for the recording
         }
         catch
@@ -300,5 +301,35 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         cuGraphExecDestroy(executable);
         cuGraphDestroy(graph);
         GraphDestroyed();
+    }
+
+    private readonly AbandonedGraphs _abandonedGraphs = new();
+
+    void IGraphCaptureBackend.AbandonGraph(IntPtr executable, IntPtr graph, List<Storage> owned) => _abandonedGraphs.Add(executable, graph, owned);
+
+    // Destroys the graphs the collector handed over and gives their blocks back: before a move (none runs while a graph
+    // exists), before the next recording and when cached memory is released. Nothing replays them any more; the replays
+    // they queued end first. Not from inside a recording, which that wait would end.
+    private void DestroyAbandonedGraphs()
+    {
+        if (!_abandonedGraphs.Any || IsDisposed)
+        {
+            return;
+        }
+
+        MakeCurrent();
+        using var use = UseStream();
+        if (_captureFree is not null)
+        {
+            return;
+        }
+
+        var graphs = _abandonedGraphs.Take();                              // before the wait, so it covers all their replays
+        Check(cuStreamSynchronize(_stream), nameof(cuStreamSynchronize));
+        foreach (var (executable, graph, owned) in graphs)
+        {
+            ((IGraphCaptureBackend)this).DestroyGraph(executable, graph);
+            owned.ForEach(o => o.Release());
+        }
     }
 }

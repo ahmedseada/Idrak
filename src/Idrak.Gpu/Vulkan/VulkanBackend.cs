@@ -852,6 +852,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             return;                                                        // nothing is cached once disposed
         }
 
+        DestroyAbandonedGraphs();                                          // their blocks go to the cache, then with it
         lock (_gate)
         {
             SubmitAndWait();

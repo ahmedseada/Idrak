@@ -32,6 +32,7 @@ internal abstract partial class Tests
         ("int8 / int4 / bf16 fused few-row products on CUDA: gate and up with their activation, projections of one input, a gated down projection, and a projection with the addition and norms after it, compiled for 1, 2 and 4 rows, equal the eight-row kernels and (but for a bias and the plain addition's norm, to rounding) the products run one after another bit for bit, directly and from a recorded graph (1 to 8 rows; 1, 2 and 4 splits)", FusedRowKernelsMatch),
         ("int8 / int4 / bf16 fused few-row products on CUDA: whether they share a launch or run one after another is measured once per format, form and shape, on weights read from memory, and kept", FusedProductsMeasured),
         ("int8 / int4 / bf16 few-row products allocate nothing once warm: the device product into a kept output (1, 2 and 4 rows) none, the tensor product of one row only its output tensor; GPU pools reuse a size that empties and fills again without allocating", FewRowProductsAllocateNothing),
+        ("int8 / int4 / bf16 few-row products on a busy CPU: helpers that have not started are not queued again by the next products, so the thread pool's queue does not grow, and the results are the same", HelpersQueuedOnce),
         ("packed projections sharing an input (int8, int4, bf16; biases; splits) and gated down projections match separate layers", PackedMany),
         ("packed epilogues: the bias, gelu and the residual in a bf16 or 4-bit product's epilogue (MatMulPackedEpilogue, the Linear helpers) equal the separate passes bit for bit, float32 and bfloat16 (1, 70 and 300 rows), with no pass after the product on CUDA's tensor cores; a transformer encoder layer's fused inference pass equals its layers run one by one", PackedEpilogues),
         ("weights: Float16 and BFloat16 files are half the size and round as expected", HalfPrecisionFiles),
@@ -572,6 +573,70 @@ internal abstract partial class Tests
     // predicated-off rows, eight words a pass) against the eight-row kernel they stand in for, which keeps each output's
     // operations and their order: equal bit for bit at each split count. Depths with eight-word passes, four-row (int4:
     // one-block) passes and single rows in every split's chunk; widths with a partial last word and column block.
+    // The CPU's parallel loop queues a helper for each further core to the thread pool. With the pool's threads all taken they
+    // wait there, and the caller does the work alone: the products after must not add to them.
+    internal static void HelpersQueuedOnce(Device device)
+    {
+        if (device != Device.Cpu)
+        {
+            return;                                                              // the CPU's loop
+        }
+
+        const int K = 1024, N = 3072, Products = 200;                            // large enough to be split across threads
+        var random = new Random(37);
+        var values = new float[K * N];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = random.NextSingle() - 0.5f;
+        }
+
+        using var noGrad = Autograd.NoGrad();
+        using var weight = PackedWeightFormats.Pack(PackedFormat.Int8, values, K, N, device);
+        using var x = Tensor.From(Enumerable.Range(0, K).Select(i => (float)Math.Sin(i)).ToArray(), [1, K], device);
+        using var y = Tensor.Empty([1, N], device, track: false);
+        void Product() => x.Backend.Int8MatMul(x.Storage, weight.PackedValues.Storage, weight.ScaleValues!.Storage, y.Storage, 1, N, K);
+        Product();
+        var expected = y.ToArray();
+
+        // More waiting items than the pool has threads: the helpers queued behind them do not start.
+        using var release = new ManualResetEventSlim();
+        int blockers = 4 * Math.Max(ThreadPool.ThreadCount, Environment.ProcessorCount), left = blockers;
+        using var ended = new ManualResetEventSlim();
+        for (int i = 0; i < blockers; i++)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(_ =>
+            {
+                release.Wait();
+                if (Interlocked.Decrement(ref left) == 0)
+                {
+                    ended.Set();
+                }
+            }, null);
+        }
+
+        long grown;
+        try
+        {
+            long before = ThreadPool.PendingWorkItemCount;
+            for (int i = 0; i < Products; i++)
+            {
+                Product();
+            }
+
+            grown = ThreadPool.PendingWorkItemCount - before;
+        }
+        finally
+        {
+            release.Set();
+            ended.Wait();                                                        // the events are still theirs until then
+        }
+
+        Check(grown <= 2 * Environment.ProcessorCount, $"{Products} products left {grown} work items more in the thread pool's queue ({Environment.ProcessorCount} cores)");
+        Check(y.ToArray().AsSpan().SequenceEqual(expected), "the product the caller computed alone");
+        Product();
+        Check(y.ToArray().AsSpan().SequenceEqual(expected), "the product with its helpers back");
+    }
+
     // A decoding step's packed products allocate nothing once warm (rules 88-90): the device product into a kept output
     // (what `idrak bench --kernels gemv` times) none at all; the tensor product only its output (the tensor, its shape and
     // its storage). Before, a CPU call allocated about 2.4 KB: Parallel.For's tasks and replicas, the kernels' closures and
