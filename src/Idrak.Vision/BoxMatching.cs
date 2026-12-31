@@ -197,7 +197,7 @@ public static class BoxMatching
     }
 
     // The Hungarian algorithm for rows <= columns on 1-based costs; returns, per column, its row (0: none).
-    private static int[] Assign(double[] cost, int rows, int columns)
+    internal static int[] Assign(double[] cost, int rows, int columns)
     {
         int stride = columns + 1;
         var u = new double[rows + 1];

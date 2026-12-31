@@ -37,10 +37,34 @@ Gemma 3 (`Idrak.Vision.Plugins`) and IdrakVision plug-ins build their towers fro
   character gets a lower `Confidence` and says so in `Doubt`. Its settings: `chars` and `chars-file` (what the sheet asks
   for, when its mark does not name it), `times`, `page`, `ink` (any, dark or coloured), `level`, `strong`, `speck`,
   `overlap`, `overfull`, `likeness`, `straightened`.
+- **"cells"**: characters written apart (digits, printed letters, the entries of a table) on any page, with the page's
+  text line by line. The page is made upright, ruled lines and borders are taken out, the lines are found by a
+  registered line segmenter, and each line's ink pieces are matched with its characters in the order they stand on the
+  page, whichever way each part of the text reads: a character's own pieces (dots, strokes, marks) are joined, ink that
+  touches a neighbour's is left out. A line is kept only when its ink looks more like its own characters than like the
+  text's other ones, so a page given another page's text gives nothing. `reference`, a font of the script (or several
+  between `|`), says what the characters look like; without one they are compared with their own copies on the page, and
+  marks cannot be told from dots.
+- **"words"**: joined writing, the same way, each word cut into its letters where the stroke between them is thinnest and
+  both sides look most like the letters they should be; `reference` is required. Marks and dots go to the letter whose
+  place for them they are nearest to. Its glyphs are not as good as a sheet's: with the same hand on a sheet and in joined
+  lines, half of the sheet's outlines lie within 0.0014 of the size of what was drawn and all within 0.003, half of the
+  words' within 0.006 to 0.008 and nine in ten within 0.014 to 0.03, now and then a letter is cut in the wrong place, and
+  hands whose letters stand over each other lose up to half of their letters and marks. Use the sheet where the writer can
+  fill one. A font keeps a letter's joined forms only with the letter as it stands alone, so write each letter once by
+  itself on the page too.
+
+The settings of both: `reference`, `lines` (projection), `ink`, `level`, `strong`, `speck`, `rulings` (on), `size` and
+`slant` (auto), `agreement` (0.15: how much better the ink must fit its own text than other letters), `confidence` (0.5
+for cells, 0.6 for words), `passes` (2: the second reading knows the page's own letters), `straightened`.
 
 ```csharp
 var source = GlyphSources.Get("sheet");
 FoundGlyphs found = source.Find(new GlyphSourceRequest(ImageCodecs.Decode("scan-1.jpg"), null, source.Read(new Dictionary<string, string>())));
+
+var cells = GlyphSources.Get("cells");
+var settings = cells.Read(new Dictionary<string, string> { ["reference"] = "source-sans-3.ttf" });
+FoundGlyphs digits = cells.Find(new GlyphSourceRequest(ImageCodecs.Decode("table.png"), "14 256\n807 93", settings));
 ```
 
 ## Contracts

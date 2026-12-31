@@ -335,6 +335,9 @@ public enum Idrak.Imaging.Shaping.BidiClass : byte
   S = 11
   WS = 12
 
+public static class Idrak.Imaging.Shaping.JoiningForms
+  public static string?[] Of(string text)
+
 public enum Idrak.Imaging.Shaping.JoiningType : byte
   C = 4
   D = 3

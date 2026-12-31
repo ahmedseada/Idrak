@@ -204,13 +204,20 @@ public interface IGlyphSource : IConfigurableKind
 
 /// <summary>
 /// The glyph sources, by name (ignoring case). Built in (Idrak.Vision): <see cref="Sheet"/>, a filled glyph sheet read
-/// back. A package registers its own with <see cref="Register"/>, and one registered under a library name shadows the
+/// back (the surest way to a font); <see cref="Cells"/>, characters written apart on any page, with its text; and
+/// <see cref="Words"/>, joined writing cut into its letters, with its text and a reference font. A package registers its own with <see cref="Register"/>, and one registered under a library name shadows the
 /// library's, which <see cref="Unregister"/> brings back, guarded by its <see cref="SetPolicy">policy</see>.
 /// </summary>
 public static class GlyphSources
 {
     /// <summary>The source that reads a filled glyph sheet: "sheet".</summary>
     public const string Sheet = "sheet";
+
+    /// <summary>The source that reads characters written apart (digits, printed letters, a table's entries) with the page's text: "cells".</summary>
+    public const string Cells = "cells";
+
+    /// <summary>The source that cuts joined writing into its letters, with the page's text and a font of its script: "words".</summary>
+    public const string Words = "words";
 
     private static readonly KindTable<IGlyphSource> Table = new(nameof(GlyphSources), "Glyph source", "add it with GlyphSources.Register, or reference a package that registers it",
         (slot, app, library) => new GuardedSource(slot, app, library), StringComparer.OrdinalIgnoreCase);

@@ -206,18 +206,21 @@ internal abstract partial class Tests
     // other's, the 95th percentile and the most; and how far their middles are apart in the page's pixels when both are in
     // the same page. Laid over each other by the middles of
     // their ink across and by their own baselines up and down.
-    internal static (double Typical, double Most) EdgeDistance(LabelledGlyph found, WrittenCell drawn)
+    internal static (double Typical, double Most) EdgeDistance(LabelledGlyph found, WrittenCell drawn, bool asDrawn = false)
     {
         const int Pad = 12;
-        float k = found.Size / drawn.Size;
+
+        // As drawn: at the size and on the line it was drawn at, not those found for it.
+        var (size, baseline) = asDrawn ? (drawn.Size, drawn.Baseline) : (found.Size, found.Baseline);
+        float k = size / drawn.Size;
         var box = drawn.Box();
         float shift = InkMiddle(found) - DrawnMiddle(drawn) * k;
-        int top = (int)MathF.Floor(Math.Min(found.Box.Y, found.Baseline + (box.Y - drawn.Baseline) * k)) - Pad, left = found.Box.X - Pad;
-        int bottom = (int)MathF.Ceiling(Math.Max(found.Box.Bottom, found.Baseline + (box.Bottom - drawn.Baseline) * k)) + Pad, width = found.Box.Width + 2 * Pad, height = bottom - top;
+        int top = (int)MathF.Floor(Math.Min(found.Box.Y, baseline + (box.Y - drawn.Baseline) * k)) - Pad, left = found.Box.X - Pad;
+        int bottom = (int)MathF.Ceiling(Math.Max(found.Box.Bottom, baseline + (box.Bottom - drawn.Baseline) * k)) + Pad, width = found.Box.Width + 2 * Pad, height = bottom - top;
         float[] a = new float[width * height], b = new float[width * height];
         foreach (var (outline, scale, x, y) in drawn.Parts)
         {
-            OutlineRasterizers.Get().Fill(outline, scale * k, x * k + shift - left, found.Baseline + (y - drawn.Baseline) * k - top, a, width, height);
+            OutlineRasterizers.Get().Fill(outline, scale * k, x * k + shift - left, baseline + (y - drawn.Baseline) * k - top, a, width, height);
         }
 
         for (int y = 0; y < found.Box.Height; y++)
@@ -232,7 +235,7 @@ internal abstract partial class Tests
         }
 
         var distances = Nearest(ea, eb).Concat(Nearest(eb, ea)).Order().ToList();
-        return (distances[(int)(0.95 * (distances.Count - 1))] / found.Size, distances[^1] / found.Size);
+        return (distances[(int)(0.95 * (distances.Count - 1))] / size, distances[^1] / size);
 
         // Where coverage passes a half between neighbours, by interpolation.
         static List<(float X, float Y)> Edge(float[] v, int w, int h)

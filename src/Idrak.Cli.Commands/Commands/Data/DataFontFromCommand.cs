@@ -39,8 +39,12 @@ internal sealed class DataFontFromCommand : Command
               --chars-file F    sheet: the file of characters the sheet was made from, again for more
               --times N         sheet: the --times it was made with (1)
               --text FILE       the pages' text (UTF-8), for sources that need it: a page's text up to a line of ---, again
-                                for more files; one text for each page, in the pages' order
-              --confidence N    keep only glyphs the source is at least this sure of, 0 to 1 (0: all it gives)
+                                for more files; one text for each page, in the pages' order, line by line as written
+              --reference FONT  cells, words: a font of the script written (again for a font of more characters): what the
+                                letters, their dots and marks should look like, to tell which ink is which letter; words
+                                need it, and each letter written once by itself too, for the font to keep its joined forms
+              --confidence N    keep only glyphs the source is at least this sure of, 0 to 1 (0: all it gives; cells and
+                                words themselves leave out those under their own setting confidence, 0.5 and 0.6)
               --leave-out CHARS characters not to make, though found (their glyphs came out badly)
               --maker NAME      how the font is made (traced)
               --maker-options S  the maker's settings, KEY=VALUE,... (units, side-bearing, line-gap, space, alternates, ...)
@@ -59,6 +63,8 @@ internal sealed class DataFontFromCommand : Command
           idrak data font-from scan-1.jpg scan-2.jpg --name "My Hand" -o my-hand.ttf --proof proof.png
           idrak data font-from filled.pdf --name "My Hand" -o my-hand.woff --report report.json
           idrak data font-from photos/ --name "My Hand" -o my-hand.ttf --source-options ink=coloured
+          idrak data font-from table.png --source cells --text table.txt --name "My Digits" -o my-digits.ttf
+          idrak data font-from letter.png --source words --text letter.txt --reference amiri.ttf -n "My Hand" -o my-hand.ttf
         """;
 
     // The font writers' extensions, the tool's plug-in packages' among them.
@@ -72,7 +78,7 @@ internal sealed class DataFontFromCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
     [
-        "--out", "--name", "--style", "--source", "--source-options", "--chars", "--chars-file", "--times", "--text", "--confidence", "--leave-out", "--maker", "--maker-options", "--tracer",
+        "--out", "--name", "--style", "--source", "--source-options", "--chars", "--chars-file", "--times", "--text", "--reference", "--confidence", "--leave-out", "--maker", "--maker-options", "--tracer",
         "--tracer-options", "--dpi", "--password", "--report", "--proof", "--proof-text", "--pages",
     ];
 
@@ -145,7 +151,7 @@ internal sealed class DataFontFromCommand : Command
             {
                 line.Clear();
                 Report(context, read, null, 0, output);
-                throw new UsageException($"No glyph was found. {string.Join(" ", read.Select(p => $"{p.Name}: {Said(p.Found)}."))}");
+                throw new UsageException($"No glyph was found. {string.Join(" ", read.Select(p => $"{p.Name}: {Said(p.Found)}."))}{(texts is null && source.Name != GlyphSources.Sheet ? " A page's text is given with --text FILE." : "")}");
             }
 
             making = Joined(found, maker, making);
@@ -188,12 +194,12 @@ internal sealed class DataFontFromCommand : Command
     private static Dictionary<string, string> SourceOptions(CommandContext context, IGlyphSource source)
     {
         var options = new Dictionary<string, string>(PageOptions.Split(context.Option("--source-options")), StringComparer.OrdinalIgnoreCase);
-        foreach (string key in (ReadOnlySpan<string>)["chars", "chars-file", "times"])
+        foreach (string key in (ReadOnlySpan<string>)["chars", "chars-file", "times", "reference"])
         {
             var values = context.Options("--" + key);
             if (values.Count > 0)
             {
-                options[key] = source.Keys.Contains(key) ? key == "times" ? values[^1] : string.Join(key == "chars" ? ':' : '|', values) : throw new UsageException($"--{key} is for a source with a list of characters; the source {source.Name} takes none (its settings: {string.Join(", ", source.Keys)}).");
+                options[key] = source.Keys.Contains(key) ? key == "times" ? values[^1] : string.Join(key == "chars" ? ':' : '|', values) : throw new UsageException($"--{key} is {(key == "reference" ? "for a source that compares the ink with a font" : "for a source with a list of characters")}; the source {source.Name} takes none (its settings: {string.Join(", ", source.Keys)}).");
             }
         }
 

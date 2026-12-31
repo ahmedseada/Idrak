@@ -8,8 +8,6 @@ Idrak.Abstraction.Generation.TokenSamplers | the sampler every token-generating 
 Idrak.Abstraction.Retrieval.IVectorStore | embeddings of any kind (text, images, audio) are stored and searched the same way
 Idrak.Abstraction.Generation.IImagePositionRule | how a vision-language family's image tokens sit on a multi-axis rotary embedding: the decoder (core) applies it, a family plug-in or an app may give its own, and a tuner or server placing tokens itself reads it
 Idrak.Abstraction.Generation.ImagePositionRules | the position rules by name, beside ImageAttentionRules, overridable once for every package that places image tokens
-Idrak.Abstraction.Data.IOutlineRasterizer | how glyph and shape outlines become pixels, for every package that draws text or shapes (Imaging, Text's synthetic pages, Vision's synthetic samples)
-Idrak.Abstraction.Data.OutlineRasterizers | the outline rasterizers by name, overridable once for every package that draws outlines
 Idrak.Abstraction.Data.IOutlineTracer | how a glyph's ink becomes its outline, for every package that makes fonts from images: Imaging's contour tracer today, the glyph sources that find glyphs on a page (Vision, plan 38's F2 and F4) and the command line's font-from next, and an app's or a plug-in's own tracer over the library's
 Idrak.Abstraction.Data.OutlineTracers | the outline tracers by name, overridable once for every package that traces glyphs
 Idrak.Abstraction.Data.IGlyphSource | what finds labelled glyphs in an image, for every package that makes fonts from images: Vision's sources today, the command line's font-from, and an app's or a plug-in's own (a tablet's strokes, a recognizer's characters)

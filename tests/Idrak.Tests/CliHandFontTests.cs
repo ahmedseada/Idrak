@@ -17,6 +17,7 @@ internal abstract partial class DesktopTests
         ("cli: hand font: data font-from reads PDFs: scanned pages as stored, pages drawn as vectors on a tablet, and pen strokes kept as ink annotations", CliFontFromPdf),
         ("cli: hand font: a missing page, a page given twice (its copies are alternates), characters left out by name and by confidence, WOFF out", CliFontFromChoices),
         ("cli: hand font: usage errors: no output, no name, no fonts, a character set and a source nobody registered, settings they do not take, what is no page, a page that is no sheet", CliHandFontUsage),
+        ("cli: hand font: data font-from without a sheet: figures written apart (--source cells) on two pages, their text between lines of ---, and joined words with vowel marks (--source words) read with --reference; another page's text writes no font", CliFontFromWriting),
     ];
 
     private static string HandFontFolder() => Directory.CreateDirectory(RepositoryPath("test-output", "fonts", "hand")).FullName;
@@ -211,6 +212,58 @@ internal abstract partial class DesktopTests
         Check(output.Contains("--leave-out names it", StringComparison.Ordinal), $"said: {output}");
         (code, output, error) = RedactCli("data", "font-from", page, "--name", "Part", "-o", font, "--confidence", "0.9");
         Check(code == 0 && output.Contains("under --confidence 0.9", StringComparison.Ordinal), $"--confidence: exit {code}: {error}{output}");
+    }
+
+    private static void CliFontFromWriting(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateDirectory(Path.Combine(HandFontFolder(), "writing")).FullName;
+        string File(string name) => Path.Combine(folder, name);
+
+        // Two pages of figures, and one file with the text of both.
+        const string Scan = "rotate=0.7,noise=4,seed=3,jpeg=80";
+        ImageEncoders.Save(File("figures-1.png"), ImageTransformPipeline.Parse(Scan).Apply(WritePage(SubsetFace(), ApartFigures[..3], 90, vary: 0.04f).Image));
+        ImageEncoders.Save(File("figures-2.png"), ImageTransformPipeline.Parse(Scan).Apply(WritePage(SubsetFace(), ApartFigures[3..], 90, vary: 0.04f, seed: 2).Image));
+        System.IO.File.WriteAllText(File("figures.txt"), string.Join('\n', ApartFigures[..3]) + "\n---\n" + string.Join('\n', ApartFigures[3..]) + "\n");
+        var (code, output, error) = RedactCli("data", "font-from", File("figures-1.png"), File("figures-2.png"), "--source", "cells", "--text", File("figures.txt"), "--reference", FontData("extension/source-sans-3.ttf"), "--name", "Figures", "-o", File("figures.ttf"), "--report", File("figures.json"), "--proof", File("figures-proof.png"), "--proof-text", "14 256 807 93");
+        Check(code == 0, $"figures: exit {code}: {error}{output}");
+        var figures = FontFormats.Read(File("figures.ttf")).Single();
+        Check("0123456789".All(c => figures.Glyph(c) != 0) && output.Contains("the writing agrees with the text", StringComparison.Ordinal), $"the figures' font: {output}");
+        Check(JsonNode.Parse(System.IO.File.ReadAllText(File("figures.json")))!["pages"]!.AsArray().Count == 2, "a report of two pages");
+
+        // A letter with its vowel marks, and the letters once by themselves.
+        string[] lines = [.. GenericLetter, .. MarkedLines, .. ApartArabic[..3]];
+        ImageEncoders.Save(File("letter.png"), ImageTransformPipeline.Parse(Scan).Apply(WritePage(HandFace("arabic/FS_Hand_Style.ttf"), lines, 110).Image));
+        System.IO.File.WriteAllLines(File("letter.txt"), lines);
+        System.IO.File.WriteAllLines(File("other.txt"), OtherWords);
+        string amiri = FontData("arabic/amiri.ttf");
+
+        // "The mail's timetable", with its vowel marks: of letters the page has by themselves.
+        const string Timetable = "\u062C\u064E\u062F\u0652\u0648\u064E\u0644\u064F \u0627\u0644\u0652\u0628\u064E\u0631\u0650\u064A\u062F\u0650";
+        (code, output, error) = RedactCli("data", "font-from", File("letter.png"), "--source", "words", "--text", File("letter.txt"), "--reference", amiri, "--name", "Letter Hand", "-o", File("letter.ttf"), "--report", File("letter.json"), "--proof", File("letter-proof.png"), "--proof-text", GenericLetter[0] + "\n" + Timetable);
+        Check(code == 0, $"words: exit {code}: {error}{output}");
+        System.IO.File.WriteAllText(File("letter-said.txt"), output);
+        var hand = FontFormats.Read(File("letter.ttf")).Single();
+
+        // All but the three this page does not show whole by themselves: one never stands alone, one is written without its inner stroke, one is in doubt.
+        int letters = GenericLetter[0].Where(c => c != ' ').Distinct().Count(c => hand.Glyph(c) != 0);
+        Check(letters >= GenericLetter[0].Where(c => c != ' ').Distinct().Count() - 3 && hand.Glyph(0x64E) != 0 && hand.Glyph(0x650) != 0, $"the words' font has {letters} letters of its first line: {output}");
+        Check(MarksPlaced("the words' font", hand, Timetable) >= 7, "the marks of a line");
+
+        // Another page's text: nothing agrees, no font is written, and the command says why.
+        (code, output, error) = RedactCli("data", "font-from", File("letter.png"), "--source", "words", "--text", File("other.txt"), "--reference", amiri, "--name", "Other", "-o", File("other.ttf"));
+        Check(code != 0 && (error + output).Contains("is it this page's text?", StringComparison.Ordinal) && !System.IO.File.Exists(File("other.ttf")), $"another page's text: exit {code}: {error}{output}");
+        void Refused(string[] args, params string[] says)
+        {
+            var (exit, told, wrong) = RedactCli(["data", "font-from", .. args, "--name", "X", "-o", File("x.ttf")]);
+            Check(exit == 2 && says.All(s => wrong.Contains(s, StringComparison.Ordinal)), $"{string.Join(' ', args)}: exit {exit}: {wrong}{told}");
+        }
+
+        Refused([File("letter.png"), "--source", "words", "--text", File("letter.txt")], "reference");
+        Refused([File("letter.png"), "--source", "words", "--reference", amiri], "--text");
+        Refused([File("letter.png"), "--reference", amiri], "compares the ink with a font", "sheet");
+        Refused([File("letter.png"), "--source", "cells", "--text", File("letter.txt"), "--reference", File("none.ttf")], "none.ttf");
+        Refused([File("figures-1.png"), File("figures-2.png"), "--source", "cells", "--text", File("letter.txt")], "text");
     }
 
     private static void CliHandFontUsage(Device device)

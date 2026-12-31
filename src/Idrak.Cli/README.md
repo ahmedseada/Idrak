@@ -594,6 +594,12 @@ character, traces it and writes the font, which `idrak data synth --fonts` and `
   over), `--report FILE.json` lists every page and character, `--proof FILE.png` sets each glyph's own ink beside the
   font's, and `--pages DIR` keeps the straightened pages. A page written on a tablet over the PDF works too, drawn or as
   ink annotations.
+- Without a sheet: `--source cells --text FILE` reads characters written apart (digits, printed letters, a table's
+  entries) off any page, and `--source words --text FILE --reference FONT` cuts joined writing into its letters. The text
+  is the page's, line by line as written, a line of `---` between pages; `--reference` is a font of the same script. Only
+  ink that agrees with its text is used, so a wrong text gives no glyphs, and the command says what was left out and why.
+  Letters cut out of words are less even than a sheet's and some are left out: prefer the sheet where the writer can fill
+  one, and on a page of words write each letter once by itself too (its joined forms need it).
 - A copy that is unlike the others of its character is kept but doubted: `--confidence 0.9` leaves such copies out, and
   `--leave-out` drops characters by name.
 

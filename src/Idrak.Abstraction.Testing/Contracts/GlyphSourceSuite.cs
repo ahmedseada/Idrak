@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Data;
 
@@ -44,9 +45,11 @@ public sealed record GlyphSourceSample(ImageData Image, string? Text = null)
 /// <list type="bullet">
 /// <item>every glyph lies on the image with ink, its region on the image too;</item>
 /// <item>every glyph lies inside its cell or its ink piece (<see cref="LabelledGlyph.Region"/>);</item>
-/// <item>every glyph is labelled once: no two glyphs give the same ink (boxes overlapping by more than half the smaller);</item>
-/// <item>the known text's characters (its text elements, spaces aside) are all accounted for: each given as a glyph or
-/// reported left out with a reason, and nothing given that the text does not hold;</item>
+/// <item>every glyph is labelled once: no two glyphs give the same ink (more than half of the smaller one's, where their
+/// boxes meet; a mark may stand inside its letter's box);</item>
+/// <item>the known text's characters (letters and their marks, however a source divides them; spaces and characters with
+/// no ink aside) are all accounted for: each given in a glyph or reported left out with a reason, and nothing given that
+/// the text does not hold;</item>
 /// <item>the glyphs the sample is known to hold are found with their label and form, around their box (moved with the
 /// padding);</item>
 /// <item>a page with no ink gives no glyph;</item>
@@ -179,7 +182,7 @@ public sealed class GlyphSourceSuite : ContractSuite<IGlyphSource>
 
     private static bool Within(PixelBox box, PixelBox region) => box.X >= region.X && box.Y >= region.Y && box.Right <= region.Right && box.Bottom <= region.Bottom;
 
-    // Two glyphs giving the same ink (boxes overlapping by more than half the smaller), or null.
+    // Two glyphs giving the same ink (more than half of the smaller one's where their boxes meet), or null.
     private static string? Twice(IReadOnlyList<LabelledGlyph> glyphs)
     {
         for (int a = 0; a < glyphs.Count; a++)
@@ -188,7 +191,7 @@ public sealed class GlyphSourceSuite : ContractSuite<IGlyphSource>
             {
                 var (p, q) = (glyphs[a].Box, glyphs[b].Box);
                 long w = Math.Min(p.Right, q.Right) - Math.Max(p.X, q.X), h = Math.Min(p.Bottom, q.Bottom) - Math.Max(p.Y, q.Y);
-                if (w > 0 && h > 0 && 2 * w * h > Math.Min((long)p.Width * p.Height, (long)q.Width * q.Height))
+                if (w > 0 && h > 0 && 2 * w * h > Math.Min((long)p.Width * p.Height, (long)q.Width * q.Height) && Shared(glyphs[a], glyphs[b]) > 0.5)
                 {
                     return $"glyphs {a + 1} and {b + 1} give the same ink: {glyphs[a]} and {glyphs[b]}";
                 }
@@ -198,7 +201,35 @@ public sealed class GlyphSourceSuite : ContractSuite<IGlyphSource>
         return null;
     }
 
-    // Whether the known text's characters (text elements, spaces aside) are exactly the glyphs' and the left-out ones'.
+    // The share of the smaller glyph's ink that the other gives too.
+    private static double Shared(LabelledGlyph a, LabelledGlyph b)
+    {
+        double both = 0, inA = 0, inB = 0;
+        foreach (float v in a.Ink.Values.Span)
+        {
+            inA += v;
+        }
+
+        foreach (float v in b.Ink.Values.Span)
+        {
+            inB += v;
+        }
+
+        int left = Math.Max(a.Box.X, b.Box.X), right = Math.Min(a.Box.Right, b.Box.Right);
+        for (int y = Math.Max(a.Box.Y, b.Box.Y); y < Math.Min(a.Box.Bottom, b.Box.Bottom); y++)
+        {
+            var p = a.Ink.Row(y - a.Box.Y).Slice(left - a.Box.X, right - left);
+            var q = b.Ink.Row(y - b.Box.Y).Slice(left - b.Box.X, right - left);
+            for (int x = 0; x < p.Length; x++)
+            {
+                both += Math.Min(p[x], q[x]);
+            }
+        }
+
+        return both / Math.Max(1e-6, Math.Min(inA, inB));
+    }
+
+    // Whether the known text's characters (letters and marks, spaces and characters with no ink aside) are exactly the glyphs' and the left-out ones'.
     private static string? Accounted(string text, FoundGlyphs found)
     {
         var expected = Count([text]);
@@ -222,19 +253,18 @@ public sealed class GlyphSourceSuite : ContractSuite<IGlyphSource>
         return silent.Text is null ? null : $"'{silent.Text}' is left out without a reason";
     }
 
-    // How many times each text element (spaces aside) appears in the texts.
+    // How many times each character appears in the texts, composed ones as one (spaces, joiners and controls aside).
     private static Dictionary<string, int> Count(IEnumerable<string> texts)
     {
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string text in texts)
         {
-            var elements = StringInfo.GetTextElementEnumerator(text ?? "");
-            while (elements.MoveNext())
+            foreach (var rune in (text ?? "").Normalize(NormalizationForm.FormC).EnumerateRunes())
             {
-                string element = elements.GetTextElement();
-                if (!string.IsNullOrWhiteSpace(element))
+                if (!Rune.IsWhiteSpace(rune) && Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.Format or UnicodeCategory.Control))
                 {
-                    counts[element] = counts.GetValueOrDefault(element) + 1;
+                    string character = rune.ToString();
+                    counts[character] = counts.GetValueOrDefault(character) + 1;
                 }
             }
         }

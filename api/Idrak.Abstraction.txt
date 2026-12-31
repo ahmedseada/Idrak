@@ -2543,7 +2543,9 @@ public class Idrak.Abstraction.Data.GlyphSourceSettings
   public static Idrak.Abstraction.Data.GlyphSourceSettings None { get; }
 
 public static class Idrak.Abstraction.Data.GlyphSources
+  public const string Cells = "cells"
   public const string Sheet = "sheet"
+  public const string Words = "words"
   public static Idrak.Abstraction.Data.IGlyphSource Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IGlyphSource? Default(string name)
   public static Idrak.Abstraction.Data.IGlyphSource? Find(System.ReadOnlySpan<char> name)

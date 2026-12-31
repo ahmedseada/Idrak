@@ -7,7 +7,7 @@ namespace Idrak.Vision;
 
 /// <summary>
 /// What this assembly adds to the registries of Idrak.Abstraction, which cannot name it: the augmentations of detection and
-/// segmentation samples (and pixel noise) beyond Idrak.Imaging's flip and shift, and the glyph sources (a filled glyph sheet). <c>LibraryDefaults.Ensure</c> (in Idrak.Abstraction) calls
+/// segmentation samples (and pixel noise) beyond Idrak.Imaging's flip and shift, and the glyph sources (a filled glyph sheet, characters written apart, joined words). <c>LibraryDefaults.Ensure</c> (in Idrak.Abstraction) calls
 /// <see cref="RegisterFor"/> once per registry, before that registry is first used. The registries that live here (vision
 /// losses, box matchers, vision metrics) register their built-ins themselves.
 /// </summary>
@@ -16,7 +16,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
     private static readonly Dictionary<Type, Action> ByRegistry = new()
     {
         [typeof(Augmentations)] = RegisterAugmentations,
-        [typeof(GlyphSources)] = () => GlyphSources.Register(new SheetGlyphSource()),        // "sheet": a filled glyph sheet read back
+        [typeof(GlyphSources)] = RegisterGlyphSources,
     };
 
     public void RegisterFor(Type registry)
@@ -25,6 +25,13 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         {
             register();
         }
+    }
+
+    private static void RegisterGlyphSources()
+    {
+        GlyphSources.Register(new SheetGlyphSource());                         // "sheet": a filled glyph sheet read back
+        GlyphSources.Register(WrittenGlyphSource.Cells);                       // "cells": characters written apart, with the page's text
+        GlyphSources.Register(WrittenGlyphSource.Words);                       // "words": joined writing cut into its letters, with its text and a font
     }
 
     private static void RegisterAugmentations()
