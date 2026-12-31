@@ -877,6 +877,7 @@ internal sealed class DeviceRoom
                 return false;
             }
 
+            (me.Shed, me.Emptied) = failures == 0 ? (0, false) : (me.Shed, me.Emptied);
             if (MadeMeanwhile(requested, failures))
             {
                 return true;
@@ -928,7 +929,20 @@ internal sealed class DeviceRoom
                     Wait(me, ref waitStart, ref stop, token, due);
                 }
 
-                return sole && me.Shrink is { } shrink && Shrunk(me, shrink, more) > 0;
+                // The pool serves a block from a cached one that is somewhat larger: near the limit those differences may be all
+                // that is missing, so the step runs once more with blocks of its own sizes (not a load, which would start over).
+                if (!me.Emptied && !me.Loading && _device.Backend.GetMemoryUsage().Cached > 0)
+                {
+                    me.Emptied = true;
+                    _device.Backend.ReleaseCachedMemory();
+                    return true;
+                }
+
+                // Its own layers last, and few: they come back at a later step, but this one computes them on the CPU. As many as
+                // the refused memory takes, twice as many each time that was not enough for the same step.
+                long shed = sole && me.Shrink is { } shrink ? Shrunk(me, shrink, Math.Max(Math.Max(requested, 1), 2 * me.Shed)) : 0;
+                me.Shed = Math.Max(me.Shed, shed);
+                return shed > 0;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {

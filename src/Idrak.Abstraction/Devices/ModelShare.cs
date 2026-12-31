@@ -144,6 +144,10 @@ public sealed class ModelShare : IDisposable
     // What its runs took beside its weights, as measured; and while one is measured, its weights when it began and the most it took
     // before the last time another model gave (the device's peak starts again then).
     internal long Beside, WeightsAtMark, TookAtMost;
+
+    // For the step that is refused now: the most its layers gave at once, and whether the device's cache was emptied for it.
+    internal long Shed;
+    internal bool Emptied;
     private bool _changed = true;
     private bool _left;
 

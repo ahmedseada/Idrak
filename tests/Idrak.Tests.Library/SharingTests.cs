@@ -32,6 +32,7 @@ internal abstract partial class Tests
         ("sharing: a device's pool at its limit gives the driver its largest block only, and keeps the small ones every step takes again; so where given weights left holes between others", SharingPools),
         ("sharing: weights that leave and return by turns, with passing blocks between, leave no unused room behind: what the device holds stays within its limit", SharingTogether),
         ("sharing: a running model takes more than was known of it while another returns: the other waits for its end instead of being refused", SharingRefusedReturn),
+        ("sharing: a step nobody else can make room for moves as few of the model's own layers as its refusal asks for, twice as many each time that was not enough", SharingSheds),
         ("sharing: a layer's cache and rows that move to another device hold as many positions as the context there counts on, and a refused move loses nothing", SharingMovedCaches),
         ("sharing: a sentence encoder's pass takes one block's working memory however many blocks it has, so a small request does not push a large model off the device", SharingEncoderPass),
         ("sharing: a model that does not fit by itself is refused with who holds what; the others go on, and it runs once there is room", SharingNoRoom),
@@ -984,6 +985,60 @@ internal abstract partial class Tests
 
             Check(two.State.Waited > TimeSpan.Zero, $"it waited: {two.State}");
         });
+    }
+
+    internal static void SharingSheds(Device device)
+    {
+        device = SharingDevice(device);
+        if (device.Backend is not SharingBackend)
+        {
+            return;                                                         // a device whose blocks are exactly what is asked for
+        }
+
+        using var network = SharingNet(device, 1);
+        using var other = SharingNet(device, 2);
+        using var one = ModelShare.Join("one", null, network)!;
+        using var two = ModelShare.Join("two", new ShareOptions { Keep = true }, other)!;
+        const int Piece = 16 * 1024;                                        // floats
+        var layers = new Stack<Tensor>(Enumerable.Range(0, 32).Select(_ => TensorScope.Untrack(Tensor.Zeros([Piece], device))));
+        var asked = new List<long>();
+        one.Shrink = bytes =>
+        {
+            asked.Add(bytes);
+            long freed = 0;
+            for (; freed < bytes && layers.Count > 0; freed += Piece * sizeof(float))
+            {
+                layers.Pop().Dispose();
+            }
+
+            return freed;
+        };
+        SharingWithin(device, 0, () =>
+        {
+            void Step(int pieces)
+            {
+                using var run = one.Open();
+                run.Step(() =>
+                {
+                    using var scope = new TensorScope();
+                    for (int i = 0; i < pieces; i++)
+                    {
+                        Tensor.Zeros([Piece], device);
+                    }
+
+                    return 0;
+                });
+            }
+
+            Step(5);
+            Step(8);
+        });
+        long piece = Piece * sizeof(float);
+        Check(asked.SequenceEqual([piece, 2 * piece, 4 * piece, piece]), $"asked of its layers: {string.Join(", ", asked.Select(b => b / piece))} pieces");
+        while (layers.TryPop(out var layer))
+        {
+            layer.Dispose();
+        }
     }
 
     internal static void SharingMovedCaches(Device device)
