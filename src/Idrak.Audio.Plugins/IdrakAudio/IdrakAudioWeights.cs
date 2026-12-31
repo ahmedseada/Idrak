@@ -37,6 +37,9 @@ internal sealed class IdrakAudioWeights
     /// <summary>The same store, seed and device with names under <paramref name="root"/> (a second part of the same checkpoint).</summary>
     public IdrakAudioWeights Under(string root) => new(_store, _random, _scale, _device, root, _trained) { };
 
+    /// <summary>Where the tensors are made.</summary>
+    public Device Device => _device;
+
     /// <summary>The parameters made, in the order they were made.</summary>
     public IReadOnlyList<(string Name, Tensor Tensor, int[] Stored, bool Transposed)> Entries => _entries;
 

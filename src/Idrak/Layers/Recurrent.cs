@@ -69,6 +69,9 @@ public sealed class LSTM : RecurrentModule
         // On a device with fused LSTM cell kernels (Backend.LstmCell): two launches per step forward and two backward.
         public Tensor? Sequence(Tensor projected, RecurrentWeights weights, bool reverse) =>
             RecurrentSequence.Run(projected, weights, hiddenSize, gru: false, reverse);
+
+        public Tensor? SequenceFrom(Tensor projected, IReadOnlyList<Tensor> state, RecurrentWeights weights, out Tensor[] after) =>
+            RecurrentContinuation.Run(projected, state, weights, hiddenSize, gru: false, out after);
     }
 }
 
@@ -145,5 +148,8 @@ public sealed class GRU : RecurrentModule
         // On a device with fused GRU cell kernels (Backend.GruCell): two launches per step forward and two backward.
         public Tensor? Sequence(Tensor projected, RecurrentWeights weights, bool reverse) =>
             RecurrentSequence.Run(projected, weights, hiddenSize, gru: true, reverse);
+
+        public Tensor? SequenceFrom(Tensor projected, IReadOnlyList<Tensor> state, RecurrentWeights weights, out Tensor[] after) =>
+            RecurrentContinuation.Run(projected, state, weights, hiddenSize, gru: true, out after);
     }
 }

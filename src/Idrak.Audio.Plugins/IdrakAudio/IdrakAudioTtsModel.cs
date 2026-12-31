@@ -429,7 +429,7 @@ internal sealed class IdrakAudioTtsNetwork : Module
             x = x + _textPositions.For(length, x.Device);
         }
 
-        IdrakAudioEncoder.Use(new IdrakAudioEncoder.BatchLayout(n, length, own, x.Device));
+        IdrakAudioEncoder.Use(new SequenceBatch(n, length, own, x.Device));
         foreach (var block in _text)
         {
             x = block.Forward(x);
@@ -444,7 +444,7 @@ internal sealed class IdrakAudioTtsNetwork : Module
         ArgumentNullException.ThrowIfNull(hidden);
         int n = hidden.Shape[0], length = hidden.Shape[1];
         var own = Lengths(lengths, length);
-        var keep = own.All(l => l == length) ? null : IdrakAudioEncoder.Keep(own, length, hidden.Device);
+        var keep = own.All(l => l == length) ? null : SequenceBatch.RowMask(own, length, hidden.Device);
         var h = Drop(_durationNorm1.Forward(Convolve(_conv1, hidden, keep)));
         h = Drop(_durationNorm2.Forward(Convolve(_conv2, h, keep)));
         return _durationLinear.Forward(h).Reshape(n, length);
@@ -473,7 +473,7 @@ internal sealed class IdrakAudioTtsNetwork : Module
             x = x + _framePositions.For(t, x.Device);
         }
 
-        IdrakAudioEncoder.Use(new IdrakAudioEncoder.BatchLayout(n, t, frames, x.Device));   // left set: the checkpointed blocks recompute with it
+        IdrakAudioEncoder.Use(new SequenceBatch(n, t, frames, x.Device));   // left set: the checkpointed blocks recompute with it
         foreach (var block in _decoder)
         {
             x = checkpointing && IsTraining ? block.ForwardCheckpointed(x) : block.Forward(x);

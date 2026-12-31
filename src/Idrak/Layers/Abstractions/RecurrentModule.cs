@@ -72,6 +72,18 @@ public interface IFusedRecurrentCell : IRecurrentCell
     /// rounding, and their gradients.
     /// </summary>
     Tensor? Sequence(Tensor projected, RecurrentWeights weights, bool reverse);
+
+    /// <summary>
+    /// <see cref="Sequence"/> forwards from the states <paramref name="state"/> (each [N, hidden], not written to) and not from
+    /// zero: every step's hidden state, and in <paramref name="after"/> the states after the last step. Null when the device
+    /// has no such operation, or the cell none for a pass that records gradients: the steps are then composed from
+    /// <see cref="IRecurrentCell.Step"/>. A cell without one keeps this default.
+    /// </summary>
+    Tensor? SequenceFrom(Tensor projected, IReadOnlyList<Tensor> state, RecurrentWeights weights, out Tensor[] after)
+    {
+        after = [];
+        return null;
+    }
 }
 
 /// <summary>
@@ -252,6 +264,99 @@ public abstract class RecurrentModule : Module
         }
 
         return ReturnSequences ? x : Directions == 1 ? last[0] : Tensor.Concat(last, 1);
+    }
+
+    /// <summary>
+    /// The states before the first step for <paramref name="batch"/> sequences: zeros, [batch, <see cref="HiddenSize"/>] each,
+    /// the first layer's (its hidden state first, then the cell's others), then the next one's.
+    /// </summary>
+    public Tensor[] ZeroStates(int batch, Device? device = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batch);
+        var on = device ?? InputWeight.Device;
+        var states = new Tensor[Layers * Cell.States];
+        for (int i = 0; i < states.Length; i++)
+        {
+            states[i] = Tensor.Zeros([batch, HiddenSize], on);
+        }
+
+        return states;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="input"/> [batch, time, features] on from <paramref name="states"/> (null: from the start, as
+    /// <see cref="Module.Forward"/> does) and gives every step's output, [batch, time, <see cref="HiddenSize"/>] whatever
+    /// <see cref="ReturnSequences"/> says, with the states after the last step: a sequence taken in pieces, or a step at a
+    /// time, each from the states the one before it gave, gives what it gives whole. The states given are not written to, so
+    /// several continuations may start from the same ones. The gradients of a recorded pass reach the states and through them
+    /// the pieces before.
+    /// </summary>
+    /// <param name="input">The next steps.</param>
+    /// <param name="states">The states before them, laid out as <see cref="ZeroStates"/>.</param>
+    /// <exception cref="NotSupportedException">The layer also reads backwards: its last step's output needs the whole sequence.</exception>
+    /// <exception cref="ArgumentException">The input or the states are not of the layer's shapes.</exception>
+    public (Tensor Output, Tensor[] States) Continue(Tensor input, IReadOnlyList<Tensor>? states = null)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        if (Bidirectional)
+        {
+            throw new NotSupportedException($"{GetType().Name} reads each sequence backwards too, from its end: it cannot go on from a kept state.");
+        }
+
+        if (input.Rank != 3 || input.Shape[2] != InputSize || input.Shape[1] == 0)
+        {
+            throw new ArgumentException($"{GetType().Name} expects [batch, time, {InputSize}] with at least one step, got {Tensor.FormatShape(input.Shape)}.", nameof(input));
+        }
+
+        int batch = input.Shape[0], steps = input.Shape[1], each = Cell.States;
+        states ??= ZeroStates(batch, input.Device);
+        if (states.Count != Layers * each)
+        {
+            throw new ArgumentException($"{GetType().Name} keeps {Layers * each} states ({each} for each of its {Layers} layer(s)), got {states.Count}.", nameof(states));
+        }
+
+        foreach (var state in states)
+        {
+            if (state.Rank != 2 || state.Shape[0] != batch || state.Shape[1] != HiddenSize)
+            {
+                throw new ArgumentException($"A state of {GetType().Name} is [{batch}, {HiddenSize}] here, got {Tensor.FormatShape(state.Shape)}.", nameof(states));
+            }
+        }
+
+        var x = input;
+        var kept = new Tensor[states.Count];
+        var state0 = new Tensor[each];
+        for (int layer = 0; layer < Layers; layer++)
+        {
+            var weights = _weights[layer];
+            for (int i = 0; i < each; i++)
+            {
+                state0[i] = states[layer * each + i];
+            }
+
+            var projected = x.MatMul(weights.InputWeight) + weights.Bias;
+            Tensor[] state;
+            if (!ComposedOnly && _fused?.SequenceFrom(projected, state0, weights, out var after) is { } fused)
+            {
+                (x, state) = (fused, after);
+            }
+            else
+            {
+                state = state0;
+                var hidden = new Tensor[steps];
+                for (int t = 0; t < steps; t++)
+                {
+                    state = Cell.Step(steps == 1 ? projected.Reshape(batch, projected.Shape[2]) : projected.Narrow(1, t, 1).Reshape(batch, projected.Shape[2]), state, weights);
+                    hidden[t] = state[0];
+                }
+
+                x = Tensor.Stack(hidden, 1);
+            }
+
+            state.CopyTo(kept, layer * each);
+        }
+
+        return (x, kept);
     }
 
     /// <summary>

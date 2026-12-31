@@ -6691,6 +6691,18 @@ public interface Idrak.Abstraction.Generation.ITrainableVisionEncoder : Idrak.Ab
   public System.Collections.Generic.IReadOnlyDictionary<string, Idrak.Abstraction.Tensor> ExportPart(string part)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor> ParametersOf(string part)
 
+public interface Idrak.Abstraction.Generation.ITransducerDecoder : Idrak.Abstraction.IKind
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.TransducerHypothesis>[] Decode(Idrak.Abstraction.Generation.ITransducerModel model, Idrak.Abstraction.Tensor encoded, System.Collections.Generic.IReadOnlyList<int> lengths, Idrak.Abstraction.Generation.TransducerDecodeOptions options)
+
+public interface Idrak.Abstraction.Generation.ITransducerModel
+  public (default) System.Collections.Generic.IReadOnlyList<int> Durations { get; }
+  public (default) int StartLabel { get; }
+  public Idrak.Abstraction.Generation.TransducerPrediction Predict(System.ReadOnlySpan<int> labels, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor> states)
+  public Idrak.Abstraction.Tensor Join(Idrak.Abstraction.Tensor encoded, Idrak.Abstraction.Tensor predicted)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor> Start(int rows)
+  public int Blank { get; }
+  public int Classes { get; }
+
 public interface Idrak.Abstraction.Generation.ITuningMetric : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind
   public Idrak.Abstraction.Generation.TuningScore Score(string answer, string reference, System.Collections.Generic.IReadOnlyDictionary<string, string>? options = null)
   public bool LowerIsBetter { get; }
@@ -7501,6 +7513,40 @@ public sealed record Idrak.Abstraction.Generation.ToolResult : System.IEquatable
   public bool Succeeded { get; init; }
   public string Content { get; init; }
   public string? Error { get; init; }
+
+public sealed record Idrak.Abstraction.Generation.TransducerDecodeOptions : System.IEquatable<Idrak.Abstraction.Generation.TransducerDecodeOptions>
+  public TransducerDecodeOptions()
+  public float LengthPenalty { get; init; }
+  public int BeamWidth { get; init; }
+  public int MaxSymbolsPerStep { get; init; }
+  public int Results { get; init; }
+  public int StepsAtOnce { get; init; }
+  public int? TopClasses { get; init; }
+
+public static class Idrak.Abstraction.Generation.TransducerDecoders
+  public const string Beam = "beam"
+  public const string Greedy = "greedy"
+  public static Idrak.Abstraction.Generation.ITransducerDecoder Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Generation.ITransducerDecoder? Default(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.TransducerHypothesis>[] Decode(Idrak.Abstraction.Generation.ITransducerModel model, Idrak.Abstraction.Tensor encoded, System.Collections.Generic.IReadOnlyList<int>? lengths = null, string name = "greedy", Idrak.Abstraction.Generation.TransducerDecodeOptions? options = null)
+  public static bool Unregister(string name)
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Generation.ITransducerDecoder decoder)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
+
+public sealed record Idrak.Abstraction.Generation.TransducerHypothesis : System.IEquatable<Idrak.Abstraction.Generation.TransducerHypothesis>
+  public TransducerHypothesis(int[] Labels, int[] Steps, int[] Durations, float[] LabelLogProbabilities, float LogProbability)
+  public float LogProbability { get; init; }
+  public float[] LabelLogProbabilities { get; init; }
+  public int[] Durations { get; init; }
+  public int[] Labels { get; init; }
+  public int[] Steps { get; init; }
+
+public readonly record struct Idrak.Abstraction.Generation.TransducerPrediction : System.IEquatable<Idrak.Abstraction.Generation.TransducerPrediction>
+  public Idrak.Abstraction.Tensor Output { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor> States { get; init; }
+  public TransducerPrediction(Idrak.Abstraction.Tensor Output, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Tensor> States)
 
 public static class Idrak.Abstraction.Generation.TuningMetrics
   public const string CharacterErrorRate = "cer"

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Layers;
+using Idrak.Layers.Abstractions;
 
 namespace Idrak.Audio.Plugins.IdrakAudio;
 
@@ -18,7 +19,7 @@ public sealed class IdrakAudioEncoder : Module
     // recomputed in the backward pass (activation checkpointing) reads the same, since the backward runs on that thread
     // before the next pass sets another.
     [ThreadStatic]
-    private static BatchLayout? t_layout;
+    private static SequenceBatch? t_layout;
 
     private readonly Conv2d[] _subsample;
     private readonly IdrakAudioBlock[] _blocks;
@@ -65,10 +66,10 @@ public sealed class IdrakAudioEncoder : Module
     /// <summary>The settings it was built for.</summary>
     public IdrakAudioConfig Config { get; }
 
-    internal static BatchLayout Layout => t_layout ?? throw new InvalidOperationException("An IdrakAudio block runs inside its encoder's pass.");
+    internal static SequenceBatch Layout => t_layout ?? throw new InvalidOperationException("An IdrakAudio block runs inside its encoder's pass.");
 
     // Sets the layout the blocks read (another stack of blocks, the synthesizer's): left set after its pass, as Run leaves it.
-    internal static void Use(BatchLayout layout) => t_layout = layout;
+    internal static void Use(SequenceBatch layout) => t_layout = layout;
 
     /// <inheritdoc />
     public override IEnumerable<Module> Children() => _head is null ? [.. _subsample, .. _blocks, _norm] : [.. _subsample, .. _blocks, _norm, _head];
@@ -119,7 +120,7 @@ public sealed class IdrakAudioEncoder : Module
                 var rows = x.Reshape(n, d, t).Permute(0, 2, 1);                 // [n, t', d]
                 if (steps.Any(v => v < t))
                 {
-                    rows = rows.GroupAffine(Keep(steps, t, x.Device), null, n * t, d);    // padding zeroed: the next convolution reads zeros there
+                    rows = rows.GroupAffine(SequenceBatch.RowMask(steps, t, x.Device), null, n * t, d);    // padding zeroed: the next convolution reads zeros there
                 }
 
                 x = s + 1 < _subsample.Length ? rows.Permute(0, 2, 1).Reshape(n, d, 1, t) : rows;
@@ -132,7 +133,7 @@ public sealed class IdrakAudioEncoder : Module
         }
 
         // Left set after the pass: a checkpointed block runs again in the backward pass, after this returns.
-        t_layout = new BatchLayout(n, t, steps, x.Device);
+        t_layout = new SequenceBatch(n, t, steps, x.Device);
         foreach (var block in _blocks)
         {
             x = checkpointing && IsTraining ? block.ForwardCheckpointed(x) : block.Forward(x);
@@ -143,18 +144,6 @@ public sealed class IdrakAudioEncoder : Module
     }
 
     internal Tensor Activate(Tensor x) => Config.Activation == "gelu" ? ExactGELU.Apply(x) : x.Gelu();
-
-    // 1 on each utterance's steps, 0 after them: one value per [utterance, step] row.
-    internal static Tensor Keep(int[] steps, int t, Device device)
-    {
-        var keep = new float[steps.Length * t];
-        for (int i = 0; i < steps.Length; i++)
-        {
-            keep.AsSpan(i * t, steps[i]).Fill(1f);
-        }
-
-        return Tensor.From(keep, [keep.Length], device);
-    }
 
     // sin(p / 10000^(2⌊i/2⌋/d)) at even i, cos at odd, [t, d]: built for twice the longest length asked so far and narrowed;
     // a table outgrown stays alive until Dispose (another thread may be reading it), so tables are made a few times at most.
@@ -215,133 +204,87 @@ public sealed class IdrakAudioEncoder : Module
 
     /// <inheritdoc />
     public override string ToString() => $"IdrakAudioEncoder(dim {Config.Dim}, {Config.Layers} blocks{(_head is null ? "" : $", {Config.Classes} classes")})";
-
-    // A batch's layout for the blocks: each utterance's steps as one key range per utterance ([n · t] starts and ends, a
-    // table per utterance), or one table when every utterance has every step; the padding's row mask when there is one.
-    internal sealed class BatchLayout
-    {
-        public BatchLayout(int n, int t, int[] steps, Device device)
-        {
-            (Batch, Steps, Lengths) = (n, t, steps);
-            Full = steps.All(s => s == t);
-            int tables = Full ? 1 : n;
-            var starts = new float[tables * t];
-            var ends = new float[tables * t];
-            for (int i = 0; i < tables; i++)
-            {
-                ends.AsSpan(i * t, t).Fill(Full ? t : steps[i]);
-            }
-
-            Starts = Tensor.From(starts, [starts.Length], device);
-            Ends = Tensor.From(ends, [ends.Length], device);
-            Keep = Full ? null : IdrakAudioEncoder.Keep(steps, t, device);
-        }
-
-        public int Batch { get; }
-
-        public int Steps { get; }
-
-        public int[] Lengths { get; }
-
-        public bool Full { get; }
-
-        public Tensor Starts { get; }
-
-        public Tensor Ends { get; }
-
-        public Tensor? Keep { get; }
-    }
 }
 
 /// <summary>
-/// One pre-norm IdrakAudio block over [batch, steps, dim]: x + Attention(LayerNorm(x)) with each utterance's queries seeing
-/// its own steps only; then, with <see cref="IdrakAudioConfig.ConvolutionModule"/>, x + Convolution(LayerNorm(x)) (pointwise
-/// to 2 · dim, GLU, padding zeroed, a depthwise (1, k) convolution over time, LayerNorm, SiLU, pointwise); then
-/// x + FeedForward(LayerNorm(x)).
+/// One pre-norm IdrakAudio block over [batch, steps, dim]: the library's <see cref="ConformerBlock"/> with one whole
+/// feed-forward and no output normalization. x + Attention(LayerNorm(x)) with each utterance's queries seeing its own steps
+/// only ("plain" attention, one joined projection); then, with <see cref="IdrakAudioConfig.ConvolutionModule"/>,
+/// x + Convolution(LayerNorm(x)) (pointwise to 2 · dim, GLU, padding zeroed, a depthwise (1, k) convolution over time,
+/// LayerNorm, SiLU, pointwise); then x + FeedForward(LayerNorm(x)). It holds the block under the checkpoint's own names.
 /// </summary>
 public sealed class IdrakAudioBlock : Module
 {
-    private readonly IdrakAudioConfig _config;
-    private readonly LayerNorm _norm1, _norm2;
-    private readonly Linear _qkv, _output, _feedForward1, _feedForward2;
-    private readonly LayerNorm? _convNorm, _depthwiseNorm;
-    private readonly Linear? _pointwise1, _pointwise2;
-    private readonly Conv2d? _depthwise;
-    private readonly Dropout? _dropout;
+    private readonly ConformerBlock _block;
+    private readonly Module[] _children;
 
     internal IdrakAudioBlock(IdrakAudioConfig config, IdrakAudioWeights weights, string prefix)
     {
-        _config = config;
-        int d = config.Dim;
-        _norm1 = weights.Norm(prefix + "norm1", d, config.NormEpsilon);
-        _qkv = weights.Linear(prefix + "self_attn.in_proj", d, 3 * d, weightName: prefix + "self_attn.in_proj_weight", biasName: prefix + "self_attn.in_proj_bias");
-        _output = weights.Linear(prefix + "self_attn.out_proj", d, d);
-        if (config.ConvolutionModule)
+        _block = new ConformerBlock(new Parts(weights, prefix), new ConformerSettings
         {
-            int k = config.ConvolutionKernel;
-            _convNorm = weights.Norm(prefix + "conv_norm", d, config.NormEpsilon);
-            _pointwise1 = weights.Linear(prefix + "conv.pointwise1", d, 2 * d);
-            _depthwise = Conv2d.FromWeights(weights.Convolution(prefix + "conv.depthwise.weight", d, 1, k), weights.Bias(prefix + "conv.depthwise.bias", d),
-                (1, k), (1, 1), (0, k / 2), groups: d);
-            _depthwiseNorm = weights.Norm(prefix + "conv.depthwise_norm", d, config.NormEpsilon);
-            _pointwise2 = weights.Linear(prefix + "conv.pointwise2", d, d);
-        }
-
-        _norm2 = weights.Norm(prefix + "norm2", d, config.NormEpsilon);
-        _feedForward1 = weights.Linear(prefix + "linear1", d, config.FfnDim);
-        _feedForward2 = weights.Linear(prefix + "linear2", config.FfnDim, d);
-        _dropout = config.Dropout > 0 ? new Dropout(config.Dropout) : null;
+            Width = config.Dim,
+            Heads = config.Heads,
+            FeedForward = config.FfnDim,
+            FeedForwards = 1,
+            Activation = config.Activation == "gelu" ? "gelu" : "gelu_new",      // exact, else the tanh form
+            Attention = SequenceAttentions.Plain,
+            JoinedProjections = true,
+            Kernel = config.ConvolutionModule ? config.ConvolutionKernel : 0,
+            ConvolutionNorm = ConformerSettings.LayerNormalization,
+            OutputNorm = false,
+            NormEpsilon = config.NormEpsilon,
+            Dropout = config.Dropout,
+        });
+        _children = [.. _block.Children().SelectMany(c => c is SequenceAttention ? c.Children() : [c])];
         Name = prefix.TrimEnd('.');
     }
 
     /// <inheritdoc />
-    public override IEnumerable<Module> Children()
-    {
-        var children = new List<Module> { _norm1, _qkv, _output };
-        if (_depthwise is not null)
-        {
-            children.AddRange([_convNorm!, _pointwise1!, _depthwise, _depthwiseNorm!, _pointwise2!]);
-        }
-
-        children.AddRange([_norm2, _feedForward1, _feedForward2]);
-        if (_dropout is not null)
-        {
-            children.Add(_dropout);
-        }
-
-        return children;
-    }
+    public override IEnumerable<Module> Children() => _children;
 
     /// <inheritdoc />
-    protected override Tensor ForwardCore(Tensor input)
-    {
-        var layout = IdrakAudioEncoder.Layout;
-        int n = input.Shape[0], t = input.Shape[1], d = _config.Dim, heads = _config.Heads, dh = d / heads;
-        var qkv = _qkv.Forward(_norm1.Forward(input));                         // [n, t, 3d]
-        Tensor Heads(int part) => qkv.Narrow(2, part * d, d).Reshape(n, t, heads, dh).Permute(0, 2, 1, 3).Reshape(n * heads, t, dh);
-        var context = Tensor.AttentionFastest(Heads(0), Heads(1), Heads(2), layout.Starts, layout.Ends, 1f / MathF.Sqrt(dh), everyKey: layout.Full)
-            .Reshape(n, heads, t, dh).Permute(0, 2, 1, 3).Reshape(n, t, d);
-        var x = input + Drop(_output.Forward(context));
-        if (_depthwise is not null)
-        {
-            var h = _pointwise1!.Forward(_convNorm!.Forward(x));                // [n, t, 2d]
-            h = h.Narrow(2, 0, d) * h.Narrow(2, d, d).Sigmoid();               // GLU
-            if (layout.Keep is { } keep)
-            {
-                h = h.GroupAffine(keep, null, n * t, d);                       // padding zeroed before the convolution over time
-            }
-
-            h = _depthwise.Forward(h.Permute(0, 2, 1).Reshape(n, d, 1, t)).Reshape(n, d, t).Permute(0, 2, 1);
-            x = x + Drop(_pointwise2!.Forward(_depthwiseNorm!.Forward(h).Silu()));
-        }
-
-        var hidden = _feedForward1.Forward(_norm2.Forward(x));
-        hidden = _config.Activation == "gelu" ? ExactGELU.Apply(hidden) : hidden.Gelu();
-        return x + Drop(_feedForward2.Forward(hidden));
-    }
-
-    private Tensor Drop(Tensor x) => _dropout is null ? x : _dropout.Forward(x);
+    protected override Tensor ForwardCore(Tensor input) => _block.Forward(input, IdrakAudioEncoder.Layout);
 
     /// <inheritdoc />
-    public override string ToString() => $"IdrakAudioBlock(dim {_config.Dim}{(_depthwise is null ? "" : ", convolution module")})";
+    public override string ToString() => $"IdrakAudioBlock(dim {_block.Settings.Width}{(_block.Settings.Kernel == 0 ? "" : ", convolution module")})";
+
+    // The shared block's parts under this model's checkpoint names.
+    private sealed class Parts(IdrakAudioWeights weights, string prefix) : ILayerParts
+    {
+        public Device Device => weights.Device;
+
+        private string Name(string role) => prefix + role switch
+        {
+            "norm_self_att" => "norm1",
+            "self_attn.qkv_proj" => "self_attn.in_proj",
+            "self_attn.o_proj" => "self_attn.out_proj",
+            "norm_conv" => "conv_norm",
+            "conv.pointwise_conv1" => "conv.pointwise1",
+            "conv.depthwise_conv" => "conv.depthwise",
+            "conv.norm" => "conv.depthwise_norm",
+            "conv.pointwise_conv2" => "conv.pointwise2",
+            "norm_feed_forward2" => "norm2",
+            "feed_forward2.linear1" => "linear1",
+            "feed_forward2.linear2" => "linear2",
+            _ => throw new NotSupportedException($"An IdrakAudio block has no part '{role}'."),
+        };
+
+        public Linear Linear(string name, int inputs, int outputs, bool bias)
+        {
+            string stored = Name(name);
+            return name == "self_attn.qkv_proj" ? weights.Linear(stored, inputs, outputs, weightName: stored + "_weight", biasName: stored + "_bias") : weights.Linear(stored, inputs, outputs);
+        }
+
+        public Conv2d Depthwise(string name, int channels, int kernel, int padding, bool bias)
+        {
+            string stored = Name(name);
+            return Conv2d.FromWeights(weights.Convolution(stored + ".weight", channels, 1, kernel), weights.Bias(stored + ".bias", channels), (1, kernel), (1, 1), (0, padding), groups: channels);
+        }
+
+        public LayerNorm Norm(string name, int features, float epsilon) => weights.Norm(Name(name), features, epsilon);
+
+        public BatchNorm BatchNorm(string name, int channels, float momentum, float epsilon) => throw new NotSupportedException("An IdrakAudio block normalizes its layers, not its batch.");
+
+        public Tensor Parameter(string name, int[] shape, Func<float[]> initial) => throw new NotSupportedException($"An IdrakAudio block has no parameter '{name}'.");
+    }
 }

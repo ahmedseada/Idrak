@@ -18,6 +18,8 @@ internal abstract partial class Tests
         ("recurrent: the device's LSTM and GRU cell kernels and their gradients match the CPU's (forward and reverse steps, the first step, with and without saved gates and the candidate bias, units past a vector width)", RecurrentCellKernelsMatchCpu),
         ("recurrent: the device's LSTM and GRU step kernels (the recurrent product inside) and their gradients match the CPU's product and cell kernels (forward and reverse steps, the first and last steps, with and without saved gates, dOutput and the candidate bias, units past a warp)", RecurrentStepKernelsMatchCpu),
         ("recurrent: the device's LSTM and GRU sequence kernels (every step in one launch) and their gradients give its step kernels' values bit for bit (forward and reverse, with and without saved gates, dOutput and the candidate bias, units past a warp, more rows than one round of resident blocks)", RecurrentSequenceKernelsMatchSteps),
+        .. SpeechLayerGroup,
+        .. TransducerGroup,
     ];
 
     internal static RecurrentModule RecurrentLayer(bool gru, int inputs, int hidden, bool sequences, bool bidirectional, int layers, Device device, int seed)

@@ -85,6 +85,28 @@ implementation, stress it and keep its failing cases, use the testing kit,
 [Idrak.Abstraction.Testing](https://www.nuget.org/packages/Idrak.Abstraction.Testing), from your test project:
 `Conformance.Check(Device.Get("mydevice")).ThrowIfFailed();`.
 
+### Decoding with a prediction network
+
+`TransducerDecoders` decodes models that write from an encoder's output with a prediction network of their own: "greedy"
+and "beam" are built in, batched, with the encoder step of every label (word times come from it). A model gives its parts
+as `ITransducerModel`: the prediction network from states it returns, the joint network, the blank, and the durations when
+its joint network also says how many steps to go on (`RecurrentTransducer` in Idrak is one over a recurrent layer):
+
+```csharp
+sealed class MyTransducer : ITransducerModel
+{
+    public int Classes => 1025;                                               // the blank among them
+    public int Blank => 1024;
+    public IReadOnlyList<int> Durations => [0, 1, 2, 3, 4];                   // none for a transducer without them
+    public IReadOnlyList<Tensor> Start(int rows) => [Tensor.Zeros([rows, 640], device), Tensor.Zeros([rows, 640], device)];
+    public TransducerPrediction Predict(ReadOnlySpan<int> labels, IReadOnlyList<Tensor> states) => /* one label a row */;
+    public Tensor Join(Tensor encoded, Tensor predicted) => /* [rows, steps, 1025 + 5] */;
+}
+
+var readings = TransducerDecoders.Decode(model, encoded, lengths, TransducerDecoders.Beam, new TransducerDecodeOptions { BeamWidth = 8 });
+int[] labels = readings[0][0].Labels, steps = readings[0][0].Steps;           // the first sequence's best reading
+```
+
 ## The override loop
 
 Every registry keeps its entries in a `SlotTable<TKey, TValue>`: each entry is a slot with the library default and,

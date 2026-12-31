@@ -49,11 +49,32 @@ are data).
 
 | Namespace | Contracts |
 |-----------|-----------|
-| `Idrak.Layers.Abstractions` | `LayerTypes`, `GraphOps` (with `GraphOp`, `GraphOpContext`, `GraphNode`), `NetworkOps` and `INetworkBuilder` (network-builder steps), `ICachedModule` (layers that decode with a KV cache), `RecurrentModule` |
+| `Idrak.Layers.Abstractions` | `SequenceAttentions` (whole-sequence self-attention by name: "relative", "plain") with `ILayerParts` (where a shared layer's parts come from: new, or a checkpoint under its own names), `LayerTypes`, `GraphOps` (with `GraphOp`, `GraphOpContext`, `GraphNode`), `NetworkOps` and `INetworkBuilder` (network-builder steps), `ICachedModule` (layers that decode with a KV cache), `RecurrentModule` |
 | `Idrak.Models.Abstractions` | `CheckpointFormats` and `ICheckpointFormat`, `ITensorStore`, `IWeightSource`, `WeightCodec` and `WeightFormat`, `SafeTensorTypes` (the dtypes safetensors files are read and written with; any element type registered in `ElementTypes` has one under its name) and `SafeTensorScales` (how a checkpoint names and lays out its scales), `SavedTensor` (a tensor written a piece at a time, its bytes copied where the file takes the type it is stored in), `GgufTypes` (one registration, with a `BlockProgram` decoder and encoder or without, is enough for a type of one's own on every device), `GgufArchitectures`, `GgufPreTokenizers`, `GgufChatTemplates` (the chat template of a GGUF file without one: the library's ChatML, a family's from its plug-in), `PretrainedArchitectures` (with `PretrainedBuildContext`, `DecoderBuildOptions`), `TokenizerComponents` (`ITokenizerNormalizer`, `IPreTokenizer`, `ITokenizerDecoder`); the vision side of vision-language models: `IVisionFamily` and `VisionFamilies` (the library registers no family; `PretrainedVision` and `IVisionTuningPart` are in `Idrak.Abstraction.Generation`, since Idrak.Text's tuner uses them too) |
 | `Idrak.Onnx.Abstractions` | `OnnxImportOps` and `OnnxImportContext`, `OnnxExportOps` and `OnnxGraph` (with `OnnxValue`, `OnnxAttribute`) |
 | `Idrak.Data.Abstractions` | `SampleSources`, `IBatchSource` and `Batch` (core registers the PNG, JPEG, BMP and Netpbm codecs of `Idrak.Abstraction.Data`'s `ImageCodecs`), `ImagePreprocessor` (in `Idrak.Data`: a `preprocessor_config.json`'s resize, rescale and normalize, as transformers does them), `IScaler` |
 | `Idrak.Training.Abstractions` | `ITrainerCallback`, `TrainerContext`, `TrainingHistory` |
+
+### Layers a sound model shares
+
+`ConformerBlock` is the Conformer's block over padded batches, its choices in `ConformerSettings` (one or two
+feed-forwards, batch or layer normalization, the kernel, the activation, biases, limited contexts, and the attention by
+its name in `SequenceAttentions`); `RelativeSelfAttention` its attention, with positions relative as Transformer-XL has
+them; `StyleNorm` a layer or instance normalization scaled and shifted by a style vector; `Snake` the periodic activation
+of sound decoders; `ResidualCodebooks` and `SplitResidualCodebooks` code tables, read and written;
+`RecurrentModule.Continue` a recurrent layer that goes on from the states it returned; `RecurrentTransducer` the
+prediction and joint networks `TransducerDecoders` decodes with. A sequence gives the same alone and in a padded batch:
+
+```csharp
+using var store = SafeTensorsReader.Open("model.safetensors");
+var stored = new StoredLayers(store, device);                                 // trainable: true to train them
+var settings = new ConformerSettings { Width = 512, Heads = 8, FeedForward = 2048, Kernel = 9 };
+using var distances = new RelativeOffsets(settings.Width, device);            // made once for every block
+var blocks = Enumerable.Range(0, 17).Select(i => new ConformerBlock(new StoredLayerParts(stored, $"encoder.layers.{i}"), settings, distances)).ToArray();
+
+using var batch = new SequenceBatch(x.Shape[0], x.Shape[1], lengths, device);
+foreach (var block in blocks) x = block.Forward(x, batch);                    // [batch, steps, width]
+```
 
 ## Backends
 
