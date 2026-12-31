@@ -495,6 +495,24 @@ internal abstract partial class DesktopTests : Tests
             var after = Epochs();
             Check(resumed.Code == 0 && after.Length == 62 && (double)after[60]["learning_rate"]! < 0.0003, $"a resumed run goes on along its schedule: {resumed.Code} {resumed.Out} {resumed.Err}");
 
+            // Resumed at a rate that ruins it, the run keeps its best epoch: its weights, its scores, its package.
+            string bestFile = Path.Combine(run, "best.ikw"), settingsFile = Path.Combine(run, "run.json"), log = Path.Combine(run, "log.jsonl");
+            int kept = (int)after.Last(e => (bool)e["best"]!)["epoch"]!;
+            double top = after.Max(e => (double)e["val_metrics"]!["map50"]!);
+            byte[] weights = File.ReadAllBytes(bestFile);
+            var ruin = JsonNode.Parse(File.ReadAllText(settingsFile))!;
+            ruin["learning_rate"] = 5.0;
+            File.WriteAllText(settingsFile, ruin.ToJsonString());
+            var ruined = TrainCli("resume", run, "-P", ImagePluginPath, "--epochs", "2", "-d", d);
+            Check(ruined.Code == 0 && ruined.Out.Contains($"epoch {kept} (loss", StringComparison.Ordinal) && Epochs().Length == 64 && !Epochs()[^2..].Any(e => (bool)e["best"]!)
+                  && File.ReadAllBytes(bestFile).AsSpan().SequenceEqual(weights), $"a worse epoch replaced the best one, {kept}: {ruined.Out} {ruined.Err}");
+            Check(Math.Abs((double)JsonNode.Parse(File.ReadAllText(Path.Combine(run, "training.json")))!["metrics"]!["map50"]! - top) < 1e-6, "the resumed run's scores are its best epoch's");
+
+            // A run folder whose log does not say which epoch it kept (another program's, or the file gone) still resumes, from its own first epoch.
+            File.WriteAllLines(log, File.ReadAllLines(log).Select(l => l.Replace(",\"best\":true", "", StringComparison.Ordinal)));
+            var unmarked = TrainCli("resume", run, "-P", ImagePluginPath, "--epochs", "1", "-d", d);
+            Check(unmarked.Code == 0 && (bool)Epochs()[^1]["best"]! && !unmarked.Out.Contains("Best yet", StringComparison.Ordinal), $"a run without its best epoch marked: {unmarked.Code} {unmarked.Out} {unmarked.Err}");
+
             // The same by the head's anchors at rest, the metric every second epoch; the objective and the decoder settings from files.
             string settings = Path.Combine(folder, "decoder.json"), file = Path.Combine(folder, "train-settings.json");
             File.WriteAllText(settings, "{\"anchor\": 16}");

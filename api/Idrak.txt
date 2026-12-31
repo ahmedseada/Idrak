@@ -3666,6 +3666,7 @@ public readonly record struct Idrak.Training.RegressionReport : System.IEquatabl
   public static Idrak.Training.RegressionReport Compute(System.ReadOnlySpan<float> predicted, System.ReadOnlySpan<float> actual)
 
 public sealed class Idrak.Training.Trainer : System.IDisposable
+  public (double, int)? EarlierBest { get; init; }
   public Idrak.Abstraction.Cluster.ClusterOptions? ClusterOptions { get; init; }
   public Idrak.Abstraction.Cluster.ICollectives? Cluster { get; init; }
   public Idrak.Abstraction.Module Model { get; }

@@ -461,7 +461,9 @@ internal static class ImageTraining
 
         var started = new TrainingStarted(network.Name ?? options.Model ?? "network", optimizerName, device, total + epochsDone, train.Count, evaluation?.Count,
             settings.Batch, trainLoader.BatchCount, network.ParameterCount, settings.LearningRate, ComputeResources.MaxCpuThreads);
-        var writer = new RunLogWriter(Path.Combine(folder, "log.jsonl"), started, epochsDone);
+        string log = Path.Combine(folder, "log.jsonl");
+        var kept = resume is null ? null : RunLog.Read(log).Kept;                // what best.ikw holds already: a resumed run's epochs are to be better than it
+        var writer = new RunLogWriter(log, started, epochsDone);
         writer.Append(started);
 
         // ---------------------------------------------------------------- the loop
@@ -471,6 +473,13 @@ internal static class ImageTraining
         double best = double.PositiveInfinity, bestLoss = double.PositiveInfinity;   // best: what picks the epoch, lower is better (a metric negated)
         IReadOnlyDictionary<string, double>? bestReport = null;
         int bestEpoch = 0, ran = 0, sinceBest = 0;
+        if (kept is not null)
+        {
+            (bestEpoch, bestLoss) = (kept.Epoch - epochsDone, kept.ValidationLoss ?? kept.Loss ?? double.PositiveInfinity);
+            best = bestBy is null ? bestLoss : kept.ValidationMetrics.TryGetValue(bestBy, out double score) ? -score : double.PositiveInfinity;
+            context.Write($"Best yet  epoch {kept.Epoch} (loss {RunLog.Format(bestLoss)}{(double.IsFinite(best) && bestBy is not null ? $", {bestBy} {RunLog.Format(-best)}" : "")}): kept until an epoch is better");
+        }
+
         bool stoppedEarly = false;
         var clock = Stopwatch.StartNew();
         string last = Path.Combine(folder, "last.ikw"), bestFile = Path.Combine(folder, "best.ikw");
@@ -915,6 +924,13 @@ internal static class ImageTraining
                 var image = ImageCodecs.Decode(images[i], out int orientation);
                 string maskFile = masks[Path.GetFileNameWithoutExtension(images[i])];
                 var mask = ImageCodecs.Decode(maskFile);
+                if (ImageCodecs.Upright && orientation > 1)
+                {
+                    // A photo turned a quarter: a mask of its stored size was painted on the stored pixels and is turned with them.
+                    bool painted = orientation >= 5 && image.Width != image.Height && (mask.Width, mask.Height) == (image.Width, image.Height);
+                    (image, mask) = (ImageOrientation.Apply(image, orientation), painted ? ImageOrientation.Apply(mask, orientation) : mask);
+                }
+
                 if (mask.Width != image.Width || mask.Height != image.Height)
                 {
                     throw new InvalidDataException($"{maskFile} is {mask.Width} x {mask.Height}; its image is {image.Width} x {image.Height}.");
@@ -924,13 +940,6 @@ internal static class ImageTraining
                 for (int j = 0; j < pixels.Length; j++)
                 {
                     int level = (int)MathF.Round(mask.Pixels[j] * 255f);
-                if (ImageCodecs.Upright && orientation > 1)
-                {
-                    // A photo turned a quarter: a mask of its stored size was painted on the stored pixels and is turned with them.
-                    bool painted = orientation >= 5 && image.Width != image.Height && (mask.Width, mask.Height) == (image.Width, image.Height);
-                    (image, mask) = (ImageOrientation.Apply(image, orientation), painted ? ImageOrientation.Apply(mask, orientation) : mask);
-                }
-
                     pixels[j] = level < classes.Count ? level
                         : throw new InvalidDataException($"{maskFile} has level {level}, past the {classes.Count} classes (a mask's level is its pixel's class).");
                 }

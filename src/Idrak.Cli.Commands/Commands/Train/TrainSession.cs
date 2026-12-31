@@ -210,6 +210,8 @@ internal static class TrainSession
         int? patience = validationSet is null ? null : settings.Patience ?? 20;
         int every = context.Verbose ? 1 : Math.Max(1, total / 10);
         var clock = Stopwatch.StartNew();
+        string log = Path.Combine(folder, "log.jsonl");
+        var kept = resume is null ? null : RunLog.Read(log).Kept;                // what best.ikw holds already: a resumed run's epochs are to be better than it
         using var progress = new ProgressLine(context, "training", unit: ProgressUnit.Items);
         using var trainer = new Trainer(model, loss, optimizer)
         {
@@ -219,6 +221,7 @@ internal static class TrainSession
             EarlyStoppingPatience = patience is > 0 ? patience : null,
             StopFolder = rank is null ? null : folder,                     // a dashboard's stop writes checkpoint-STEP here
             ResumeFrom = stopped,
+            EarlierBest = kept is not null && (kept.ValidationLoss ?? kept.Loss) is { } keptLoss ? (keptLoss, kept.Epoch - epochsDone) : null,
             OnEpoch = e =>
             {
                 if (e.Epoch % every == 0 || e.Epoch == 1 || e.Epoch == total)
@@ -232,7 +235,6 @@ internal static class TrainSession
         };
         var trainLoader = new DataLoader(trainSet, settings.Batch, shuffle: true, device: device, seed: settings.Seed + epochsDone);
         var validationLoader = validationSet is null ? null : new DataLoader(validationSet, Math.Max(settings.Batch, 256), device: device);
-        string log = Path.Combine(folder, "log.jsonl");
         using var suggestions = writes && rank is not null ? Telemetry.Subscribe(new Cluster.SuggestionLog(log)) : null;   // a cluster run's suggestions: idrak suggest RUN lists them
         trainer.Callbacks.Add(new Checkpoint(folder));
         trainer.Callbacks.Add(new TrainingProgress(progress, total, epochsDone));
@@ -268,6 +270,12 @@ internal static class TrainSession
             {
                 context.Write(interrupt.TimedOut ? $"Stopped   --timeout ran out; 'idrak resume {Path.GetFileName(folder)}' continues the run" : $"Stopped   'idrak resume {Path.GetFileName(folder)}' continues the run");
             }
+        }
+
+        // No epoch was better than the one the run was resumed after: its weights are the run's, as an uninterrupted run restores its best epoch's.
+        if (kept is not null && history.BestEpoch <= 0 && trainer.EarlyStoppingPatience is not null)
+        {
+            model.Load(Path.Combine(folder, "best.ikw"));
         }
 
         // ---------------------------------------------------------------- evaluate in the data's units

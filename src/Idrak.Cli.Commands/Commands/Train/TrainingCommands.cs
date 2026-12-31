@@ -334,8 +334,8 @@ internal sealed class ResumeCommand : Command
               --cluster FILE, --rank N, --node NAME, --coordinator H:P, --world-size N
                           continue the run as one rank of a real cluster (as idrak train and pretrain take them)
 
-        The run's data, split, scalers and settings are reused and its log continues. The checkpoint holds the weights
-        only: the optimizer's moments and the learning-rate schedule start again (an image run's --schedule goes on from
+        The run's data, split, scalers and settings are reused and its log continues; its best epoch so far stays the
+        best (best.ikw) until a later one is better. The checkpoint holds the weights only: the optimizer's moments and the learning-rate schedule start again (an image run's --schedule goes on from
         where it stopped). An image run that fine-tunes a model needs its family's plug-in again (-P). A pretraining run (idrak pretrain) goes on from its latest checkpoint with
         its optimizer's state, data order and rate, as if it had not stopped.
 

@@ -60,6 +60,12 @@ internal sealed class RunLog
     /// <summary>The epoch with the lowest validation loss (the training loss without validation), or null.</summary>
     public LoggedEpoch? Best => Epochs.Where(e => (e.ValidationLoss ?? e.Loss) is not null).MinBy(e => e.ValidationLoss ?? e.Loss);
 
+    /// <summary>
+    /// The epoch whose weights the run folder's best.ikw holds, with the scores it was kept for: the last one the run marked
+    /// best. Null without that file or that mark (the run stopped before an epoch, or another program wrote its log).
+    /// </summary>
+    public LoggedEpoch? Kept => Folder is not null && File.Exists(System.IO.Path.Combine(Folder, "best.ikw")) ? Epochs.LastOrDefault(e => e.Best) : null;
+
     public double TotalSeconds => Epochs.Sum(e => e.Milliseconds) / 1000;
 
     /// <summary>"completed", "stopped early", "cancelled" or "running / interrupted".</summary>

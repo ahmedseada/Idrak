@@ -378,6 +378,15 @@ internal abstract partial class DesktopTests : Tests
             Check(packaged["included"]!.AsArray().Any(i => (string?)i == "training.json"), $"package: {packaged}");
             var again = TrainCliJson("predict", Path.Combine(folder, "again.ikm"), "-i", Path.Combine(folder, "new.csv"), "-d", d);
             Check(Math.Abs((double)again["predictions"]![0]!["prediction"]! - 13) < 1.5, "the packaged run predicts");
+            // Resumed at a rate that ruins it, the run keeps its best epoch's weights, and writes its package from them.
+            byte[] weights = File.ReadAllBytes(Path.Combine(run, "best.ikw"));
+            var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(run, "run.json")))!;
+            settings["learning_rate"] = 50.0;
+            File.WriteAllText(Path.Combine(run, "run.json"), settings.ToJsonString());
+            int best = (int)TrainCliJson("runs", "show", run)["bestEpoch"]!;
+            var ruined = TrainCliJson("resume", run, "--epochs", "2", "--cache", cache, "-d", d);
+            Check((int?)ruined["bestEpoch"] == best && File.ReadAllBytes(Path.Combine(run, "best.ikw")).AsSpan().SequenceEqual(weights) && (double?)ruined["metrics"]!["r2"] > 0.9,
+                $"a worse epoch replaced the best one, {best}: {ruined}");
             Check(TrainCli("resume", "nothing-here", "--cache", cache).Code == 2, "resume of an unknown run is a usage error");
             var mismatch = TrainCli("train", Path.Combine(folder, "reg.json"), "--data", Path.Combine(folder, "reg.csv"), "--cache", cache, "-d", d);
             Check(mismatch.Code == 1 && mismatch.Err.Contains("3 feature columns", StringComparison.Ordinal), $"a network that does not fit the data is explained: {mismatch.Err}");

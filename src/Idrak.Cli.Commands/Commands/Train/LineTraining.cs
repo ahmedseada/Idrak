@@ -204,7 +204,9 @@ internal static class LineTraining
                       + $"loss ctc{(pipeline.Count > 0 ? $" · augment {string.Join(", ", pipeline.Select(a => a.Name))}" : "")} · {(resume is null ? "" : $"from epoch {epochsDone + 1}, ")}up to {total} epochs");
         var started = new TrainingStarted(network.Name ?? options.Model ?? "network", optimizerName, device, total + epochsDone, train.Count, evaluation?.Count,
             settings.Batch, steps, network.ParameterCount, settings.LearningRate, ComputeResources.MaxCpuThreads);
-        var writer = new RunLogWriter(Path.Combine(folder, "log.jsonl"), started, epochsDone);
+        string log = Path.Combine(folder, "log.jsonl");
+        var kept = resume is null ? null : RunLog.Read(log).Kept;                // what best.ikw holds already: a resumed run's epochs are to be better than it
+        var writer = new RunLogWriter(log, started, epochsDone);
         writer.Append(started);
 
         // ---------------------------------------------------------------- the loop
@@ -215,6 +217,14 @@ internal static class LineTraining
         int bestEpoch = 0, ran = 0, sinceBest = 0;
         bool stoppedEarly = false;
         var report = new Dictionary<string, double>();
+        if (kept is not null)
+        {
+            (bestEpoch, bestLoss) = (kept.Epoch - epochsDone, kept.ValidationLoss ?? kept.Loss ?? double.PositiveInfinity);
+            best = kept.ValidationMetrics.TryGetValue(TuningMetrics.CharacterErrorRate, out double rate) ? rate : bestLoss;
+            report = kept.ValidationMetrics.Count > 0 ? new(kept.ValidationMetrics) : new() { ["loss"] = bestLoss };
+            context.Write($"Best yet  epoch {kept.Epoch} (loss {RunLog.Format(bestLoss)}): kept until an epoch is better");
+        }
+
         var clock = Stopwatch.StartNew();
         string last = Path.Combine(folder, "last.ikw"), bestFile = Path.Combine(folder, "best.ikw");
         using (var progress = new ProgressLine(context, "training", (long)total * steps))

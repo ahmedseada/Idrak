@@ -462,6 +462,16 @@ internal abstract partial class DesktopTests : Tests
             var read = TrainCliJson("predict", checkpoint, data, "--weights", tuned, "-d", d);
             Check(read["predictions"]!.AsArray().Count == 13, $"predict with the family and --weights: {read}");
 
+            // Resumed at a rate that ruins it, the run keeps its best epoch's weights and scores.
+            string run = (string)trained["run"]!, bestWeights = Path.Combine(run, "best.ikw"), settingsFile = Path.Combine(run, "run.json");
+            byte[] kept = File.ReadAllBytes(bestWeights);
+            var settings = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(settingsFile))!;
+            settings["learning_rate"] = 1e30;
+            File.WriteAllText(settingsFile, settings.ToJsonString());
+            var ruined = TrainCliJson("resume", run, "--epochs", "1", "-d", d);
+            Check((int?)ruined["bestEpoch"] == (int?)trained["bestEpoch"] && File.ReadAllBytes(bestWeights).AsSpan().SequenceEqual(kept)
+                  && ruined["metrics"]!.ToJsonString() == trained["metrics"]!.ToJsonString(), $"a worse epoch replaced the best one: {ruined}, before: {trained}");
+
             // Refusals: options that are not a line recognizer's, a network of the wrong width, --direction with a family.
             var badLoss = TrainCli("train", spec, "--task", "line-recognition", "--data", data, "--loss", "dice", "--cache", cache, "-d", d);
             Check(badLoss.Code == 2 && badLoss.Err.Contains("CTC", StringComparison.Ordinal), $"--loss on lines: {badLoss.Err}");

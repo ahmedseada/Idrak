@@ -225,6 +225,15 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
     public string? ResumeFrom { get; init; }
 
     /// <summary>
+    /// The best epoch of the run whose weights this one goes on from, for weights alone (<see cref="Checkpoint"/>'s; a
+    /// checkpoint of <see cref="ResumeFrom"/> brings its own): its monitored loss, and its number counted from this run's
+    /// first epoch (0 the one just before, -1 the one before that). Only an epoch better than it is a best one, so
+    /// <c>best.ikw</c> is not replaced by a worse; <see cref="TrainingHistory.BestEpoch"/> stays at it until then. Null (the
+    /// default): this run's first epoch is its best so far.
+    /// </summary>
+    public (double Loss, int Epoch)? EarlierBest { get; init; }
+
+    /// <summary>
     /// Where the run writes a resumable checkpoint, <c>checkpoint-STEP</c>, every <see cref="CheckpointEveryEpochs"/> epochs:
     /// the weights, the optimizer's state, the steps finished, the early-stopping state (the best loss and epoch, the
     /// epochs since, the best weights it keeps) and each dropout layer's draws, which <see cref="ResumeFrom"/> goes on from.
@@ -323,6 +332,10 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
                 epochsWithoutImprovement = resumed.SinceBest;
                 bestWeights = resumed.BestWeights;
             }
+        }
+        else if (EarlierBest is { } earlier)
+        {
+            (history.BestLoss, history.BestEpoch) = earlier;
         }
 
         if (sync is not null)
