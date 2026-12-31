@@ -162,10 +162,9 @@ public sealed class SequenceEncoder : Module, ISequenceEncoder, IWordEmbeddings
 
             using (padding is null ? null : PaddedSequences.Use(padding))
             {
-                foreach (var block in _blocks)
-                {
-                    x = block.Forward(x);
-                }
+                // Without autograd a pass holds one block's values, not every block's until the caller's scope ends.
+                Tensor Block(int i, Tensor states) => _blocks[i].Forward(states);
+                x = Autograd.IsEnabled || ComputeGraph.IsCapturing ? Sequential.RunLayers(x, _blocks.Length, Block) : Sequential.RunFreeing(x, _blocks.Length, Block);
             }
 
             return FinalNorm?.Forward(x) ?? x;

@@ -890,9 +890,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>
     /// Until the result is disposed, this thread's allocations on the device are long-lived (weights, attention caches):
     /// the device may place them together, and never where a graph being recorded writes at each replay
-    /// (<see cref="ILongLivedAllocations"/>). Null on devices that place every block alike. Scopes nest.
+    /// (<see cref="ILongLivedAllocations"/>). Null on devices that place every block alike. Scopes nest. Within a loaded model's
+    /// load or run they are that model's (<see cref="ModelShare"/>).
     /// </summary>
-    public IDisposable? LongLivedAllocations() => _longLived?.LongLivedAllocations();
+    public IDisposable? LongLivedAllocations() => _longLived?.LongLivedAllocations(ModelShare.IdInsideOn(this));
+
+    // The same for `owner`, whichever model's run this thread is inside: its weights leave or return.
+    internal IDisposable? AllocationsOf(ModelShare? owner) => _longLived?.LongLivedAllocations(owner?.Id ?? 0);
 
     /// <summary>Pinned buffers for background copies to and from system memory, or null when the device has none (see <see cref="IHostStaging"/>).</summary>
     public virtual IHostStaging? CreateHostStaging(int slots, int slotFloats) => null;

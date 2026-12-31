@@ -611,6 +611,9 @@ public interface Idrak.Audio.Abstractions.ISequenceSpeechModel : Idrak.Audio.Abs
   public int Vocabulary { get; }
   public int[] Generate(Idrak.Abstraction.Tensor memory, int beams, System.Threading.CancellationToken cancellationToken = default)
 
+public interface Idrak.Audio.Abstractions.ISharedSpeechModel : Idrak.Audio.Abstractions.ISpeechRecognizer, System.IDisposable
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Module> Networks { get; }
+
 public interface Idrak.Audio.Abstractions.ISoundAugmentation : Idrak.Abstraction.IKind, Idrak.Audio.Abstractions.IAudioAugmentation
   public Idrak.Audio.Abstractions.AudioData Augment(Idrak.Audio.Abstractions.AudioData audio, System.Random random, Idrak.Audio.Abstractions.AudioAugmentationOptions options)
 

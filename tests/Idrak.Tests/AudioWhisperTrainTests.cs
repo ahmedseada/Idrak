@@ -109,6 +109,7 @@ internal abstract partial class DesktopTests : Tests
         using (var packed = TrainableWhisper(device, weights: EncoderWeights.BFloat16))
         {
             ThrowsNaming<InvalidOperationException>(() => _ = packed.Network, "the network of bfloat16 weights", "SpeechModelOptions.Weights");
+            Check((SpeechModels.ShareOf(packed) is { State.DeviceBytes: > 0 }) == device.IsGpu, "its weights, which do not train, are shared with the device's other models all the same");
         }
     }
 

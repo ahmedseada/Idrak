@@ -464,7 +464,7 @@ public static class Idrak.Audio.Plugins.Whisper.WhisperPlugin
   public static void Register()
   public static void Unregister()
 
-public sealed class Idrak.Audio.Plugins.Whisper.WhisperRecognizer : Idrak.Audio.Abstractions.ISequenceSpeechModel, Idrak.Audio.Abstractions.ISpeechRecognizer, Idrak.Audio.Abstractions.ITrainableSpeechModel, System.IDisposable
+public sealed class Idrak.Audio.Plugins.Whisper.WhisperRecognizer : Idrak.Audio.Abstractions.ISequenceSpeechModel, Idrak.Audio.Abstractions.ISharedSpeechModel, Idrak.Audio.Abstractions.ISpeechRecognizer, Idrak.Audio.Abstractions.ITrainableSpeechModel, System.IDisposable
   public Idrak.Abstraction.Device Device { get; }
   public Idrak.Abstraction.Generation.IKeyValueLayout CacheLayout { get; }
   public Idrak.Abstraction.Generation.IPretrainedTokenizer Tokenizer { get; }

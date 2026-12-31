@@ -4653,6 +4653,7 @@ public interface Idrak.Abstraction.Devices.IKernelProfiler
   public void StartProfile()
 
 public interface Idrak.Abstraction.Devices.ILongLivedAllocations
+  public (default) System.IDisposable LongLivedAllocations(long owner)
   public System.IDisposable LongLivedAllocations()
 
 public interface Idrak.Abstraction.Devices.IMappedStorageBackend

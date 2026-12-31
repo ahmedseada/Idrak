@@ -350,6 +350,27 @@ internal abstract partial class DesktopTests : Tests
                     $"lazy {lazy}: device layers after each step {string.Join(", ", counts)}; {moved.LayersMoved} layers moved ({moved.MovedBytes} bytes)");
             }
 
+            // A prompt in pieces, room for all of it made before the first: the layer that comes to the device after that piece
+            // brings its cache at the size the next pieces write to.
+            using (var pieces = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Auto, AutoWeightsBudget = budget }))
+            using (var context = new DecodingContext(device, 1, 64) { GrowCaches = true, GrowthStart = 4 })
+            using (var cpuContext = new DecodingContext(Device.Cpu, 1, 64))
+            using (Autograd.NoGrad())
+            {
+                Check(pieces.DeviceLayersNow == 1, $"split at load ({pieces.Placement})");
+                context.Reserve(40);
+                float[] prompt = [.. Enumerable.Range(0, 38).Select(i => (float)(1 + i * 7 % 23))];
+                foreach (var (at, count) in new[] { (0, 5), (5, 17), (22, 16) })
+                {
+                    using var scope = new TensorScope();
+                    var ids = prompt.AsSpan(at, count);
+                    var got = pieces.Network.ForwardCached(Tensor.From(ids, [1, count], device), context).ToArray();
+                    AssertClose(reference.Network.ForwardCached(Tensor.From(ids, [1, count], Device.Cpu), cpuContext).ToArray(), got, 2e-3f, $"the piece at {at} ({pieces.DeviceLayersNow} layers on {device})");
+                }
+
+                Check(pieces.DeviceLayersNow == 2, $"both layers on {device} after the first piece: {pieces.DeviceLayersNow}");
+            }
+
             // Following off: the layers stay where the load put them.
             ComputeResources.GpuMemoryReserve = 0;
             using var still = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Auto, AutoWeightsBudget = budget, FollowMemory = false });

@@ -30,6 +30,10 @@ internal abstract partial class Tests
         ("sharing: what a run takes beside its weights is measured also when another model gives during it, and is asked for before the next", SharingMeasured),
         ("sharing: a request that goes on within its turn needs a little more than is free while another waits: it takes that, and is not taken from", SharingGoesOn),
         ("sharing: a device's pool at its limit gives the driver its largest block only, and keeps the small ones every step takes again; so where given weights left holes between others", SharingPools),
+        ("sharing: weights that leave and return by turns, with passing blocks between, leave no unused room behind: what the device holds stays within its limit", SharingTogether),
+        ("sharing: a running model takes more than was known of it while another returns: the other waits for its end instead of being refused", SharingRefusedReturn),
+        ("sharing: a layer's cache and rows that move to another device hold as many positions as the context there counts on, and a refused move loses nothing", SharingMovedCaches),
+        ("sharing: a sentence encoder's pass takes one block's working memory however many blocks it has, so a small request does not push a large model off the device", SharingEncoderPass),
         ("sharing: a model that does not fit by itself is refused with who holds what; the others go on, and it runs once there is room", SharingNoRoom),
         ("sharing: a model's networks disposed, it leaves its device: its memory, its values in system memory and its place in the list; a model nobody holds is forgotten", SharingLeft),
         ("sharing: a request waiting for room stops when it is cancelled, and the others are not disturbed", SharingCancelled),
@@ -339,6 +343,7 @@ internal abstract partial class Tests
     {
         device = SharingDevice(device);
         float[] input = SharingInput(1);
+        device.Backend.ReleaseCachedMemory();                              // no block of another size to be taken instead of a new one
         long start = SharingInUse(device);
         float[] expected;
         long held, peak;
@@ -353,6 +358,7 @@ internal abstract partial class Tests
 
         using var events = new SharingListening(device);
         start = SharingInUse(device);
+        device.Backend.ReleaseCachedMemory();
         long down = (device.Backend as SharingBackend)?.Downloaded ?? 0;
         using (var network = SharingNet(device, 1))
         {
@@ -760,7 +766,7 @@ internal abstract partial class Tests
             Step(run);                                                      // what a run of it takes is known from here on
         }
 
-        scripted.CopyTime = TimeSpan.FromMilliseconds(15);
+        scripted.CopyTime = TimeSpan.FromMilliseconds(40);        // a move takes far longer than a busy machine delays a thread
         try
         {
             one.GiveBack();
@@ -860,6 +866,195 @@ internal abstract partial class Tests
         });
         kept.ForEach(t => t.Dispose());
         device.Backend.ReleaseCachedMemory();
+    }
+
+    internal static void SharingTogether(Device device)
+    {
+        if (!device.IsGpu)
+        {
+            return;                                                         // the pools of the devices with memory of their own
+        }
+
+        // Weights the device places side by side (over half a page, not whole pages), those of three models under a limit for two.
+        const int Width = 600, Layers = 14, Models = 3;
+        long bytes = Layers * (Width + 1L) * Width * sizeof(float);
+        long? chunk = ComputeResources.GpuChunkBytes;
+        ComputeResources.GpuChunkBytes = 8L << 20;
+        device.Backend.ReleaseCachedMemory();
+        var networks = new List<Sequential>();
+        var shares = new List<ModelShare>();
+        try
+        {
+            SharingWithin(device, 2 * bytes, () =>
+            {
+                long limit = ComputeResources.DeviceMemoryLimit(device)!.Value;
+                var want = new List<float[]>();
+                float[] input = [.. Enumerable.Range(0, Width).Select(i => MathF.Sin(i))];
+                float[] Pass(int model, int round)
+                {
+                    using var noGrad = Autograd.NoGrad();
+                    using var run = shares[model].Open();
+                    using var scope = new TensorScope();
+                    for (int i = 0; i < 6; i++)
+                    {
+                        Tensor.Zeros([(270 + 23 * i + 7 * model + round) * 1024], device);     // blocks of the same kind that pass
+                    }
+
+                    return networks[model].Forward(Tensor.From(input, [1, Width], device)).ToArray();
+                }
+
+                for (int m = 0; m < Models; m++)
+                {
+                    var share = ModelShare.Join($"weights{m}", device)!;
+                    shares.Add(share);
+                    networks.Add(share.Load(bytes, () =>
+                    {
+                        using var together = device.Backend.LongLivedAllocations();
+                        var made = new Sequential(Enumerable.Range(0, Layers).Select(i => (Module)new Linear(Width, Width, device: device, random: new Random(m * 100 + i))));
+                        share.Add(made);
+                        return made;
+                    }));
+                    want.Add(Pass(m, 0));
+                }
+
+                for (int round = 1; round < 16; round++)
+                {
+                    for (int m = 0; m < Models; m++)
+                    {
+                        Check(Pass(m, round).AsSpan().SequenceEqual(want[m]), $"round {round}: model {m}'s result bit for bit");
+                        var usage = device.Backend.GetMemoryUsage();
+                        Check(usage.InUse + usage.Cached <= limit + (8L << 20), $"round {round}, model {m}: {usage.InUse:N0} in use and {usage.Cached:N0} cached of {limit:N0}");
+                    }
+                }
+            });
+        }
+        finally
+        {
+            ComputeResources.GpuChunkBytes = chunk;
+            shares.ForEach(s => s.Dispose());
+            networks.ForEach(n => n.Dispose());
+            device.Backend.ReleaseCachedMemory();
+        }
+    }
+
+    internal static void SharingRefusedReturn(Device device)
+    {
+        device = SharingDevice(device);
+        if (device.Backend is not SharingBackend scripted)
+        {
+            return;                                                         // moves must take as long as the test says
+        }
+
+        float[] input = SharingInput(8);
+        using var first = SharingNet(device, 1);
+        using var second = SharingNet(device, 2, layers: 12);
+        float[] want = SharingPass(second, input, device);
+        long bytes = SharingBytes(second);
+        using var one = ModelShare.Join("one", null, first)!;
+        using var two = ModelShare.Join("two", null, second)!;
+        two.GiveBack();
+        SharingWithin(device, bytes + bytes / 4, () =>
+        {
+            using var running = new ManualResetEventSlim();
+            long before = scripted.Uploaded;
+            var taking = Task.Run(() =>
+            {
+                using var run = one.Open();
+                running.Set();
+                Check(SpinWait.SpinUntil(() => scripted.Uploaded > before, TimeSpan.FromSeconds(20)), "the second model returns");
+
+                // Not known before the run, so not counted when the other was let in: its return meets the limit part-way.
+                using var scope = new TensorScope();
+                Tensor.Zeros([(int)(bytes / 2 / sizeof(float))], device);
+                SpinWait.SpinUntil(() => two.State.Activity == ShareActivity.Waiting, TimeSpan.FromSeconds(5));
+            });
+            running.Wait();
+            scripted.CopyTime = TimeSpan.FromMilliseconds(15);
+            try
+            {
+                using var request = two.Open();                            // its memory returns here, before its first step
+                Check(two.State.AwayBytes == 0 && taking.IsCompleted, $"back whole once the other ended: {two.State}");
+                Check(SharingPass(second, input, device).SequenceEqual(want), "the second model's result");
+            }
+            finally
+            {
+                scripted.CopyTime = TimeSpan.Zero;
+                taking.Wait();
+            }
+
+            Check(two.State.Waited > TimeSpan.Zero, $"it waited: {two.State}");
+        });
+    }
+
+    internal static void SharingMovedCaches(Device device)
+    {
+        device = SharingDevice(device);
+        const int Width = 4;
+        using var layer = new Linear(Width, Width, device: device);
+        using var context = new DecodingContext(device, 1, 256) { GrowCaches = true, GrowthStart = 8 };
+        var beside = context.On(Device.Cpu);                                // the layer computes on the CPU first
+        float[] Step(DecodingContext where, int steps)
+        {
+            using var scope = new TensorScope();
+            context.BeginStep(steps);
+            var cache = where.CacheFor(layer, 1, Width);
+            var rows = where.RowsFor(layer, "rows", 2, stride: 1);
+            Check(cache.Capacity >= context.Length + steps && rows.Shape[1] >= context.Length + steps,
+                $"a step up to {context.Length + steps} on {where.Device}: {cache.Capacity} positions, {rows.Shape[1]} rows");
+            context.EndStep(steps);
+            return [.. cache.Keys.ToArray(), .. rows.ToArray()];
+        }
+
+        Step(beside, 5);
+        var kept = beside.FindCache(layer)!;
+        kept.Keys.Load([.. Enumerable.Range(1, kept.Keys.Size).Select(i => (float)i)]);
+        float[] keys = kept.Keys.ToArray();
+
+        // Room for the rest of a prompt is made here at once; the counterpart grows with its own steps.
+        context.Reserve(60);
+        Check(context.CacheSlots >= 60 && kept.Capacity < 60, $"{context.CacheSlots} slots here, {kept.Capacity} there");
+
+        // Refused memory for it, the layer's cache stays where it is, as it is.
+        SharingWithin(device, 64, () => Throws<ResourceLimitExceededException>(() => context.MoveCache(layer, device), "no room for the cache"));
+        Check(ReferenceEquals(beside.FindCache(layer), kept) && kept.Keys.ToArray().SequenceEqual(keys), "a refused move leaves the cache");
+
+        Check(context.MoveCache(layer, device) > 0, "the cache moves");
+        var moved = context.FindCache(layer)!;
+        Check(moved.Keys.Device == device && moved.Capacity >= context.CacheSlots, $"{moved.Capacity} positions on {moved.Keys.Device} where the context counts on {context.CacheSlots}");
+        Check(moved.Keys.ToArray().AsSpan(0, keys.Length).SequenceEqual(keys), "every position as it was");
+        Step(context, 50);                                                  // a step to the end of what was reserved
+
+        // And back: the counterpart, grown for less, takes a longer one.
+        Check(context.MoveCache(layer, Device.Cpu) > 0 && beside.FindCache(layer)!.Keys.ToArray().AsSpan(0, keys.Length).SequenceEqual(keys), "and back");
+        Step(beside, 4);
+    }
+
+    internal static void SharingEncoderPass(Device device)
+    {
+        device = SharingDevice(device);
+        const int Vocabulary = 40, Width = 32, Texts = 16, Length = 24;
+        float[] ids = [.. Enumerable.Range(0, Texts * Length).Select(i => (float)(i * 7 % Vocabulary))];
+        int[] lengths = [.. Enumerable.Range(0, Texts).Select(i => Length - i % 5)];
+        long Work(int layers)
+        {
+            using var encoder = LibraryEncoder(device, Vocabulary, Width, Length, seed: 3, layers);
+            long most = 0;
+            for (int pass = 0; pass < 2; pass++)                            // the first also makes what is kept (tables)
+            {
+                using var noGrad = Autograd.NoGrad();
+                using var scope = new TensorScope();
+                var input = Tensor.From(ids, [Texts, Length], device);
+                long before = SharingInUse(device);
+                device.Backend.MarkMemoryPeak();
+                encoder.Encode(input, lengths).ToArray();
+                most = (device.Backend.MemoryPeakSinceMark() ?? before) - before;
+            }
+
+            return most;
+        }
+
+        long two = Work(2), eight = Work(8);
+        Check(two > 0 && eight <= two + two / 4, $"beside its weights a pass takes {two} bytes with 2 blocks, {eight} with 8");
     }
 
     internal static void SharingNoRoom(Device device)

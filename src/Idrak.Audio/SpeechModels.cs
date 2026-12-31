@@ -84,16 +84,15 @@ public static class SpeechModels
                 (bytes, size) => bytes * size)), () =>
             {
                 var recognizer = Read();
-                if (recognizer is ITrainableSpeechModel { Network: { } network })
+                foreach (var network in NetworksOf(recognizer))
                 {
-                    // Each part by itself: a recognizer disposes those, not always what lists them.
-                    foreach (var part in network.Children().DefaultIfEmpty(network))
-                    {
-                        share.Add(part);
-                    }
-
-                    share.Adopt(network);
+                    share.Add(network);
                     shared = true;
+                }
+
+                if (shared && Trained(recognizer) is { } whole)
+                {
+                    share.Adopt(whole);
                 }
 
                 return recognizer;
@@ -112,7 +111,25 @@ public static class SpeechModels
     public static ModelShare? ShareOf(ISpeechRecognizer recognizer)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
-        return recognizer is ITrainableSpeechModel { Network: { } network } ? ModelShare.Of(network) : null;
+        return NetworksOf(recognizer) is [{ } first, ..] ? ModelShare.Of(first) : null;
+    }
+
+    // The networks a recognizer names, else the parts of the one it trains: each by itself, since a recognizer disposes those,
+    // not always what lists them.
+    private static IReadOnlyList<Module> NetworksOf(ISpeechRecognizer recognizer) =>
+        recognizer is ISharedSpeechModel model ? model.Networks : Trained(recognizer) is { } network ? [.. network.Children().DefaultIfEmpty(network)] : [];
+
+    // The network a recognizer trains, or null: one that does not train, or whose weights are kept in a type that does not.
+    private static Module? Trained(ISpeechRecognizer recognizer)
+    {
+        try
+        {
+            return (recognizer as ITrainableSpeechModel)?.Network;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

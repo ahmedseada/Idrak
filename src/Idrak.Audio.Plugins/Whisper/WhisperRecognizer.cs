@@ -29,7 +29,7 @@ namespace Idrak.Audio.Plugins.Whisper;
 /// float32 (load it with <see cref="SpeechModelOptions.Weights"/> = <see cref="EncoderWeights.Float32"/>) and
 /// <see cref="Save"/> writes a folder transformers and <c>SpeechModels.Load</c> both read.
 /// </remarks>
-public sealed class WhisperRecognizer : ISequenceSpeechModel
+public sealed class WhisperRecognizer : ISequenceSpeechModel, ISharedSpeechModel
 {
     private readonly CrossAttention[] _crosses;
     private readonly Module[] _body;
@@ -639,6 +639,9 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
             return _network;
         }
     }
+
+    /// <inheritdoc />
+    IReadOnlyList<Module> ISharedSpeechModel.Networks => [Encoder, Decoder];
 
     /// <inheritdoc />
     public int Vocabulary => Config.Vocabulary;

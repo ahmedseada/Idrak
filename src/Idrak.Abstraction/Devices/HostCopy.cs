@@ -33,8 +33,9 @@ internal sealed class HostCopy
     /// <param name="storage">A storage nothing uses now (its model runs no step).</param>
     /// <param name="frozen">Whether only an in-place write changes its values (<see cref="Storage.Version"/> counts those); trained weights and caches are copied each time.</param>
     /// <param name="pass">The model's passes that recorded gradients so far: a later one may have trained it.</param>
+    /// <param name="owner">The model it belongs to.</param>
     /// <param name="copied">The bytes copied down (0 when the copy here was still right).</param>
-    public static long Give(Storage storage, bool frozen, long pass, out long copied)
+    public static long Give(Storage storage, bool frozen, long pass, ModelShare owner, out long copied)
     {
         copied = 0;
         if (!storage.TryAddRef())
@@ -44,7 +45,7 @@ internal sealed class HostCopy
 
         try
         {
-            return GiveHeld(storage, frozen, pass, out copied);
+            return GiveHeld(storage, frozen, pass, owner, out copied);
         }
         finally
         {
@@ -52,7 +53,7 @@ internal sealed class HostCopy
         }
     }
 
-    private static long GiveHeld(Storage storage, bool frozen, long pass, out long copied)
+    private static long GiveHeld(Storage storage, bool frozen, long pass, ModelShare owner, out long copied)
     {
         copied = 0;
         var copy = storage.Copy;
@@ -86,7 +87,11 @@ internal sealed class HostCopy
                 (copy._valid, copy._version, copy._pass, copied) = (true, storage.Version, pass, storage.ByteLength);
             }
 
-            storage.Backend.Evict(storage, copy.Fill);
+            using (storage.Backend.AllocationsOf(owner))                   // back to where the model's blocks lie together, not to the pool
+            {
+                storage.Backend.Evict(storage, copy.Fill);
+            }
+
             return storage.ByteLength;
         }
     }
@@ -96,10 +101,11 @@ internal sealed class HostCopy
 
     /// <summary>
     /// Gives an away storage memory on its device again and its values; the bytes taken back, 0 when it is not away. With
-    /// <paramref name="keep"/> the values stay here too, for the next time.
+    /// <paramref name="keep"/> the values stay here too, for the next time. <paramref name="owner"/>: the model it belongs to, or
+    /// null when it returns alone.
     /// </summary>
     /// <exception cref="ResourceLimitExceededException">The device has no room for it: it stays away, its values here.</exception>
-    public static long TakeBack(Storage storage, bool keep)
+    public static long TakeBack(Storage storage, bool keep, ModelShare? owner)
     {
         if (storage.Copy is not { } copy || !storage.TryAddRef())
         {
@@ -115,7 +121,7 @@ internal sealed class HostCopy
                     return 0;
                 }
 
-                using (storage.Backend.LongLivedAllocations())             // never a block a recorded graph writes at its replays
+                using (storage.Backend.AllocationsOf(owner))               // never a block a recorded graph writes at its replays
                 {
                     if (!storage.Backend.Restore(storage))
                     {
@@ -171,7 +177,7 @@ internal sealed class HostCopy
         lock (this)
         {
             Stays = true;
-            return !storage.Evicted || TakeBack(storage, keep: false) > 0;
+            return !storage.Evicted || TakeBack(storage, keep: false, owner: null) > 0;
         }
     }
 

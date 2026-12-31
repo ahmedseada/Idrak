@@ -608,6 +608,20 @@ public sealed class ModelShare : IDisposable
     // The model of `room` whose run this thread is inside, the innermost; null outside any.
     internal static ModelShare? InnermostIn(DeviceRoom room) => t_inside?.FindLast(s => ReferenceEquals(s.Room, room));
 
+    // The number of the model of `backend` whose load or run this thread is inside, the innermost; 0 outside any.
+    internal static long IdInsideOn(Backend backend)
+    {
+        for (int i = (t_inside?.Count ?? 0) - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(t_inside![i].Device.Backend, backend))
+            {
+                return t_inside[i].Id;
+            }
+        }
+
+        return 0;
+    }
+
     // Whether another model's run on this thread is outside this one's.
     internal bool InsideAnother => t_inside is { Count: > 0 } inside && !ReferenceEquals(inside[0], this);
 
@@ -729,7 +743,7 @@ public sealed class ModelShare : IDisposable
                 continue;                                                  // it would leave less than the model keeps
             }
 
-            long one = HostCopy.Give(storage, frozen, GradientPasses, out long down);
+            long one = HostCopy.Give(storage, frozen, GradientPasses, this, out long down);
             if (one > 0)
             {
                 _away.Add(storage);
@@ -764,7 +778,7 @@ public sealed class ModelShare : IDisposable
             for (; at < _away.Count; at++)
             {
                 var storage = _away[at];
-                long bytes = HostCopy.TakeBack(storage, keepCopies);
+                long bytes = HostCopy.TakeBack(storage, keepCopies, this);
                 taken += bytes;
                 AwayBytes -= storage.ByteLength;                           // back, or gone with what held it
             }

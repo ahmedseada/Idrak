@@ -118,7 +118,7 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
         return Autograd.IsEnabled || ComputeGraph.IsCapturing ? RunLayers(input, layers, Layer) : RunFreeing(input, layers, Layer);
     }
 
-    private static Tensor RunLayers(Tensor input, int layers, Func<int, Tensor, Tensor> layer)
+    internal static Tensor RunLayers(Tensor input, int layers, Func<int, Tensor, Tensor> layer)
     {
         var x = input;
         for (int i = 0; i < layers; i++)
@@ -129,7 +129,7 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
         return x;
     }
 
-    private static Tensor RunFreeing(Tensor input, int layers, Func<int, Tensor, Tensor> layer)
+    internal static Tensor RunFreeing(Tensor input, int layers, Func<int, Tensor, Tensor> layer)
     {
         var x = input;
 

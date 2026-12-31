@@ -15,7 +15,11 @@ namespace Idrak.Gpu.Cuda;
 //
 // - Freeing: a chunk's block goes back to the pool by its size like any other (Return); only when the pool's cache is
 //   released (ReleaseCachedMemory) does it go back to its chunk's free ranges, merged with its neighbours, and a chunk
-//   with nothing taken goes back to the driver.
+//   with nothing taken goes back to the driver. A block given back inside the scope (weights that make room for another
+//   model) goes to its chunk at once.
+// - Owners (ModelShare.Id): a chunk holds the long-lived blocks of one loaded model, since they leave and return together.
+//   With two models' in one chunk, the one that stays keeps it from the driver while the other's room in it is taken by
+//   passing blocks, and the other takes a new chunk at each return. A chunk with nothing taken is free for any owner.
 // - Accounting: a new chunk counts as cached; a block taken from it moves its bytes to in use, as a cached block reused.
 // - Never while a graph is recorded (the recording owns the blocks freed meanwhile), and never for a host block.
 // - A full device: any block may take a chunk's free room (ChunkRoom) before the allocation fails.
@@ -27,6 +31,10 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         public readonly long Bytes = bytes;
         public readonly SortedDictionary<long, long> Free = new() { [0] = bytes };   // offset → bytes
         public long FreeBytes = bytes;
+        public long Owner;                                                 // whose long-lived blocks it holds; 0: nobody's
+
+        /// <summary>Whether nothing in it is taken.</summary>
+        public bool Empty => FreeBytes == Bytes;
     }
 
     // Blocks start on this boundary inside a chunk (the driver's own allocations are at least 256-byte aligned).
@@ -38,6 +46,9 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
 
     [ThreadStatic]
     private static int t_longLived;
+
+    [ThreadStatic]
+    private static long t_owner;                                           // whose blocks the innermost scope places
 
     private long _page = -1;                                             // the driver's allocation page; 0 when it reports none
 
@@ -56,15 +67,20 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         }
     }
 
-    IDisposable ILongLivedAllocations.LongLivedAllocations()
-    {
-        t_longLived++;
-        return new LongLived();
-    }
+    IDisposable ILongLivedAllocations.LongLivedAllocations() => new LongLived(0);
+
+    IDisposable ILongLivedAllocations.LongLivedAllocations(long owner) => new LongLived(owner);
 
     private sealed class LongLived : IDisposable
     {
+        private readonly long _outer = t_owner;
         private bool _done;
+
+        public LongLived(long owner)
+        {
+            t_longLived++;
+            t_owner = owner;
+        }
 
         public void Dispose()
         {
@@ -72,9 +88,17 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
             {
                 _done = true;
                 t_longLived--;
+                t_owner = _outer;
             }
         }
     }
+
+    // Whether this thread's long-lived blocks may go into `chunk`: its owner's, any for nobody's. Under the pool lock.
+    private static bool Mine(Chunk chunk) => t_owner == 0 || chunk.Owner == t_owner || chunk.Empty;
+
+    // Whether a cached block lies in a chunk of another owner than the long-lived block it would serve. Under the pool lock.
+    private bool InOthersChunk(ulong pointer) =>
+        t_longLived > 0 && _chunkBlocks.TryGetValue(pointer, out var block) && !Mine(block.Chunk);
 
     // The driver's allocation page (cuMemGetAllocationGranularity), asked once; 0 when it does not report one (no chunks).
     internal long Page
@@ -116,14 +140,12 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
     {
         long size = (bytes + ChunkAlignment - 1) / ChunkAlignment * ChunkAlignment;
         capacity = (int)(size / sizeof(float));
+        ulong placed;
         lock (_pool)
         {
-            foreach (var chunk in _chunks)
+            if ((placed = TakeOwn(size)) != 0)
             {
-                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is var found && found != 0)
-                {
-                    return found;
-                }
+                return placed;
             }
         }
 
@@ -131,8 +153,22 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         long chunkBytes = Math.Max(ChunkSize, (size + Page - 1) / Page * Page);
         if (_memory.Excess(chunkBytes) is > 0 and var over)
         {
-            FreeCached(over - ChunkHoles());
-            if (_memory.Excess(chunkBytes) > ChunkHoles())
+            lock (_pool)
+            {
+                // Passing blocks may lie, cached, in the room this owner's left.
+                if (CachedToChunks() && (placed = TakeOwn(size)) != 0)
+                {
+                    return placed;
+                }
+            }
+
+            if (_memory.Usage.Cached - ChunkHoles() < over)
+            {
+                return 0;
+            }
+
+            FreeCached(over);
+            if (_memory.Excess(chunkBytes) > 0)
             {
                 return 0;
             }
@@ -145,7 +181,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
 
         lock (_pool)
         {
-            var made = new Chunk(address, chunkBytes);
+            var made = new Chunk(address, chunkBytes) { Owner = t_owner };
             _chunks.Add(made);
             ChunksAllocated++;
             _memory.Allocated(chunkBytes);
@@ -154,9 +190,87 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         }
     }
 
+    // `size` bytes from the first chunk of this thread's owner with room, else from one with nothing taken, which is its
+    // from then on; 0 when none has it. Under the pool lock.
+    private ulong TakeOwn(long size)
+    {
+        Chunk? empty = null;
+        foreach (var chunk in _chunks)
+        {
+            if (chunk.FreeBytes < size || !Mine(chunk))
+            {
+                continue;
+            }
+
+            if (chunk.Empty)
+            {
+                empty ??= chunk;
+            }
+            else if (TakeFrom(chunk, size) is var found && found != 0)
+            {
+                return found;
+            }
+        }
+
+        if (empty is null)
+        {
+            return 0;
+        }
+
+        empty.Owner = t_owner;
+        return TakeFrom(empty, size);
+    }
+
+    // The cached blocks that lie in chunks go back to them; whether there were any. Under the pool lock.
+    private bool CachedToChunks()
+    {
+        if (_chunkBlocks.Count == 0)
+        {
+            return false;
+        }
+
+        bool any = false;
+        var kept = new List<ulong>();
+        foreach (var (length, bucket) in _pool)
+        {
+            if (bucket.Count == 0)
+            {
+                continue;
+            }
+
+            kept.Clear();
+            foreach (ulong pointer in bucket)
+            {
+                if (!ChunkPut(pointer, out _))
+                {
+                    kept.Add(pointer);
+                }
+            }
+
+            if (kept.Count == bucket.Count)
+            {
+                continue;
+            }
+
+            any = true;
+            bucket.Clear();
+            for (int i = kept.Count - 1; i >= 0; i--)
+            {
+                bucket.Push(kept[i]);                                      // in the order they were
+            }
+
+            if (bucket.Count == 0)
+            {
+                _poolSizes.Remove(length);
+            }
+        }
+
+        return any;
+    }
+
     // A block of `bytes` from the chunks' free room, for any block once the device has no room of its own (no chunk is
-    // made for it); 0 when none holds it.
-    private ulong ChunkRoom(long bytes, out int capacity)
+    // made for it); 0 when none holds it. `last`: from a chunk with nothing taken too, which could go back to the driver.
+    private ulong ChunkRoom(long bytes, out int capacity, bool last = false)
     {
         long size = (bytes + ChunkAlignment - 1) / ChunkAlignment * ChunkAlignment;
         capacity = (int)Math.Min(int.MaxValue, size / sizeof(float));
@@ -164,7 +278,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         {
             foreach (var chunk in _chunks)
             {
-                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is var found && found != 0)
+                if (chunk.FreeBytes >= size && (last || !chunk.Empty) && TakeFrom(chunk, size) is var found && found != 0)
                 {
                     return found;
                 }
@@ -174,8 +288,8 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         return 0;
     }
 
-    // The free room inside chunks that hold other blocks: counted as cached, and not to be given to the driver. Blocks go into it
-    // first when memory is short (after other weights left it: a model's that made room), and it is no reason to empty the pool.
+    // The free room inside chunks that hold other blocks: counted as cached, and not to be given to the driver (a chunk with
+    // nothing taken is). Blocks go into it first when memory is short, and it is no reason to empty the pool.
     private long ChunkHoles()
     {
         lock (_pool)
@@ -183,7 +297,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
             long free = 0;
             foreach (var chunk in _chunks)
             {
-                free += chunk.FreeBytes;
+                free += chunk.Empty ? 0 : chunk.FreeBytes;
             }
 
             return free;
@@ -216,20 +330,63 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         return 0;
     }
 
-    // Gives a cached block back to its chunk (merged with the free ranges beside it), and the chunk back to the driver
-    // when nothing in it is taken; false when the block is not a chunk's. Under the pool lock, the work stream synchronized.
+    // Gives a cached block back to its chunk, and the chunk back to the driver when nothing in it is taken; false when the
+    // block is not a chunk's. Under the pool lock, the work stream synchronized.
     private bool ChunkRelease(ulong pointer) => ChunkRelease(pointer, out _);
 
     // The same, with the bytes the driver got back: the chunk's when it was the last block in it, else 0.
     private bool ChunkRelease(ulong pointer, out long freed)
     {
         freed = 0;
+        if (!ChunkPut(pointer, out var chunk))
+        {
+            return false;
+        }
+
+        if (chunk!.Empty)
+        {
+            freed = ChunkFree(chunk);
+        }
+
+        return true;
+    }
+
+    // A chunk with nothing taken back to the driver; its bytes. Under the pool lock, the work stream synchronized.
+    private long ChunkFree(Chunk chunk)
+    {
+        Check(cuMemFree(chunk.Address), nameof(cuMemFree));
+        _chunks.Remove(chunk);
+        _memory.Freed(chunk.Bytes);
+        return chunk.Bytes;
+    }
+
+    // Chunks with nothing taken back to the driver until `missing` bytes are free there; the bytes given back. Under the pool
+    // lock, the work stream synchronized.
+    private long EmptyChunksFree(long missing)
+    {
+        long freed = 0;
+        for (int i = _chunks.Count - 1; i >= 0 && freed < missing; i--)
+        {
+            if (_chunks[i].Empty)
+            {
+                freed += ChunkFree(_chunks[i]);
+            }
+        }
+
+        return freed;
+    }
+
+    // Gives a cached block back to its chunk's free ranges, merged with those beside it (its memory stays with the device and
+    // is used again in stream order, as a pooled block's); false when the block is not a chunk's. Under the pool lock.
+    private bool ChunkPut(ulong pointer, out Chunk? chunk)
+    {
+        chunk = null;
         if (_chunkBlocks.Count == 0 || !_chunkBlocks.Remove(pointer, out var block))
         {
             return false;
         }
 
-        var chunk = block.Chunk;
+        chunk = block.Chunk;
         long offset = (long)(pointer - chunk.Address), size = block.Bytes;
         foreach (var (start, length) in chunk.Free)
         {
@@ -248,14 +405,6 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
 
         chunk.Free[offset] = size;
         chunk.FreeBytes += block.Bytes;
-        if (chunk.FreeBytes == chunk.Bytes)
-        {
-            Check(cuMemFree(chunk.Address), nameof(cuMemFree));
-            _chunks.Remove(chunk);
-            _memory.Freed(chunk.Bytes);
-            freed = chunk.Bytes;
-        }
-
         return true;
     }
 }

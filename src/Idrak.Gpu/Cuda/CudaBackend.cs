@@ -665,10 +665,19 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
 
                 _memory.Reused(bytes);
             }
-            else if (TakeCached(length, out capacity) is var cached && cached != 0)
+            else
             {
-                pointer = cached;
-                _memory.Reused(BlockBytes(capacity));
+                ulong cached;
+                while ((cached = TakeCached(length, out capacity)) != 0 && InOthersChunk(cached))
+                {
+                    ChunkPut(cached, out _);                               // not for this owner's weights: its chunk has the room again
+                }
+
+                if (cached != 0)
+                {
+                    pointer = cached;
+                    _memory.Reused(BlockBytes(capacity));
+                }
             }
         }
 
@@ -703,7 +712,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
                 }
                 catch (ResourceLimitExceededException)
                 {
-                    last = ChunkRoom(bytes, out lastCapacity);             // the chunks' free room: the last place a block fits
+                    last = ChunkRoom(bytes, out lastCapacity, last: true); // the chunks' free room: the last place a block fits
                     if (last == 0)
                     {
                         throw;
@@ -712,7 +721,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
 
                 if (last == 0 && pointer == 0)
                 {
-                    last = ChunkRoom(bytes, out lastCapacity);
+                    last = ChunkRoom(bytes, out lastCapacity, last: true);
                 }
 
                 if (last != 0)
@@ -934,6 +943,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             }
 
             _poolSizes.Clear();
+            EmptyChunksFree(long.MaxValue);
             foreach (var (_, bucket) in _hostPool)
             {
                 while (bucket.Count > 0)
@@ -946,8 +956,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         }
     }
 
-    // Gives cached blocks back to the driver until `missing` bytes are free there, the largest first (PoolSizes.Largest); the
-    // bytes given back. Not while a graph is recorded.
+    // Gives chunks with nothing taken, then cached blocks, the largest first (PoolSizes.Largest), back to the driver until
+    // `missing` bytes are free there; the bytes given back. Not while a graph is recorded.
     private long FreeCached(long missing)
     {
         if (missing <= 0 || IsDisposed)
@@ -966,7 +976,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         Check(cuStreamSynchronize(_stream), nameof(cuStreamSynchronize));  // kernels queued earlier may still use them
         lock (_pool)
         {
-            long freed = 0;
+            long freed = EmptyChunksFree(missing);
             while (freed < missing && _poolSizes.Largest is var size and > 0)
             {
                 var bucket = _pool[size];
@@ -1099,6 +1109,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             {
                 PushHostBlockLocked(s.Pointer, s.Capacity);
                 _memory.Offloaded(-BlockBytes(s.Capacity));
+                return;
+            }
+
+            if (t_longLived > 0 && !recording && ChunkPut(s.Pointer, out _))
+            {
+                _memory.Returned(BlockBytes(s.Capacity));                  // free room of its owner's chunk
                 return;
             }
 

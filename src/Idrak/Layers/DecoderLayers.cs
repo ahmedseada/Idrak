@@ -216,8 +216,9 @@ internal sealed class DecoderLayers
             }
         }
 
+        int before = DeviceLayers;
         MoveTo(target, null);
-        return freed;
+        return DeviceLayers == target ? freed : freed / (before - target) * (before - DeviceLayers);   // system memory took fewer
     }
 
     // The request now: the device's free memory measured (within the user's limit), one built layer's weights and cache as held.
@@ -283,18 +284,21 @@ internal sealed class DecoderLayers
     /// <paramref name="context"/>, or before any): each moved block's weights go to its new device and its key/value cache
     /// to <paramref name="context"/>'s counterpart there, as do those of the other contexts the model decoded in (a kept
     /// conversation's); a layer not built yet is built where it then belongs. Counted as bus traffic
-    /// (<see cref="OffloadTraffic.CountMoved"/>). Layers the device then refuses memory for stay on the host.
+    /// (<see cref="OffloadTraffic.CountMoved"/>). Layers whose new device then refuses memory stay where they were, whole.
     /// </summary>
     public void MoveTo(int deviceLayers, DecodingContext? context)
     {
         deviceLayers = Math.Clamp(deviceLayers, 0, Count);
         lock (_slots)
         {
-            int from = Math.Min(DeviceLayers, deviceLayers), to = Math.Max(DeviceLayers, deviceLayers);
-            var destination = deviceLayers > DeviceLayers ? Device : Host;
+            // The device's layers are the first ones: they come in order and leave from the last, so a move that ends early
+            // leaves that true.
+            bool arrive = deviceLayers > DeviceLayers;
+            var (destination, origin) = arrive ? (Device, Host) : (Host, Device);
             var contexts = Moving(context);
-            for (int i = from; i < to; i++)
+            for (int n = 0, count = Math.Abs(deviceLayers - DeviceLayers); n < count; n++)
             {
+                int i = arrive ? DeviceLayers + n : DeviceLayers - 1 - n;
                 if (_slots[i] is not DecoderLayer block)
                 {
                     continue;                                            // built where it belongs when first used
@@ -306,19 +310,19 @@ internal sealed class DecoderLayers
                     block.To(destination);
                     bytes += contexts.Sum(c => Holders(block).Sum(part => c.MoveCache(part, destination)));
                 }
-                catch (ResourceLimitExceededException) when (destination == Device && Device != Host)
+                catch (ResourceLimitExceededException) when (Device != Host)
                 {
-                    // Less room than was reported: this layer goes back whole, the ones before it stay.
-                    block.To(Host);
+                    // Less room than was reported: this layer goes back whole, the ones moved before it stay moved.
+                    block.To(origin);
                     foreach (var held in contexts)
                     {
                         foreach (var part in Holders(block))
                         {
-                            held.MoveCache(part, Host);
+                            held.MoveCache(part, origin);
                         }
                     }
 
-                    deviceLayers = i;
+                    deviceLayers = arrive ? i : i + 1;
                     break;
                 }
 

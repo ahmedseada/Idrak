@@ -452,6 +452,7 @@ internal sealed class DeviceRoom
 
         Waiter? waiter = null;
         long start = 0;
+        int refusals = 0;
         CancellationTokenRegistration stop = default;
         try
         {
@@ -470,13 +471,23 @@ internal sealed class DeviceRoom
 
                 if (Unreserved(me) is not { } free)
                 {
-                    break;                                                 // the device reports nothing: only its refusals tell
+                    if (Back())                                            // the device reports nothing: only its refusals tell
+                    {
+                        break;
+                    }
+
+                    continue;
                 }
 
                 bool first = nested || (goesOn && me.AwayBytes == 0) || (waiter is null ? !_waiters.Exists(w => w.Priority >= me.Options.Priority) : ReferenceEquals(_waiters[0], waiter));
                 if (free >= need)
                 {
-                    break;
+                    if (Back())
+                    {
+                        break;
+                    }
+
+                    continue;
                 }
 
                 bool more = false;
@@ -488,7 +499,12 @@ internal sealed class DeviceRoom
                     if (free + ready >= need || !more)
                     {
                         TakeFrom(me, need - free, givers);
-                        break;
+                        if (Back())
+                        {
+                            break;
+                        }
+
+                        continue;
                     }
 
                     waiter ??= Queue(me);
@@ -501,8 +517,6 @@ internal sealed class DeviceRoom
                 waiter.Bytes = need - free;
                 Wait(me, ref start, ref stop, token, double.PositiveInfinity);
             }
-
-            Return(me);
         }
         finally
         {
@@ -519,6 +533,27 @@ internal sealed class DeviceRoom
             }
 
             me.TurnStart = waiter is not null ? Stopwatch.GetTimestamp() : me.TurnStart;
+        }
+
+        // Its memory brought back into the room counted on. A running model may have taken more than was known of it (its first
+        // request) and end soon, one that rests may give soon: refused, `me` waits for them, a short while only where what they
+        // could give is not enough. False when it waited: the room is counted again.
+        bool Back()
+        {
+            Givers(me, out double due);
+            bool soon = !nested && Policy.Waits && (!double.IsPositiveInfinity(due) || Others(me).Exists(o => o.Active > 0))
+                && refusals < ((_device.Backend.AvailableMemory() ?? 0) + Promised(me, long.MaxValue / 4, null) >= me.AwayBytes ? 60 : 4);
+            if (Return(me, last: !soon))
+            {
+                return true;
+            }
+
+            refusals++;
+            waiter ??= Queue(me);
+            waiter.Bytes = Math.Max(1, me.AwayBytes);
+            Givers(me, out due);
+            Wait(me, ref start, ref stop, token, due);
+            return false;
         }
     }
 
@@ -729,55 +764,74 @@ internal sealed class DeviceRoom
         return given;
     }
 
-    // Takes back what `me` gave: a decoder that can compute elsewhere leaves out what has no room, another is refused.
-    private void Return(ModelShare me)
+    // Takes back what `me` gave. Where there is no room, more is taken from the others; then, `last`, a decoder that can compute
+    // elsewhere leaves out what has none and another is refused; else false: what is not back stays away.
+    private bool Return(ModelShare me, bool last)
     {
         if (me.AwayBytes == 0)
         {
-            return;
+            return true;
         }
 
-        long start = Stopwatch.GetTimestamp(), taken = 0;
-        if (me.Shrink is { } shrink && _device.Backend.AvailableMemory() is { } free && free < me.AwayBytes)
+        long start = Stopwatch.GetTimestamp(), before = me.Taken;
+        bool emptied = false;
+        while (me.AwayBytes > 0)
         {
-            Shrunk(me, shrink, me.AwayBytes - free);
-        }
+            // Known not to fit: nothing is brought back only to leave again.
+            if (_device.Backend.AvailableMemory() is { } free && free < me.AwayBytes)
+            {
+                long missing = me.AwayBytes - free;
+                if (TakeFrom(me, missing, Givers(me, out _)) > 0 || (last && me.Shrink is { } shrink && Shrunk(me, shrink, missing) > 0))
+                {
+                    continue;
+                }
 
-        for (int attempt = 0; me.AwayBytes > 0; attempt++)
-        {
+                if (!last)
+                {
+                    break;
+                }
+            }
+
             try
             {
-                taken += me.TakeBack(KeepsCopies());
+                me.TakeBack(KeepsCopies());
             }
             catch (ResourceLimitExceededException e)
             {
                 // Free in all but not in one piece, or less free than reported: more is taken, then the pool is emptied.
-                if (TakeFrom(me, Math.Max(me.AwayBytes, e.RequestedBytes), Givers(me, out _)) > 0)
+                long wanted = Math.Max(me.AwayBytes, e.RequestedBytes);
+                if (TakeFrom(me, wanted, Givers(me, out _)) > 0)
                 {
                     continue;
                 }
 
-                if (attempt == 0)
+                if (!emptied)
                 {
+                    emptied = true;
                     _device.Backend.ReleaseCachedMemory();
                     continue;
                 }
 
-                if (me.Shrink is { } less && Shrunk(me, less, Math.Max(me.AwayBytes, e.RequestedBytes)) > 0)
+                if (!last)
                 {
-                    continue;
+                    break;
                 }
 
-                throw Explain(me, e);
+                if (me.Shrink is not { } less || Shrunk(me, less, wanted) <= 0)
+                {
+                    throw Explain(me, e);
+                }
             }
         }
 
-        if (taken > 0)
+        if (me.Taken - before is > 0 and var taken)
         {
             _device.Backend.Synchronize();                                 // the uploads done: what they took is measured
             Rate(ref _upRate, taken, Seconds(start));
             Report(me, DeviceShareAction.TookBack, taken, start, null);
         }
+
+        return me.AwayBytes == 0;
     }
 
     private long Shrunk(ModelShare me, Func<long, long> shrink, long bytes)

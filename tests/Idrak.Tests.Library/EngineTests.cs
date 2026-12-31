@@ -518,13 +518,13 @@ internal abstract partial class Tests
         ThrowsNaming<NotSupportedException>(() => SequencePoolers.Get("no-such-pooler"), "an unknown pooler", "not registered", "SequencePoolers.Register");
     }
 
-    // An encoder of layers: token types, learned positions, an embedding norm, two blocks sharing a relative bias.
-    internal static SequenceEncoder LibraryEncoder(Device device, int vocabulary, int width, int maxPositions, int seed)
+    // An encoder of layers: token types, learned positions, an embedding norm, blocks sharing a relative bias.
+    internal static SequenceEncoder LibraryEncoder(Device device, int vocabulary, int width, int maxPositions, int seed, int layers = 2)
     {
         var random = new Random(seed);
         const int heads = 2;
         var bias = new RelativePositionBias(heads, 4, bidirectional: true, device, random);
-        var blocks = Enumerable.Range(0, 2).Select(i => (Module)TransformerEncoderLayer.FromLayers(new LayerNorm(width, device: device),
+        var blocks = Enumerable.Range(0, layers).Select(i => (Module)TransformerEncoderLayer.FromLayers(new LayerNorm(width, device: device),
             new MultiHeadAttention(new Linear(width, 3 * width, device: device, random: random), new Linear(width, width, device: device, random: random), heads)
             {
                 PositionBias = bias,

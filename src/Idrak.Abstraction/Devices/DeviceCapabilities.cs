@@ -363,4 +363,11 @@ public interface ILongLivedAllocations
     /// never takes a block the recording freed, which every replay writes again. Scopes nest.
     /// </summary>
     IDisposable LongLivedAllocations();
+
+    /// <summary>
+    /// The same for blocks that belong to one owner, as a loaded model's weights and caches do (<see cref="ModelShare.Id"/>; 0:
+    /// nobody's). They leave the device and return together, so a device that places blocks together keeps one owner's apart
+    /// from another's: what an owner gives up goes back whole. The default places them like any other.
+    /// </summary>
+    IDisposable LongLivedAllocations(long owner) => LongLivedAllocations();
 }

@@ -231,10 +231,20 @@ public sealed record SpeechModelOptions
 
     /// <summary>
     /// How the model shares its device with the other models loaded there (<see cref="ModelShare"/>); null takes
-    /// <see cref="ShareOptions.Default"/> (IDRAK_MODEL_SHARE). It applies to a recognizer that names its layers
-    /// (<see cref="ITrainableSpeechModel.Network"/>).
+    /// <see cref="ShareOptions.Default"/> (IDRAK_MODEL_SHARE). It applies to a recognizer that names its networks
+    /// (<see cref="ISharedSpeechModel"/>, else <see cref="ITrainableSpeechModel.Network"/>).
     /// </summary>
     public ShareOptions? Share { get; init; }
+}
+
+/// <summary>
+/// A recognizer that names the networks it computes with, whatever types their weights are kept in and whether or not they
+/// train: <c>SpeechModels.Load</c> joins them to the device's other models (<see cref="ModelShare"/>).
+/// </summary>
+public interface ISharedSpeechModel : ISpeechRecognizer
+{
+    /// <summary>The networks whose weights it holds: each disposed as one, each forward of one a run of the model.</summary>
+    IReadOnlyList<Module> Networks { get; }
 }
 
 /// <summary>What a speech family reads a checkpoint from (<see cref="ISpeechFamily.Read"/>).</summary>

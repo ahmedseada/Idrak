@@ -164,8 +164,9 @@ public sealed class KeyValueCache : IDisposable
         }
     }
 
-    // A copy of this cache on `device`, every slot and scale as it is (a layer moved to another device between steps).
-    internal KeyValueCache CopyTo(Device device)
+    // A copy of this cache on `device`, every slot and scale as it is (a layer moved to another device between steps), with at
+    // least `capacity` slots.
+    internal KeyValueCache CopyTo(Device device, int capacity)
     {
         var copy = new KeyValueCache(Keys.Shape[0], Capacity, HeadDim, device, Layout);
         try
@@ -174,6 +175,7 @@ public sealed class KeyValueCache : IDisposable
             Copy(Values, copy.Values);
             Copy(KeyScales, copy.KeyScales);
             Copy(ValueScales, copy.ValueScales);
+            copy.Grow(capacity);
         }
         catch
         {
@@ -1613,27 +1615,45 @@ public sealed partial class DecodingContext : IDisposable, IHeldMemory
             throw new InvalidOperationException("A layer's cache moves between steps.");
         }
 
-        long states = MoveStatesTo(owner, to);
-        if (!_caches.Remove(owner, out var cache))
+        if (to._slots == 0)
         {
-            return states;
+            to._slots = _slots;
+        }
+
+        if (!_caches.TryGetValue(owner, out var cache))
+        {
+            return MoveStatesTo(owner, to);
         }
 
         if (cache.Sliding is not null)
         {
-            _caches[owner] = cache;
             throw new NotSupportedException("A sliding window's cache is not moved between devices.");
         }
 
-        var moved = cache.CopyTo(to.Device);
-        long bytes = cache.Bytes;
-        cache.Dispose();
-        to._caches[owner] = moved;
-        if (to._slots == 0)
+        // With the slots `to` counts on: the contexts grow each by itself (Reserve: one of them for a whole prompt, another for
+        // the piece its step feeds), and a step there writes up to its own. The cache stays here until its copy is made, so a
+        // device that refuses the memory loses nothing.
+        KeyValueCache moved;
+        using (to.Device.Backend.LongLivedAllocations())
         {
-            to._slots = moved.Capacity;
+            moved = cache.CopyTo(to.Device, to._slots);
         }
 
+        long states;
+        try
+        {
+            states = MoveStatesTo(owner, to);
+        }
+        catch
+        {
+            moved.Dispose();
+            throw;
+        }
+
+        long bytes = cache.Bytes;
+        _caches.Remove(owner);
+        cache.Dispose();
+        to._caches[owner] = moved;
         return bytes + states;
     }
 
@@ -1673,6 +1693,12 @@ public sealed partial class DecodingContext : IDisposable, IHeldMemory
             Telemetry.InferenceStage(InferenceStageKind.CacheAllocation, Device, start, _slots, cache.Bytes);
         }
 
+        if (cache.Sliding is null && cache.Capacity < Length + _steps)
+        {
+            // A kernel writes where the positions say: past the end it would write over other tensors.
+            throw new InvalidOperationException($"The cache of {owner} on {Device} holds {cache.Capacity} positions, and this step writes up to {Length + _steps}.");
+        }
+
         return cache;
     }
 
@@ -1692,7 +1718,7 @@ public sealed partial class DecodingContext : IDisposable, IHeldMemory
 
         if (_caches.TryGetValue(owner, out var cache))
         {
-            return cache;
+            return cache.Sliding is null ? CacheFor(owner, rows, headDim) : cache;
         }
 
         int slots = window - 1 + _slidingSteps;

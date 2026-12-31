@@ -311,14 +311,19 @@ public sealed partial class DecodingContext
         foreach (var key in _states.Keys.Where(k => ReferenceEquals(k.Owner, owner)).ToList())
         {
             var state = _states[key];
-            _states.Remove(key);
             if (!state.Stays)
             {
-                bytes += state.Bytes;
-                state.MoveTo(to.Device);
+                long held = state.Bytes;
+                state.MoveTo(to.Device);                                   // all of it or nothing: refused, it stays this context's
+                bytes += held;
             }
 
+            _states.Remove(key);
             to._states[key] = state;
+            if (state.Stride > 0)
+            {
+                state.Grow((to._slots + state.Stride - 1) / state.Stride);  // rows for the slots its steps there count on
+            }
         }
 
         return bytes;
@@ -476,30 +481,37 @@ public sealed partial class DecodingContext
 
         public void MoveTo(Device device)
         {
-            Value = Moved(Value);
-            for (int i = 0; i < _saved.Count; i++)
+            var made = new List<Tensor>(1 + _saved.Count);
+            try
             {
-                _saved[i] = (_saved[i].Position, Moved(_saved[i].Copy));
+                Copy(Value);
+                foreach (var (_, copy) in _saved)
+                {
+                    Copy(copy);
+                }
+            }
+            catch
+            {
+                made.ForEach(t => t.Dispose());
+                throw;
             }
 
-            Tensor Moved(Tensor from)
+            Value.Dispose();
+            Value = made[0];
+            for (int i = 0; i < _saved.Count; i++)
+            {
+                _saved[i].Copy.Dispose();
+                _saved[i] = (_saved[i].Position, made[i + 1]);
+            }
+
+            void Copy(Tensor from)
             {
                 var to = Tensor.Empty(from.Shape, device, track: false);
-                try
+                made.Add(to);
+                if (!HostCopy.TryCopy(from, to))
                 {
-                    if (!HostCopy.TryCopy(from, to))
-                    {
-                        to.Load(from.ToArray());
-                    }
+                    to.Load(from.ToArray());
                 }
-                catch
-                {
-                    to.Dispose();
-                    throw;
-                }
-
-                from.Dispose();
-                return to;
             }
         }
 
