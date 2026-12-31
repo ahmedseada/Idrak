@@ -206,6 +206,29 @@ one.
   `mark-most`, `head`, `foot`, `pixels-least` (an image smaller than this, 400 pixels, says nothing of its shapes: they are
   unknown) and `likely` (`off`: no kind told by its look alone). Lengths are shares of the page's width.
 
+**How a scan looks.** The measure `look` tells it from the pixels of scans and image files: one row a page, a column for each
+effect the scan steps draw, named as the image transform and in the unit of its setting. What it measures draws the same
+look again:
+
+```csharp
+MeasuredRows look = PageMeasurer.Measure(PageMeasurer.Page(ImageCodecs.Decode("scan.jpg")), "look");
+double turned = look.Value(0, "rotate").Or(0);                              // degrees; .IsUnknown and .Why where it cannot be told
+```
+
+- **Letters:** `rotate`, `perspective`, `blur` (pixels), `fade` and `uneven`, `glyph-ink`, `dropout`; `stroke` is how heavy
+  they are. Told from the lines and from thousands of cuts across straight strokes, so they need text, in any script.
+- **Paper:** `paper-red`, `paper-green`, `paper-blue`, `light`, `vignette`, `shadow`, `wrinkle`, `fold`, `streak`, `speckle` with
+  `speck-size`, `bleed`, `holes`, `cutoff` and `tear` with their `fill`, `highlight`.
+- **File:** `colours` (colour, grey, black-white), `noise` before the JPEG, `jpeg` (its table's quality, or told from the pixels
+  where the file no longer says it), `misregister`.
+- **0 and unknown:** 0 is looked for and not there; a page too bare, thin, blurred or dark to tell says unknown, and why. What
+  no pixel tells for sure (tape, pen marks, stains, scratches and the like) is unknown on every page, in `others`. A page
+  drawn by software, or whose writing is painted over a picture, has no row.
+- **Weaker ones:** weak `perspective` and `wrinkle`, `uneven`, and white punch holes on white paper are often missed; a
+  watermark makes `bleed` unknown.
+- **Settings** (`IDRAK_PAGE_MEASURES`, `--set`): `look.least-NAME` is the least an effect is said to be there at;
+  `look.turn=20` looks for wider turns; `look.speck`, `look.line`, `look.crease` and `look.faint` are how dark a mark must be.
+
 ## Documents
 
 **Pages drawn to pixels.** The page drawer "coverage" (registered in `DocumentPageDrawers`, used by

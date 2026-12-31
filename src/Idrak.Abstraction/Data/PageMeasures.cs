@@ -702,6 +702,7 @@ public interface IPageMeasure : IConfigurableKind
 /// <para>Also built in: "shapes" (<see cref="Shapes"/>: the shapes on a page, a row each) and "shape-counts"
 /// (<see cref="ShapeCounts"/>: how many of each kind), and in Idrak.Vision "areas" (<see cref="Areas"/>: what a detector
 /// the user gives names).</para>
+/// <para>"look" (<see cref="Look"/>: how a scanned page looks, each effect as the scan step that draws it).</para>
 /// </summary>
 public static class PageMeasures
 {
@@ -719,6 +720,9 @@ public static class PageMeasures
 
     /// <summary>"areas" (Idrak.Vision): the areas a trained detector the user gives names on a page, a row each.</summary>
     public const string Areas = "areas";
+
+    /// <summary>"look": how a scanned page looks, each effect as the scan step that draws it.</summary>
+    public const string Look = "look";
 
     /// <summary>The variable holding the measures' settings where none are given (<c>MEASURE.KEY=VALUE,...</c>): "IDRAK_PAGE_MEASURES".</summary>
     public const string SettingsVariable = "IDRAK_PAGE_MEASURES";
