@@ -354,6 +354,15 @@ internal abstract partial class DesktopTests : Tests
                 truth[$"{n}"] = classes;
             }
 
+            // Two photos stored sideways (12 x 16, shown as 16 x 12): one mask painted on the stored pixels, one on the upright picture.
+            foreach (var (name, width, height) in new[] { ("stored", 12, 16), ("upright", 16, 12) })
+            {
+                string photo = Path.Combine(scans, "images", $"{name}.png");
+                ImageEncoders.Save(photo, new ImageData([.. Enumerable.Range(0, 3 * 192).Select(_ => random.Next(256) / 255f)], 3, 16, 12));
+                File.WriteAllBytes(photo, WithOrientation(File.ReadAllBytes(photo), 6));
+                ImageEncoders.Save(Path.Combine(scans, "masks", $"{name}.png"), new ImageData(new float[192], 1, height, width));
+            }
+
             File.WriteAllLines(Path.Combine(scans, "classes.txt"), ["background", "box"]);
             string unet = Path.Combine(folder, "segmenter.json"), segmenter = Path.Combine(folder, "scans.ikm");
             File.WriteAllText(unet, Network.Image(3, 16, 16).Conv2d(8, 3, padding: 1).ReLU().Conv2d(2, 1).Named("scans").ToJson().ToJsonString());
@@ -460,6 +469,26 @@ internal abstract partial class DesktopTests : Tests
             }
 
             Check(found >= 0.9 * objects, $"the package, its decoder settings kept, finds {found} of {objects} objects");
+
+            // The first picture as eight cameras would store it: the same boxes, and data to train on whichever way up it was annotated.
+            var turned = new List<ImageAnnotations>();
+            var picture = ImageCodecs.Decode(Path.Combine(folder, "0.png"));
+            for (int n = 1; n <= 8; n++)
+            {
+                string photo = Path.Combine(folder, $"turned-{n}.png");
+                ImageEncoders.Save(photo, ImageOrientation.Apply(picture, n switch { 6 => 8, 8 => 6, _ => n }));
+                File.WriteAllBytes(photo, WithOrientation(File.ReadAllBytes(photo), n));
+                turned.Add(train[0] with { File = Path.GetFileName(photo) });
+            }
+
+            var eight = TrainCliJson(["predict", "-P", ImagePluginPath, package, .. turned.Select(t => Path.Combine(folder, t.File)), "--threshold", "0.1", "-d", d])["predictions"]!.AsArray();
+            string first = eight[0]!["boxes"]!.ToJsonString();
+            Check(first == predicted["predictions"]![0]!["boxes"]!.ToJsonString() && eight.All(p => p!["boxes"]!.ToJsonString() == first), $"one picture stored eight ways: {eight.ToJsonString()}");
+            string photos = Path.Combine(folder, "photos.json");
+            AnnotationFormats.Write(new AnnotatedDataset(["square", "disc", "bar"], turned), photos, "coco");
+            string[] scored = ["map50", "map75"];
+            var asOne = TrainCliJson(["train", "-P", ImagePluginPath, spec, "--data", photos, "--eval", photos, "--decoder", "outside-grid", "--batch", "8", "--epochs", "1", "--cache", cache, "-o", Path.Combine(folder, "photos.ikm"), "-d", d]);
+            Check(scored.All(s => asOne["metrics"]![s] is not null), $"photos stored turned train: {asOne}");
 
             // Two more epochs go on along the schedule of 62, near its end.
             var resumed = TrainCli("resume", run, "-P", ImagePluginPath, "--epochs", "2", "-d", d);

@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 
 namespace Idrak.Abstraction.Data;
 
-/// <summary>What an image file's header says.</summary>
+/// <summary>What an image file's header says (from <see cref="ImageCodecs"/>: of the upright image, <see cref="ImageCodecs.Upright"/>).</summary>
 /// <param name="Width">Pixels per row.</param>
 /// <param name="Height">Rows.</param>
 /// <param name="Channels">Channels once decoded: 1 for grey, 3 for colour (alpha is not counted).</param>
@@ -34,10 +34,17 @@ public interface IImageCodec
     ImageInfo? ReadInfo(ReadOnlySpan<byte> header);
 
     /// <summary>
-    /// Decodes a whole file: a damaged file is an <see cref="InvalidDataException"/>, a valid file in a variant the codec
+    /// Decodes a whole file, its pixels as stored (<see cref="Orientation"/> says how to turn them): a damaged file is an <see cref="InvalidDataException"/>, a valid file in a variant the codec
     /// does not read (a CMYK JPEG, say) an <see cref="InvalidDataException"/> or a <see cref="NotSupportedException"/>.
     /// </summary>
     ImageData Decode(ReadOnlySpan<byte> file);
+
+    /// <summary>
+    /// How the file asks for the pixels of <see cref="Decode"/> to be turned to stand upright (an EXIF orientation, 1 to 8;
+    /// 1: as they are), from a whole file or its start. By default the EXIF tag of a JPEG or a PNG
+    /// (<see cref="ImageOrientation.Read"/>); a codec whose <see cref="Decode"/> turns the picture itself answers 1.
+    /// </summary>
+    int Orientation(ReadOnlySpan<byte> file) => ImageOrientation.Read(file);
 
     /// <summary>
     /// The samples of image data a container holds (a PDF's image) as the data stores them, no colour made of them, read
@@ -64,12 +71,22 @@ public static class ImageCodecs
     /// <summary>The bytes of a file's start that <see cref="IImageCodec.ReadInfo"/> receives.</summary>
     public const int HeaderBytes = 64 * 1024;
 
+    /// <summary>The variable that has images read as stored when "0", "false", "off" or "no": "IDRAK_IMAGE_UPRIGHT".</summary>
+    public const string UprightVariable = "IDRAK_IMAGE_UPRIGHT";
+
     // The most recently registered first; the built-ins png, jpeg, bmp, netpbm, jpeg2000, jbig2, ccitt in that order (core
     // registers them, as library defaults, on the registry's first use: Idrak.Abstraction cannot name its codecs).
     private static readonly SlotTable<string, IImageCodec> Registry =
         new(nameof(ImageCodecs), (slot, app, library) => new GuardedCodec(slot, app, library), StringComparer.OrdinalIgnoreCase, newestFirst: true);
 
     static ImageCodecs() => LibraryDefaults.Ensure(typeof(ImageCodecs));
+
+    /// <summary>
+    /// Whether images are read upright (default true, or what <see cref="UprightVariable"/> says): the pixels turned, and the
+    /// size told, by the orientation the file asks for (a phone's photo: <see cref="IImageCodec.Orientation"/>). False: as
+    /// stored. An image inside a document is its page's to place and is never turned.
+    /// </summary>
+    public static bool Upright { get; set; } = !ComputeResources.SwitchedOff(Environment.GetEnvironmentVariable(UprightVariable));
 
     /// <summary>
     /// Registers <paramref name="codec"/>: one of a registered name takes its place (a built-in stays behind it as its
@@ -113,24 +130,27 @@ public static class ImageCodecs
         return extension.Length > 0 && Registry.Values.Any(c => c.Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase));
     }
 
-    /// <summary>The size and channels of an image file, or null when no registered codec knows its format.</summary>
+    /// <summary>The size (of the image as <see cref="Decode(string)"/> gives it) and channels of an image file, or null when no registered codec knows its format.</summary>
     public static ImageInfo? ReadInfo(string path)
     {
         byte[] head = ArrayPool<byte>.Shared.Rent(HeaderBytes);              // one per file of a folder: pooled, not allocated
         try
         {
-            int length;
-            using (var stream = File.OpenRead(path))
-            {
-                length = stream.ReadAtLeast(head.AsSpan(0, HeaderBytes), HeaderBytes, throwOnEndOfStream: false);
-            }
-
+            using var stream = File.OpenRead(path);
+            int length = stream.ReadAtLeast(head.AsSpan(0, HeaderBytes), HeaderBytes, throwOnEndOfStream: false);
             foreach (var codec in Codecs())
             {
                 if (codec.ReadInfo(head.AsSpan(0, length)) is { } info)
                 {
                     // The size lies past the first bytes (a JPEG's frame header after long EXIF and ICC segments): ask with all of them.
-                    return info.Width == 0 && length == HeaderBytes ? codec.ReadInfo(File.ReadAllBytes(path)) : info;
+                    if (info.Width == 0 && length == HeaderBytes)
+                    {
+                        byte[] all = File.ReadAllBytes(path);
+                        return Shown(codec.ReadInfo(all), codec, all);
+                    }
+
+                    return length == HeaderBytes && Upright && codec.Orientation(head.AsSpan(0, length)) == 1 && ImageOrientation.LatePng(stream, head.AsSpan(0, length)) is { } late
+                        ? Shown(info, codec, late) : Shown(info, codec, head.AsSpan(0, length));
                 }
             }
 
@@ -154,16 +174,28 @@ public static class ImageCodecs
         {
             if (codec.ReadInfo(header) is { } info)
             {
-                return info.Width == 0 && file.Length > header.Length ? codec.ReadInfo(file) : info;
+                return Shown(info.Width == 0 && file.Length > header.Length ? codec.ReadInfo(file) : info, codec, file);
             }
         }
 
         return null;
     }
 
-    /// <summary>Decodes an image file with the codec that knows its format.</summary>
+    // The header's size as the image is shown: its sides swapped for a quarter turn.
+    private static ImageInfo? Shown(ImageInfo? info, IImageCodec codec, ReadOnlySpan<byte> file) =>
+        info is { } stored && Upright && codec.Orientation(file) is >= 5 and <= 8 ? stored with { Width = stored.Height, Height = stored.Width } : info;
+
+    /// <summary>Decodes an image file with the codec that knows its format, upright (<see cref="Upright"/>).</summary>
     /// <exception cref="InvalidDataException">No registered codec reads the file; the message names the file and the codecs.</exception>
     public static ImageData Decode(string path)
+    {
+        var stored = Decode(path, out int orientation);
+        return Upright ? ImageOrientation.Apply(stored, orientation) : stored;
+    }
+
+    /// <summary>Decodes an image file, its pixels as stored whatever <see cref="Upright"/> says, and tells how the file asks for them to be turned (<see cref="ImageOrientation.Apply(ImageData, int)"/>).</summary>
+    /// <exception cref="InvalidDataException">No registered codec reads the file; the message names the file and the codecs.</exception>
+    public static ImageData Decode(string path, out int orientation)
     {
         // The file's bytes in a pooled buffer: a data loader decodes one file per sample, most past the large-object size.
         using var stream = File.OpenRead(path);
@@ -177,7 +209,7 @@ public static class ImageCodecs
         try
         {
             int length = stream.ReadAtLeast(bytes.AsSpan(0, (int)size), (int)size, throwOnEndOfStream: false);
-            return Decode(bytes.AsSpan(0, length), path);
+            return Decode(bytes.AsSpan(0, length), path, out orientation);
         }
         finally
         {
@@ -185,11 +217,19 @@ public static class ImageCodecs
         }
     }
 
-    /// <summary>Decodes an image file held in memory (a chat message's image, a download) with the codec that knows its format.</summary>
+    /// <summary>Decodes an image file held in memory (a chat message's image, a download) with the codec that knows its format, upright (<see cref="Upright"/>).</summary>
     /// <exception cref="InvalidDataException">No registered codec reads the bytes, or they are damaged.</exception>
-    public static ImageData Decode(ReadOnlySpan<byte> file) => Decode(file, "image");
+    public static ImageData Decode(ReadOnlySpan<byte> file)
+    {
+        var stored = Decode(file, out int orientation);
+        return Upright ? ImageOrientation.Apply(stored, orientation) : stored;
+    }
 
-    private static ImageData Decode(ReadOnlySpan<byte> bytes, string path)
+    /// <summary>Decodes an image file held in memory, its pixels as stored whatever <see cref="Upright"/> says, and tells how the file asks for them to be turned.</summary>
+    /// <exception cref="InvalidDataException">No registered codec reads the bytes, or they are damaged.</exception>
+    public static ImageData Decode(ReadOnlySpan<byte> file, out int orientation) => Decode(file, "image", out orientation);
+
+    private static ImageData Decode(ReadOnlySpan<byte> bytes, string path, out int orientation)
     {
         var header = bytes[..Math.Min(bytes.Length, HeaderBytes)];
         foreach (var codec in Codecs())
@@ -198,6 +238,7 @@ public static class ImageCodecs
             {
                 try
                 {
+                    orientation = codec.Orientation(bytes);
                     return codec.Decode(bytes);
                 }
                 catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException or ArgumentException or EndOfStreamException)
@@ -293,6 +334,23 @@ public static class ImageCodecs
             catch (Exception e) when (slot.Failed(e))
             {
                 return library.Decode(file);
+            }
+        }
+
+        public int Orientation(ReadOnlySpan<byte> file)
+        {
+            if (slot.Policy == SlotPolicy.Shadow)
+            {
+                return library.Orientation(file);                           // the pixels given are the library's
+            }
+
+            try
+            {
+                return app.Orientation(file);
+            }
+            catch (Exception e) when (slot.Failed(e))
+            {
+                return library.Orientation(file);
             }
         }
 

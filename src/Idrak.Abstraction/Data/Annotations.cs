@@ -380,6 +380,27 @@ public sealed record AnnotatedDataset(IReadOnlyList<string> Classes, IReadOnlyLi
         string file = Images[index].File;
         return ImagesRoot is null || Path.IsPathRooted(file) ? file : Path.Combine(ImagesRoot, file);
     }
+
+    /// <summary>
+    /// The training sample of image <paramref name="index"/>, its file decoded upright (<see cref="ImageCodecs.Upright"/>) with
+    /// its objects (<see cref="ImageAnnotations.ToSample"/>). A photo its file asks to turn a quarter may be annotated on its
+    /// upright picture or on its stored pixels: the size the annotations give it says which, and boxes and masks given on
+    /// the stored pixels are turned with them. A mirror or a half turn keeps the size: its boxes are taken as given on
+    /// the upright picture, as annotation tools show it.
+    /// </summary>
+    public AnnotatedImage Read(int index, bool masks = true, bool includeIgnored = false)
+    {
+        var image = Images[index];
+        var stored = ImageCodecs.Decode(PathOf(index), out int orientation);
+        if (!ImageCodecs.Upright)
+        {
+            orientation = 1;
+        }
+
+        return orientation >= 5 && stored.Width != stored.Height && (image.Width, image.Height) == (stored.Width, stored.Height)
+            ? ImageOrientation.Apply(image.ToSample(stored, masks, includeIgnored), orientation)
+            : image.ToSample(ImageOrientation.Apply(stored, orientation), masks, includeIgnored);
+    }
 }
 
 /// <summary>

@@ -185,7 +185,7 @@ internal sealed class VlmCheckCommand : Command
         if (imagePath is not null && File.Exists(imagePath))
         {
             var chatImage = ChatImage.FromFile(imagePath);
-            var decoded = choice.Transforms.Apply((bool?)manifest["exif_applied"] == false ? ImageCodecs.Decode(chatImage.Data.Span) : ImageInputs.Decode(chatImage));
+            var decoded = choice.Transforms.Apply((bool?)manifest["exif_applied"] == false ? ImageCodecs.Decode(chatImage.Data.Span, out _) : ImageInputs.Decode(chatImage));
             using (var own = stages.PixelValues(decoded, visionOptions))
             {
                 ownPixels = own.ToArray();

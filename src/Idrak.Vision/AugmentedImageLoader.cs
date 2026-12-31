@@ -121,7 +121,7 @@ public sealed class AugmentedImageLoader : IEnumerable<DetectionBatch>
         Device? device = null, bool masks = false)
     {
         ArgumentNullException.ThrowIfNull(dataset);
-        return new AugmentedImageLoader(dataset.Images.Count, i => dataset.Images[i].ToSample(ImageCodecs.Decode(dataset.PathOf(i)), masks), width, height, batchSize, shuffle,
+        return new AugmentedImageLoader(dataset.Images.Count, i => dataset.Read(i, masks), width, height, batchSize, shuffle,
             seed, device);
     }
 

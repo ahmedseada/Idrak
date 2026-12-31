@@ -1114,6 +1114,7 @@ public static class Idrak.Abstraction.ComputeResources
 
 public sealed record Idrak.Abstraction.Data.AnnotatedDataset : System.IEquatable<Idrak.Abstraction.Data.AnnotatedDataset>
   public AnnotatedDataset(System.Collections.Generic.IReadOnlyList<string> Classes, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageAnnotations> Images)
+  public Idrak.Abstraction.Data.AnnotatedImage Read(int index, bool masks = true, bool includeIgnored = false)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageAnnotations> Images { get; init; }
   public System.Collections.Generic.IReadOnlyList<long>? ClassIds { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Classes { get; init; }
@@ -2921,6 +2922,7 @@ public interface Idrak.Abstraction.Data.IGlyphSource : Idrak.Abstraction.IConfig
 
 public interface Idrak.Abstraction.Data.IImageCodec
   public (default) Idrak.Abstraction.Data.ImageSamples? DecodeSamples(System.ReadOnlySpan<byte> data, Idrak.Abstraction.Data.ImageCodecOptions options)
+  public (default) int Orientation(System.ReadOnlySpan<byte> file)
   public Idrak.Abstraction.Data.ImageData Decode(System.ReadOnlySpan<byte> file)
   public Idrak.Abstraction.Data.ImageInfo? ReadInfo(System.ReadOnlySpan<byte> header)
   public System.Collections.Generic.IReadOnlyCollection<string> Extensions { get; }
@@ -3047,16 +3049,20 @@ public sealed record Idrak.Abstraction.Data.ImageCodecOptions : System.IEquatabl
 
 public static class Idrak.Abstraction.Data.ImageCodecs
   public const int HeaderBytes = 65536
+  public const string UprightVariable = "IDRAK_IMAGE_UPRIGHT"
   public static Idrak.Abstraction.Data.IImageCodec Get(string name)
   public static Idrak.Abstraction.Data.IImageCodec? Default(string name)
   public static Idrak.Abstraction.Data.ImageData Decode(System.ReadOnlySpan<byte> file)
+  public static Idrak.Abstraction.Data.ImageData Decode(System.ReadOnlySpan<byte> file, out int orientation)
   public static Idrak.Abstraction.Data.ImageData Decode(string path)
+  public static Idrak.Abstraction.Data.ImageData Decode(string path, out int orientation)
   public static Idrak.Abstraction.Data.ImageInfo? ReadInfo(System.ReadOnlySpan<byte> file)
   public static Idrak.Abstraction.Data.ImageInfo? ReadInfo(string path)
   public static System.Collections.Generic.IReadOnlyCollection<string> Extensions { get; }
   public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
   public static bool CanDecode(string path)
   public static bool Unregister(string name)
+  public static bool Upright { get; set; }
   public static float[] Load(string path, int channels, int height, int width)
   public static string? Origin(string name)
   public static void Register(Idrak.Abstraction.Data.IImageCodec codec)
@@ -3096,6 +3102,12 @@ public readonly record struct Idrak.Abstraction.Data.ImageInfo : System.IEquatab
   public int Height { get; init; }
   public int Width { get; init; }
   public string Format { get; init; }
+
+public static class Idrak.Abstraction.Data.ImageOrientation
+  public static Idrak.Abstraction.Data.AnnotatedImage Apply(Idrak.Abstraction.Data.AnnotatedImage sample, int orientation)
+  public static Idrak.Abstraction.Data.BoundingBox Apply(Idrak.Abstraction.Data.BoundingBox box, int width, int height, int orientation)
+  public static Idrak.Abstraction.Data.ImageData Apply(Idrak.Abstraction.Data.ImageData image, int orientation)
+  public static int Read(System.ReadOnlySpan<byte> file)
 
 public sealed class Idrak.Abstraction.Data.ImageSamples
   public Idrak.Abstraction.Data.ImageSamples? Opacity { get; init; }

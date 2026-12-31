@@ -55,8 +55,9 @@ public enum ImageResampling
 /// clear pixels stay), a palette's tRNS is ignored, grey is repeated to three channels, CMYK and YCCK JPEGs are
 /// converted as Pillow converts them, 16-bit PNG and PPM channels become bytes as Pillow makes them. The one known
 /// difference: a 16-bit grey PNG (or a grey PGM deeper than 8 bits) is taken by its high byte here, where Pillow's
-/// conversion clips its 16-bit values at 255 (an almost white image). Neither the ICC profile nor the EXIF orientation
-/// is applied (transformers' image processors do not; its <c>load_image</c> rotates by the orientation).
+/// conversion clips its 16-bit values at 255 (an almost white image). The ICC profile is not applied. An image file is read
+/// upright by its EXIF orientation (<see cref="ImageCodecs.Upright"/>), as transformers' <c>load_image</c> reads one; pixels
+/// given decoded are taken as they are.
 /// </para>
 /// <para>
 /// Grayscale (not a transformers step: some fine-tunes, such as OCR models trained on grey scans, ask for it) converts

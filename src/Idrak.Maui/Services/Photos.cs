@@ -132,7 +132,7 @@ public static class Photos
         }
 
         long start = Stopwatch.GetTimestamp();
-        int orientation = ChatImageDecoder.Orientation(bytes);
+        int orientation = ImageCodecs.Upright ? ChatImageDecoder.Orientation(bytes) : 1;
         var pixels = ChatImageDecoder.Decode(bytes);
         return new Photo(name, file, pixels, format, orientation, Stopwatch.GetElapsedTime(start));
     }

@@ -264,6 +264,30 @@ internal abstract partial class Tests
         return png.ToArray();
     }
 
+    // A PNG or JPEG file with the tag a camera writes for a photo it stored turned: a JPEG's APP1 "Exif" segment (little-endian),
+    // a PNG's eXIf chunk (big-endian) before its pixels, or with `late` after them, more than a header read's bytes into the file.
+    internal static byte[] WithOrientation(byte[] file, int orientation, bool late = false)
+    {
+        if (file[0] == 0xFF)
+        {
+            byte[] exif = [.. "Exif\0\0"u8, (byte)'I', (byte)'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, (byte)orientation, 0, 0, 0, 0, 0, 0, 0];
+            return [.. file[..2], 0xFF, 0xE1, (byte)((exif.Length + 2) >> 8), (byte)(exif.Length + 2), .. exif, .. file[2..]];
+        }
+
+        static byte[] Chunk(ReadOnlySpan<byte> type, byte[] data)
+        {
+            byte[] body = [.. type, .. data], size = new byte[4], crc = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(size, data.Length);
+            BinaryPrimitives.WriteUInt32BigEndian(crc, Crc32(body));
+            return [.. size, .. body, .. crc];
+        }
+
+        const int AfterHeader = 8 + 25, End = 12;                                         // the signature and IHDR; the IEND chunk
+        byte[] tag = Chunk("eXIf"u8, [(byte)'M', (byte)'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)orientation, 0, 0, 0, 0, 0, 0]);
+        return late ? [.. file[..AfterHeader], .. Chunk("teXt"u8, new byte[70_000]), .. file[AfterHeader..^End], .. tag, .. file[^End..]]
+            : [.. file[..AfterHeader], .. tag, .. file[AfterHeader..]];
+    }
+
     internal static uint Crc32(byte[] data)
     {
         uint crc = 0xFFFFFFFF;

@@ -461,7 +461,10 @@ boxes (`--decoder`, `--threshold`, `--iou`, `--max`), pixels per class (`-o DIR`
 .npy files); how many images run at once is measured on the device (`--batch N` caps it). `idrak train` reads class
 folders, `images/` and `masks/`, or COCO, YOLO and Pascal VOC annotations (`--data-format`), augments on worker
 threads (`--augment "flip, rotation(degrees=10)"`), and takes `--loss`, `--matcher`, `--metric` (accuracy, miou, coco,
-voc) and `--eval`; a fine-tuned model's weights go to an .ikw that `idrak predict --weights` reads.
+voc) and `--eval`; a fine-tuned model's weights go to an .ikw that `idrak predict --weights` reads. A photo a phone
+stored turned is read upright by its EXIF orientation, in training and in prediction, its boxes and masks with it
+(`IDRAK_IMAGE_UPRIGHT=0` reads every image as stored); a photo annotated on its stored pixels is known by the size its
+annotations give. `idrak resume` keeps the run's best epoch (`best.ikw`) until a later one is better.
 
 What a detector learns from is settable. `--matcher` picks the rule that gives each true box its candidates:
 `iou-threshold` (the default: every candidate that overlaps it enough; small objects among large ones need a head that

@@ -166,7 +166,7 @@ internal static partial class MauiTests
 
             // A phone's photo with EXIF orientation 6: turned upright, its sides swapped.
             var exif = ChatImage.FromFile(Path.Combine(RepositoryRoot(), "tests", "Idrak.Tests", "data", "vlm", "exif", "exif-6.jpg"));
-            var stored = ImageCodecs.ReadInfo(exif.Data.Span)!.Value;
+            var stored = ImageCodecs.Decode(exif.Data.Span, out _);
             Check(lab.OpenAsync(exif, "IMG_0001.jpg").GetAwaiter().GetResult() && lab.Photo is { Orientation: 6 } turned
                   && turned.Pixels.Width == stored.Height && turned.Pixels.Height == stored.Width && lab.PhotoText.Contains("turned upright (EXIF 6)", StringComparison.Ordinal),
                 $"orientation: {lab.PhotoText}");

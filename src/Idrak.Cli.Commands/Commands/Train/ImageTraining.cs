@@ -826,7 +826,7 @@ internal static class ImageTraining
             Classes = segment ? ["background", .. dataset.Classes] : dataset.Classes,
             Read = i =>
             {
-                var sample = dataset.Images[i].ToSample(ImageCodecs.Decode(dataset.PathOf(i)), masks: segment);
+                var sample = dataset.Read(i, masks: segment);
                 if (!segment)
                 {
                     return sample;
@@ -912,7 +912,7 @@ internal static class ImageTraining
             Source = path, Layout = "image and mask folders", Files = images, Classes = classes,
             Read = i =>
             {
-                var image = ImageCodecs.Decode(images[i]);
+                var image = ImageCodecs.Decode(images[i], out int orientation);
                 string maskFile = masks[Path.GetFileNameWithoutExtension(images[i])];
                 var mask = ImageCodecs.Decode(maskFile);
                 if (mask.Width != image.Width || mask.Height != image.Height)
@@ -924,6 +924,13 @@ internal static class ImageTraining
                 for (int j = 0; j < pixels.Length; j++)
                 {
                     int level = (int)MathF.Round(mask.Pixels[j] * 255f);
+                if (ImageCodecs.Upright && orientation > 1)
+                {
+                    // A photo turned a quarter: a mask of its stored size was painted on the stored pixels and is turned with them.
+                    bool painted = orientation >= 5 && image.Width != image.Height && (mask.Width, mask.Height) == (image.Width, image.Height);
+                    (image, mask) = (ImageOrientation.Apply(image, orientation), painted ? ImageOrientation.Apply(mask, orientation) : mask);
+                }
+
                     pixels[j] = level < classes.Count ? level
                         : throw new InvalidDataException($"{maskFile} has level {level}, past the {classes.Count} classes (a mask's level is its pixel's class).");
                 }

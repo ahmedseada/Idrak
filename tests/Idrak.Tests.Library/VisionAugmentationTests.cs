@@ -22,7 +22,134 @@ internal abstract partial class Tests
         ("vision augment: AugmentedImageLoader batches augmented samples off the training thread (workers from the machine's cores, batches ahead from its free memory); the same batches whatever the workers; letterbox, channels, pixel classes, leaving early", AugmentedLoaderBatches),
         ("vision data: COCO, YOLO and VOC are registered in AnnotationFormats, declare what they keep (Keeps) and pass the testing kit's round-trip suite on it; hand-written files read as expected (RLE and polygon masks, crowds, data.yaml names, difficult objects); errors name the file", AnnotationFormatsRoundTrip),
         ("vision data: a COCO dataset with masks loads into augmented batches (decoded, letterboxed, boxes and masks moved)", AnnotatedDatasetIntoLoader),
+        ("vision data: a photo stored turned (the eight EXIF orientations; JPEG, PNG, the tag after the pixels) is read upright, its size, boxes and masks with it, whichever way up it was annotated; as stored when ImageCodecs.Upright is off", PhotosStoredTurned),
     ];
+
+    private static void PhotosStoredTurned(Device device)
+    {
+        const int W = 30, H = 20;
+        var random = new Random(8);
+        float[] levels = [.. Enumerable.Range(0, 256).Select(k => k * (1f / 255f))];
+
+        // The picture upright: dark, with one bright object, a box that lacks a corner (no turn of it is itself).
+        var box = new BoundingBox(4, 3, 9, 6);
+        var mask = new byte[W * H];
+        for (int y = 3; y < 9; y++)
+        {
+            mask.AsSpan(y * W + 4, y < 6 ? 5 : 9).Fill(1);
+        }
+
+        byte[][] planes = [.. Enumerable.Range(0, 3).Select(_ => mask.Select(m => (byte)(m != 0 ? random.Next(180, 256) : random.Next(80))).ToArray())];
+        var upright = new AnnotatedImage(new ImageData(planes, H, W, levels), [box], [0], [mask]);
+        float[] pixels = [];                                                              // the picture's as its first file, stored upright, decodes
+        string root = Path.Combine(Path.GetTempPath(), "idrak-turned-" + Guid.NewGuid().ToString("N"));
+        bool before = ImageCodecs.Upright;
+        try
+        {
+            Directory.CreateDirectory(root);
+            var images = new List<ImageAnnotations>();
+            for (int n = 1; n <= 8; n++)
+            {
+                // As the camera stored it: the turn that n undoes (6 and 8 undo each other, the others themselves).
+                var stored = ImageOrientation.Apply(upright, n switch { 6 => 8, 8 => 6, _ => n });
+                int w = stored.Width, h = stored.Height;
+                Check((w, h) == (n >= 5 ? (H, W) : (W, H)) && ObjectMask.PixelBounds(stored.Masks![0], w, h) == stored.Boxes[0], $"orientation {n}: the turned box {stored.Boxes[0]} is its mask's");
+                string plain = Path.Combine(root, $"plain-{n}.png"), jpeg = Path.Combine(root, $"{n}.jpg");
+                ImageEncoders.Save(plain, stored.Image);
+                pixels = n == 1 ? ImageCodecs.Decode(plain).Pixels : pixels;
+                byte[] png = File.ReadAllBytes(plain), jpg = JpegEncoder.Encode(stored.Image, 90);
+                File.WriteAllBytes(Path.Combine(root, $"{n}.png"), WithOrientation(png, n));
+                File.WriteAllBytes(Path.Combine(root, $"late-{n}.png"), WithOrientation(png, n, late: true));
+                File.WriteAllBytes(jpeg, WithOrientation(jpg, n));
+                foreach (string name in new[] { $"{n}.png", $"late-{n}.png", $"{n}.jpg" })
+                {
+                    string path = Path.Combine(root, name);
+                    byte[] file = File.ReadAllBytes(path);
+                    Check(ImageCodecs.ReadInfo(path) is { Width: W, Height: H } && ImageCodecs.ReadInfo(file) is { Width: W, Height: H }, $"{name}: the size told is the upright one, {ImageCodecs.ReadInfo(path)}");
+                    var raw = ImageCodecs.Decode(path, out int orientation);
+                    Check(orientation == n && (raw.Width, raw.Height) == (w, h), $"{name}: orientation {orientation}, stored {raw.Width} x {raw.Height}");
+                    float[] expected = name.EndsWith(".jpg", StringComparison.Ordinal) ? ImageOrientation.Apply(ImageCodecs.Decode(jpg), n).Pixels : pixels;
+                    Check(ImageCodecs.Decode(path).Pixels.AsSpan().SequenceEqual(expected) && ImageCodecs.Decode(file).Pixels.AsSpan().SequenceEqual(expected), $"{name}: the pixels are not upright");
+
+                    // Annotated on the upright picture, and (a quarter turn, which its size tells) on the stored pixels.
+                    var given = new List<ImageAnnotations> { new(name, W, H, [new ObjectAnnotation(box, 0) { Mask = ObjectMask.FromPixels(mask, W, H) }]) };
+                    if (n >= 5)
+                    {
+                        given.Add(new ImageAnnotations(name, w, h, [new ObjectAnnotation(stored.Boxes[0], 0) { Mask = ObjectMask.FromPixels(stored.Masks![0], w, h) }]));
+                    }
+
+                    foreach (var sample in given.Select(g => new AnnotatedDataset(["shape"], [g]) { ImagesRoot = root }.Read(0)))
+                    {
+                        Check((sample.Width, sample.Height) == (W, H) && sample.Boxes[0] == box && sample.Masks![0].AsSpan().SequenceEqual(mask) && sample.Image.Pixels.AsSpan().SequenceEqual(expected),
+                            $"{name}: a sample of {sample.Width} x {sample.Height} with its box at {sample.Boxes[0]}");
+                    }
+
+                    images.Add(given[^1]);
+                }
+
+                // Asked for as stored: the pixels, the size and the boxes given on them.
+                ImageCodecs.Upright = false;
+                string tagged = Path.Combine(root, $"{n}.png");
+                Check(ImageCodecs.ReadInfo(tagged) is { } info && (info.Width, info.Height) == (w, h) && ImageCodecs.Decode(tagged).Pixels.AsSpan().SequenceEqual(ImageCodecs.Decode(plain).Pixels), $"orientation {n}: as stored");
+                Check(new AnnotatedDataset(["shape"], [new ImageAnnotations(tagged, w, h, [new ObjectAnnotation(stored.Boxes[0], 0)])]).Read(0).Boxes[0] == stored.Boxes[0], $"orientation {n}: the box as given");
+                ImageCodecs.Upright = before;
+            }
+
+            // Every one of them in one batch of the loader: the same box; and YOLO, whose boxes are shares of the upright picture.
+            using (var batch = AugmentedImageLoader.FromDataset(new AnnotatedDataset(["shape"], images) { ImagesRoot = root }, W, H, images.Count, device: device, masks: true).Single())
+            {
+                Check(batch.Count == 24 && batch.Boxes.All(b => b.Single() == box) && batch.Masks.All(m => m!.Single().AsSpan().SequenceEqual(mask)), "the loader's boxes and masks");
+            }
+
+            string yolo = Path.Combine(root, "yolo");
+            Directory.CreateDirectory(Path.Combine(yolo, "images"));
+            Directory.CreateDirectory(Path.Combine(yolo, "labels"));
+            File.WriteAllText(Path.Combine(yolo, "classes.txt"), "shape\n");
+            for (int n = 5; n <= 8; n++)
+            {
+                File.Copy(Path.Combine(root, $"late-{n}.png"), Path.Combine(yolo, "images", $"{n}.png"));
+                File.WriteAllText(Path.Combine(yolo, "labels", $"{n}.txt"), string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 {box.CenterX / W} {box.CenterY / H} {box.Width / W} {box.Height / H}\n"));
+            }
+
+            var shares = AnnotationFormats.Read(yolo, "yolo");
+            Check(Enumerable.Range(0, 4).All(i => shares.Read(i).Boxes[0].IntersectionOverUnion(box) > 0.9999f), $"YOLO: {shares.Read(0).Boxes[0]}");
+
+            // A codec of an app's: its own word on the turn, whatever the format.
+            string own = Path.Combine(root, "own.sideways");
+            File.WriteAllBytes(own, "SIDEWAYS"u8.ToArray());
+            ImageCodecs.Register(new SidewaysCodec());
+            try
+            {
+                Check(ImageCodecs.ReadInfo(own) is { Width: 2, Height: 3 } && ImageCodecs.Decode(own).Pixels.SequenceEqual([0.3f, 0f, 0.4f, 0.1f, 0.5f, 0.2f]), "a codec that names its files' turn");
+            }
+            finally
+            {
+                ImageCodecs.Unregister("sideways");
+            }
+        }
+        finally
+        {
+            ImageCodecs.Upright = before;
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, true);
+            }
+        }
+    }
+
+    // A format whose files hold 3 x 2 pixels to be turned a quarter clockwise.
+    private sealed class SidewaysCodec : IImageCodec
+    {
+        public string Name => "sideways";
+
+        public IReadOnlyCollection<string> Extensions => [".sideways"];
+
+        public ImageInfo? ReadInfo(ReadOnlySpan<byte> header) => header.StartsWith("SIDEWAYS"u8) ? new ImageInfo(3, 2, 1, Name) : null;
+
+        public ImageData Decode(ReadOnlySpan<byte> file) => new([0f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f], 1, 2, 3);
+
+        public int Orientation(ReadOnlySpan<byte> file) => 6;
+    }
 
     internal static void AugmentationRegistry(Device device)
     {

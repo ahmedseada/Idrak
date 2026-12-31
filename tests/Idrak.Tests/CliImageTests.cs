@@ -114,6 +114,11 @@ internal abstract partial class DesktopTests : Tests
             var expected = ImageCodecs.Decode(TestData($"vlm/exif/upright-{n}{Path.GetExtension(file)}.png"));
             Check(upright.Width == expected.Width && upright.Height == expected.Height && upright.Channels == expected.Channels
                   && upright.Pixels.Select(v => (int)MathF.Round(v * 255)).SequenceEqual(expected.Pixels.Select(v => (int)MathF.Round(v * 255))), $"{name}: {upright.Width} x {upright.Height} differs from Pillow's exif_transpose ({expected.Width} x {expected.Height})");
+
+            // Every reader of image files gives that picture, and its size.
+            var read = ImageCodecs.Decode(file);
+            Check(read.TryGetPlanes(out _, out _) && ImageCodecs.ReadInfo(file) is { } info && (info.Width, info.Height) == (expected.Width, expected.Height)
+                  && ChatImageDecoder.Size(image.Data.Span) == (expected.Width, expected.Height) && read.Pixels.AsSpan().SequenceEqual(upright.Pixels), $"{name}: the file read is not the upright picture");
         }
 
         Check(ChatImageDecoder.Orientation(File.ReadAllBytes(TestData("vlm/image.png"))) == 1 && ChatImageDecoder.Orientation(File.ReadAllBytes(TestData("vlm/image.jpg"))) == 1

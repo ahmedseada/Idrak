@@ -40,6 +40,8 @@ internal sealed class TrainCommand : Command
                                  names in classes.txt), or an annotated dataset (COCO, YOLO, Pascal VOC, ...)
               --data-format F    auto (default), folder, masks, or an AnnotationFormats name (coco, yolo, voc, ...)
               --eval PATH        image models: evaluation data, read as --data (instead of holding out --validation)
+                                 A photo is read upright, as its EXIF orientation asks, its boxes and masks with it
+                                 (IDRAK_IMAGE_UPRIGHT=0: every image as stored)
           -t, --target COL       the target column (repeatable; default: the last column)
               --ignore A,B       columns that are not features (an id, ...)
               --task T           regression or classify; for images classify, segment, detect or line-recognition
@@ -676,7 +678,9 @@ internal sealed class PredictCommand : Command
                              preprocessing gives the same size run together, as many as fit in half its free memory)
         """ + "\n" + DocumentInputs.PagesHelp + DocumentInputs.SettingHelp + """
 
-        Image models run their family's preprocessing (resize, crop, normalization) on each image. A family or a decoder
+        Image models run their family's preprocessing (resize, crop, normalization) on each image. A photo is read
+        upright, as its EXIF orientation asks, and its boxes and mask are of the upright picture
+        (IDRAK_IMAGE_UPRIGHT=0: as stored). A family or a decoder
         no plug-in registered is refused with its registry's message. Tables follow --format (csv, md); -j gives JSON.
 
         Examples:
