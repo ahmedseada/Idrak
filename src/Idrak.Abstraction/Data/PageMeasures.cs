@@ -373,6 +373,14 @@ public sealed class MeasuredPage
     /// <summary>What its marks are made of.</summary>
     public MeasuredPageSource Source { get; }
 
+    /// <summary>
+    /// The document the page is of, to compare it with its other pages (what repeats from page to page: a header, a page
+    /// number); null for an image. A measure may read any of its pages while it measures this one, from several threads
+    /// at once; it keeps nothing that holds the document after that (what it works out for a whole document it holds weakly,
+    /// by the document), as the document is closed when its last page is measured.
+    /// </summary>
+    public IDocument? Document { get; init; }
+
     /// <summary>The page as its document gives it (text runs with their fonts, paths, images, annotations); null for an image file.</summary>
     public DocumentPage? Content { get; }
 
@@ -381,9 +389,34 @@ public sealed class MeasuredPage
 
     /// <summary>
     /// The place in the document's content (<see cref="DocumentTextRun.Order"/>, <see cref="DocumentPath.Order"/>) from which on
-    /// parts show: what comes before lies under an image over the whole page. 0 where no image covers it.
+    /// parts show: what comes before lies under images over the page. 0 where none hides any. A part after it may still lie
+    /// under a later image: <see cref="Shows"/> asks for one part.
     /// </summary>
     public int PaintedFrom { get; init; }
+
+    /// <summary>The images that hide what is painted under them, on a page they cover: where each lies and its place in the content. Empty on any other page.</summary>
+    public IReadOnlyList<(DocumentBox Box, int Order)> Covers { get; init; } = [];
+
+    /// <summary>
+    /// Whether a part of the page's content shows: a run or a path at <paramref name="box"/> whose place in the content is
+    /// <paramref name="order"/>. Not when images painted after it (<see cref="Covers"/>) lie over half of it or more.
+    /// </summary>
+    public bool Shows(DocumentBox box, int order)
+    {
+        // A line has no area of its own: as wide as the thinnest one drawn.
+        const float Thin = 0.5f;
+        var (left, top, right, bottom) = (box.X, box.Y, Math.Max(box.Right, box.X + Thin), Math.Max(box.Bottom, box.Y + Thin));
+        double area = (double)(right - left) * (bottom - top), hidden = 0;
+        foreach (var (cover, at) in Covers)
+        {
+            if (at > order)
+            {
+                hidden += Math.Max(0, Math.Min(right, cover.Right) - Math.Max(left, cover.X)) * (double)Math.Max(0, Math.Min(bottom, cover.Bottom) - Math.Max(top, cover.Y));
+            }
+        }
+
+        return hidden < 0.5 * area;
+    }
 
     /// <summary>The image the page is, as stored, for an image file and a scan of one image; null for any other page.</summary>
     public StoredPageImage? Stored { get; init; }

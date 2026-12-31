@@ -259,6 +259,7 @@ public sealed record Idrak.Imaging.PageMeasurerOptions : System.IEquatable<Idrak
   public System.Collections.Generic.IReadOnlyDictionary<string, System.Collections.Generic.IReadOnlyDictionary<string, string>> Settings { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Measures { get; init; }
   public bool NameFiles { get; init; }
+  public double ImageCover { get; init; }
   public double ImageShare { get; init; }
   public float Dpi { get; init; }
   public float MostDpi { get; init; }

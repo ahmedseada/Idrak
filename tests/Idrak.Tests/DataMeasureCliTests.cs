@@ -67,6 +67,32 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
+    // A measure named as a detector's would be, that tells the settings it is read with.
+    private sealed class AreasToy(Action<IReadOnlyDictionary<string, string>> read) : IPageMeasure
+    {
+        public string Name => "areas";
+
+        public string Summary => "a toy";
+
+        public string Of => "areas";
+
+        public PageMeasureReads Reads => PageMeasureReads.Content;
+
+        public IReadOnlySet<string> Keys { get; } = new OptionKeys("model");
+
+        public IReadOnlyList<MeasuredColumn> Columns { get; } = [MeasuredColumn.Word("kind", "a kind")];
+
+        public PageMeasureSettings Read(IReadOnlyDictionary<string, string> options)
+        {
+            read(options);
+            return new PageMeasureSettings(options);
+        }
+
+        public void Measure(MeasuredPage page, PageMeasureSettings settings, MeasuredRows rows)
+        {
+        }
+    }
+
     private static void DataMeasureCommandRuns(Device device)
     {
         CpuOnly(device);
@@ -92,6 +118,28 @@ internal abstract partial class DesktopTests : Tests
             var said = JsonNode.Parse(json.Out)!;
             Check(json.Code == 0 && (int)said["pages"]! == 3 && (int)said["found"]! == 8 && said["measures"]!.AsObject().Select(m => m.Key).SequenceEqual(["fonts"]) && (double)said["measures"]!["fonts"]!["columns"]!["size"]!["median"]! > 8
                   && (int)said["kept"]! == 2 && PageStatistics.Read(stats).Sources.Count == 9, $"exit {json.Code}: {json.Out} {json.Err}");
+
+            // A detector's model is for the measure "areas": refused while there is none, given to it as it is written (a path may hold a comma).
+            string model = Path.Combine(folder, "a, b=c", "model.bin");
+            var refusedModel = SynthCli("data", "measure", documents, "--detector", model);
+            Check(refusedModel.Code == 2 && refusedModel.Err.Contains("areas", StringComparison.Ordinal) && refusedModel.Err.Contains("not registered", StringComparison.Ordinal), $"--detector with no such measure: exit {refusedModel.Code}: {refusedModel.Err}");
+            string? given = null;
+            PageMeasures.Register(new AreasToy(options => given = options.GetValueOrDefault("model")));
+            try
+            {
+                var detected = SynthCli("data", "measure", documents, "--detector", model, "--set", "fonts.grey=0.2");
+                Check(detected.Code == 0 && given == model, $"--detector: exit {detected.Code}: '{given}' {detected.Err}");
+            }
+            finally
+            {
+                PageMeasures.Unregister("areas");
+            }
+
+            // What could not be measured is said before any number.
+            string scanned = Path.Combine(folder, "in", "scan");
+            Check(SynthCli("data", "synth", input, "-o", scanned + ".jsonl", "--fonts", fonts, "--format", "pdf", "--layout", "plain", "--scan", "none", "-n", "1").Code == 0, "scans written");
+            var gap = SynthCli("data", "measure", scanned);
+            Check(gap.Code == 0 && gap.Out.StartsWith("fonts not known on 4 of 4 pages (100%): a scan names no fonts", StringComparison.Ordinal), $"the gap first: {gap.Out}");
 
             var listed = SynthCli("data", "measure", "--list");
             Check(listed.Code == 0 && PageMeasures.Names.All(n => listed.Out.Contains(n + ": ", StringComparison.Ordinal)) && listed.Out.Contains("fonts.grey", StringComparison.Ordinal) && listed.Out.Contains("family", StringComparison.Ordinal), $"--list: {listed.Out}");

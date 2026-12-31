@@ -598,7 +598,9 @@ why and on how many pages; nothing is guessed. The JSON file holds each column's
 whole (`--keep`), each with how many pages it stands for: what belongs together on a page stays together, and every kind
 of page keeps at least one, so a rare kind stays. The file holds numbers and font names only: no text, no picture, and no
 file's name unless `--name-files` asks. `--sample 2000` measures that many pages of a large set, chosen by `--seed`; a
-damaged file is left out, counted and named on the screen.
+damaged file is left out, counted and named on the screen. What could not be measured is said first (fonts, on scans). A pale
+picture laid over a page (a watermark) does not make it a scan: only an image that hides what is under it does
+(`--image-cover`).
 
 `idrak data font-complete` gives any font (modern, a hand's, an old one with its own encoding, regular or bold) the
 characters asked for that it lacks: `--chars` names character sets (`--list`), characters and ranges, with `-` before

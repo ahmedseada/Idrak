@@ -12,19 +12,22 @@ internal static class DocumentPagePixels
     // The page is looked at in this many cells a side to say how much of it images cover.
     private const int Cells = 64;
 
+    // A colour from this light on is the paper's.
+    private const float White = 0.98f;
+
     // How far an image's edges may lie inside the page's and the page still be that image: a share of the page's side.
     private const float Margin = 0.02f;
 
     /// <summary>The page <paramref name="content"/>, its pixels made in <paramref name="memory"/>'s room (null: at once).</summary>
-    public static MeasuredPage Page(DocumentPage content, PageMeasurerOptions options, PixelMemory.Page? memory)
+    public static MeasuredPage Page(DocumentPage content, PageMeasurerOptions options, PixelMemory.Page? memory, IDocument? document = null)
     {
         ArgumentNullException.ThrowIfNull(content);
         if (!(content.Width > 0) || !(content.Height > 0))
         {
-            return new MeasuredPage(MeasuredPageSource.Blank, content);
+            return new MeasuredPage(MeasuredPageSource.Blank, content) { Document = document };
         }
 
-        var (source, over) = Source(content, options.ImageShare);
+        var (source, over, covers) = Source(content, options);
         if (source == MeasuredPageSource.Scan && content.Images.Where(i => !i.Box.IsEmpty).ToList() is [var image] && IsPage(image, content))
         {
             if (memory is not null)
@@ -35,6 +38,7 @@ internal static class DocumentPagePixels
             return new MeasuredPage(source, content, () => memory is null ? image.Decode() : memory.Take(image.Decode))
             {
                 PixelsPerPoint = image.PixelWidth / image.Box.Width, Stored = new StoredPageImage(image.Encoding, image.PixelWidth, image.PixelHeight, image.Bytes), PaintedFrom = over,
+                Covers = covers, Document = document,
             };
         }
 
@@ -46,23 +50,43 @@ internal static class DocumentPagePixels
         }
 
         ImageData Draw() => DocumentPageDrawers.Draw(content, drawing).Image;
-        return new MeasuredPage(source, content, () => memory is null ? Draw() : memory.Take(Draw)) { PixelsPerPoint = scale, PaintedFrom = over };
+        return new MeasuredPage(source, content, () => memory is null ? Draw() : memory.Take(Draw)) { PixelsPerPoint = scale, PaintedFrom = over, Covers = covers, Document = document };
     }
 
-    // What the page's marks are, and the place in its content what shows starts from: after the last image over the page.
-    private static (MeasuredPageSource Source, int From) Source(DocumentPage page, double share)
+    // What the page's marks are, the place in its content what shows starts from, and the images that hide what is under them.
+    // The page is an image where images cover enough of it and hide what is painted under them; with nothing painted at all
+    // they are the page however they are stored (in strips, layers, behind a mask, as a stencil). A pale picture over a drawn
+    // page (a watermark) hides nothing of it.
+    private static (MeasuredPageSource Source, int From, IReadOnlyList<(DocumentBox Box, int Order)> Covers) Source(DocumentPage page, PageMeasurerOptions options)
+    {
+        var images = page.Images.Where(i => Opacity(i, page) > 0).ToList();
+        var marks = page.Runs.Where(r => IsPainted(r, page)).Select(r => (r.Box, r.Order)).Concat(page.Paths.Where(Marks).Select(p => (Box: p.Bounds(), p.Order))).Concat(page.Shadings.Select(s => (page.Box, s.Order))).ToList();
+        bool annotated = page.Annotations.Any(a => Shows(a, page)), covered = Covered(images, page, options.ImageShare);
+        if (covered && marks.Count > 0)
+        {
+            images = [.. images.Where(i => Hides(i, page, options.ImageCover))];
+            covered = Covered(images, page, options.ImageShare);
+        }
+
+        if (!covered)
+        {
+            return (marks.Count > 0 || annotated || page.Images.Count > 0 ? MeasuredPageSource.Drawn : MeasuredPageSource.Blank, 0, []);
+        }
+
+        // Each mark by its own place: a caption beside a picture painted after it lies under none.
+        List<(DocumentBox Box, int Order)> covers = [.. images.Select(i => (i.Box, i.Order))];
+        var seen = new MeasuredPage(MeasuredPageSource.Mixed, page) { Covers = covers };
+        int from = marks.Where(m => seen.Shows(m.Box, m.Order)).Select(m => m.Order).DefaultIfEmpty(-1).Min();
+        return (from >= 0 || annotated ? MeasuredPageSource.Mixed : MeasuredPageSource.Scan, from >= 0 ? from : images.Max(i => i.Order) + 1, covers);
+    }
+
+    // Whether images cover a share of the page together.
+    private static bool Covered(IReadOnlyList<DocumentImage> images, DocumentPage page, double share)
     {
         var covered = new bool[Cells * Cells];
-        int cells = 0, last = -1;
-        foreach (var image in page.Images)
+        int cells = 0;
+        foreach (var box in images.Select(i => i.Box))
         {
-            if (image.Alpha <= 0)
-            {
-                continue;
-            }
-
-            int before = cells;
-            var box = image.Box;
             int left = Cell(box.X, page.Width), right = Cell(box.Right, page.Width), top = Cell(box.Y, page.Height), bottom = Cell(box.Bottom, page.Height);
             for (int y = top; y < bottom; y++)
             {
@@ -72,15 +96,78 @@ internal static class DocumentPagePixels
                     covered[y * Cells + x] = true;
                 }
             }
-
-            // The strips and layers a scan is stored in lie one after another: what shows is painted after the last of them.
-            last = cells > before || (right - left) * (bottom - top) >= share * covered.Length ? Math.Max(last, image.Order) : last;
         }
 
-        bool scan = cells >= share * covered.Length;
-        int from = scan ? last + 1 : 0;
-        bool painted = page.Runs.Any(r => r.Order >= from && IsPainted(r, page)) || page.Paths.Any(p => p.Order >= from && IsPainted(p)) || page.Shadings.Any(s => s.Order >= from) || page.Annotations.Any(a => Shows(a, page));
-        return (scan ? painted ? MeasuredPageSource.Mixed : MeasuredPageSource.Scan : painted || cells > 0 || page.Images.Count > 0 ? MeasuredPageSource.Drawn : MeasuredPageSource.Blank, from);
+        return cells >= share * covered.Length;
+    }
+
+    // An image's opacity with that of the groups it is drawn in.
+    private static double Opacity(DocumentImage image, DocumentPage page)
+    {
+        double alpha = image.Alpha;
+        foreach (var group in GroupsOf(image, page))
+        {
+            alpha *= group.Alpha;
+        }
+
+        return alpha;
+    }
+
+    // The groups an image is drawn in, the innermost first (no more than there are: a damaged file may turn in a circle).
+    private static IEnumerable<DocumentGroup> GroupsOf(DocumentImage image, DocumentPage page)
+    {
+        int left = page.Groups.Count;
+        for (int g = image.Group; g >= 0 && g < page.Groups.Count && left > 0; g = page.Groups[g].Parent, left--)
+        {
+            yield return page.Groups[g];
+        }
+    }
+
+    // Whether an image hides what is painted under it: opaque enough, its groups' and its masks' opacity with its own, and
+    // composed by a rule that does not keep the dark marks under it.
+    private static bool Hides(DocumentImage image, DocumentPage page, double cover)
+    {
+        double shows = Opacity(image, page);
+        if (shows < cover || !Covers(image.Blend) || GroupsOf(image, page).Any(g => !Covers(g.Blend)))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (image.Mask() is { } mask)
+            {
+                shows *= mask.Pixels.Average();
+            }
+
+            foreach (int soft in GroupsOf(image, page).Select(g => g.SoftMask).Append(image.SoftMask))
+            {
+                shows *= shows >= cover && soft >= 0 && soft < page.SoftMasks.Count ? Shown(page.SoftMasks[soft]) : 1;
+            }
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException)
+        {
+            return false;                                                      // a damaged mask: the image is not drawn, and hides nothing
+        }
+
+        return shows >= cover;
+    }
+
+    // Whether a rule of composing puts the colours over what is under them, so that dark text there is lost. The others keep
+    // it: the darker of the two or their product, or the colour alone.
+    private static bool Covers(DocumentBlend blend) => blend is DocumentBlend.Normal or DocumentBlend.Screen or DocumentBlend.Lighten or DocumentBlend.HardLight or DocumentBlend.Luminosity;
+
+    // How much a soft mask lets show on the mean: its drawing's lightness, or its opacity (what a white and a black ground
+    // under it have in common).
+    private static double Shown(DocumentSoftMask mask)
+    {
+        const float Side = 64;
+        var small = new DocumentDrawOptions
+        {
+            Colour = DocumentDrawColour.Grey, Background = mask.Luminosity ? mask.Backdrop : DocumentColour.White, PixelsPerPoint = Side / Math.Max(1, Math.Max(mask.Content.Width, mask.Content.Height)),
+        };
+        double on = DocumentPageDrawers.Draw(mask.Content, small).Image.Pixels.Average();
+        return mask.Luminosity ? on : Math.Clamp(1 - (on - DocumentPageDrawers.Draw(mask.Content, small with { Background = DocumentColour.Black }).Image.Pixels.Average()), 0, 1);
     }
 
     // Whether an annotation (a stamp, a note, a field) leaves a mark on the page as it is shown.
@@ -99,11 +186,27 @@ internal static class DocumentPagePixels
     private static bool IsPainted(DocumentPath path) =>
         !path.IsEmpty && ((path.Fill != DocumentFill.None && (path.FillPattern is not null || path.FillColour.Alpha > 0)) || (path.Stroke is not null && (path.StrokePattern is not null || path.StrokeColour.Alpha > 0)));
 
+    // Whether a path marks the page: painted, and not in the paper's white.
+    private static bool Marks(DocumentPath path) => IsPainted(path)
+        && ((path.Fill != DocumentFill.None && (path.FillPattern is not null || path.FillColour.Luma < White)) || (path.Stroke is not null && (path.StrokePattern is not null || path.StrokeColour.Luma < White)));
+
     // Whether the image lies upright over the whole page, its own colours and nothing cut out of it.
     private static bool IsPage(DocumentImage image, DocumentPage page) =>
-        image.Placement is { B: 0, C: 0, A: > 0, D: > 0 } && image.Alpha >= 1 && image.Stencil is null && image.SoftMask < 0
+        image.Placement is { B: 0, C: 0, A: > 0, D: > 0 } && Opacity(image, page) >= 1 && image.Stencil is null && image.SoftMask < 0 && !HasMask(image)
         && image.Box.X <= Margin * page.Width && image.Box.Y <= Margin * page.Height && image.Box.Right >= (1 - Margin) * page.Width && image.Box.Bottom >= (1 - Margin) * page.Height
         && image.Box.X >= -Margin * page.Width && image.Box.Y >= -Margin * page.Height && image.Box.Right <= (1 + Margin) * page.Width && image.Box.Bottom <= (1 + Margin) * page.Height;
+
+    private static bool HasMask(DocumentImage image)
+    {
+        try
+        {
+            return image.Mask() is not null;
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException)
+        {
+            return true;                                                       // a damaged one: the page is drawn, without what cannot be
+        }
+    }
 
     // The resolution of the page's largest image, at most the highest a page is drawn at.
     private static float ImageDpi(DocumentPage page, PageMeasurerOptions options)

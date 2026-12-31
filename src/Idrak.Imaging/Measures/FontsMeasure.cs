@@ -104,7 +104,7 @@ internal sealed class FontsMeasure : IPageMeasure
         var sizes = new Dictionary<double, double>();
         foreach (var run in content.Runs)
         {
-            if (run.Order < page.PaintedFrom || !DocumentPagePixels.IsPainted(run, content))
+            if (!page.Shows(run.Box, run.Order) || !DocumentPagePixels.IsPainted(run, content))
             {
                 continue;
             }

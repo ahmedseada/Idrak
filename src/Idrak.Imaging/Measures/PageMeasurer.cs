@@ -10,7 +10,7 @@ namespace Idrak.Imaging;
 /// <summary>How pages are measured (<see cref="PageMeasurer"/>).</summary>
 public sealed record PageMeasurerOptions
 {
-    private readonly double _imageShare = 0.5;
+    private readonly double _imageShare = 0.5, _imageCover = 0.5;
     private readonly float _dpi = new DocumentDrawOptions().Dpi, _mostDpi = 600;
     private readonly long _memory;
     private readonly int _workers, _pages;
@@ -66,6 +66,17 @@ public sealed record PageMeasurerOptions
     {
         get => _imageShare;
         init => _imageShare = value is > 0 and <= 1 ? value : throw new ArgumentOutOfRangeException(nameof(ImageShare), value, "The share of a page is above 0 and at most 1.");
+    }
+
+    /// <summary>
+    /// How much of an image shows, on the mean, from which on it hides what is painted under it (0.5): its own opacity, that of
+    /// the groups it is drawn in and its mask together. A paler one over a page (a watermark) hides nothing of it, and is no scan.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Not above 0 and at most 1.</exception>
+    public double ImageCover
+    {
+        get => _imageCover;
+        init => _imageCover = value is > 0 and <= 1 ? value : throw new ArgumentOutOfRangeException(nameof(ImageCover), value, "How much of an image shows is above 0 and at most 1.");
     }
 
     /// <summary>The bytes the pixels of the pages being measured may take together; 0, the default: half of the memory free when the run starts (a page alone is always measured).</summary>
@@ -166,7 +177,7 @@ public static class PageMeasurer
     public static MeasuredPage Page(IDocument document, int index, PageMeasurerOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return DocumentPagePixels.Page(document.ReadPage(index, DocumentParts.All), options ?? new PageMeasurerOptions(), null);
+        return DocumentPagePixels.Page(document.ReadPage(index, DocumentParts.All), options ?? new PageMeasurerOptions(), null, document);
     }
 
     /// <summary>An image as the measures see it.</summary>
@@ -439,7 +450,7 @@ public static class PageMeasurer
         {
             var content = document.ReadPage(index, DocumentParts.All);
             using var pixels = _memory.For(0, 3);
-            return All(DocumentPagePixels.Page(content, _options, pixels));
+            return All(DocumentPagePixels.Page(content, _options, pixels, document));
         }
 
         private MeasuredRows[] All(MeasuredPage page)

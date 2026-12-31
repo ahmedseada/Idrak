@@ -406,7 +406,9 @@ internal static partial class Messages
         ["What was found"] = "ما وجد",
         ["Not known"] = "غير معروف",
         ["{0} pages, {1} {2}"] = "الصفحات: {0}، العدد: {1} ({2})",
-        ["unknown on {0} pages: {1}"] = "غير معروف في {0} من الصفحات: {1}",
+        ["{0} not known on {1} of {2} pages ({3}): {4}"] = "{0} غير معروف في {1} من {2} صفحة ({3}): {4}",
+        ["--detector is for the page measure {0}, which is not registered here (registered: {1}); a package that registers it has to be loaded."] =
+            "الخيار --detector للقياس {0}، وهو غير مسجل هنا (المسجل: {1})؛ يلزم تحميل حزمة تسجله.",
         ["left out: {0} ({1})"] = "متروك: {0} ({1})",
         ["{0} pages of {1} in {2} files measured in {3} s; {4} kinds of pages, {5} pages kept whole"] =
             "قيست {0} من {1} صفحة في {2} من الملفات خلال {3} ث؛ أنواع الصفحات: {4}، والصفحات المحفوظة كاملة: {5}",

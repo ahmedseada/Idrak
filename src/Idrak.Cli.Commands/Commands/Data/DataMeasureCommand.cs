@@ -41,6 +41,10 @@ internal sealed class DataMeasureCommand : Command
               --sample N       measure N pages, chosen from all of them by --seed (every page)
               --keep N         pages kept whole in the file (1000; 0: none)
               --image-share S  the share of a document's page an image covers for the page to be a scan (0.5)
+              --image-cover S  how much of an image shows from which on it hides what is painted under it (0.5): a paler one
+                               over a page (a watermark) leaves the page drawn, its fonts counted
+              --detector M     a trained detector's model, for the measure areas: what it names on each page (a package that
+                               registers that measure has to be there: refused where there is none)
               --dpi N          the resolution a page drawn by software is drawn at, for measures that read pixels
                                (IDRAK_DOCUMENT_DPI; 150)
               --most-dpi N     the highest resolution a scan of several images is drawn at (600)
@@ -60,11 +64,14 @@ internal sealed class DataMeasureCommand : Command
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
-        ["--out", "--measures", "--set", "--sample", "--keep", "--image-share", "--dpi", "--most-dpi", "--workers", "--memory", "--password"];
+        ["--out", "--measures", "--set", "--sample", "--keep", "--image-share", "--image-cover", "--detector", "--dpi", "--most-dpi", "--workers", "--memory", "--password"];
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--name-files", "--list"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+
+    // The measure a detector's model is for.
+    private const string Areas = "areas";
 
     // The words and the numbers a column's line names, at most.
     private const int MostWords = 6, MostNumbers = 3;
@@ -120,20 +127,40 @@ internal sealed class DataMeasureCommand : Command
         var defaults = new PageMeasurerOptions();
         double Number(string option, double fallback) => context.Option(option) is not { } text ? fallback
             : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : throw new UsageException($"{option} takes a number, not '{text}'.");
+        var settings = context.Options("--set") is { Count: > 0 } set ? PageMeasures.ParseSettings(string.Join(',', set)) : defaults.Settings;
+        if (context.Option("--detector") is { } model)
+        {
+            // An option of its own beside --set: a path may hold what separates settings.
+            if (PageMeasures.Find(Areas) is null)
+            {
+                throw new UsageException(Messages.T("--detector is for the page measure {0}, which is not registered here (registered: {1}); a package that registers it has to be loaded.", Areas, string.Join(", ", PageMeasures.Names)));
+            }
+
+            settings = With(settings, Areas, "model", model);
+        }
+
         return defaults with
         {
             Measures = [.. context.Options("--measures").SelectMany(m => m.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))],
-            Settings = context.Options("--set") is { Count: > 0 } set ? PageMeasures.ParseSettings(string.Join(',', set)) : defaults.Settings,
+            Settings = settings,
             Pages = context.IntOption("--sample", 0),
             Workers = context.IntOption("--workers", 0),
             Password = context.Option("--password"),
             Dpi = (float)Number("--dpi", defaults.Dpi),
             MostDpi = (float)Number("--most-dpi", defaults.MostDpi),
             ImageShare = Number("--image-share", defaults.ImageShare),
+            ImageCover = Number("--image-cover", defaults.ImageCover),
             MemoryBytes = context.IntOption("--memory", 0) * (1L << 20),
             NameFiles = context.Flag("--name-files"),
             Statistics = defaults.Statistics with { Samples = context.IntOption("--keep", defaults.Statistics.Samples), Seed = context.Seed ?? 0 },
         };
+    }
+
+    // The measures' settings with one more of `measure`.
+    private static Dictionary<string, IReadOnlyDictionary<string, string>> With(IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> settings, string measure, string key, string value)
+    {
+        var own = new Dictionary<string, string>(settings.TryGetValue(measure, out var given) ? given : PageOptions.None, StringComparer.OrdinalIgnoreCase) { [key] = value };
+        return new Dictionary<string, IReadOnlyDictionary<string, string>>(settings, StringComparer.OrdinalIgnoreCase) { [measure] = own };
     }
 
     // The library's progress on the progress line: the files counted, then the pages measured.
@@ -206,11 +233,23 @@ internal sealed class DataMeasureCommand : Command
 
     private static void Show(CommandContext context, PageMeasurerResult result, string? output)
     {
+        // What could not be measured comes first: a gap a reader should see before any number.
         var statistics = result.Statistics;
+        foreach (var measure in statistics.Measures.Where(m => m.Unknown.Count > 0))
+        {
+            double pages = measure.Unknown.Sum(u => u.Weight);
+            context.Write(Messages.T("{0} not known on {1} of {2} pages ({3}): {4}", measure.Name, Count(pages), Count(statistics.Pages), Share(pages, statistics.Pages),
+                string.Join("; ", measure.Unknown.Select(u => measure.Unknown.Count == 1 ? u.Word : $"{u.Word} ({Count(u.Weight)})"))));
+        }
+
+        if (statistics.Measures.Any(m => m.Unknown.Count > 0))
+        {
+            context.Write("");
+        }
+
         foreach (var measure in statistics.Measures)
         {
-            context.Write(string.Create(CultureInfo.InvariantCulture, $"{measure.Name}: {Messages.T("{0} pages, {1} {2}", Count(measure.Pages), Count(measure.Weight), measure.Of)}")
-                          + string.Concat(measure.Unknown.Select(u => "; " + Messages.T("unknown on {0} pages: {1}", Count(u.Weight), u.Word))));
+            context.Write($"{measure.Name}: {Messages.T("{0} pages, {1} {2}", Count(measure.Pages), Count(measure.Weight), measure.Of)}");
             if (measure.Weight > 0)
             {
                 context.Table([Messages.T("Column"), Messages.T("What was found"), Messages.T("Not known")],

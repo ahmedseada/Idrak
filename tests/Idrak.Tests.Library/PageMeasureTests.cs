@@ -16,6 +16,8 @@ internal abstract partial class Tests
         ("page measures: page and fonts are the library's; a name nobody registered is refused, and so are a measure with no column, a bad name, a setting a measure does not take and settings of a measure that is not run", PageMeasureRegistry),
         ("page measures: a document's fonts, weights, slants, sizes, turns and colours are those it was written with, by characters; hidden text and text under a scan do not count; what is not said is unknown", PageMeasureFonts),
         ("page measures: what a page is (a scan as stored, drawn, an image with text over it, blank, an image file), its size, way, resolution and pixels; the pixels are the scan's own", PageMeasurePages),
+        ("page measures: a picture over a page's text: pale (its own opacity, its group's, a mask, a soft mask, a stencil) or multiplied it leaves the page drawn and its fonts counted; a scan stays one with hidden text under or over it, in strips, in layers, behind a mask", PageMeasurePictures),
+        ("page measures: a page knows its document while it is measured (its other pages read from several threads), and holds it no longer", PageMeasureDocument),
         ("page measures: the suite passes on page and fonts, and fails a measure that gives the page's text away or measures a page otherwise the second time", PageMeasureSuiteChecks),
         ("page statistics: distributions, means, quantiles, shares, what is unknown and rows a page; steps joined two by two when there are too many; written and read back to the same bytes; other files are refused", PageStatisticsFile),
         ("page statistics: pages kept whole: as many as asked, every kind of page among them, a rare one too, the weights together the pages measured; the same pages whatever came first; picked by weight", PageStatisticsSamples),
@@ -218,6 +220,108 @@ internal abstract partial class Tests
         Check(turned.Value(0, "turn") == "90" && turned.Value(0, "way") == "landscape", $"a turned page: {turned}");
         var image = PageMeasurer.Measure(PageMeasurer.Page(PdfNoise(1, 1, 200, 199)), "page");
         Check(image.Value(0, "source") == "image" && image.Value(0, "way") == "square" && image.Value(0, "width").IsUnknown && image.Value(0, "pixels-high") == 199 && image.Value(0, "dpi").IsUnknown, $"an image: {image}");
+    }
+
+    private static void PageMeasurePictures(Device device)
+    {
+        CpuOnly(device);
+        const float Wide = 595, High = 842;
+        var whole = new DocumentBox(0, 0, Wide, High);
+        DocumentTextRun Text(int order, bool hidden = false) => new("Words of the page", new DocumentBox(60, 100, 200, 12), 12)
+        {
+            Order = order, Font = "Plain", FontInfo = new DocumentFont("Plain"), Mode = hidden ? DocumentTextMode.Hidden : DocumentTextMode.Fill,
+        };
+        ImageData Level(float level) => new([.. Enumerable.Repeat(level, 48)], 1, 8, 6);
+        DocumentImage Picture(int order, DocumentBox box, Func<ImageData?>? mask = null) => new(DocumentImage.Raw, 6, 8, () => default, () => Level(0.5f), mask) { Box = box, Order = order };
+        DocumentPage Page(IReadOnlyList<DocumentTextRun> runs, params DocumentImage[] images) => new(0, Wide, High) { Runs = runs, Images = images };
+        var white = new DocumentPath([OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close], [0, 0, Wide, 0, Wide, High, 0, High]) { FillColour = DocumentColour.White, Order = 0 };
+        DocumentPage Softened(float level) => new(0, Wide, High)
+        {
+            Paths = [new DocumentPath([OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close], [0, 0, Wide, 0, Wide, High, 0, High]) { FillColour = DocumentColour.Grey(level) }],
+        };
+
+        // The page's text stands under a picture over the whole page: the page is drawn while the text shows through.
+        var strips = Enumerable.Range(0, 4).Select(i => Picture(5 + i, new DocumentBox(0, i * High / 4, Wide, High / 4))).ToArray();
+        foreach (var (what, page, source, counted) in new (string, DocumentPage, MeasuredPageSource, bool)[]
+        {
+            ("in a group of 0.1", new DocumentPage(0, Wide, High) { Runs = [Text(1)], Images = [Picture(5, whole).In(1)], Groups = [new DocumentGroup(), new DocumentGroup { Parent = 0, Alpha = 0.1f }] }, MeasuredPageSource.Drawn, true),
+            ("in a group within one of 0.1", new DocumentPage(0, Wide, High) { Runs = [Text(1)], Images = [Picture(5, whole).In(1)], Groups = [new DocumentGroup { Alpha = 0.1f }, new DocumentGroup { Parent = 0 }] }, MeasuredPageSource.Drawn, true),
+            ("of an opacity of 0.1", Page([Text(1)], Picture(5, whole).With(alpha: 0.1f)), MeasuredPageSource.Drawn, true),
+            ("behind a mask of 0.1", Page([Text(1)], Picture(5, whole, () => Level(0.1f))), MeasuredPageSource.Drawn, true),
+            ("behind a soft mask of 0.1", new DocumentPage(0, Wide, High) { Runs = [Text(1)], Images = [Picture(5, whole).With(soft: 0)], SoftMasks = [new DocumentSoftMask(Softened(0.1f), luminosity: true)] }, MeasuredPageSource.Drawn, true),
+            ("multiplied", Page([Text(1)], Picture(5, whole).With(blend: DocumentBlend.Multiply)), MeasuredPageSource.Drawn, true),
+            ("a stencil of a tenth", Page([Text(1)], Picture(5, whole, () => Level(0.1f)).With(stencil: DocumentColour.Grey(0.8f))), MeasuredPageSource.Drawn, true),
+            ("whose mask is damaged", Page([Text(1)], Picture(5, whole, () => throw new InvalidDataException("a damaged mask"))), MeasuredPageSource.Drawn, true),
+            ("pale and under the text", Page([Text(5)], Picture(1, whole).With(alpha: 0.1f)), MeasuredPageSource.Drawn, true),
+            ("opaque, the text over it, a pale one over both", Page([Text(5)], Picture(1, whole), Picture(9, whole).With(alpha: 0.1f)), MeasuredPageSource.Mixed, true),
+            ("opaque", Page([Text(1)], Picture(5, whole)), MeasuredPageSource.Scan, false),
+            ("opaque behind a soft mask of 0.9", new DocumentPage(0, Wide, High) { Runs = [Text(1)], Images = [Picture(5, whole).With(soft: 0)], SoftMasks = [new DocumentSoftMask(Softened(0.9f), luminosity: true)] }, MeasuredPageSource.Scan, false),
+            ("opaque, the text over it", Page([Text(5)], Picture(1, whole)), MeasuredPageSource.Mixed, true),
+            ("photographs over most of the page, painted after the text beside them", Page([Text(1)], Picture(5, new DocumentBox(0, 150, Wide, 300)), Picture(6, new DocumentBox(0, 460, Wide, 370))), MeasuredPageSource.Mixed, true),
+            ("a strip over the text, others before it", Page([Text(4)], Picture(1, new DocumentBox(0, 150, Wide, High - 150)), Picture(9, new DocumentBox(0, 0, Wide, 150))), MeasuredPageSource.Scan, false),
+
+            // Scans, however they are stored: nothing of the page is painted.
+            ("a scan over hidden text", Page([Text(1, hidden: true)], Picture(5, whole)), MeasuredPageSource.Scan, false),
+            ("a scan under hidden text", Page([Text(5, hidden: true)], Picture(1, whole)), MeasuredPageSource.Scan, false),
+            ("a scan in strips", Page([Text(1, hidden: true)], strips), MeasuredPageSource.Scan, false),
+            ("a scan behind a mask", Page([Text(9, hidden: true)], Picture(5, whole, () => Level(0.1f))), MeasuredPageSource.Scan, false),
+            ("a scan as a stencil", Page([], Picture(5, whole, () => Level(0.05f)).With(stencil: DocumentColour.Black)), MeasuredPageSource.Scan, false),
+            ("a scan multiplied on white paper", new DocumentPage(0, Wide, High) { Paths = [white], Images = [Picture(5, whole).With(blend: DocumentBlend.Multiply)] }, MeasuredPageSource.Scan, false),
+            ("a scan in two layers, the ink behind a mask", Page([Text(9, hidden: true)], Picture(1, whole), Picture(2, whole, () => Level(0.05f))), MeasuredPageSource.Scan, false),
+        })
+        {
+            var seen = PageMeasurer.Page(new OnePage(page), 0);
+            var fonts = PageMeasurer.Measure(seen, "fonts");
+            Check(seen.Source == source && (counted ? fonts.Count == 1 && fonts.Weight(0) == 14 : fonts.Why is not null), $"a picture {what}: {seen.Source}, {fonts}");
+        }
+
+        // How much of a picture hides what is under it is a setting.
+        var pale = new OnePage(Page([Text(1)], Picture(5, whole).With(alpha: 0.3f)));
+        Check(PageMeasurer.Page(pale, 0).Source == MeasuredPageSource.Drawn && PageMeasurer.Page(pale, 0, new PageMeasurerOptions { ImageCover = 0.2 }).Source == MeasuredPageSource.Scan, "a picture of 0.3 hides from 0.2 on, not from 0.5 on");
+        Throws<ArgumentOutOfRangeException>(() => new PageMeasurerOptions { ImageCover = 0 }, "a picture of nothing that hides");
+    }
+
+    private static void PageMeasureDocument(Device device)
+    {
+        CpuOnly(device);
+        using (var document = DocumentFormats.Open(MeasuredDocument(), "measured"))
+        {
+            Check(ReferenceEquals(PageMeasurer.Page(document, 1).Document, document) && PageMeasurer.Page(PdfNoise(1, 1, 20, 30)).Document is null, "a page says its document, an image none");
+        }
+
+        // In a run every page's document is there, its other pages read while they are measured too; after it nothing holds it.
+        string folder = MeasuredFolder(out _);
+        var held = new System.Collections.Concurrent.ConcurrentBag<WeakReference>();
+        try
+        {
+            PageMeasures.Register(new ToyMeasure("toy", (page, _, rows) =>
+            {
+                held.Add(new WeakReference(page.Document));
+                int runs = page.Document is { } document ? Enumerable.Range(0, document.PageCount).Sum(i => document.ReadPage(i, DocumentParts.Text).Runs.Count) : 0;
+                rows.Add(1, page.Document is null ? "image" : runs > 12 ? "whole" : "part");
+            }));
+            Run();
+
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            void Run()
+            {
+                var word = PageMeasurer.Measure([folder], new PageMeasurerOptions { Measures = ["toy"], Workers = 8 }).Statistics.Measure("toy")!.Column("word")!;
+                Check(word.Words.Count == 2 && word.Share("image") == 1.0 / 13 && word.Share("whole") == 12.0 / 13, $"every page read its whole document: {string.Join(", ", word.Words)}");
+            }
+        }
+        finally
+        {
+            PageMeasures.Unregister("toy");
+            Directory.Delete(folder, recursive: true);
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Check(held.Count == 13 && held.Count(h => h.IsAlive) == 0, $"{held.Count(h => h.IsAlive)} documents are held after the run");
     }
 
     private static void PageMeasureSuiteChecks(Device device)
@@ -528,4 +632,44 @@ internal abstract partial class Tests
             Directory.Delete(folder, recursive: true);
         }
     }
+}
+
+// A document of one page given in memory.
+internal sealed class OnePage(DocumentPage page) : IDocument
+{
+    public string Format => "memory";
+
+    public DocumentInfo Info => DocumentInfo.Empty;
+
+    public int PageCount => 1;
+
+    public IReadOnlyList<DocumentAttachment> Attachments => [];
+
+    public IReadOnlyList<DocumentField> Fields => [];
+
+    public IReadOnlyList<DocumentOutline> Outline => [];
+
+    public IReadOnlyList<DocumentSignature> Signatures => [];
+
+    public DocumentPage ReadPage(int index, DocumentParts parts) => page;
+
+    public DocumentDrawing DrawPage(int index, DocumentDrawOptions options) => DocumentPageDrawers.Draw(page, options);
+
+    public string? PageLabel(int index) => null;
+
+    public void Dispose()
+    {
+    }
+}
+
+// An image placed otherwise: in a group, paler, in another blend, behind a soft mask, as a stencil.
+internal static class PlacedImages
+{
+    public static DocumentImage In(this DocumentImage image, int group) => Placed(image, image.Alpha, group, image.Blend, image.SoftMask, image.Stencil);
+
+    public static DocumentImage With(this DocumentImage image, float alpha = 1, DocumentBlend blend = DocumentBlend.Normal, int soft = -1, DocumentColour? stencil = null) =>
+        Placed(image, alpha, image.Group, blend, soft, stencil);
+
+    private static DocumentImage Placed(DocumentImage image, float alpha, int group, DocumentBlend blend, int soft, DocumentColour? stencil) =>
+        new(image.Encoding, image.PixelWidth, image.PixelHeight, image.Bytes, image.Decode, image.Mask) { Box = image.Box, Order = image.Order, Alpha = alpha, Group = group, Blend = blend, SoftMask = soft, Stencil = stencil };
 }

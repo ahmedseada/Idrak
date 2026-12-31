@@ -3237,13 +3237,16 @@ public sealed record Idrak.Abstraction.Data.MeasuredColumn : System.IEquatable<I
 
 public sealed class Idrak.Abstraction.Data.MeasuredPage
   public Idrak.Abstraction.Data.DocumentPage? Content { get; }
+  public Idrak.Abstraction.Data.IDocument? Document { get; init; }
   public Idrak.Abstraction.Data.ImageData Pixels { get; }
   public Idrak.Abstraction.Data.MeasuredPageSource Source { get; }
   public Idrak.Abstraction.Data.StoredPageImage? Stored { get; init; }
   public MeasuredPage(Idrak.Abstraction.Data.MeasuredPageSource source, Idrak.Abstraction.Data.DocumentPage? content, System.Func<Idrak.Abstraction.Data.ImageData>? pixels = null)
+  public System.Collections.Generic.IReadOnlyList<(Idrak.Abstraction.Data.DocumentBox, int)> Covers { get; init; }
   public System.ReadOnlyMemory<byte> Grey { get; }
   public T Shared<T>(System.Func<Idrak.Abstraction.Data.MeasuredPage, T> make) where T : class
   public bool HasPixels { get; }
+  public bool Shows(Idrak.Abstraction.Data.DocumentBox box, int order)
   public float PixelsPerPoint { get; init; }
   public int PaintedFrom { get; init; }
 
