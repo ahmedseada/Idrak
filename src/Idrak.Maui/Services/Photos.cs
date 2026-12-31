@@ -137,8 +137,9 @@ public static class Photos
         return new Photo(name, file, pixels, format, orientation, Stopwatch.GetElapsedTime(start));
     }
 
-    /// <summary>The formats the library's codecs read, with their extensions: "png (.png), jpeg (.jpg, .jpeg), …".</summary>
-    public static string Readable() => string.Join(", ", ImageCodecs.Names.Select(n => $"{n} ({string.Join(", ", ImageCodecs.Get(n).Extensions)})"));
+    /// <summary>The formats of image files the library's codecs read, with their extensions: "png (.png), jpeg (.jpg, .jpeg), …" (a codec with none reads data inside documents, not files).</summary>
+    public static string Readable() => string.Join(", ", ImageCodecs.Names.Where(n => ImageCodecs.Get(n).Extensions.Count > 0)
+        .Select(n => $"{n} ({string.Join(", ", ImageCodecs.Get(n).Extensions)})"));
 
     /// <summary>The brand of a HEIF-family file (an ISO media "ftyp" box naming heic, heif, avif and the like), or null.</summary>
     public static string? HeifBrand(ReadOnlySpan<byte> file)

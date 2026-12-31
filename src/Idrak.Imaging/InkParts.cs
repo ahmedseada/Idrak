@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Runtime.InteropServices;
 
 namespace Idrak.Imaging;
@@ -72,7 +73,13 @@ internal sealed class InkParts
     {
         var runs = new List<Run>(height * 4);
         var parent = new List<int>();                                            // union-find: a set's root is its first run's number
-        byte darkest = (byte)Math.Clamp(dark - 1, 0, 255);
+        Span<byte> levels = stackalloc byte[Math.Clamp(dark, 1, 256)];
+        for (int v = 0; v < levels.Length; v++)
+        {
+            levels[v] = (byte)v;
+        }
+
+        var ink = SearchValues.Create(levels);                                   // one search over the ink's range of levels for the whole page
         int above = 0, aboveEnd = 0;                                             // the runs of the row above
         for (int y = 0; y < height && dark > 0; y++)
         {
@@ -80,13 +87,13 @@ internal sealed class InkParts
             int start = runs.Count, near = above;
             for (int x = 0; x < width;)
             {
-                int skip = row[x..].IndexOfAnyInRange((byte)0, darkest);
+                int skip = row[x..].IndexOfAny(ink);
                 if (skip < 0)
                 {
                     break;
                 }
 
-                int first = x + skip, length = row[first..].IndexOfAnyExceptInRange((byte)0, darkest);
+                int first = x + skip, length = row[first..].IndexOfAnyExcept(ink);
                 int end = length < 0 ? width : first + length, part = -1;
                 while (near < aboveEnd && runs[near].End < first)
                 {
