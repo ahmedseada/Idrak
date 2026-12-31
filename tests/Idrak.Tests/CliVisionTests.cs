@@ -27,6 +27,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli vision: predict -P with the plug-in's families: the classifier's classes and probabilities as PyTorch's (--top, -j, --format csv, -o rows), the grid detector's boxes as PyTorch's (--threshold, --iou, --decoder by name), a segmenter's pixels and mask PNGs (--out) as the library's, a backbone's .npy features; an unregistered family or decoder exits 1 with its registry's message and -P", CliVisionPredict),
         ("cli vision: train a classifier on class folders with --augment (accuracy, run.json, log, the package predicted), fine-tune the plug-in's classifier (.ikw read by predict --weights); a segmenter on image and mask folders (--metric miou, --loss dice, mask PNGs predicted from the package)", CliVisionTrainClassesMasks),
         ("cli vision: fine-tune the plug-in's grid detector on a tiny COCO set evaluated on YOLO files (--metric coco reported, --matcher hungarian with --loss ciou, predict --weights); an unregistered family, head or loss refused", CliVisionTrainDetector),
+        ("cli vision: train a small detector from builder JSON with the head's anchors: --decoder-settings, --matcher top-k and task-aligned, --objective, --schedule, --metric-every and --best map50 (log, run.json, the package predicted), idrak resume going on along the schedule; wrong keys, values and names refused before training", CliVisionTrainAssignment),
     ];
 
     private static string ImagePluginPath => typeof(ImageFamilyPlugin).Assembly.Location;
@@ -417,6 +418,80 @@ internal abstract partial class DesktopTests : Tests
 
         ImageEncoders.Save(path, new ImageData(pixels, 3, 64, 64));
         return new ImageAnnotations(Path.GetFileName(path), 64, 64, objects);
+    }
+
+    // A network that must learn twelve images by heart, trained by the head's anchors and by its best candidates, the best epoch by the metric.
+    private static void CliVisionTrainAssignment(Device device)
+    {
+        string d = device.ToString(), folder = TempFolder("cli-vision-assignment"), cache = Path.Combine(folder, "cache");
+        try
+        {
+            var random = new Random(21);
+            string data = Path.Combine(folder, "train.json"), spec = Path.Combine(folder, "shapes.json");
+            var train = Enumerable.Range(0, 12).Select(n => WriteShapes(Path.Combine(folder, $"{n}.png"), random)).ToList();
+            AnnotationFormats.Write(new AnnotatedDataset(["square", "disc", "bar"], train), data, "coco");
+            File.WriteAllText(spec, Network.Image(3, 64, 64).Conv2d(12, 3, stride: 2, padding: 1).ReLU().Conv2d(24, 3, stride: 2, padding: 1).ReLU().Conv2d(32, 3, stride: 2, padding: 1).ReLU()
+                .Conv2d(8, 1).Named("shapes").ToJson().ToJsonString());
+            string[] common = ["train", "-P", ImagePluginPath, spec, "--data", data, "--eval", data, "--decoder", "outside-grid", "--batch", "4", "--lr", "0.01", "--cache", cache, "-d", d];
+            string package = Path.Combine(folder, "shapes.ikm"), run = Path.Combine(folder, "run");
+            var aligned = TrainCliJson([.. common, "--decoder-settings", "{\"stride\": 8, \"anchor\": 16}", "--matcher", "task-aligned", "--objective", "candidates=6, objectness-balance=matched",
+                "--schedule", "cosine", "--warmup", "0.1", "--min-lr", "0.0001", "--best", "MAP50", "--patience", "0", "--epochs", "60", "-o", package, "--run", run]);
+            Check((double)aligned["metrics"]!["map50"]! >= 0.9, $"twelve images by heart, task-aligned: {aligned}");
+            var runJson = JsonNode.Parse(File.ReadAllText(Path.Combine(run, "run.json")))!["image"]!;
+            Check((string?)runJson["objective"] == "candidates=6, objectness-balance=matched" && (int?)runJson["decoder_settings"]?["anchor"] == 16 && (string?)runJson["schedule"] == "cosine"
+                  && (string?)runJson["best"] == "MAP50", $"run.json keeps the settings: {runJson}");
+            JsonNode[] Epochs() => [.. File.ReadAllLines(Path.Combine(run, "log.jsonl")).Select(l => JsonNode.Parse(l)!).Where(l => l["val_metrics"] is not null)];
+            var epochs = Epochs();
+            double[] map50 = [.. epochs.Select(e => (double)e["val_metrics"]!["map50"]!)], rates = [.. epochs.Select(e => (double)e["learning_rate"]!)];
+            int best = Enumerable.Range(0, map50.Length).Where(i => map50[i] == map50.Max()).MinBy(i => (double)epochs[i]["val_loss"]!) + 1;
+            Check(epochs.Length == 60 && (int)aligned["bestEpoch"]! == best && Math.Abs(map50.Max() - (double)aligned["metrics"]!["map50"]!) < 1e-6,
+                $"the best epoch is that of the highest map50 ({map50.Max()}) and of its equals the lowest loss, {best}: {aligned}");
+            Check(rates.Max() > 0.009 && rates[^1] < 0.0003 && rates[0] < 0.01, $"the rate warms up and falls: {rates[0]}, {rates.Max()}, {rates[^1]}");
+            var predicted = TrainCliJson(["predict", "-P", ImagePluginPath, package, .. Enumerable.Range(0, 12).Select(n => Path.Combine(folder, $"{n}.png")), "--threshold", "0.1", "-d", d]);
+            int found = 0, objects = 0;
+            for (int i = 0; i < 12; i++)
+            {
+                foreach (var truth in train[i].Objects)
+                {
+                    objects++;
+                    found += predicted["predictions"]![i]!["boxes"]!.AsArray().Any(b => (int)b!["class"]! == truth.Class
+                        && new BoundingBox((float)b["x"]!, (float)b["y"]!, (float)b["width"]!, (float)b["height"]!).IntersectionOverUnion(truth.Box) >= 0.5f) ? 1 : 0;
+                }
+            }
+
+            Check(found >= 0.9 * objects, $"the package, its decoder settings kept, finds {found} of {objects} objects");
+
+            // Two more epochs go on along the schedule of 62, near its end.
+            var resumed = TrainCli("resume", run, "-P", ImagePluginPath, "--epochs", "2", "-d", d);
+            var after = Epochs();
+            Check(resumed.Code == 0 && after.Length == 62 && (double)after[60]["learning_rate"]! < 0.0003, $"a resumed run goes on along its schedule: {resumed.Code} {resumed.Out} {resumed.Err}");
+
+            // The same by the head's anchors at rest, the metric every second epoch; the objective and the decoder settings from files.
+            string settings = Path.Combine(folder, "decoder.json"), file = Path.Combine(folder, "train-settings.json");
+            File.WriteAllText(settings, "{\"anchor\": 16}");
+            var text = TrainCli([.. common, "--decoder-settings", settings, "--matcher", "top-k", "--objective", "match-on=anchors, candidates=4, objectness-gamma=1", "--metric-every", "2", "--epochs", "4",
+                "--run", Path.Combine(folder, "run-anchors"), "-o", Path.Combine(folder, "anchors.ikm")]);
+            var logged = File.ReadAllLines(Path.Combine(folder, "run-anchors", "log.jsonl")).Select(l => JsonNode.Parse(l)!["val_metrics"]).Where(m => m is not null).ToArray();
+            Check(text.Code == 0 && text.Out.Contains("matcher top-k", StringComparison.Ordinal) && logged.Length == 4 && logged[0]!["map50"] is null && logged[1]!["map50"] is not null
+                  && logged[3]!["map50"] is not null, $"--metric-every 2: {text.Out} {text.Err}");
+
+            foreach (var (options, code, message) in new (string[], int, string)[]
+                     {
+                         (["--objective", "sharpness=2"], 2, "KEY one of match-on, positive"), (["--objective", "candidates=0"], 2, "at least 1"), (["--objective", "match-on=corners"], 2, "auto, predicted, anchors"),
+                         (["--objective", "positive=0.3"], 2, "at most positive"), (["--objective", "match-on=anchors"], 1, "gives its anchors"), (["--best", "map95"], 2, "map50"),
+                         (["--schedule", "sawtooth"], 2, "--schedule sawtooth"), (["--min-lr", "0.001"], 2, "needs --schedule"), (["--decoder-settings", "{"], 2, "--decoder-settings"),
+                         (["--decoder-settings", "{\"strides\": 8}"], 1, "strides"), (["--matcher", "nobody"], 2, "task-aligned"),
+                     })
+            {
+                var refused = TrainCli([.. common, .. options, "--epochs", "1"]);
+                Check(refused.Code == code && refused.Err.Contains(message, StringComparison.Ordinal), $"{string.Join(" ", options)}: {refused.Code} {refused.Err}");
+            }
+        }
+        finally
+        {
+            ImageFamilyPlugin.Unregister();
+            Directory.Delete(folder, true);
+        }
     }
 
     private static void CliVisionTrainDetector(Device device)

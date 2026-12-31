@@ -1,9 +1,34 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Runtime.ExceptionServices;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
+
+/// <summary>Which of a detector's boxes its matcher compares with the true ones (<see cref="DetectionObjectiveOptions.MatchOn"/>).</summary>
+public enum DetectionMatchBoxes
+{
+    /// <summary>The head's anchors when it gives them (<see cref="DetectionCandidates.Anchors"/>), else the predicted boxes; the predicted boxes for a matcher that reads those (<see cref="BoxMatchInputs.PredictedBoxes"/>).</summary>
+    Auto,
+
+    /// <summary>The boxes the network predicts at this step.</summary>
+    Predicted,
+
+    /// <summary>The head's anchors; a head without them is refused.</summary>
+    Anchors,
+}
+
+/// <summary>What the objectness term's sum is divided by (<see cref="DetectionObjectiveOptions.ObjectnessBalance"/>).</summary>
+public enum ObjectnessBalance
+{
+    /// <summary>The candidates scored, matched and background: with thousands of candidates an image, each object weighs next to nothing.</summary>
+    Candidates,
+
+    /// <summary>The matched candidates, as the box and class terms.</summary>
+    Matched,
+}
 
 /// <summary>How <see cref="DetectionObjective"/> matches and scores a detector's candidates; every name is a registry's.</summary>
 public sealed record DetectionObjectiveOptions
@@ -16,6 +41,9 @@ public sealed record DetectionObjectiveOptions
 
     /// <summary>The matcher's settings (default: thresholds 0.5 and 0.4, every truth keeping its best candidates).</summary>
     public BoxMatchOptions Match { get; init; } = new() { AllowLowQuality = true };
+
+    /// <summary>Which boxes the matcher compares with the true ones (default <see cref="DetectionMatchBoxes.Auto"/>: the head's anchors when it gives them).</summary>
+    public DetectionMatchBoxes MatchOn { get; init; } = DetectionMatchBoxes.Auto;
 
     /// <summary>The <see cref="VisionLosses"/> entry for the matched candidates' boxes against their truths' (default "giou").</summary>
     public string BoxLoss { get; init; } = "giou";
@@ -35,18 +63,29 @@ public sealed record DetectionObjectiveOptions
     /// <summary>The weight of the objectness term, when the head has one (default 1).</summary>
     public float ObjectnessWeight { get; init; } = 1f;
 
+    /// <summary>What the objectness term is divided by (default <see cref="ObjectnessBalance.Candidates"/>).</summary>
+    public ObjectnessBalance ObjectnessBalance { get; init; } = ObjectnessBalance.Candidates;
+
+    /// <summary>The objectness term's focal α, a matched candidate's share against a background one's 1 - α; below 0 (the default) both weigh 1.</summary>
+    public float ObjectnessAlpha { get; init; } = -1f;
+
+    /// <summary>The objectness term's focal γ: how much candidates already told apart are faded (default 0: a plain binary cross-entropy).</summary>
+    public float ObjectnessGamma { get; init; }
+
     /// <summary>Set matching: what the L1 term of the quality divides the corners by (the network input's size; default 1).</summary>
     public float Scale { get; init; } = 1f;
 }
 
 /// <summary>
 /// The training loss of a detector: its candidates (<see cref="DetectionCandidates"/>, from the head of
-/// its decoder, <see cref="IDetectionHeadKind"/>) matched to each image's true boxes by a registered <see cref="BoxMatchers">matcher</see>, then the
+/// its decoder, <see cref="IDetectionHeadKind"/>) matched to each image's true boxes by a registered <see cref="BoxMatchers">matcher</see>
+/// (their anchors, when the head gives them, or their predicted boxes: <see cref="DetectionObjectiveOptions.MatchOn"/>), then the
 /// matched candidates' boxes scored by a registered <see cref="VisionLosses">box loss</see> and the class logits by a
 /// registered class loss (one-hot targets: the matched truth's class, nothing for background), each summed over the
 /// candidates and divided by the matched count (at least 1). With an objectness logit the class loss reads the matched
-/// candidates only, and a binary cross-entropy teaches the objectness (matched 1, background 0, averaged over both);
-/// without one, every candidate not ignored learns its class scores. Candidates the matcher ignores count nowhere.
+/// candidates only, and a binary cross-entropy (focal with <see cref="DetectionObjectiveOptions.ObjectnessGamma"/>) teaches the
+/// objectness (background 0, matched 1 or the matcher's own target), divided as <see cref="DetectionObjectiveOptions.ObjectnessBalance"/>
+/// says; without one, every candidate not ignored learns its class scores. Candidates the matcher ignores count nowhere.
 /// </summary>
 public static class DetectionObjective
 {
@@ -54,7 +93,7 @@ public static class DetectionObjective
     /// The loss (a scalar with gradients to the candidates) of <paramref name="candidates"/> against each image's
     /// <paramref name="boxes"/> (in the network input's pixels) and <paramref name="labels"/>.
     /// </summary>
-    /// <exception cref="ArgumentException">The images disagree in number, or a label is not one of the candidates' classes.</exception>
+    /// <exception cref="ArgumentException">The images disagree in number, a label is not one of the candidates' classes, or the options match anchors the head does not give.</exception>
     public static Tensor Loss(DetectionCandidates candidates, IReadOnlyList<IReadOnlyList<BoundingBox>> boxes, IReadOnlyList<IReadOnlyList<int>> labels,
         DetectionObjectiveOptions? options = null)
     {
@@ -64,9 +103,10 @@ public static class DetectionObjective
         options ??= new DetectionObjectiveOptions();
         int n = candidates.Images, p = candidates.Candidates, c = candidates.Classes, rows = n * p;
         if (candidates.Boxes.Rank != 3 || candidates.Boxes.Shape[2] != 4 || candidates.ClassLogits.Rank != 3 || candidates.ClassLogits.Shape[0] != n
-            || candidates.ClassLogits.Shape[1] != p || candidates.Objectness is { } o && (o.Rank != 2 || o.Shape[0] != n || o.Shape[1] != p))
+            || candidates.ClassLogits.Shape[1] != p || candidates.Objectness is { } o && (o.Rank != 2 || o.Shape[0] != n || o.Shape[1] != p)
+            || !candidates.Anchors.IsEmpty && candidates.Anchors.Length != 4 * p)
         {
-            throw new ArgumentException("Detection candidates are boxes [N, P, 4], class logits [N, P, classes] and an objectness [N, P] or none.", nameof(candidates));
+            throw new ArgumentException("Detection candidates are boxes [N, P, 4], class logits [N, P, classes], an objectness [N, P] or none, and anchors [P, 4] or none.", nameof(candidates));
         }
 
         if (boxes.Count != n || labels.Count != n)
@@ -74,76 +114,43 @@ public static class DetectionObjective
             throw new ArgumentException($"{n} images of candidates, {boxes.Count} of boxes and {labels.Count} of labels.");
         }
 
-        var matcher = BoxMatchers.Get(options.Matcher);
-        bool set = string.Equals(options.Matcher, BoxMatchers.Hungarian, StringComparison.OrdinalIgnoreCase);
-        float[] predicted = candidates.Boxes.ToArray();
-        float[]? probabilities = set ? [.. candidates.ClassLogits.ToArray().Select(v => 1f / (1f + PortableMathF.Exp(-v)))] : null;
-        bool objectness = candidates.Objectness is not null;
-
-        var boxTargets = new float[rows * 4];
-        var boxWeights = new float[rows];
-        var classTargets = new float[rows * c];
-        var classWeights = new float[rows * c];
-        var objectTargets = new float[rows];
-        var objectWeights = new float[rows];
-        int matched = 0;
         for (int i = 0; i < n; i++)
         {
-            var truths = boxes[i];
-            var classes = labels[i];
-            if (truths.Count != classes.Count || classes.Any(k => (uint)k >= (uint)c))
+            if (boxes[i].Count != labels[i].Count || labels[i].Any(k => (uint)k >= (uint)c))
             {
-                throw new ArgumentException($"Image {i}: {truths.Count} boxes and {classes.Count} labels, each a class below {c}.");
+                throw new ArgumentException($"Image {i}: {boxes[i].Count} boxes and {labels[i].Count} labels, each a class below {c}.");
             }
+        }
 
-            var mine = new BoundingBox[p];
-            for (int k = 0; k < p; k++)
+        var assignments = Match(candidates, boxes, labels, options);
+        int matched = 0, ignored = 0;
+        foreach (var assignment in assignments)
+        {
+            foreach (int m in assignment is null ? [] : assignment.Matches)
             {
-                int at = (i * p + k) * 4;
-                mine[k] = BoundingBox.FromCorners(predicted[at], predicted[at + 1], predicted[at + 2], predicted[at + 3]);
+                matched += m >= 0 ? 1 : 0;
+                ignored += m == BoxMatchers.Ignored ? 1 : 0;
             }
+        }
 
-            int[] match;
-            if (truths.Count == 0)
+        // The matched rows with what they learn: only they are read back from the outputs, so a step's targets are as large
+        // as its objects, not as its candidates.
+        var index = new int[matched];
+        var boxTargets = new float[matched * 4];
+        for (int i = 0, at = 0; i < n; i++)
+        {
+            var matches = assignments[i]?.Matches ?? [];
+            for (int k = 0; k < matches.Length; k++)
             {
-                match = new int[p];
-                Array.Fill(match, BoxMatchers.Negative);
-            }
-            else
-            {
-                var quality = set
-                    ? BoxMatching.SetPredictionQuality(probabilities.AsSpan(i * p * c, p * c), c, mine, classes, truths, scale: options.Scale)
-                    : Overlaps(mine, truths);
-                match = matcher.Match(quality, p, truths.Count, options.Match);
-            }
-
-            for (int k = 0; k < p; k++)
-            {
-                int row = i * p + k, m = match[k];
-                if (m < 0)
+                if (matches[k] < 0)
                 {
-                    predicted.AsSpan(4 * row, 4).CopyTo(boxTargets.AsSpan(4 * row));   // its own box: not scored (weight 0), and finite
+                    continue;
                 }
 
-                if (m >= 0)
-                {
-                    var truth = truths[m];
-                    (boxTargets[4 * row], boxTargets[4 * row + 1], boxTargets[4 * row + 2], boxTargets[4 * row + 3]) = (truth.X, truth.Y, truth.Right, truth.Bottom);
-                    matched++;
-                    boxWeights[row] = 1f;
-                    objectTargets[row] = 1f;
-                    objectWeights[row] = 1f;
-                    classTargets[row * c + classes[m]] = 1f;
-                    classWeights.AsSpan(row * c, c).Fill(1f);
-                }
-                else if (m == BoxMatchers.Negative)
-                {
-                    objectWeights[row] = 1f;
-                    if (!objectness)
-                    {
-                        classWeights.AsSpan(row * c, c).Fill(1f);
-                    }
-                }
+                var truth = boxes[i][matches[k]];
+                index[at] = i * p + k;
+                (boxTargets[4 * at], boxTargets[4 * at + 1], boxTargets[4 * at + 2], boxTargets[4 * at + 3]) = (truth.X, truth.Y, truth.Right, truth.Bottom);
+                at++;
             }
         }
 
@@ -152,55 +159,254 @@ public static class DetectionObjective
         var device = candidates.Boxes.Device;
         float normalizer = Math.Max(1, matched);
         var lossOptions = options.Losses with { Reduction = LossReduction.None };
-        var boxLoss = VisionLosses.Get(options.BoxLoss).Compute(candidates.Boxes.Reshape(rows, 4), Tensor.From(boxTargets, [rows, 4], device), lossOptions);
-        var classLoss = VisionLosses.Get(options.ClassLoss).Compute(candidates.ClassLogits.Reshape(rows, c), Tensor.From(classTargets, [rows, c], device), lossOptions);
-        var total = Weighted(boxLoss, boxWeights, rows, device) * (options.BoxWeight / normalizer)
-                    + Weighted(classLoss, classWeights, rows, device) * (options.ClassWeight / normalizer);
+        var boxRows = candidates.Boxes.Reshape(rows, 4);
+        var classRows = candidates.ClassLogits.Reshape(rows, c);
+        var picked = matched == 0 ? null : Tensor.Indices(index, device);
+        var total = picked is null ? boxRows.Sum() * 0f                            // nothing matched: the boxes learn nothing, and stay in the graph
+            : Total(VisionLosses.Get(options.BoxLoss).Compute(boxRows.EmbeddingLookup(picked), Tensor.From(boxTargets, [matched, 4], device), lossOptions), matched)
+              * (options.BoxWeight / normalizer);
+        var classLoss = VisionLosses.Get(options.ClassLoss);
         if (candidates.Objectness is not { } logits)
         {
-            return total;
+            return total + AllClasses(classLoss, classRows, assignments, labels, p, c, ignored, lossOptions) * (options.ClassWeight / normalizer);
         }
 
-        var objectLoss = DetectionLosses.Focal(logits, Tensor.From(objectTargets, [n, p], device), alpha: -1f, gamma: 0f, LossReduction.None);   // binary cross-entropy
-        return total + Weighted(objectLoss, objectWeights, rows, device) * (options.ObjectnessWeight / Math.Max(1f, objectWeights.Sum()));
-    }
-
-    // Σ loss · weight: the weights given per value of the loss, or per candidate row and spread over that row's values.
-    private static Tensor Weighted(Tensor loss, float[] weights, int rows, Device device)
-    {
-        int per = loss.Size / Math.Max(1, rows);
-        if (per * rows != loss.Size || weights.Length != loss.Size && weights.Length != rows)
+        if (picked is null)
         {
-            throw new InvalidOperationException($"A loss of {loss.Size} values for {rows} candidates.");
+            total += classRows.Sum() * 0f;
         }
-
-        float[] spread = weights.Length == loss.Size ? weights : [.. Enumerable.Range(0, loss.Size).Select(j => weights[j / per])];
-        return (loss * Tensor.From(spread, loss.Shape, device)).Sum();
-    }
-
-    // The IoU of every candidate with every truth; a truth that no candidate overlaps is scored by its generalized IoU less
-    // 1 (below 0, so only a matcher's low-quality rule can match it, to its nearest candidate).
-    private static float[] Overlaps(IReadOnlyList<BoundingBox> candidates, IReadOnlyList<BoundingBox> truths)
-    {
-        var quality = BoxMatching.IouMatrix(candidates, truths);
-        int g = truths.Count;
-        for (int j = 0; j < g; j++)
+        else
         {
-            bool overlapped = false;
-            for (int k = 0; k < candidates.Count && !overlapped; k++)
+            var targets = new float[matched * c];
+            for (int k = 0; k < matched; k++)
             {
-                overlapped = quality[k * g + j] > 0;
+                int i = index[k] / p;
+                targets[k * c + labels[i][assignments[i]!.Matches[index[k] - i * p]]] = 1f;
             }
 
-            if (!overlapped)
+            total += Total(classLoss.Compute(classRows.EmbeddingLookup(picked), Tensor.From(targets, [matched, c], device), lossOptions), matched) * (options.ClassWeight / normalizer);
+        }
+
+        // The objectness of every candidate not ignored: 0 for the background, 1 (or the matcher's own target) for a match.
+        float[] rented = ArrayPool<float>.Shared.Rent(rows);
+        try
+        {
+            var values = rented.AsSpan(0, rows);
+            values.Clear();
+            foreach (int row in index)
             {
-                for (int k = 0; k < candidates.Count; k++)
+                values[row] = assignments[row / p]!.Targets?[row % p] ?? 1f;
+            }
+
+            var objectLoss = DetectionLosses.Focal(logits, Tensor.From(values, [n, p], device), options.ObjectnessAlpha, options.ObjectnessGamma, LossReduction.None);
+            if (ignored > 0)
+            {
+                values.Fill(1f);
+                for (int i = 0; i < n; i++)
                 {
-                    quality[k * g + j] = BoxMatching.GeneralizedIou(candidates[k], truths[j]) - 1f;
+                    var matches = assignments[i]?.Matches ?? [];
+                    for (int k = 0; k < matches.Length; k++)
+                    {
+                        if (matches[k] == BoxMatchers.Ignored)
+                        {
+                            values[i * p + k] = 0f;
+                        }
+                    }
+                }
+
+                objectLoss *= Tensor.From(values, [n, p], device);
+            }
+
+            float over = options.ObjectnessBalance == ObjectnessBalance.Matched ? normalizer : Math.Max(1, rows - ignored);
+            return total + objectLoss.Sum() * (options.ObjectnessWeight / over);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
+    }
+
+    // Whether the matcher compares the head's anchors, not its predictions, with the true boxes.
+    private static bool OnAnchors(DetectionCandidates candidates, IBoxMatcher matcher, DetectionObjectiveOptions options)
+    {
+        bool predictions = (matcher.Reads & BoxMatchInputs.PredictedBoxes) != 0;
+        if (options.MatchOn == DetectionMatchBoxes.Anchors && (predictions || candidates.Anchors.IsEmpty))
+        {
+            throw new ArgumentException(predictions ? $"The box matcher '{matcher.Name}' matches the predicted boxes; it does not take MatchOn = Anchors."
+                : "MatchOn = Anchors needs a head that gives its anchors (DetectionCandidates.Anchors); this one gives none.", nameof(options));
+        }
+
+        return options.MatchOn != DetectionMatchBoxes.Predicted && !predictions && !candidates.Anchors.IsEmpty;
+    }
+
+    // Each image's assignment (null for one without objects: all background), the images spread over the CPU's threads for
+    // the library's own matchers (an app's is called for one image after another).
+    private static BoxAssignment?[] Match(DetectionCandidates candidates, IReadOnlyList<IReadOnlyList<BoundingBox>> boxes, IReadOnlyList<IReadOnlyList<int>> labels,
+        DetectionObjectiveOptions options)
+    {
+        int n = candidates.Images, p = candidates.Candidates, c = candidates.Classes;
+        var matcher = BoxMatchers.Get(options.Matcher);
+        bool library = BoxMatchers.Origin(options.Matcher) == Overrides.Library;
+        bool set = string.Equals(options.Matcher, BoxMatchers.Hungarian, StringComparison.OrdinalIgnoreCase);
+        bool scored = !set && (matcher.Reads & BoxMatchInputs.Scores) != 0;
+        bool onAnchors = OnAnchors(candidates, matcher, options);
+        var assignments = new BoxAssignment?[n];
+        if (p == 0 || boxes.All(b => b.Count == 0))
+        {
+            return assignments;
+        }
+
+        ReadOnlyMemory<float> corners = onAnchors ? candidates.Anchors : candidates.Boxes.ToArray();
+        float[]? logits = set || scored ? candidates.ClassLogits.ToArray() : null, objectness = scored ? candidates.Objectness?.ToArray() : null;
+        if (library && n > 1)
+        {
+            try
+            {
+                Parallel.For(0, n, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, ComputeResources.MaxCpuThreads) }, Assign);
+            }
+            catch (AggregateException e) when (e.InnerExceptions.Count > 0)
+            {
+                ExceptionDispatchInfo.Throw(e.InnerExceptions[0]);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                Assign(i);
+            }
+        }
+
+        return assignments;
+
+        void Assign(int i)
+        {
+            var truths = boxes[i];
+            int g = truths.Count, pairs = p * g;
+            if (g == 0)
+            {
+                return;
+            }
+
+            var mine = corners.Slice(onAnchors ? 0 : 4 * i * p, 4 * p);
+            if (set)
+            {
+                var predicted = new BoundingBox[p];
+                for (int k = 0; k < p; k++)
+                {
+                    predicted[k] = BoundingBox.FromCorners(mine.Span[4 * k], mine.Span[4 * k + 1], mine.Span[4 * k + 2], mine.Span[4 * k + 3]);
+                }
+
+                var probabilities = new float[p * c];
+                for (int k = 0; k < probabilities.Length; k++)
+                {
+                    probabilities[k] = Sigmoid(logits![i * p * c + k]);
+                }
+
+                assignments[i] = BoxMatchers.Assign(matcher, new BoxMatchRequest(
+                    BoxMatching.SetPredictionQuality(probabilities, c, predicted, labels[i], truths, scale: options.Scale), p, g, options.Match) { Anchors = candidates.Anchors });
+                return;
+            }
+
+            // The library's matchers keep nothing of a request, so its matrices come from the pool.
+            float[] quality = library ? ArrayPool<float>.Shared.Rent(pairs) : new float[pairs];
+            float[]? scores = !scored ? null : library ? ArrayPool<float>.Shared.Rent(pairs) : new float[pairs];
+            try
+            {
+                BoxMatching.Overlaps(mine.Span, truths, quality.AsSpan(0, pairs));
+                if (scores is not null)
+                {
+                    for (int k = 0; k < p; k++)
+                    {
+                        int row = i * p + k;
+                        float seen = objectness is null ? 1f : Sigmoid(objectness[row]);
+                        for (int j = 0; j < g; j++)
+                        {
+                            // A pair without overlap ranks by nearness alone: its score is not read.
+                            scores[k * g + j] = quality[k * g + j] > 0 ? seen * Sigmoid(logits![row * c + labels[i][j]]) : 0f;
+                        }
+                    }
+                }
+
+                var truthCorners = new float[4 * g];
+                for (int j = 0; j < g; j++)
+                {
+                    (truthCorners[4 * j], truthCorners[4 * j + 1], truthCorners[4 * j + 2], truthCorners[4 * j + 3]) = (truths[j].X, truths[j].Y, truths[j].Right, truths[j].Bottom);
+                }
+
+                assignments[i] = BoxMatchers.Assign(matcher, new BoxMatchRequest(quality.AsMemory(0, pairs), p, g, options.Match)
+                {
+                    Anchors = candidates.Anchors, TruthBoxes = truthCorners, Scores = scores is null ? default : scores.AsMemory(0, pairs),
+                });
+            }
+            finally
+            {
+                if (library)
+                {
+                    ArrayPool<float>.Shared.Return(quality);
+                    if (scores is not null)
+                    {
+                        ArrayPool<float>.Shared.Return(scores);
+                    }
                 }
             }
         }
-
-        return quality;
     }
+
+    // The class loss of a head without an objectness: every candidate not ignored against its truth's class (one-hot, or the
+    // matcher's target for it), the background against none.
+    private static Tensor AllClasses(IVisionLoss loss, Tensor classRows, BoxAssignment?[] assignments, IReadOnlyList<IReadOnlyList<int>> labels, int p, int c, int ignored,
+        VisionLossOptions options)
+    {
+        int kept = assignments.Length * p - ignored;
+        if (kept == 0)
+        {
+            return classRows.Sum() * 0f;
+        }
+
+        int[]? index = ignored == 0 ? null : new int[kept];
+        float[] rented = ArrayPool<float>.Shared.Rent(kept * c);
+        try
+        {
+            var targets = rented.AsSpan(0, kept * c);
+            targets.Clear();
+            for (int i = 0, at = 0; i < assignments.Length; i++)
+            {
+                var assignment = assignments[i];
+                for (int k = 0; k < p; k++)
+                {
+                    int m = assignment?.Matches[k] ?? BoxMatchers.Negative;
+                    if (m == BoxMatchers.Ignored)
+                    {
+                        continue;
+                    }
+
+                    if (m >= 0)
+                    {
+                        targets[at * c + labels[i][m]] = assignment!.Targets?[k] ?? 1f;
+                    }
+
+                    if (index is not null)
+                    {
+                        index[at] = i * p + k;
+                    }
+
+                    at++;
+                }
+            }
+
+            var logits = index is null ? classRows : classRows.EmbeddingLookup(Tensor.Indices(index, classRows.Device));
+            return Total(loss.Compute(logits, Tensor.From(targets, [kept, c], classRows.Device), options), kept);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
+    }
+
+    // Σ loss, which has a value (or several) for each of the rows.
+    private static Tensor Total(Tensor loss, int rows) => loss.Size % rows == 0 ? loss.Sum()
+        : throw new InvalidOperationException($"A loss of {loss.Size} values for {rows} candidates.");
+
+    private static float Sigmoid(float x) => 1f / (1f + PortableMathF.Exp(-x));
 }

@@ -102,7 +102,8 @@ public sealed class OnnxBackboneFamily : IImageModelFamily
 /// <summary>
 /// The grid detector's training head (<see cref="IDetectionHeadKind.CreateHead"/>, of its decoder's kind): the outputs [N, 5 + C, rows,
 /// columns] read as <see cref="GridDecoder"/> reads them, as tensors: each cell's box centre ((g + σ(t)) · stride), size
-/// (e^t · stride) as corners, its objectness logit and its class logits.
+/// (e^t · stride) as corners, its objectness logit and its class logits. With an "anchor" setting the sizes start from that
+/// many pixels instead of the stride, and each cell gives its square of that size as its anchor.
 /// </summary>
 public static class GridHead
 {
@@ -119,6 +120,7 @@ public static class GridHead
             }
 
             int n = outputs.Shape[0], width = outputs.Shape[1], rows = outputs.Shape[2], columns = outputs.Shape[3], cells = rows * columns;
+            float? anchor = context.Settings["anchor"] is JsonValue a ? (float)a : null;
             float stride = configured ?? (context.InputHeight > 0 ? context.InputHeight / (float)rows
                 : throw new InvalidOperationException("The grid head needs a stride setting or the network's input size."));
             var flat = outputs.Reshape(n, width, cells);
@@ -132,11 +134,15 @@ public static class GridHead
 
             var cx = (Row(0).Sigmoid() + Tensor.From(gx, [n, cells], outputs.Device)) * stride;
             var cy = (Row(1).Sigmoid() + Tensor.From(gy, [n, cells], outputs.Device)) * stride;
-            var halfWidth = Row(2).Exp() * (stride / 2);
-            var halfHeight = Row(3).Exp() * (stride / 2);
+            var halfWidth = Row(2).Exp() * ((anchor ?? stride) / 2);
+            var halfHeight = Row(3).Exp() * ((anchor ?? stride) / 2);
             var boxes = Tensor.Stack([cx - halfWidth, cy - halfHeight, cx + halfWidth, cy + halfHeight], dim: 2);
             var classes = flat.Narrow(1, 5, width - 5).Permute(0, 2, 1);
-            return new DetectionCandidates(boxes, classes, Row(4));
+            float[] anchors = anchor is not { } side ? [] : [.. Enumerable.Range(0, cells).SelectMany(i => new[]
+            {
+                (gx[i] + 0.5f) * stride - side / 2, (gy[i] + 0.5f) * stride - side / 2, (gx[i] + 0.5f) * stride + side / 2, (gy[i] + 0.5f) * stride + side / 2,
+            })];
+            return new DetectionCandidates(boxes, classes, Row(4)) { Anchors = anchors };
         };
     }
 }

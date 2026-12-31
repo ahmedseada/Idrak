@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Numerics;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
@@ -110,19 +112,25 @@ public static class BoxMatching
                 : max < options.PositiveThreshold ? BoxMatchers.Ignored : argmax;
         }
 
-        if (options.AllowLowQuality)
+        if (options.AllowLowQuality && truths > 0)
         {
-            for (int g = 0; g < truths; g++)
+            var top = new float[truths];                                          // each truth's best quality
+            Array.Fill(top, float.NegativeInfinity);
+            for (int p = 0; p < predictions; p++)
             {
-                float max = float.NegativeInfinity;
-                for (int p = 0; p < predictions; p++)
+                var row = q.Slice(p * truths, truths);
+                for (int g = 0; g < row.Length; g++)
                 {
-                    max = Math.Max(max, q[p * truths + g]);
+                    top[g] = Math.Max(top[g], row[g]);
                 }
+            }
 
-                for (int p = 0; p < predictions && !float.IsNegativeInfinity(max); p++)
+            for (int p = 0; p < predictions; p++)
+            {
+                var row = q.Slice(p * truths, truths);
+                for (int g = 0; g < row.Length; g++)
                 {
-                    if (q[p * truths + g] == max)
+                    if (row[g] == top[g] && !float.IsNegativeInfinity(top[g]))
                     {
                         matches[p] = best[p];
                     }
@@ -131,6 +139,337 @@ public static class BoxMatching
         }
 
         return matches;
+    }
+
+    /// <summary>
+    /// "top-k": each truth its <see cref="BoxMatchOptions.Candidates"/> best predictions, those that have at least
+    /// <see cref="BoxMatchOptions.QualityShare"/> of its best one's quality (or <see cref="BoxMatchOptions.PositiveThreshold"/>
+    /// when that is less); a truth nothing overlaps (a best quality of 0 or below) its best prediction alone. A prediction
+    /// several truths pick goes to the one it fits best, and a truth left with none takes one back from a truth that has
+    /// others. Of the rest, those with a quality of at least <see cref="BoxMatchOptions.NegativeThreshold"/> are ignored.
+    /// </summary>
+    public static int[] MatchTopK(ReadOnlyMemory<float> quality, int predictions, int truths, BoxMatchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        RequireCandidates(options);
+        if (predictions == 0 || truths == 0)
+        {
+            var none = new int[predictions];
+            Array.Fill(none, BoxMatchers.Negative);
+            return none;
+        }
+
+        var q = quality.Span;
+        var picked = Best(q, predictions, truths, options.Candidates);
+        int k = picked.Length / truths;
+        for (int g = 0; g < truths; g++)
+        {
+            if (picked[g * k] < 0)
+            {
+                continue;
+            }
+
+            float top = q[picked[g * k] * truths + g], least = top <= 0 ? top : Math.Min(options.PositiveThreshold, options.QualityShare * top);
+            for (int i = 1; i < k; i++)
+            {
+                int p = picked[g * k + i];
+                if (p >= 0 && (top <= 0 || q[p * truths + g] < least))
+                {
+                    picked[g * k + i] = -1;
+                }
+            }
+        }
+
+        var matches = Share(q, predictions, truths, picked, k);
+        for (int p = 0; p < predictions; p++)
+        {
+            if (matches[p] < 0)
+            {
+                float max = float.NegativeInfinity;
+                foreach (float v in q.Slice(p * truths, truths))
+                {
+                    max = v > max ? v : max;
+                }
+
+                matches[p] = max >= options.NegativeThreshold ? BoxMatchers.Ignored : BoxMatchers.Negative;
+            }
+        }
+
+        return matches;
+    }
+
+    /// <summary>"task-aligned" on a quality matrix alone, every score taken as 1: <see cref="AssignAligned"/>'s matches.</summary>
+    public static int[] MatchAligned(ReadOnlyMemory<float> quality, int predictions, int truths, BoxMatchOptions options) =>
+        AssignAligned(new BoxMatchRequest(quality, predictions, truths, options)).Matches;
+
+    /// <summary>
+    /// "task-aligned" (TOOD, Feng et al. 2021, arXiv:2108.07755): each truth the <see cref="BoxMatchOptions.Candidates"/>
+    /// predictions of its highest t = score^a · IoU^b (<see cref="BoxMatchOptions.ScorePower"/>,
+    /// <see cref="BoxMatchOptions.OverlapPower"/>; the score its class gets, the IoU of the predicted box), among those whose
+    /// anchor has its centre in the truth, with the nearest anchors added when fewer than that have; every prediction when
+    /// the request has no anchors. A prediction several truths pick goes to the one it overlaps most, and a truth left with
+    /// none takes one back. A match learns a confidence of t over its truth's highest t, times its truth's highest IoU; every
+    /// other prediction is a negative.
+    /// </summary>
+    public static BoxAssignment AssignAligned(BoxMatchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var options = request.Options;
+        RequireCandidates(options);
+        int predictions = request.Predictions, truths = request.Truths, pairs = predictions * truths;
+        var targets = new float[predictions];
+        if (pairs == 0)
+        {
+            var none = new int[predictions];
+            Array.Fill(none, BoxMatchers.Negative);
+            return new BoxAssignment(none, targets);
+        }
+
+        var q = request.Quality.Span;
+        var scores = request.Scores.Span;
+        float[] rented = ArrayPool<float>.Shared.Rent(pairs);
+        try
+        {
+            var t = rented.AsSpan(0, pairs);
+            Allowed(request, options.Candidates, t);
+            for (int i = 0; i < pairs; i++)
+            {
+                if (t[i] == 0)
+                {
+                    // An overlap counts by score and IoU; without one (0, or below 0 where nothing overlaps the truth) by nearness.
+                    t[i] = q[i] > 0 ? (scores.IsEmpty ? 1f : PortableMathF.Pow(scores[i], options.ScorePower)) * PortableMathF.Pow(q[i], options.OverlapPower) : q[i];
+                }
+            }
+
+            var picked = Best(t, predictions, truths, options.Candidates);
+            int k = picked.Length / truths;
+            var matches = Share(q, predictions, truths, picked, k);
+            for (int g = 0; g < truths; g++)
+            {
+                float top = 0, overlap = 0;
+                for (int i = 0; i < k && picked[g * k + i] >= 0; i++)
+                {
+                    int at = picked[g * k + i] * truths + g;
+                    (top, overlap) = (Math.Max(top, t[at]), Math.Max(overlap, q[at]));
+                }
+
+                for (int i = 0; i < k && picked[g * k + i] >= 0; i++)
+                {
+                    int p = picked[g * k + i];
+                    if (matches[p] == g && top > 0)
+                    {
+                        targets[p] = Math.Clamp(t[p * truths + g] / top * overlap, 0f, 1f);
+                    }
+                }
+            }
+
+            return new BoxAssignment(matches, targets);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
+    }
+
+    private static void RequireCandidates(BoxMatchOptions options)
+    {
+        if (options.Candidates < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.Candidates, "Candidates is at least 1: each truth is given that many predictions at most.");
+        }
+    }
+
+    // 0 for each pair whose anchor has its centre inside the truth (or is among the truth's `least` nearest, when fewer than
+    // that have), -∞ for the others; 0 for every pair when the request has no anchors.
+    private static void Allowed(BoxMatchRequest request, int least, Span<float> pairs)
+    {
+        pairs.Clear();
+        if (request.Anchors.IsEmpty || request.TruthBoxes.IsEmpty)
+        {
+            return;
+        }
+
+        int predictions = request.Predictions, truths = request.Truths;
+        ReadOnlySpan<float> anchors = request.Anchors.Span, boxes = request.TruthBoxes.Span;
+        var inside = new int[truths];
+        for (int p = 0; p < predictions; p++)
+        {
+            float x = (anchors[4 * p] + anchors[4 * p + 2]) / 2, y = (anchors[4 * p + 1] + anchors[4 * p + 3]) / 2;
+            for (int g = 0; g < truths; g++)
+            {
+                bool within = x > boxes[4 * g] && x < boxes[4 * g + 2] && y > boxes[4 * g + 1] && y < boxes[4 * g + 3];
+                pairs[p * truths + g] = within ? 0f : float.NegativeInfinity;
+                inside[g] += within ? 1 : 0;
+            }
+        }
+
+        if (inside.All(n => n >= least))
+        {
+            return;
+        }
+
+        // The nearest anchors of the truths too small to hold enough centres: their negated distances, ranked as qualities.
+        int[] small = [.. Enumerable.Range(0, truths).Where(g => inside[g] < least)];
+        float[] rented = ArrayPool<float>.Shared.Rent(predictions * small.Length);
+        try
+        {
+            var near = rented.AsSpan(0, predictions * small.Length);
+            for (int p = 0; p < predictions; p++)
+            {
+                float x = (anchors[4 * p] + anchors[4 * p + 2]) / 2, y = (anchors[4 * p + 1] + anchors[4 * p + 3]) / 2;
+                for (int s = 0; s < small.Length; s++)
+                {
+                    int g = small[s];
+                    float dx = x - (boxes[4 * g] + boxes[4 * g + 2]) / 2, dy = y - (boxes[4 * g + 1] + boxes[4 * g + 3]) / 2;
+                    near[p * small.Length + s] = -(dx * dx + dy * dy);
+                }
+            }
+
+            var nearest = Best(near, predictions, small.Length, least);
+            int k = nearest.Length / small.Length;
+            for (int i = 0; i < nearest.Length; i++)
+            {
+                if (nearest[i] >= 0)
+                {
+                    pairs[nearest[i] * truths + small[i / k]] = 0f;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
+    }
+
+    // For each truth its k best predictions (highest first, the first of equals; -1 where there are fewer), [truths, k] with k
+    // at most the predictions; pairs of -∞ or NaN are never picked. One walk of the matrix in its order.
+    private static int[] Best(ReadOnlySpan<float> quality, int predictions, int truths, int k)
+    {
+        k = Math.Min(k, predictions);
+        var index = new int[truths * k];
+        var value = new float[truths * k];
+        Array.Fill(index, -1);
+        Array.Fill(value, float.NegativeInfinity);
+        for (int p = 0; p < predictions; p++)
+        {
+            var row = quality.Slice(p * truths, truths);
+            for (int g = 0; g < row.Length; g++)
+            {
+                int first = g * k, at = first + k - 1;
+                float v = row[g];
+                if (!(v > value[at]))
+                {
+                    continue;
+                }
+
+                for (; at > first && v > value[at - 1]; at--)
+                {
+                    (value[at], index[at]) = (value[at - 1], index[at - 1]);
+                }
+
+                (value[at], index[at]) = (v, p);
+            }
+        }
+
+        return index;
+    }
+
+    // Each prediction's truth from the truths' picks [truths, k]: of several, the one of its highest quality (the first of
+    // equals); a truth all of whose picks went to others takes its best one back from a truth that keeps another.
+    private static int[] Share(ReadOnlySpan<float> quality, int predictions, int truths, int[] picked, int k)
+    {
+        var matches = new int[predictions];
+        Array.Fill(matches, BoxMatchers.Negative);
+        var held = new int[truths];
+        for (int i = 0; i < picked.Length; i++)
+        {
+            int g = i / k, p = picked[i];
+            if (p < 0)
+            {
+                continue;
+            }
+
+            int other = matches[p];
+            if (other < 0 || quality[p * truths + g] > quality[p * truths + other])
+            {
+                matches[p] = g;
+                held[g]++;
+                if (other >= 0)
+                {
+                    held[other]--;
+                }
+            }
+        }
+
+        for (int g = 0; g < truths; g++)
+        {
+            for (int i = 0; i < k && held[g] == 0; i++)
+            {
+                int p = picked[g * k + i];
+                if (p >= 0 && held[matches[p]] > 1)
+                {
+                    held[matches[p]]--;
+                    matches[p] = g;
+                    held[g] = 1;
+                }
+            }
+        }
+
+        return matches;
+    }
+
+    /// <summary>
+    /// The IoU of every candidate (corners, [candidates, 4]) with every truth, [candidates, truths]: <see cref="IouMatrix"/>'s
+    /// values, the truths a vector at a time. A truth no candidate overlaps is scored by its generalized IoU less 1 (below 0,
+    /// so only a matcher that gives every truth a candidate matches it, to its nearest).
+    /// </summary>
+    internal static void Overlaps(ReadOnlySpan<float> candidates, IReadOnlyList<BoundingBox> truths, Span<float> quality)
+    {
+        int predictions = candidates.Length / 4, count = truths.Count, width = Vector<float>.Count;
+        var sides = new float[count * 5];                                         // the truths by side: left, top, right, bottom, area
+        for (int g = 0; g < count; g++)
+        {
+            var b = truths[g];
+            (sides[g], sides[count + g], sides[2 * count + g], sides[3 * count + g], sides[4 * count + g]) = (b.X, b.Y, b.Right, b.Bottom, b.Area);
+        }
+
+        ReadOnlySpan<float> left = sides.AsSpan(0, count), top = sides.AsSpan(count, count), right = sides.AsSpan(2 * count, count), bottom = sides.AsSpan(3 * count, count),
+            areas = sides.AsSpan(4 * count, count);
+        var highest = new float[count];
+        for (int p = 0; p < predictions; p++)
+        {
+            var box = BoundingBox.FromCorners(candidates[4 * p], candidates[4 * p + 1], candidates[4 * p + 2], candidates[4 * p + 3]);
+            var row = quality.Slice(p * count, count);
+            float x = box.X, y = box.Y, r = box.Right, b = box.Bottom, area = box.Area;
+            int g = 0;
+            for (; g <= count - width; g += width)
+            {
+                var w = Vector.Max(Vector<float>.Zero, Vector.Min(new Vector<float>(r), new Vector<float>(right[g..])) - Vector.Max(new Vector<float>(x), new Vector<float>(left[g..])));
+                var h = Vector.Max(Vector<float>.Zero, Vector.Min(new Vector<float>(b), new Vector<float>(bottom[g..])) - Vector.Max(new Vector<float>(y), new Vector<float>(top[g..])));
+                var intersection = w * h;
+                var union = new Vector<float>(area) + new Vector<float>(areas[g..]) - intersection;
+                var iou = Vector.ConditionalSelect(Vector.GreaterThan(union, Vector<float>.Zero), intersection / union, Vector<float>.Zero);
+                iou.CopyTo(row[g..]);
+                Vector.Max(iou, new Vector<float>(highest, g)).CopyTo(highest, g);
+            }
+
+            for (; g < count; g++)
+            {
+                row[g] = box.IntersectionOverUnion(truths[g]);
+                highest[g] = Math.Max(highest[g], row[g]);
+            }
+        }
+
+        for (int g = 0; g < count; g++)
+        {
+            if (!(highest[g] > 0))
+            {
+                for (int p = 0; p < predictions; p++)
+                {
+                    quality[p * count + g] = GeneralizedIou(BoundingBox.FromCorners(candidates[4 * p], candidates[4 * p + 1], candidates[4 * p + 2], candidates[4 * p + 3]), truths[g]) - 1f;
+                }
+            }
+        }
     }
 
     /// <summary>

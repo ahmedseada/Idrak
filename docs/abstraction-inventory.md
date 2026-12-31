@@ -604,7 +604,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 
 | Type | Kind | Visibility | Mentions | Implementations | Registered | Users | Belongs in |
 |---|---|---|---|---|---|---|---|
-| `Idrak.Vision.Abstractions.BoxMatchers` | registry | public | — |  | hungarian, iou-threshold | Vision | Vision |
+| `Idrak.Vision.Abstractions.BoxMatchers` | registry | public | — |  | hungarian, iou-threshold, task-aligned, top-k | Vision | Vision |
 | `Idrak.Vision.Abstractions.DetectionDecoders` | registry | public | — |  | boxes-scores | Vision | Vision |
 | `Idrak.Vision.Abstractions.IBoxMatcher` | interface | public | — | BoxMatchers.Matcher |  | Vision | Vision |
 | `Idrak.Vision.Abstractions.IDetectionDecoderKind` | interface | public | — | BoxesScoresDecoder, DetectionDecoders.GuardedHeadKind, DetectionDecoders.GuardedKind |  | Vision | Vision |

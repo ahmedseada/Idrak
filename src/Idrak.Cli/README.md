@@ -463,6 +463,19 @@ folders, `images/` and `masks/`, or COCO, YOLO and Pascal VOC annotations (`--da
 threads (`--augment "flip, rotation(degrees=10)"`), and takes `--loss`, `--matcher`, `--metric` (accuracy, miou, coco,
 voc) and `--eval`; a fine-tuned model's weights go to an .ikw that `idrak predict --weights` reads.
 
+What a detector learns from is settable. `--matcher` picks the rule that gives each true box its candidates:
+`iou-threshold` (the default), `top-k`, `task-aligned` or `hungarian`; `--objective "KEY=VALUE, ..."` sets the rule and the
+losses (`match-on` the head's anchors or its predictions, the thresholds, the candidates a box gets, the weights, and
+`objectness-balance=matched`, which keeps small objects from being drowned by thousands of background candidates);
+`--decoder-settings` gives the decoder its own keys. Small objects among large ones need `task-aligned`, or a head that
+gives its anchors. `--schedule cosine --warmup 0.03` changes the learning rate over the run, `--metric-every N` logs the
+metric while it trains, and `--best map50` keeps the epoch of the best metric instead of the lowest loss:
+
+```bash
+idrak train detector.json -P MyHeads.dll --decoder my-head --data ./coco/train.json --eval ./coco/val.json \
+    --matcher task-aligned --objective "objectness-balance=matched" --schedule cosine --best map50
+```
+
 #### Fine-tuning with `idrak tune`
 
 `idrak tune` trains LoRA and DoRA adapters for any model the library loads (Hugging Face ids, folders, .gguf

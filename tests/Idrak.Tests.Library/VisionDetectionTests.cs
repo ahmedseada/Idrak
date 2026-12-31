@@ -22,6 +22,8 @@ internal abstract partial class Tests
         ("vision detection: COCO mAP (0.5:0.95, 50, 75, small, medium, large, AR100) matches pycocotools, VOC AP (all points and 11) the devkit's voc_eval, mean IoU numpy's confusion matrix; the kit's metric suites pass", MetricsMatchReferences),
         ("vision detection: registries: VisionLosses, BoxMatchers and VisionMetrics name their built-ins and refuse unknown names; an app's loss falls back or is shadowed; RLE counts match pycocotools'", VisionDetectionRegistries),
         ("vision detection: DetectionObjective: matched, background and ignored candidates scored as written (with and without objectness), gradients against finite differences, Hungarian matching, an image without objects; DetectionHeads refuses an unregistered head", DetectionObjectiveScores),
+        ("vision detection: assignment: threshold (torchvision's Matcher), top-k and task-aligned matching (TOOD, its targets) on anchors and on predictions match the references; every truth gets a candidate; wrong sizes refused", AssignmentMatchesReferences),
+        ("vision detection: assignment: DetectionObjective on anchors or predictions, its objectness by the candidates or the matched, focal, or on the matcher's targets: loss and gradients as PyTorch's; an app's matcher gets overlaps, anchors, truths and scores", AssignmentObjectives),
     ];
 
     internal static readonly Lazy<JsonObject> DetectionReference = new(() => JsonNode.Parse(File.ReadAllText(
@@ -369,7 +371,7 @@ internal abstract partial class Tests
     internal static void VisionDetectionRegistries(Device device)
     {
         Check(new[] { "iou", "giou", "diou", "ciou", "l1", "smooth-l1", "focal", "dice" }.All(VisionLosses.Names.Contains), $"losses: {string.Join(", ", VisionLosses.Names)}");
-        Check(BoxMatchers.Names.Contains("iou-threshold") && BoxMatchers.Names.Contains("hungarian"), $"matchers: {string.Join(", ", BoxMatchers.Names)}");
+        Check(new[] { "iou-threshold", "top-k", "task-aligned", "hungarian" }.All(BoxMatchers.Names.Contains), $"matchers: {string.Join(", ", BoxMatchers.Names)}");
         Check(new[] { "coco", "voc", "voc07", "miou" }.All(VisionMetrics.Names.Contains), $"metrics: {string.Join(", ", VisionMetrics.Names)}");
         foreach (var (what, act) in new (string, Action)[]
                  {

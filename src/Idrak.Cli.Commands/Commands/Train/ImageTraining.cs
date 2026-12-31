@@ -59,6 +59,27 @@ internal sealed record ImageRunOptions
     /// <summary>A builder line recognizer's reading order (ReadingOrders); null: "runs" for rtl, none for ltr.</summary>
     public string? ReadingOrder { get; init; }
 
+    /// <summary>A detector's objective as "KEY=VALUE, ..." (<see cref="ObjectiveSettings"/>); null: the defaults.</summary>
+    public string? Objective { get; init; }
+
+    /// <summary>The decoder's settings (its kind's keys), over the model's own; null: the model's.</summary>
+    public JsonObject? DecoderSettings { get; init; }
+
+    /// <summary>A LearningRateSchedules name, stepped once per optimizer step; null: the rate stays as given.</summary>
+    public string? Schedule { get; init; }
+
+    /// <summary>The share of the steps the rate warms up over; null: the schedule's default.</summary>
+    public float? Warmup { get; init; }
+
+    /// <summary>The rate a decaying schedule ends at; null: 0.</summary>
+    public float? MinLearningRate { get; init; }
+
+    /// <summary>The metric is computed every so many epochs (0 or null: at the end only).</summary>
+    public int? MetricEvery { get; init; }
+
+    /// <summary>What picks the best epoch: loss (null), or one of the metric's values (map50, miou, accuracy).</summary>
+    public string? Best { get; init; }
+
     public JsonObject ToJson() => new()
     {
         ["model"] = Model,
@@ -72,6 +93,13 @@ internal sealed record ImageRunOptions
         ["decoder"] = Decoder,
         ["direction"] = Direction,
         ["reading_order"] = ReadingOrder,
+        ["objective"] = Objective,
+        ["decoder_settings"] = DecoderSettings?.DeepClone(),
+        ["schedule"] = Schedule,
+        ["warmup"] = Warmup,
+        ["min_lr"] = MinLearningRate,
+        ["metric_every"] = MetricEvery,
+        ["best"] = Best,
     };
 
     public static ImageRunOptions FromJson(JsonObject json) => new()
@@ -87,6 +115,13 @@ internal sealed record ImageRunOptions
         Decoder = (string?)json["decoder"],
         Direction = (string?)json["direction"],
         ReadingOrder = (string?)json["reading_order"],
+        Objective = (string?)json["objective"],
+        DecoderSettings = json["decoder_settings"]?.DeepClone() as JsonObject,
+        Schedule = (string?)json["schedule"],
+        Warmup = (float?)json["warmup"],
+        MinLearningRate = (float?)json["min_lr"],
+        MetricEvery = (int?)json["metric_every"],
+        Best = (string?)json["best"],
     };
 
     /// <summary>The task named by --task (classify, segment, detect, line-recognition and their nouns), or null.</summary>
@@ -293,15 +328,44 @@ internal static class ImageTraining
         var (scale, shift) = Normalization(family?.Preprocessor, channels);
         string? decoderName = task != ImageTask.Detection ? null
             : options.Decoder ?? family?.Decoder ?? throw new UsageException("Give --decoder NAME: the detector's decoder (registered in DetectionDecoders, with its head).");
-        var decoderSettings = family?.DecoderSettings ?? [];
+        if (task != ImageTask.Detection && (options.Objective is not null || options.DecoderSettings is not null))
+        {
+            throw new UsageException("--objective and --decoder-settings are for detectors.");
+        }
+
+        var decoderSettings = (JsonObject)(family?.DecoderSettings?.DeepClone() ?? new JsonObject());
+        foreach (var (key, value) in options.DecoderSettings ?? [])
+        {
+            decoderSettings[key] = value?.DeepClone();
+        }
+
         var decoderContext = new DetectionDecoderRequest(height, width, labels, decoderSettings);
         DetectionHead? head = decoderName is null ? null : DetectionDecoders.CreateHead(decoderName, decoderContext);
         DetectionDecoder? decoder = decoderName is null ? null : DetectionDecoders.Create(decoderName, decoderContext);
-        var objective = new DetectionObjectiveOptions { Matcher = matcherName ?? BoxMatchers.Threshold, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width) };
-
-        Tensor Loss(Tensor x, DetectionBatch batch, int start, int count, int[] classes)
+        var objective = ObjectiveSettings.Read(options.Objective, new DetectionObjectiveOptions
         {
-            var output = network.Forward(x);
+            Matcher = matcherName ?? BoxMatchers.Threshold, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width),
+        });
+        string? bestBy = options.Best is null || options.Best.Equals("loss", StringComparison.OrdinalIgnoreCase) ? null : options.Best;
+        if (bestBy is not null && evaluation is null)
+        {
+            throw new UsageException($"--best {bestBy} needs evaluation data (--eval, or a --validation above 0).");
+        }
+
+        if (bestBy is not null)
+        {
+            // What the metric gives, known from one that has seen nothing: a wrong name fails before the first epoch.
+            string[] values = task == ImageTask.Classification ? [Accuracy]
+                : [.. VisionMetrics.Create(metricName, new VisionMetricOptions { Classes = labels.Count, ClassNames = labels }).Compute().Keys];
+            bestBy = values.FirstOrDefault(v => v.Equals(bestBy, StringComparison.OrdinalIgnoreCase))
+                ?? throw new UsageException($"--best {bestBy}: the metric {metricName} gives {string.Join(", ", values)}; or loss.");
+        }
+
+        int metricEvery = Math.Max(options.MetricEvery ?? 0, bestBy is null ? 0 : 1);
+
+        // The loss of the network's output for `count` images of a batch from `start`.
+        Tensor Loss(Tensor output, DetectionBatch batch, int start, int count, int[] classes)
+        {
             switch (task)
             {
                 case ImageTask.Classification:
@@ -380,6 +444,7 @@ internal static class ImageTraining
             return ExitCodes.Failed;
         }
 
+        var scheduler = Scheduler(options, optimizer, trainLoader.BatchCount, total, epochsDone);
         File.WriteAllText(Path.Combine(folder, "run.json"), settings.ToJson().ToJsonString(CommandContext.JsonOutput));
         if (builder is not null)
         {
@@ -391,6 +456,7 @@ internal static class ImageTraining
                       + (scale is null ? "" : " · the family's normalization"));
         context.Write($"Training  {network.ParameterCount:N0} parameters on {device} · {optimizerName} {settings.LearningRate.ToString("G", CultureInfo.InvariantCulture)} · batch {settings.Batch} · "
                       + $"loss {lossName ?? (task == ImageTask.Detection ? "giou" : CrossEntropy)}{(task == ImageTask.Detection ? $" · matcher {objective.Matcher} · head {decoderName}" : "")} · "
+                      + $"{(scheduler is null ? "" : $"rate {options.Schedule ?? LearningRateSchedules.Constant} · ")}{(bestBy is null ? "" : $"best by {bestBy} · ")}"
                       + $"{(resume is null ? "" : $"from epoch {epochsDone + 1}, ")}up to {total} epochs");
 
         var started = new TrainingStarted(network.Name ?? options.Model ?? "network", optimizerName, device, total + epochsDone, train.Count, evaluation?.Count,
@@ -402,7 +468,8 @@ internal static class ImageTraining
         int? patience = evaluation is null ? null : settings.Patience ?? 20;
         int every = context.Verbose ? 1 : Math.Max(1, total / 10);
         int micro = settings.Batch;
-        double best = double.PositiveInfinity;
+        double best = double.PositiveInfinity, bestLoss = double.PositiveInfinity;   // best: what picks the epoch, lower is better (a metric negated)
+        IReadOnlyDictionary<string, double>? bestReport = null;
         int bestEpoch = 0, ran = 0, sinceBest = 0;
         bool stoppedEarly = false;
         var clock = Stopwatch.StartNew();
@@ -437,13 +504,14 @@ internal static class ImageTraining
                                     int count = Math.Min(micro, batch.Count - start);
                                     using var scope = new TensorScope();
                                     var part = count == batch.Count ? x : x.Narrow(0, start, count);
-                                    var loss = Loss(part, batch, start, count, classes);
+                                    var loss = Loss(network.Forward(part), batch, start, count, classes);
                                     var scaled = count == batch.Count ? loss : loss * (count / (float)batch.Count);
                                     scaled.Backward();
                                     batchLoss += loss.Item() * count;
                                 }
 
                                 optimizer.Step();
+                                scheduler?.Step();
                                 sum += batchLoss;
                                 seen += batch.Count;
                                 break;
@@ -470,13 +538,20 @@ internal static class ImageTraining
                 }
 
                 double trainLoss = sum / Math.Max(1, seen);
-                double? validationLoss = evalLoader is null ? null : Evaluate(evalLoader, batch => Classes(evaluation!, evalOrder!, batch, settings.Batch));
+                bool measured = metricEvery > 0 && ((epoch + epochsDone) % metricEvery == 0 || epoch == total);
+                var (validationLoss, scored) = evalLoader is null ? (null, null) : Evaluate(evalLoader, evaluation!, evalOrder!, loss: true, score: measured);
                 double monitored = validationLoss ?? trainLoss;
-                bool isBest = monitored < best;
+                if (bestBy is not null)
+                {
+                    monitored = scored is null ? double.PositiveInfinity : scored.TryGetValue(bestBy, out double value) && double.IsFinite(value) ? -value : double.MaxValue;
+                }
+
+                double tie = validationLoss ?? trainLoss;
+                bool isBest = monitored < best || bestBy is not null && monitored == best && tie < bestLoss;   // of the metric's equals, the lowest loss
                 network.Save(last);
                 if (isBest)
                 {
-                    (best, bestEpoch, sinceBest) = (monitored, epoch, 0);
+                    (best, bestLoss, bestReport, bestEpoch, sinceBest) = (monitored, tie, scored, epoch, 0);
                     network.Save(bestFile);
                 }
                 else
@@ -488,12 +563,13 @@ internal static class ImageTraining
                 finalLoss = trainLoss;
                 epochClock.Stop();
                 writer.Append(new EpochCompleted(epoch + epochsDone, total + epochsDone, trainLoss, new Dictionary<string, double>(), validationLoss,
-                    validationLoss is null ? null : new Dictionary<string, double>(), optimizer.LearningRate, epochClock.Elapsed,
+                    validationLoss is null ? null : scored ?? new Dictionary<string, double>(), optimizer.LearningRate, epochClock.Elapsed,
                     seen / Math.Max(epochClock.Elapsed.TotalSeconds, 1e-9), ComputeResources.GetMemoryUsage(device), isBest));
                 if (epoch % every == 0 || epoch == 1 || epoch == total)
                 {
                     progress.Erase();
-                    context.Write($"  epoch {epoch + epochsDone,4}  loss {RunLog.Format(trainLoss)}" + (validationLoss is { } v ? $"  val_loss {RunLog.Format(v)}" : ""));
+                    context.Write($"  epoch {epoch + epochsDone,4}  loss {RunLog.Format(trainLoss)}" + (validationLoss is { } v ? $"  val_loss {RunLog.Format(v)}" : "")
+                                  + (scored is null ? "" : string.Concat(scored.Take(task == ImageTask.Detection ? 3 : 2).Select(m => $"  {m.Key} {RunLog.Format(m.Value)}"))));
                 }
 
                 if (patience is > 0 && sinceBest >= patience)
@@ -511,14 +587,15 @@ internal static class ImageTraining
         }
 
         double seconds = clock.Elapsed.TotalSeconds;
-        writer.Append(new TrainingCompleted(ran, clock.Elapsed, finalLoss, bestEpoch + epochsDone, best, stoppedEarly, false));
+        writer.Append(new TrainingCompleted(ran, clock.Elapsed, finalLoss, bestEpoch + epochsDone, bestLoss, stoppedEarly, false));
         if (evaluation is not null && File.Exists(bestFile))
         {
             network.Load(bestFile);                                              // the best epoch's weights are the ones kept
         }
 
         // ---------------------------------------------------------------- the metric on the evaluation data
-        var report = Score(evalLoader ?? Loader(train, Enumerable.Range(0, train.Count).ToArray(), [], settings.Batch, settings.Seed), evaluation ?? train, evalOrder ?? Enumerable.Range(0, train.Count).ToArray());
+        var report = bestReport ?? (evalLoader is not null ? Evaluate(evalLoader, evaluation!, evalOrder!, loss: false, score: true)
+            : Evaluate(Loader(train, [.. Enumerable.Range(0, train.Count)], [], settings.Batch, settings.Seed), train, [.. Enumerable.Range(0, train.Count)], loss: false, score: true)).Scores!;
         string headline = report.Count == 0 ? "" : string.Join(" · ", report.Take(task == ImageTask.Detection ? 3 : 2).Select(p => $"{p.Key} {RunLog.Format(p.Value)}"));
         context.Write($"Result    {(evaluation is null ? "training" : "evaluation")} {metricName}: {headline}");
 
@@ -556,7 +633,7 @@ internal static class ImageTraining
             network.Save(settings.Output);
         }
 
-        context.Write($"Best      epoch {bestEpoch + epochsDone} (loss {RunLog.Format(best)}){(stoppedEarly ? ", stopped early" : "")} · {seconds:F1} s");
+        context.Write($"Best      epoch {bestEpoch + epochsDone} (loss {RunLog.Format(bestLoss)}{(bestBy is null || !double.IsFinite(best) ? "" : $", {bestBy} {RunLog.Format(-best)}")}){(stoppedEarly ? ", stopped early" : "")} · {seconds:F1} s");
         context.Write($"Wrote     {settings.Output} · run {folder}");
         context.Write(builder is not null
             ? $"Next      idrak predict {settings.Output} NEW.png   ·   idrak runs show {folder}"
@@ -574,7 +651,7 @@ internal static class ImageTraining
             ["device"] = device.ToString(),
             ["epochs"] = epochsDone + ran,
             ["bestEpoch"] = bestEpoch + epochsDone,
-            ["bestLoss"] = double.IsFinite(best) ? Math.Round(best, 6) : null,
+            ["bestLoss"] = double.IsFinite(bestLoss) ? Math.Round(bestLoss, 6) : null,
             ["finalLoss"] = double.IsFinite(finalLoss) ? Math.Round(finalLoss, 6) : null,
             ["stoppedEarly"] = stoppedEarly,
             ["microBatch"] = micro,
@@ -584,35 +661,12 @@ internal static class ImageTraining
         });
         return ExitCodes.Ok;
 
-        // The evaluation loss (no gradients, evaluation mode).
-        double Evaluate(AugmentedImageLoader loader, Func<DetectionBatch, int[]> classesOf)
+        // One pass over the evaluation data (no gradients, evaluation mode): its loss, and its metric: accuracy, a segmentation
+        // metric over the masks, or a detection metric over the decoded and suppressed boxes, all at the network's input size.
+        (double? Loss, IReadOnlyDictionary<string, double>? Scores) Evaluate(AugmentedImageLoader loader, ImageSet set, int[] order, bool loss, bool score)
         {
             network.Eval();
             double sum = 0;
-            int seen = 0;
-            using (Autograd.NoGrad())
-            {
-                foreach (var batch in loader)
-                {
-                    using (batch)
-                    {
-                        using var scope = new TensorScope();
-                        var x = Normalized(batch.Images, scale, shift, channels, height * width);
-                        sum += Loss(x, batch, 0, batch.Count, classesOf(batch)).Item() * batch.Count;
-                        seen += batch.Count;
-                    }
-                }
-            }
-
-            network.Train();
-            return sum / Math.Max(1, seen);
-        }
-
-        // The metric over the evaluation data: accuracy, a segmentation metric over the masks, or a detection metric over
-        // the decoded and suppressed boxes, all at the network's input size.
-        IReadOnlyDictionary<string, double> Score(AugmentedImageLoader loader, ImageSet set, int[] order)
-        {
-            network.Eval();
             var metricOptions = new VisionMetricOptions { Classes = labels.Count, ClassNames = labels };
             IVisionMetric? metric = task == ImageTask.Classification ? null : VisionMetrics.Create(metricName, metricOptions);
             int right = 0, count = 0;
@@ -625,10 +679,21 @@ internal static class ImageTraining
                         using var scope = new TensorScope();
                         var x = Normalized(batch.Images, scale, shift, channels, height * width);
                         var output = network.Forward(x);
+                        var classes = Classes(set, order, batch, settings.Batch);
+                        if (loss)
+                        {
+                            sum += Loss(output, batch, 0, batch.Count, classes).Item() * batch.Count;
+                        }
+
+                        count += batch.Count;
+                        if (!score)
+                        {
+                            continue;
+                        }
+
                         switch (task)
                         {
                             case ImageTask.Classification:
-                                var classes = Classes(set, order, batch, settings.Batch);
                                 var values = output.ToArray();
                                 int per = values.Length / batch.Count;
                                 for (int i = 0; i < batch.Count; i++)
@@ -667,18 +732,47 @@ internal static class ImageTraining
 
                                 break;
                         }
-
-                        count += batch.Count;
                     }
                 }
             }
 
             network.Train();
-            return metric?.Compute() ?? new Dictionary<string, double> { [Accuracy] = right / (double)Math.Max(1, count) };
+            return (loss ? sum / Math.Max(1, count) : null, !score ? null : metric?.Compute() ?? new Dictionary<string, double> { [Accuracy] = right / (double)Math.Max(1, count) });
         }
     }
 
     private const string CrossEntropy = "cross-entropy", Accuracy = "accuracy";
+
+    /// <summary>
+    /// The learning-rate schedule an image run names, over the steps of its <paramref name="done"/> epochs and the <paramref name="epochs"/>
+    /// to come; a resumed run goes on from where it stopped. Null: the rate stays as given.
+    /// </summary>
+    internal static ILearningRateScheduler? Scheduler(ImageRunOptions options, IOptimizer optimizer, int stepsPerEpoch, int epochs, int done)
+    {
+        if (options.Schedule is null && options.Warmup is null)
+        {
+            return options.MinLearningRate is null ? null : throw new UsageException("--min-lr needs --schedule (the rate a decaying schedule ends at).");
+        }
+
+        var defaults = new LearningRateScheduleSettings();
+        try
+        {
+            var scheduler = LearningRateSchedules.Factory(options.Schedule ?? LearningRateSchedules.Constant, defaults with
+            {
+                WarmupFraction = options.Warmup ?? defaults.WarmupFraction, MinLearningRate = options.MinLearningRate ?? defaults.MinLearningRate,
+            })(optimizer, Math.Max(1, (epochs + done) * stepsPerEpoch));
+            for (int step = 0; step < done * stepsPerEpoch; step++)
+            {
+                scheduler.Step();
+            }
+
+            return scheduler;
+        }
+        catch (Exception e) when (e is NotSupportedException or ArgumentException)
+        {
+            throw new UsageException($"--schedule {options.Schedule}: {e.Message}");
+        }
+    }
 
     // ---------------------------------------------------------------- reading the data
 

@@ -37,9 +37,15 @@ internal static class LineTraining
         Module network, string? resume, int epochsDone, int? epochs)
     {
         var device = context.Device;
-        if (options.Loss is not null || options.Matcher is not null || options.Decoder is not null || options.DataFormat is not ("auto" or "lines"))
+        if (options.Loss is not null || options.Matcher is not null || options.Decoder is not null || options.DataFormat is not ("auto" or "lines")
+            || options.Objective is not null || options.DecoderSettings is not null)
         {
-            throw new UsageException("A line recognizer trains with the CTC loss on a folder of line images and their .txt transcriptions: --loss, --matcher, --decoder and --data-format are not its options.");
+            throw new UsageException("A line recognizer trains with the CTC loss on a folder of line images and their .txt transcriptions: --loss, --matcher, --objective, --decoder, --decoder-settings and --data-format are not its options.");
+        }
+
+        if (options.MetricEvery is not null || options.Best is not null)
+        {
+            throw new UsageException($"A line recognizer is scored every epoch and keeps the epoch of the lowest {TuningMetrics.CharacterErrorRate}: --metric-every and --best are not its options.");
         }
 
         if (options.Metric is { } metricName && !metricName.Equals(TuningMetrics.CharacterErrorRate, StringComparison.OrdinalIgnoreCase))
@@ -193,6 +199,7 @@ internal static class LineTraining
         }
 
         int steps = (trainLines.Length + settings.Batch - 1) / settings.Batch;
+        var scheduler = ImageTraining.Scheduler(options, optimizer, steps, total, epochsDone);
         context.Write($"Training  {network.ParameterCount:N0} parameters on {device} · {optimizerName} {settings.LearningRate.ToString("G", CultureInfo.InvariantCulture)} · batch {settings.Batch} · "
                       + $"loss ctc{(pipeline.Count > 0 ? $" · augment {string.Join(", ", pipeline.Select(a => a.Name))}" : "")} · {(resume is null ? "" : $"from epoch {epochsDone + 1}, ")}up to {total} epochs");
         var started = new TrainingStarted(network.Name ?? options.Model ?? "network", optimizerName, device, total + epochsDone, train.Count, evaluation?.Count,
@@ -240,6 +247,7 @@ internal static class LineTraining
                             }
 
                             optimizer.Step();
+                            scheduler?.Step();
                             sum += batchLoss;
                             seen += batch.Length;
                             break;

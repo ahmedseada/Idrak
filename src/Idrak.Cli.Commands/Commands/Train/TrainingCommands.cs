@@ -50,11 +50,25 @@ internal sealed class TrainCommand : Command
                                  thread: "flip, rotation(degrees=10), resized-crop(width=64, height=64, scale=0.5:1)"
               --loss NAME        image models: a VisionLosses name (focal, dice, giou, ...); default cross-entropy for
                                  classes and pixels, giou for a detector's boxes
-              --matcher NAME     detection: a BoxMatchers name (iou-threshold, the default, or hungarian)
+              --matcher NAME     detection: a BoxMatchers name: which candidates learn each true box. iou-threshold (the
+                                 default: every candidate that overlaps it enough), top-k (its best few), task-aligned
+                                 (its best few in score and overlap together) or hungarian (one)
+              --objective "K=V, ..."  detection: the matcher's and the losses' settings: match-on=auto|predicted|anchors
+                                 (auto: the head's anchors when it gives them), positive=0.5, negative=0.4,
+                                 low-quality=true, candidates=10, quality-share=0.5, score-power=0.5, overlap-power=6,
+                                 class-loss=focal, class-alpha=0.25, class-gamma=2, box-weight=1, class-weight=1,
+                                 objectness-weight=1, objectness-balance=candidates|matched, objectness-alpha=-1 (none),
+                                 objectness-gamma=0
               --metric NAME      image models: scored on the evaluation data at the end: accuracy (classification), or a
                                  VisionMetrics name (miou for segmentation, coco, voc or voc07 for detection; the defaults)
+              --metric-every N   image models: compute the metric every N epochs too, into the log (default 0: at the end)
+              --best NAME        image models: what picks the epoch that is kept and stops the run early: loss (default), or
+                                 a value of the metric (map50, map, miou, accuracy; computed every epoch unless
+                                 --metric-every says otherwise; of equals, the lowest loss)
               --decoder NAME     detection: the decoder (DetectionDecoders) whose head trains the network;
                                  default the model's
+              --decoder-settings JSON  detection: the decoder's settings (anchors, strides, ... its kind's keys), a JSON
+                                 object or a file that holds one; kept in the package, so idrak predict reads them too
               --direction D      line recognition, a builder network: ltr (default) or rtl (lines flipped first)
               --reading-order R  line recognition, a builder network: the ReadingOrders name that turns a transcription to
                                  its column order (runs, the default for rtl, or bidi); line images train with their
@@ -63,6 +77,9 @@ internal sealed class TrainCommand : Command
                                  validation loss (default 20, 0: never)
               --lr F, --batch N  learning rate (default 0.001) and batch size (default 32); a batch the device has no room
                                  for is split into micro-batches whose gradients add up
+              --schedule NAME    image models: the learning rate over the run's steps: constant, cosine, linear or wsd
+                                 (default: the rate as given); --warmup F: the share of steps it warms up over (0.03);
+                                 --min-lr F: the rate at the end (0)
               --optimizer NAME   adamw (default), adam, sgd, adamw8bit, or KIND/TYPE with the moments in an element
                                  type (adamw/bfloat16, sgd/int4; under 8 bits coarser); --weight-decay F
               --validation F     the fraction held out for validation (default 0.2, 0: none); --seed N (default 1)
@@ -92,6 +109,8 @@ internal sealed class TrainCommand : Command
           idrak train cnn.json --data ./shapes --augment "flip, rotation(degrees=10)" --eval ./shapes-test
           idrak train unet.json --data ./scans --data-format masks --loss dice -o scans.ikm
           idrak train -P MyFamilies.dll ./detector --data ./coco/train.json --eval ./coco/val.json --metric coco -o tuned.ikw
+          idrak train detector.json -P MyHeads.dll --decoder my-head --data ./train.json --eval ./val.json \
+                --matcher task-aligned --objective "objectness-balance=matched" --schedule cosine --best map50
           idrak train crnn.json --task line-recognition --data ./lines --eval ./lines-test --direction rtl -o lines.ikm
           idrak train network.json --data houses.csv --run run --cluster lan.json
         """;
@@ -99,7 +118,8 @@ internal sealed class TrainCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } =
     [
         "--data", "--target", "--ignore", "--task", "--epochs", "--lr", "--batch", "--patience", "--validation", "--optimizer", "--weight-decay", "--out", "--run",
-        "--data-format", "--eval", "--augment", "--loss", "--matcher", "--metric", "--decoder", "--direction", "--reading-order", "--rank", .. ClusterJoin.Options,
+        "--data-format", "--eval", "--augment", "--loss", "--matcher", "--metric", "--decoder", "--direction", "--reading-order", "--rank",
+        "--objective", "--decoder-settings", "--metric-every", "--best", "--schedule", "--warmup", "--min-lr", .. ClusterJoin.Options,
     ];
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--no-scale"];
@@ -134,9 +154,12 @@ internal sealed class TrainCommand : Command
 
             foreach (string key in keys.Prepend(option[2..]))
             {
-                if (file?[key] is JsonValue v)
+                switch (file?[key])
                 {
-                    return v.TryGetValue(out string? s) ? s : v.ToJsonString();
+                    case JsonValue v:
+                        return v.TryGetValue(out string? s) ? s : v.ToJsonString();
+                    case JsonObject settings:                                    // "objective" or "decoder_settings" written out
+                        return settings.ToJsonString();
                 }
             }
 
@@ -170,6 +193,8 @@ internal sealed class TrainCommand : Command
         double Real(string option, double fallback, params string[] keys) => Value(option, keys) is not { } text ? fallback
             : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : throw new UsageException($"{option} needs a number, not '{text}'.");
 
+        double Fraction(string option) => Real(option, 0) is >= 0 and <= 1 and var v ? v : throw new UsageException($"{option} needs a fraction from 0 to 1.");
+
         string data = Value("--data", "dataset") ?? throw new UsageException("Give --data FILE (a CSV) or --data FOLDER (a folder of class folders of images).");
         string name = (string?)network["name"] ?? (checkpoint ? Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(specPath))) : Path.GetFileNameWithoutExtension(specPath));
         double validation = Real("--validation", 0.2, "validation_fraction", "validationFraction");
@@ -192,6 +217,14 @@ internal sealed class TrainCommand : Command
             Decoder = Value("--decoder"),
             Direction = Value("--direction")?.ToLowerInvariant(),
             ReadingOrder = Value("--reading-order", "reading_order"),
+            Objective = Value("--objective") is not { } objective ? null
+                : context.Option("--objective") is null && file?["objective"] is JsonObject o ? string.Join(", ", o.Select(s => $"{s.Key}={s.Value}")) : objective,
+            DecoderSettings = Settings(Value("--decoder-settings", "decoder_settings")),
+            Schedule = Value("--schedule"),
+            Warmup = Value("--warmup") is null ? null : (float)Fraction("--warmup"),
+            MinLearningRate = Value("--min-lr", "min_lr") is null ? null : (float)Real("--min-lr", 0, "min_lr"),
+            MetricEvery = Value("--metric-every", "metric_every") is null ? null : Math.Max(0, Int("--metric-every", 0, "metric_every")),
+            Best = Value("--best"),
         };
         bool imageRun = checkpoint || ImageRun(network, image, Path.GetFullPath(data));
         var settings = new RunSettings
@@ -228,16 +261,36 @@ internal sealed class TrainCommand : Command
     {
         bool options = image.Augment is not null || image.Loss is not null || image.Matcher is not null || image.Metric is not null || image.Eval is not null
                        || image.Decoder is not null || image.DataFormat != "auto" || image.Task is "segmentation" or "detection" or "line-recognition"
-                       || image.Direction is not null || image.ReadingOrder is not null;
+                       || image.Direction is not null || image.ReadingOrder is not null || image.Objective is not null || image.DecoderSettings is not null
+                       || image.Schedule is not null || image.Warmup is not null || image.MinLearningRate is not null || image.MetricEvery is not null || image.Best is not null;
         var builder = Network.FromJson(network);
         if (builder.InputKind != InputKind.Image)
         {
-            return options ? throw new UsageException("The image options (--augment, --loss, --matcher, --metric, --eval, --decoder, --data-format, --direction, --reading-order) need a network with an image input.") : false;
+            return options ? throw new UsageException("The image options (--augment, --loss, --matcher, --metric, --eval, --decoder, --data-format, --direction, --reading-order, --objective, --decoder-settings, --schedule, --warmup, --min-lr, --metric-every, --best) need a network with an image input.") : false;
         }
 
         return options || builder.CurrentShape.Count == 3
                || Directory.Exists(Path.Combine(data, "images")) && Directory.Exists(Path.Combine(data, "masks"))
                || (File.Exists(data) || Directory.Exists(data)) && AnnotationFormats.Find(data) is not null;
+    }
+
+    // The decoder's settings: a JSON object, or the file that holds one.
+    private static JsonObject? Settings(string? text)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            string json = text.AsSpan().TrimStart().StartsWith("{") ? text : File.ReadAllText(text);
+            return JsonNode.Parse(json, documentOptions: CliConfig.ReadOptions) as JsonObject ?? throw new UsageException($"--decoder-settings {text}: a JSON object is needed.");
+        }
+        catch (Exception e) when (e is System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
+        {
+            throw new UsageException($"--decoder-settings {text}: give a JSON object or the file that holds one ({e.Message}).");
+        }
     }
 
     private static string NewRunFolder(CommandContext context, string name)
@@ -277,8 +330,8 @@ internal sealed class ResumeCommand : Command
                           continue the run as one rank of a real cluster (as idrak train and pretrain take them)
 
         The run's data, split, scalers and settings are reused and its log continues. The checkpoint holds the weights
-        only: the optimizer's moments and the learning-rate schedule start again. An image run that fine-tunes a model
-        needs its family's plug-in again (-P). A pretraining run (idrak pretrain) goes on from its latest checkpoint with
+        only: the optimizer's moments and the learning-rate schedule start again (an image run's --schedule goes on from
+        where it stopped). An image run that fine-tunes a model needs its family's plug-in again (-P). A pretraining run (idrak pretrain) goes on from its latest checkpoint with
         its optimizer's state, data order and rate, as if it had not stopped.
 
         Examples:

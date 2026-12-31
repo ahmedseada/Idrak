@@ -22,6 +22,14 @@ public sealed record DetectionCandidates(Tensor Boxes, Tensor ClassLogits, Tenso
     /// <summary>The classes.</summary>
     public int Classes => ClassLogits.Shape[^1];
 
+    /// <summary>
+    /// Each candidate's anchor, the box it stands for before the network moves it (its cell's centre with the size it starts
+    /// from), as corners [P, 4] in the input's pixels, row-major and the same for every image; empty when the head has none.
+    /// A head that has anchors should give them: training then matches the true boxes to boxes that stay where they are,
+    /// not to predictions that move with every step. Made once and given again at every call.
+    /// </summary>
+    public ReadOnlyMemory<float> Anchors { get; init; }
+
     /// <inheritdoc />
     public void Dispose()
     {

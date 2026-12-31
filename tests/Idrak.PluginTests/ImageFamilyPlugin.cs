@@ -486,11 +486,12 @@ public sealed class GridDetectorFamily : IImageModelFamily
 /// <summary>
 /// The grid detector's decoder (anchor-free, YOLO-style): outputs [5 + C, gh, gw] per image; for each cell (gx, gy) the
 /// box centre ((gx + σ(tx)) · stride, (gy + σ(ty)) · stride), its size (e^tw · stride, e^th · stride), and the best class c
-/// with score σ(objectness) · σ(class c). The stride is the "stride" setting, or the input height over the grid's.
+/// with score σ(objectness) · σ(class c). The stride is the "stride" setting, or the input height over the grid's; sizes
+/// start from the "anchor" setting's pixels instead of the stride when it is given.
 /// </summary>
 public static class GridDecoder
 {
-    /// <summary>The grid decoder as a kind registered as <paramref name="name"/>, with its training head (<see cref="GridHead"/>); its setting: "stride".</summary>
+    /// <summary>The grid decoder as a kind registered as <paramref name="name"/>, with its training head (<see cref="GridHead"/>); its settings: "stride", "anchor".</summary>
     public static IDetectionHeadKind Kind(string name) => new GridKind(name);
 
     /// <summary>The decoder for one detector.</summary>
@@ -532,7 +533,8 @@ public static class GridDecoder
                     }
 
                     float cx = (gx + Sigmoid(outputs[cell])) * stride, cy = (gy + Sigmoid(outputs[cells + cell])) * stride;
-                    float w = MathF.Exp(outputs[2 * cells + cell]) * stride, h = MathF.Exp(outputs[3 * cells + cell]) * stride;
+                    float size = context.Settings["anchor"] is JsonValue anchor ? (float)anchor : stride;
+                    float w = MathF.Exp(outputs[2 * cells + cell]) * size, h = MathF.Exp(outputs[3 * cells + cell]) * size;
                     found.Add(new Detection(BoundingBox.FromCenter(cx, cy, w, h), best, score));
                 }
             }
@@ -549,9 +551,9 @@ internal sealed class GridKind(string name) : IDetectionHeadKind
 {
     public string Name => name;
 
-    public string Summary => "the grid detector's outputs [5 + C, rows, columns] (setting: stride)";
+    public string Summary => "the grid detector's outputs [5 + C, rows, columns] (settings: stride, anchor)";
 
-    public IReadOnlySet<string> Keys { get; } = new OptionKeys("stride");
+    public IReadOnlySet<string> Keys { get; } = new OptionKeys("stride", "anchor");
 
     public DetectionDecoder Create(DetectionDecoderRequest request) => GridDecoder.Create(request);
 
