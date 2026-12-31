@@ -1,0 +1,5 @@
+{
+  "name": "letterlike",
+  "summary": "signs made of letters",
+  "groups": [{"characters": ["U+00A9", "U+00AE", "U+2103", "U+2109", "U+2113", "U+2116", "U+2117", "U+2120", "U+2122", "U+2126", "U+212A", "U+212B", "U+212E"]}]
+}

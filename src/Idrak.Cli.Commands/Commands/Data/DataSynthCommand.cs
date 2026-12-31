@@ -70,6 +70,12 @@ internal sealed class DataSynthCommand : Command
                                   ring-text, lettering, star, shield, scribble; any takes flow=down to stack down the
                                   page, lines=N|rest, holds=paragraphs, valign=center|top|bottom|SHARE (where
                                   paragraphs sit); also text-grid-text, framed, circled; none)
+              --complete SETS     complete the fonts first where they lack characters: character sets and U+XXXX between
+                                  commas (latin-digits,punctuation; idrak data font-complete --list), so a page
+                                  is not left out for a font without them (none: the fonts as they are)
+              --complete-from F   a font lacking glyphs are taken from, restyled to match, again for more
+              --complete-set S    completion settings, KEY=VALUE,... (idrak data font-complete --set;
+                                  IDRAK_FONT_COMPLETION)
               --grey P            the share of pages in grey (0.3)
               --page SETTINGS     page settings, KEY=VALUE,...: width, height, size, spacing, margin, ink, justify,
                                   color, rule, emblem, stamp, blue-signature, header-font, crop (a chance
@@ -136,7 +142,7 @@ internal sealed class DataSynthCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--out", "--fonts", "--parts", "--count", "--layout", "--scan", "--shapes", "--grey", "--page", "--records", "--full-text", "--prompt", "--answer-key",
-         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", .. FontMapSettings.Options];
+         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", .. FontMapSettings.Options];
 
     // The documents --format names, over the common output formats; the option names that apply to them alone.
     private static readonly string[] PdfFormats = ["pdf", "pdf-vector"];
@@ -199,6 +205,7 @@ internal sealed class DataSynthCommand : Command
                 Zip = context.Flag("--zip"),
                 Workers = context.IntOption("--workers", 0),
                 Limit = context.IntOption("--limit", 0),
+                Completion = FontCompletionSettings.Of(context, "--complete", "--complete-from", "--complete-set"),
                 Output = pageOutput,
                 Writer = context.Option("--writer") ?? defaults.Writer,
                 PagesPerDocument = context.IntOption("--pdf-pages", defaults.PagesPerDocument),

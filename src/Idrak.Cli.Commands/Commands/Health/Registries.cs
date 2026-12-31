@@ -50,6 +50,8 @@ internal static class Registries
             new("onnxruntimes", "ONNX runtimes", false, Sorted(OnnxRuntimeLoaders.Names)),
             new("fontformats", "Font formats (read)", true, Sorted(FontFormats.Names)),
             new("fontwriters", "Font writers", true, Sorted(FontWriters.Names)),
+            new("fontcompleters", "Font completers", true, Sorted(FontCompleters.Names)),
+            new("charactersets", "Character sets", false, Sorted(CharacterSets.Names)),
             new("audiocodecs", "Audio codecs", true, Sorted(AudioCodecs.Names)),
             new("audioencoders", "Audio encoders", true, Sorted(AudioEncoders.Names)),
             new("audiofeatures", "Audio feature extractors", false, Sorted(AudioFeatureExtractors.Names)),

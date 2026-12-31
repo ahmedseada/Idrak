@@ -119,7 +119,7 @@ public static class FontCache
         if (Kept(path, name, mapped.GlyphCount) is { } kept)
         {
             Interlocked.Increment(ref s_hits);
-            FontMaps.Remember(kept, map);
+            FontMaps.Remember(kept, map, FontMaps.OwnGlyphs(mapped) ?? mapped.GlyphCount);
             return kept;
         }
 
@@ -142,7 +142,7 @@ public static class FontCache
 
         Store(folder, path, bytes);
         Interlocked.Increment(ref s_converted);
-        FontMaps.Remember(converted, map);
+        FontMaps.Remember(converted, map, FontMaps.OwnGlyphs(mapped) ?? mapped.GlyphCount);
         return converted;
     }
 

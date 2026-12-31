@@ -1,0 +1,10 @@
+{
+  "name": "arabic-more-punctuation",
+  "summary": "the full stop of Urdu, the date sign, per mille signs, ornate parentheses, the lengthening stroke and other signs of Arabic text",
+  "rightToLeft": true,
+  "groups": [
+    {
+      "characters": ["U+0609", "U+060A", "U+060D", "U+061E", "U+0640", "U+066D", "U+0674", "U+06D4", "U+06DD", "U+06DE", "U+06E5", "U+06E6", "U+06E9", "U+FD3E", "U+FD3F"]
+    }
+  ]
+}

@@ -13,7 +13,7 @@ namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
 /// <c>idrak data fonts DIR [--harfbuzz REFS.json]</c>: whether fonts can draw a language's pages: each font
-/// read, the sample's characters it lacks, its layout features for the script, and, given HarfBuzz's shaping of the same
+/// read, the sample's characters it lacks, what it lacks of each named character set, its layout features for the script, and, given HarfBuzz's shaping of the same
 /// lines (tools/fonts/harfbuzz_reference.py), whether idrak shapes every line as HarfBuzz does.
 /// </summary>
 internal sealed class DataFontsCommand : Command
@@ -29,7 +29,8 @@ internal sealed class DataFontsCommand : Command
         and says for each: whether it reads, which characters of the sample it has no glyph for (a page with one of them
         is left out), its layout features for the script, and for a joining script (Arabic) whether it has the joining
         forms (init, medi, fina), the lam-alef ligatures (rlig) and mark positioning (mark). A legacy font a font map
-        makes usable is checked as mapped, and the map and its file are named. With --harfbuzz, every line of the
+        makes usable is checked as mapped, and the map and its file are named. Then what each font lacks of each
+        character set (idrak data font-complete gives a font what it lacks). With --harfbuzz, every line of the
         references is shaped here too and compared glyph for glyph (glyphs, clusters, advances, offsets).
 
         Options:
@@ -38,6 +39,8 @@ internal sealed class DataFontsCommand : Command
               --lines FILE      the sample: a text file, a line a shaping (blank lines and --- passed over)
               --write-lines F   write the sample's lines, for tools/fonts/harfbuzz_reference.py
               --harfbuzz FILE   HarfBuzz's shaping of the lines in the fonts (that tool's JSON)
+              --sets SET,...    the characters reported, between commas (every set; none: no report of them): sets, U+XXXX
+                                and ranges, as idrak data font-complete --chars takes them (--list there names the sets)
               --font-map FILE   a font map (JSON), again for more: tried before the library's maps
               --font-maps SET   legacy font settings, KEY=VALUE,...: builtin (on: the library's maps), sidecars (on:
                                 FONT.map.json beside FONT.ttf), digits, marks (on: drawn into mapped fonts lacking them), letters (on: composed),
@@ -60,7 +63,7 @@ internal sealed class DataFontsCommand : Command
           idrak data fonts fonts -l en --script Latn
         """;
 
-    public override IReadOnlyCollection<string> ValueOptions { get; } = ["--language", "--script", "--lines", "--write-lines", "--harfbuzz", .. FontMapSettings.Options];
+    public override IReadOnlyCollection<string> ValueOptions { get; } = ["--language", "--script", "--lines", "--write-lines", "--harfbuzz", "--sets", .. FontMapSettings.Options];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-l"] = "--language" };
 
@@ -97,6 +100,7 @@ internal sealed class DataFontsCommand : Command
         }
 
         using var fontMaps = FontMapSettings.Apply(context);
+        var sets = Sets(context);
         var references = context.Option("--harfbuzz") is { } hb ? Read(hb) : null;
         var needed = new SortedSet<int>(lines.SelectMany(l => l.EnumerateRunes()).Where(r => !Rune.IsWhiteSpace(r) && !Rune.IsControl(r)
             && Rune.GetUnicodeCategory(r) != UnicodeCategory.Format).Select(r => r.Value));
@@ -166,6 +170,7 @@ internal sealed class DataFontsCommand : Command
 
                 problems += missing.Count > 0 || lacking.Count > 0 ? 1 : 0;
                 context.Write(line);
+                Coverage(context, face, sets, report);
                 reports.Add(item: report);
             }
         }
@@ -184,8 +189,72 @@ internal sealed class DataFontsCommand : Command
         return problems == 0 ? ExitCodes.Ok : ExitCodes.Failed;
     }
 
+    // The character sets reported: those --sets names, or every one.
+    private static List<CharacterSet> Sets(CommandContext context)
+    {
+        try
+        {
+            return context.Option("--sets") is not { } names ? [.. CharacterSets.Names.Select(n => CharacterSets.Get(n))]
+                : names.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? []
+                : [.. CharacterList.Parse(names).Sets.Select(s => s.Set)];
+        }
+        catch (Exception e) when (e is NotRegisteredException or ArgumentException)
+        {
+            throw new UsageException(e.Message);
+        }
+    }
+
+    // What a face lacks of each set: the sets it has whole, those it has none of, and how many characters of the others.
+    private static void Coverage(CommandContext context, IFontFace face, List<CharacterSet> sets, JsonObject report)
+    {
+        if (sets.Count == 0)
+        {
+            return;
+        }
+
+        List<string> whole = [], none = [], partly = [];
+        var described = new JsonArray();
+        foreach (var set in sets)
+        {
+            var lacked = set.LackedBy(face);
+            if (lacked.Count == 0)
+            {
+                whole.Add(set.Name);
+            }
+            else if (lacked.Count == set.CodePoints.Count)
+            {
+                none.Add(set.Name);
+            }
+            else
+            {
+                partly.Add(string.Create(CultureInfo.InvariantCulture, $"{set.Name} {lacked.Count} of {set.CodePoints.Count}"));
+            }
+
+            described.Add(item: new JsonObject
+            {
+                ["name"] = set.Name, ["characters"] = set.CodePoints.Count, ["lacks"] = new JsonArray([.. lacked.Select(cp => (JsonNode)$"U+{cp:X4}")]),
+            });
+        }
+
+        report["sets"] = described;
+        if (whole.Count > 0)
+        {
+            context.Write(Messages.T("    has whole: {0}", string.Join(", ", whole)));
+        }
+
+        if (partly.Count > 0)
+        {
+            context.Write(Messages.T("    lacks some: {0}", string.Join(", ", partly)));
+        }
+
+        if (none.Count > 0)
+        {
+            context.Write(Messages.T("    lacks all of: {0}", string.Join(", ", none)));
+        }
+    }
+
     // The font files a target names: the file itself, or every file under the folder whose extension a registered format lists.
-    private static IEnumerable<(string Root, string Path)> Files(string target, IReadOnlyCollection<string> extensions)
+    internal static IEnumerable<(string Root, string Path)> Files(string target, IReadOnlyCollection<string> extensions)
     {
         if (File.Exists(target))
         {

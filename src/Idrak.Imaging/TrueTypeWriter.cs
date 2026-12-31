@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Text;
+using Idrak.Imaging.Completion;
 
 namespace Idrak.Imaging;
 
@@ -14,7 +15,7 @@ namespace Idrak.Imaging;
 /// and every point rounded to whole font units); name (the face's own records, copyright and licence included, with the
 /// strings <see cref="FontWriteOptions.Names"/> gives over them); OS/2 (the face's, its character and code page ranges,
 /// average width and longest context measured from what is written); post (glyph names when the face has them); and the
-/// face's layout tables (GDEF, GPOS, GSUB, a mapped face's made ones included) as they are. Hinting (cvt, fpgm, prep,
+/// face's layout tables (GDEF, GPOS, GSUB, a mapped or completed face's made ones included, and kern) as they are. Hinting (cvt, fpgm, prep,
 /// gasp and the glyphs' programs) is kept only for a whole face with <see cref="FontWriteOptions.KeepHinting"/>. The tables
 /// are listed by tag and laid out in the order the OpenType specification recommends, each with its checksum, and head's
 /// checkSumAdjustment set. A subset (<see cref="FontWriteOptions.Glyphs"/>) keeps glyph 0, the glyphs asked for, with
@@ -97,14 +98,16 @@ internal sealed class TrueTypeFont
     {
         OpenTypeFace { HasGlyphRecords: true } open => (open, open.GlyphCount),
         MappedFontFace mapped when Records(mapped.Inner) is ({ } inner, int count) => (inner, Math.Min(count, mapped.GlyphCount)),
+        CompletedFontFace completed => Records(completed.Inner),
         _ => (null, 0),
     };
 
     // The code points to ask the face about: its character map's (and a map's) where the library made the face, else every one.
-    private static IEnumerable<int> CharacterCodes(IFontFace face) => face switch
+    internal static IEnumerable<int> CharacterCodes(IFontFace face) => face switch
     {
         OpenTypeFace open => open.MappedCodes(),
         MappedFontFace mapped => CharacterCodes(mapped.Inner).Concat(mapped.MappedCodes).Distinct().Order(),
+        CompletedFontFace completed => CharacterCodes(completed.Inner).Concat(completed.Characters).Distinct().Order(),
         _ => EveryCode(),
     };
 
@@ -227,6 +230,11 @@ internal sealed class TrueTypeFont
                     tables[tag] = Static(tag, table.Span);
                 }
             }
+
+            if (_face.Table("kern") is { IsEmpty: false } kern)
+            {
+                tables["kern"] = kern.ToArray();
+            }
         }
 
         if (_hinting)
@@ -266,7 +274,7 @@ internal sealed class TrueTypeFont
 
     private Written Glyph(int g)
     {
-        if (g < _recordCount)
+        if (g < _recordCount && !(g == 0 && _face is CompletedFontFace { Missing: not null }))
         {
             var record = Record(g);
             if (record.IsEmpty)
@@ -852,7 +860,7 @@ internal sealed class TrueTypeFont
                 continue;
             }
 
-            string name = firstCode.TryGetValue(g, out int c) ? (c <= 0xFFFF ? $"uni{c:X4}" : $"u{c:X}") : $"glyph{g}";
+            string name = (_face as CompletedFontFace)?.NameOf(g) ?? (firstCode.TryGetValue(g, out int c) ? (c <= 0xFFFF ? $"uni{c:X4}" : $"u{c:X}") : $"glyph{g}");
             for (int k = 1; !used.Add(name); k++)
             {
                 name = k == 1 ? $"glyph{g}" : $"glyph{g}.{k}";

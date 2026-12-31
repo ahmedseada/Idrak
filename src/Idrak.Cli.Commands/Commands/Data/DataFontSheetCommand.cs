@@ -30,8 +30,9 @@ internal sealed class DataFontSheetCommand : Command
         Options:
           -o, --out FILE        the sheet: .pdf (one file, vectors and searchable labels) or an image (.png, ...; NAME-1,
                                 NAME-2, ... when it has several pages)
-          -c, --chars SET,...   the characters, from the registered sets, each SET or SET*TIMES (written TIMES times; the
-                                copies become the font's alternates): {{Sets()}}
+          -c, --chars SET,...   the characters, between commas: sets (--list names them), U+XXXX and ranges
+                                U+XXXX..U+YYYY, each written once or, with *TIMES after it, TIMES times (the copies become
+                                the font's alternates); one after - is taken away ("latin-letters*2,latin-1,-currency")
               --chars-file F    a set of your own, again for more: JSON (name, groups of characters with their forms,
                                 labels and carriers) or a plain text whose characters are asked for once each
               --times N         how many times each character is written, where --chars does not say (1)
@@ -46,7 +47,7 @@ internal sealed class DataFontSheetCommand : Command
               --dpi N           page images' resolution (300)
               --font-map FILE   a font map (JSON) for a legacy font among FONTS, again for more
               --font-maps SET   legacy font settings, KEY=VALUE,... (as idrak data fonts --help lists them)
-              --list            show the registered character sets and stop
+              --list            the character sets there are, and end
 
         Print it at 100 % (a page scaled to fit is still read), write with a dark pen, and scan at 300 dots per inch or
         photograph each page flat with its four corner squares in view.
@@ -57,9 +58,6 @@ internal sealed class DataFontSheetCommand : Command
           idrak data font-sheet -o needed.png --chars-file letter.txt --fonts fonts --sheet cell=30x32,guides=0.2
           idrak data font-from scan-1.jpg scan-2.jpg --name "My Hand" -o my-hand.ttf
         """;
-
-    // The registered sets with how many characters each asks for.
-    private static string Sets() => string.Join(", ", CharacterSets.Names.Select(n => string.Create(CultureInfo.InvariantCulture, $"{n} ({CharacterSets.Get(n).Items.Count})")));
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--out", "--chars", "--chars-file", "--times", "--fonts", "--sheet", "--title", "--note", "--dpi", .. FontMapSettings.Options];
@@ -72,8 +70,7 @@ internal sealed class DataFontSheetCommand : Command
     {
         if (context.Flag("--list"))
         {
-            context.Table(["set", "characters", "what"], CharacterSets.Names.Select(n => CharacterSets.Get(n))
-                .Select(s => (IReadOnlyList<string>)[s.Name, s.Items.Count.ToString(CultureInfo.InvariantCulture), s.Summary]));
+            CharacterOptions.List(context);
             return ExitCodes.Ok;
         }
 
@@ -85,9 +82,9 @@ internal sealed class DataFontSheetCommand : Command
         }
 
         GlyphSheet sheet;
+        var characters = CharacterOptions.Read(context, context.IntOption("--times", 1));
         try
         {
-            var characters = CharacterList.Parse(string.Join(',', context.Options("--chars")), context.IntOption("--times", 1), [.. context.Options("--chars-file")]);
             var options = GlyphSheetOptions.Read(new Dictionary<string, string>(PageOptions.Split(context.Option("--sheet"))));
             options = context.Option("--title") is { } title ? options with { Title = title } : options;
             options = context.Option("--note") is { } note ? options with { Note = note } : options;
@@ -148,6 +145,13 @@ internal sealed class DataFontSheetCommand : Command
         {
             context.Write(string.Create(CultureInfo.InvariantCulture,
                 $"{unlabelled.Count} characters are labelled with their code points: none of the fonts has {string.Join(", ", unlabelled.Take(8).Select(i => i.Codes))}{(unlabelled.Count > 8 ? ", ..." : "")}"));
+        }
+
+        var blank = characters.Entries.Where(e => e.Copy == 0 && !GlyphSheet.IsWritten(e.Item)).Select(e => e.Item.Codes).Distinct(StringComparer.Ordinal).ToList();
+        if (blank.Count > 0)
+        {
+            context.Write(string.Create(CultureInfo.InvariantCulture,
+                $"{blank.Count} characters that leave no ink have no cell ({string.Join(", ", blank.Take(8))}{(blank.Count > 8 ? ", ..." : "")}): idrak data font-complete gives them to the font"));
         }
 
         if (sheet.Mark(0).Sets is null)

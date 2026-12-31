@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using Idrak.Cli.Shared;
+using Idrak.Imaging;
 
 namespace Idrak.Cli.Commands.Data;
 
@@ -35,19 +36,22 @@ internal sealed class DataFontFromCommand : Command
               --style NAME      its style name (Regular)
               --source NAME     how the glyphs are found (sheet): {{Sources()}}
               --source-options S  that source's settings, KEY=VALUE,... (a list inside a value between ':')
-          -c, --chars SET,...   sheet: the characters the sheet was made from, when it does not name its sets itself
+          -c, --chars SET,...   sheet: the characters the sheet was made from, as its --chars listed them, when it does
+                                not name its sets itself
               --chars-file F    sheet: the file of characters the sheet was made from, again for more
               --times N         sheet: the --times it was made with (1)
               --text FILE       the pages' text (UTF-8), for sources that need it: a page's text up to a line of ---, again
                                 for more files; one text for each page, in the pages' order, line by line as written
               --reference FONT  cells, words: a font of the script written (again for a font of more characters): what the
                                 letters, their dots and marks should look like, to tell which ink is which letter; words
-                                need it, and each letter written once by itself too, for the font to keep its joined forms
+                                need it, and are read best with each letter written once by itself too (a letter never
+                                written alone is shown by one of its joined forms)
               --confidence N    keep only glyphs the source is at least this sure of, 0 to 1 (0: all it gives; cells and
                                 words themselves leave out those under their own setting confidence, 0.5 and 0.6)
               --leave-out CHARS characters not to make, though found (their glyphs came out badly)
               --maker NAME      how the font is made (traced)
-              --maker-options S  the maker's settings, KEY=VALUE,... (units, side-bearing, line-gap, space, alternates, ...)
+              --maker-options S  the maker's settings, KEY=VALUE,... (units-per-em, side-bearing, join-overlap, line-gap,
+                                space, alternates, complete, ...)
               --tracer NAME     how ink becomes outlines (contour), and --tracer-options S its settings
               --dpi N           the resolution document pages without a scan are drawn at (300)
               --password PW     the password of encrypted documents
@@ -165,7 +169,11 @@ internal sealed class DataFontFromCommand : Command
                 if (context.Option("--proof") is { } proof)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(proof))!);
-                    ImageEncoders.Save(proof, FontProof.Draw(font, found.Glyphs, context.Option("--proof-text")));
+                    ImageEncoders.Save(proof, FontProof.Draw(font, found.Glyphs, new FontProofOptions
+                    {
+                        Text = context.Option("--proof-text") is { } shown && !string.IsNullOrWhiteSpace(shown) ? [shown.Replace("\\n", "\n", StringComparison.Ordinal)] : null,
+                        TextSizes = [28, 48, 84], Most = 600,
+                    }));
                 }
             }
             catch (Exception e) when (e is ArgumentException or InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
@@ -313,6 +321,12 @@ internal sealed class DataFontFromCommand : Command
             context.Write(string.Create(CultureInfo.InvariantCulture, $"doubtful, {doubt.Key}: {string.Join(", ", doubt.Select(g => g.Text + (g.Form is null ? "" : $" {g.Form}")).Take(24))}"));
         }
 
+        if (font.StandIns.Count > 0)
+        {
+            context.Write(string.Create(CultureInfo.InvariantCulture,
+                $"not written, shown by another form of the letter: {font.StandIns.Count:N0}: {string.Join(", ", font.StandIns.Take(24).Select(s => $"{s.Text} {s.Form} by {s.By}"))}{(font.StandIns.Count > 24 ? ", ..." : "")}"));
+        }
+
         int none = font.LeftOut.Where(l => !have.Contains((l.Text, l.Form))).Select(l => (l.Text, l.Form)).Distinct().Count();
         context.Write(string.Create(CultureInfo.InvariantCulture,
             $"{font.Face.Family}: {font.Glyphs.Count:N0} glyphs of {font.Glyphs.Select(g => (g.Text, g.Form)).Distinct().Count():N0} characters and forms, {none:N0} without a glyph; {font.Metrics}; written to {output}"));
@@ -391,6 +405,12 @@ internal sealed class DataFontFromCommand : Command
                     ["sideBearing"] = m.SideBearing, ["space"] = m.Space,
                 },
                 ["leftOut"] = Left(font.LeftOut),
+                ["standIns"] = new JsonArray([.. font.StandIns.Select(s =>
+                {
+                    var item = Item(s.Text, s.Form);
+                    item["by"] = s.By;
+                    return (JsonNode)item;
+                })]),
             };
         }
 

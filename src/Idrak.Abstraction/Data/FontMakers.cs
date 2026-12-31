@@ -83,6 +83,16 @@ public sealed record MadeFontMetrics(int UnitsPerEm, int Ascender, int Descender
         $"{UnitsPerEm} units per em: ascender {Ascender}, descender {Descender}, line gap {LineGap}, x-height {XHeight}, cap height {CapHeight}, pen {Pen}, side bearing {SideBearing}, space {Space}");
 }
 
+/// <summary>A joining form a hand did not write, and which of the same letter's forms the made font shows for it.</summary>
+/// <param name="Text">The letter.</param>
+/// <param name="Form">The form that was not written ("isol": the letter by itself).</param>
+/// <param name="By">The form that stands in for it.</param>
+public readonly record struct GlyphStandIn(string Text, string Form, string By)
+{
+    /// <summary>"'text' isol by fina".</summary>
+    public override string ToString() => $"'{Text}' {Form} by {By}";
+}
+
 /// <summary>
 /// A font a font maker made: the face (its outlines, advances, characters and metrics, and the layout tables that shape
 /// its forms, ligatures, marks and alternates), used like any face and written through <see cref="FontWriters"/>; the
@@ -110,6 +120,15 @@ public sealed record MadeFont(IFontFace Face, FontMap Map, MadeFontMetrics Metri
 
     /// <summary>The characters and fills not made into the font, and why.</summary>
     public IReadOnlyList<GlyphLeftOut> LeftOut { get; init; } = LeftOut ?? throw new ArgumentNullException(nameof(LeftOut));
+
+    /// <summary>
+    /// The forms of a letter that were not among the glyphs and are shown by another of its forms: a letter written only
+    /// joined still answers alone, and no word has a gap in it. Empty when every letter's own were there.
+    /// </summary>
+    public IReadOnlyList<GlyphStandIn> StandIns { get; init; } = [];
+
+    /// <summary>What completed the made face with characters its glyphs lacked, and how each was made (<see cref="FontCompleters"/>); null when the maker was not asked to.</summary>
+    public FontCompletion? Completion { get; init; }
 }
 
 /// <summary>

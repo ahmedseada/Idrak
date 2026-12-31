@@ -1,0 +1,6 @@
+{
+  "name": "arabic",
+  "summary": "everything Arabic, Persian and Urdu text is written with",
+  "rightToLeft": true,
+  "sets": ["arabic-letters", "arabic-more-letters", "arabic-marks", "arabic-more-marks", "arabic-punctuation", "arabic-more-punctuation", "arabic-indic-digits", "extended-arabic-indic-digits"]
+}

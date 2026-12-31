@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Idrak.Abstraction.Testing;
 using Idrak.Imaging;
 
@@ -22,6 +23,8 @@ internal abstract partial class Tests
         ("glyph sheet: sheet is the library's source (registered by default, its keys); its options are refused naming the key or the range; what is no sheet, a sheet of characters not given and the wrong characters are said in words", SheetSourceRegistry),
         ("glyph sheet: filled with DejaVu, Amiri and two hand fonts and read back as drawn: every glyph found under its label, in place to a pixel, its outline and baseline within a hundredth of the size; empty cells named; the first and a warm page's time measured", SheetReadBack),
         ("glyph sheet: read through scan looks (an office scan, upside down, sideways, tilted on a desk, uneven light and shadow, a curled page, low resolution, a hard black and white copy): every glyph found under its label, its outline within the stated distance", SheetScanLooks),
+        ("glyph sheet: the sheets printed before (digits, letters and marks; every set) are still their lists: the same sets under the same numbers, the same page marks to the bit, and each page filled in and read back untold", SheetPrintedBefore),
+        ("glyph sheet: a mark the label fonts lack is drawn in the pen of the font that has its place, or shown on a letter that carries it where that font may not be changed; only then its code; the cells and the page mark are the same either way", SheetMarkLabels),
         ("glyph sheet: pens across the guides: strokes over every line keep their width and stay whole; a coloured pen told from black print; a pencil's grey", SheetPens),
         ("glyph sheet: a missing corner (each in turn), a page mark that cannot be read, cells empty, filled over and run into their neighbour: read or left out by name, with the reason", SheetTroubles),
         ("glyph sheet: the suite passes on sheet (letters, joined forms and marks; its defaults and other settings)", SheetSuite),
@@ -348,6 +351,108 @@ internal abstract partial class Tests
         ThrowsNaming<NotRegisteredException>(() => CharacterList.Parse("no-such-set"), "a set nobody registered", "Character set 'no-such-set' is not registered", "latin-digits");
         ThrowsNaming<ArgumentException>(() => CharacterList.Parse(""), "no characters", "Name the characters", "latin-digits");
         ThrowsNaming<ArgumentException>(() => CharacterList.Parse("latin-digits*0"), "no times", "latin-digits", "1");
+    }
+
+    // Two sheets printed on 2026-12-31 to be written on by hand, the second of every set there was. What they ask for, in which
+    // order, under which numbers, and what their pages' marks say, all taken from those files, may never change: a sheet on
+    // paper is read back by them.
+    internal static void SheetPrintedBefore(Device device)
+    {
+        CpuOnly(device);
+        (string Name, int Code)[] numbers =
+        [
+            ("latin-digits", 1), ("arabic-indic-digits", 2), ("extended-arabic-indic-digits", 3), ("latin-letters", 4), ("arabic-letters", 5), ("arabic-marks", 6), ("punctuation", 7), ("arabic-punctuation", 8),
+        ];
+        Check(numbers.All(n => CharacterSets.Get(n.Name).Code == n.Code && CharacterSets.WithCode(n.Code)?.Name == n.Name) && CharacterSets.Names.Take(8).Order().SequenceEqual(numbers.Select(n => n.Name).Order()),
+            $"the numbers a page mark names the sets by: {string.Join(", ", CharacterSets.Names.Select(n => $"{n} {CharacterSets.Get(n).Code}"))}");
+
+        (string List, int Cells, uint Hash, string[] Printed)[] sheets =
+        [
+            ("latin-digits*2,arabic-letters,arabic-marks", 164, 0x3FF3364C,
+            [
+                "E0AF0E41471EFDF3786353451BB385B0CE413DB5507FDCFDF74CA35CD496E403C8570629F90A7B7A1E8D8E22E6E3665B5484114DB59D5DC08AC8B91B0F346F53D422B7EDA190F44CB98CD0",
+                "E0AC0E41471EFDF3786353451BB385B0CE413DB5507FDCFDF74CA35CD496E403C8570629F90A7B7A1E8D8E22E6E3665B54AB134439AC5D6A6FF73D5FB437E5FC75760017A7CDD295D331AC",
+            ]),
+            ("arabic-indic-digits*2,latin-digits*2,arabic-letters,arabic-marks,arabic-punctuation,latin-letters,punctuation,extended-arabic-indic-digits", 300, 0x5CB30710,
+            [
+                "E0AF0F41471EFDF3786353451BB385B0CE413DB5333FEDA1F747A05CD095E703CE560E28FD0B7C7B1D8C8E22E6E3665B54E3D8D29B7F7ACB4188FA4E208551A21A010C83F17DB6EA01B165",
+                "E0AC0F41471EFDF3786353451BB385B0CE413DB5333FEDA1F747A05CD095E703CE560E28FD0B7C7B1D8C8E22E6E3665B54CCDADB174E7A61A4B77E0A9B86DB0DBB55BB79F72090336B0C19",
+                "E0AD0F41471EFDF3786353451BB385B0CE413DB5333FEDA1F747A05CD095E703CE560E28FD0B7C7B1D8C8E22E6E3665B54263BB85FBD165518F13C4F52B63C5362E0DD378748F92F00C1A1",
+            ]),
+        ];
+        var amiri = HandFace("arabic/amiri.ttf");
+        foreach (var (list, cellCount, hash, printed) in sheets)
+        {
+            var sheet = SheetOf(list);
+            Check(sheet.Characters.Count == cellCount && sheet.Characters.Hash == hash && sheet.PageCount == printed.Length, $"{list}: {sheet.Characters.Count} cells, 0x{sheet.Characters.Hash:X8}, {sheet.PageCount} pages");
+            for (int page = 0; page < sheet.PageCount; page++)
+            {
+                bool[] modules = sheet.Mark(page).Encode();
+                var bytes = new byte[modules.Length / 8];
+                for (int i = 0; i < modules.Length; i++)
+                {
+                    bytes[i / 8] |= (byte)(modules[i] ? 0x80 >> (i % 8) : 0);
+                }
+
+                Check(Convert.ToHexString(bytes) == printed[page], $"{list}: page {page + 1}'s mark is {Convert.ToHexString(bytes)}, printed as {printed[page]}");
+
+                // Filled in, scanned, and read without being told what it is.
+                var (filled, cells, empty) = FillPage(sheet, page, [amiri, SubsetFace()], amiri, second: SubsetFace());
+                var found = ReadSheet(ImageTransformPipeline.Parse("rotate=0.7,noise=4,seed=5,jpeg=80").Apply(filled));
+                Check(found.Pages == sheet.PageCount && found.Page == page + 1 && found.Glyphs.Select(g => (g.Text, g.Form)).Order().SequenceEqual(cells.Select(c => (c.Text, c.Form)).Order()),
+                    $"{list}: page {page + 1}: {found.Glyphs.Count} of {cells.Count} written ({empty.Count} no font has): {string.Join("; ", found.Notes)} {string.Join("; ", found.LeftOut.Where(l => !l.Reason.Contains("empty", StringComparison.Ordinal)).Take(6))}");
+            }
+        }
+    }
+
+    internal static void SheetMarkLabels(Device device)
+    {
+        CpuOnly(device);
+        const string Madda = "\u0653", Above = "\u0654", Below = "\u0655";
+        string[] marks = [Madda, Above, Below];
+        var amiri = HandFace("arabic/amiri.ttf");
+        Check(marks.All(m => amiri.Glyph(m[0]) == 0) && new[] { 0x622, 0x623, 0x625, 0x640 }.All(c => amiri.Glyph(c) != 0), "what the label font has");
+        var sheet = SheetOf("arabic-marks");
+        string[] Coded(IFontFace font) => [.. sheet.Unlabelled([font]).Select(i => i.Text).Where(marks.Contains)];
+
+        // What each page's text says, cell by cell, as a reader finds it.
+        string Said(string name, IFontFace font)
+        {
+            string pdf = Path.Combine(SheetFolder(), name + ".pdf");
+            using (var builder = DocumentWriters.Create(pdf))
+            {
+                sheet.Write(builder.AddPage(sheet.PageSize.Width, sheet.PageSize.Height), 0, [font]);
+                builder.Finish();
+            }
+
+            ImageEncoders.Save(Path.Combine(SheetFolder(), name + ".png"), sheet.Draw(0, [font], 200));
+            using var document = DocumentFormats.Open(pdf);
+            return document.ReadPage(0, DocumentParts.Text).Text;
+        }
+
+        // Drawn into the font: the mark on its stroke.
+        string drawn = Said("labels-drawn", amiri);
+        Check(Coded(amiri).Length == 0 && !drawn.Contains("U+065", StringComparison.Ordinal) && marks.All(m => drawn.Contains(m, StringComparison.Ordinal)), $"drawn into the font: {drawn}");
+
+        // A font that may not be changed: the letters that carry the marks.
+        byte[] os2 = amiri.Table("OS/2").ToArray();
+        (os2[8], os2[9]) = (0, 2);                                             // fsType: restricted
+        var fixedFont = new Faced(amiri) { Tables = new Dictionary<string, byte[]> { ["OS/2"] = os2 } };
+        string carried = Said("labels-carried", fixedFont);
+        Check(Coded(fixedFont).Length == 0 && !carried.Contains("U+065", StringComparison.Ordinal) && Regex.Count(carried, @"(?<!\w)[\u0622\u0623\u0625](?!\w)") == 3, $"on letters: {carried}");
+
+        // Neither the stroke nor a letter with the mark: the code points, and the sheet says so.
+        var bare = new Faced(SubsetFace()) { Hidden = new HashSet<int> { 0x640, 0x622, 0x623, 0x624, 0x625, 0x626, 0x6C0, 0x6C2, 0x6D3, 0x653, 0x654, 0x655 } };
+        Check(Coded(bare).SequenceEqual(marks) && Said("labels-coded", bare).Contains("U+0653", StringComparison.Ordinal), $"by code: {string.Join(", ", Coded(bare).Select(m => $"U+{(int)m[0]:X4}"))}");
+
+        // The labels are only labels: a page filled in reads back the same whatever they are.
+        var hand = SubsetFace();
+        foreach (var font in new[] { amiri, fixedFont, bare })
+        {
+            var (filled, cells, _) = FillPage(sheet, 0, [font], hand);
+            var found = ReadSheet(filled);
+            Check(cells.Count > 8 && found.Glyphs.Select(g => g.Text).Order(StringComparer.Ordinal).SequenceEqual(cells.Select(c => c.Text).Order(StringComparer.Ordinal)), $"{found.Glyphs.Count} of {cells.Count}: {string.Join("; ", found.LeftOut)}");
+        }
     }
 
     internal static void GlyphSheetMarks(Device device)

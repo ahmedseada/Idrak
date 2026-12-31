@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Idrak.Abstraction.Testing;
 using Idrak.Imaging;
+using Idrak.Imaging.Completion;
 using Idrak.Imaging.Shaping;
 
 // The face. A "filled sheet" is simulated without a human: glyphs of a repository font drawn into cells
@@ -21,6 +22,10 @@ internal abstract partial class Tests
         ("font makers: the suite passes on traced (DejaVu's sheet with its defaults and with other settings, Cairo's joined sheet) and fails a maker that drops a character, one that leaves y down, one whose advances are narrower than the ink, one that answers differently each time, one that drops a fill unreported and one that takes any option", FontMakerSuiteCatches),
         ("made fonts: a sheet filled with DejaVu's glyphs (letters, punctuation, the fi, fl and ffi ligatures, second fills of a and e), traced with contour, makes a face whose generic lines shape like DejaVu's glyph for glyph by role; its ascender, descender and x-height within 0.02 em of the same measures on DejaVu's own outlines, its x-height within 0.03 em of DejaVu's x; every advance its ink and a side bearing of half the pen either side", MadeFontFromLatinSheet),
         ("made fonts: a sheet filled with Cairo's letters in the forms the test's data gives, lam-alef in two forms and two marks makes a face whose generic lines shape like Cairo's glyph for glyph by role (forms and ligatures); its joined forms take no side bearing; its marks sit their gap above or below their bases' ink; the digits and marks the sheet lacks are drawn, the written marks are not", MadeFontFromJoinedSheet),
+        ("made fonts: marks written together (a shadda with a fatha over it) are a mark placed in place of its marks, in whichever order the text has them, when the single marks were written and when they are drawn in; marks on both sides of the letter are placed each by itself, and said", MadeFontMarksTogether),
+        ("made fonts: a letter written only joined shows its other forms by the ones it has, so a word has no gap, and the maker says which; a letter written by itself needs none", MadeFontStandIns),
+        ("made fonts: joined strokes run over each other: no light line where two letters meet, at small and large sizes, with cut and round stroke ends; the overlap is a setting, measured from none to a wide one", MadeFontJoins),
+        ("made fonts: a ligature whose second letter was written only by itself (lam and an alef with hamza) is made with that glyph, alone and after a letter; two ligatures of the same glyphs are told and the first kept", MadeFontPlainPart),
         ("made fonts: second fills are alternates: the GSUB lists them under aalt, salt and ALTS; +salt takes the second fill; ALTS=random picks per glyph from the run's seed (the same seed the same picks, other seeds others, both fills seen), none without it; a page drawn in the made font picks them from its seed and says so (the same seed, the same page; off when the chance is 0); a font with no alternates asks for none", MadeFontAlternates),
         ("made fonts: the made faces written as TrueType through FontWriters read back through FontFormats with the same outlines (every point), advances, characters, GSUB, GDEF and GPOS, and shape the sample lines the same (with alternates picked too); a fonts folder holding one reads it as any font; written to test-output/fonts/made for check_font.py", MadeFontExport),
     ];
@@ -126,7 +131,7 @@ internal abstract partial class Tests
         CpuOnly(device);
         var library = FontMakers.Get(FontMakers.Traced);
         Check(FontMakers.Names.Contains(FontMakers.Traced) && FontMakers.Origin(FontMakers.Traced) == Overrides.Library && library is TracedFontMaker
-              && ReferenceEquals(FontMakers.Default("TRACED"), library) && library.Keys.Contains(TracedFontMaker.UnitsKey) && library.Keys.Count == 13
+              && ReferenceEquals(FontMakers.Default("TRACED"), library) && library.Keys.Contains(TracedFontMaker.UnitsKey) && library.Keys.Count == 15
               && FontMakers.Describe().Contains("traced: each glyph traced", StringComparison.Ordinal), $"the library's maker: {FontMakers.Describe()}");
 
         var mine = new BrokenMaker(library, "none", "test-hand");
@@ -167,6 +172,7 @@ internal abstract partial class Tests
         Refused("glyph-size", "3", "does not take 'glyph-size'", TracedFontMaker.UnitsKey, TracedFontMaker.ThreadsKey);
         Refused(TracedFontMaker.UnitsKey, "8", "units-per-em", "from 16 to 16384");
         Refused(TracedFontMaker.SideBearingKey, "0.7", "side-bearing", "from 0 to 0.5");
+        Refused(TracedFontMaker.JoinOverlapKey, "0.5", "join-overlap", "from 0 to 0.2");
         Refused(TracedFontMaker.InkShareKey, "0.2", "ink-share", "from 0.5 to 1");
         Refused(TracedFontMaker.ScriptsKey, "latin", "scripts", "'latin'", "four printable characters");
         Refused(TracedFontMaker.LigatureFeatureKey, "lig", "ligature-feature", "'lig'");
@@ -280,6 +286,304 @@ internal abstract partial class Tests
         var digit = InkMeasure.Of(face.Outline(face.Glyph('7')), upem, made.Map.AnchorWindow)!.Value;
         Check(digit.Height > 0.3 * made.Metrics.XHeight && digit.Height < 3 * made.Metrics.XHeight && digit.Thickness < 3 * made.Metrics.Pen,
             string.Create(CultureInfo.InvariantCulture, $"a drawn digit sized from the written glyphs: {digit.Height:0} high, pen {digit.Thickness:0}; {made.Metrics}"));
+    }
+
+    // A face with further glyphs: several of its own laid over each other, each moved.
+    private sealed class LaidFace(IFontFace face, params (int Glyph, float X, float Y)[][] laid) : IFontFace
+    {
+        public string Family => face.Family;
+
+        public string Style => face.Style;
+
+        public string Format => face.Format;
+
+        public FontMetrics Metrics => face.Metrics;
+
+        public int GlyphCount => face.GlyphCount + laid.Length;
+
+        public int Glyph(int codePoint) => face.Glyph(codePoint);
+
+        public int Advance(int glyph) => glyph < face.GlyphCount ? face.Advance(glyph) : laid[glyph - face.GlyphCount].Max(g => face.Advance(g.Glyph));
+
+        public GlyphOutline Outline(int glyph)
+        {
+            if (glyph < face.GlyphCount)
+            {
+                return face.Outline(glyph);
+            }
+
+            var verbs = new List<OutlineVerb>();
+            var points = new List<float>();
+            foreach (var (part, x, y) in laid[glyph - face.GlyphCount])
+            {
+                var outline = face.Outline(part);
+                verbs.AddRange(outline.Verbs.ToArray());
+                points.AddRange(outline.Points.ToArray().Select((v, i) => v + (i % 2 == 0 ? x : y)));
+            }
+
+            return new GlyphOutline(verbs.ToArray(), points.ToArray());
+        }
+
+        public ReadOnlyMemory<byte> Table(string tag) => face.Table(tag);
+    }
+
+    private static readonly Lazy<IFontFace> Cairo = new(() => FontFormats.Read(FontData("arabic/cairo.ttf")).Single());
+
+    // The font's glyph of a letter in a form, by shaping it between joiners.
+    private static SheetCell Joined(string letter, string form)
+    {
+        string text = form switch { "init" => letter + Zwj, "medi" => Zwj + letter + Zwj, "fina" => Zwj + letter, _ => letter };
+        var run = new TextRun(0, text.Length, "Arab", true) { Clusters = TextClusters.Characters };
+        return new SheetCell(letter, form, TextShapers.Shape(Cairo.Value, text, run).Single(s => s.Cluster == text.IndexOf(letter, StringComparison.Ordinal)).Glyph);
+    }
+
+    private static IEnumerable<SheetCell> Letter(string letter, string forms) => forms.Split(' ').Select(f => Joined(letter, f));
+
+    private static MadeFont MakeHand(IFontFace source, IEnumerable<SheetCell> cells, params (string Key, string Value)[] settings)
+    {
+        var maker = FontMakers.Get(FontMakers.Traced);
+        return maker.Make(new FontMakerRequest(FillSheet(source, [.. cells]), "A Joined Hand", maker.Read(PageOptionsOf(settings))));
+    }
+
+    private static ShapedGlyph[] ShapeJoined(IFontFace face, string text) => TextShapers.Shape(face, text, new TextRun(0, text.Length, "Arab", true));
+
+    private static IFontFace WrittenAndRead(IFontFace face)
+    {
+        using var file = new MemoryStream();
+        FontWriters.Write(face, file, "truetype");
+        return FontFormats.Read(file.ToArray(), "made.ttf").Single();
+    }
+
+    internal static void MadeFontMarksTogether(Device device)
+    {
+        CpuOnly(device);
+        const string Beh = "\u0628", Shadda = "\u0651", Over = Shadda + Fatha, Around = Shadda + Kasra;
+        var cairo = Cairo.Value;
+        int shadda = cairo.Glyph(Shadda[0]), fatha = cairo.Glyph(Fatha[0]), kasra = cairo.Glyph(Kasra[0]);
+        var (sx0, _, sx1, sy1) = cairo.Outline(shadda).Bounds();
+        var (fx0, fy0, fx1, _) = cairo.Outline(fatha).Bounds();
+        var (kx0, _, kx1, _) = cairo.Outline(kasra).Bounds();
+        float upem = cairo.Metrics.UnitsPerEm, middle = (sx0 + sx1) / 2;
+        var source = new LaidFace(cairo,
+            [(shadda, 0, 0), (fatha, middle - (fx0 + fx1) / 2, sy1 + 0.04f * upem - fy0)],
+            [(shadda, 0, 0), (kasra, middle - (kx0 + kx1) / 2, 0)]);
+        SheetCell[] letters = [.. Letter(Beh, "isol init medi fina"), .. Letter("\u0627", "isol fina")];
+        SheetCell[] singles = [new(Shadda, null, shadda), new(Fatha, null, fatha), new(Kasra, null, kasra)];
+        SheetCell[] stacks = [new(Over, null, cairo.GlyphCount), new(Around, null, cairo.GlyphCount + 1)];
+
+        foreach (bool written in new[] { true, false })
+        {
+            var made = MakeHand(source, [.. letters, .. written ? singles : [], .. stacks]);
+            string which = written ? "the single marks written" : "the single marks drawn in";
+            Check(made.LeftOut.Count == 1 && made.LeftOut[0].Text == Around && made.LeftOut[0].Reason.Contains("over and under", StringComparison.Ordinal), $"{which}: left out: {string.Join("; ", made.LeftOut)}");
+            int stack = made.Glyphs.Single(g => g.Text == Over).Glyph;
+            foreach (var face in new[] { made.Face, WrittenAndRead(made.Face) })
+            {
+                foreach (string text in new[] { Beh + Over, Beh + Fatha + Shadda, Beh + Beh + Over + Beh })
+                {
+                    var shaped = ShapeJoined(face, text);
+                    var mark = shaped.Single(s => s.Glyph == stack);
+                    int at = Array.IndexOf(shaped, mark);
+                    var on = shaped[Array.FindIndex(shaped, at + 1, s => s.XAdvance > 0)];                 // from the right: a mark comes before its letter
+                    double top = InkMeasure.Of(face.Outline(on.Glyph), face.Metrics.UnitsPerEm, made.Map.AnchorWindow)!.Value.Top, apart = face.Outline(stack).Bounds().MinY + mark.YOffset - top;
+                    Check(shaped.Length == text.Length - 1 && mark.XAdvance == 0 && Math.Abs(apart - made.Map.AnchorGap) <= 6,
+                        string.Create(CultureInfo.InvariantCulture, $"{which}: '{text}': {string.Join(" ", shaped)}; the stack is {stack}, {apart:0.#} over its letter's ink (the gap {made.Map.AnchorGap})"));
+                }
+
+                // On both sides: the shadda over the letter and the kasra under it.
+                var sides = ShapeJoined(face, Beh + Around);
+                Check(sides.Length == 3 && sides.Count(s => s.XAdvance == 0) == 2 && sides.Any(s => s.Glyph == face.Glyph(Shadda[0])) && sides.Any(s => s.Glyph == face.Glyph(Kasra[0])), $"{which}: marks on both sides: {string.Join(" ", sides)}");
+            }
+        }
+
+        // Neither written nor drawn: said by name.
+        var before = FontMaps.Drawing;
+        try
+        {
+            FontMaps.Drawing = before with { Marks = false };
+            var none = MakeHand(source, [.. letters, stacks[0]]);
+            Check(none.LeftOut.Single().Reason.Contains("its mark U+064E was not written by itself, and is not drawn", StringComparison.Ordinal), $"no single marks: {string.Join("; ", none.LeftOut)}");
+        }
+        finally
+        {
+            FontMaps.Drawing = before;
+        }
+    }
+
+    internal static void MadeFontStandIns(Device device)
+    {
+        CpuOnly(device);
+        const string Beh = "\u0628", Teh = "\u062A", Reh = "\u0631", Meem = "\u0645", Alef = "\u0627";
+        var made = MakeHand(Cairo.Value, [.. Letter(Beh, "init medi fina"), .. Letter(Teh, "medi"), .. Letter(Reh, "fina"), .. Letter(Meem, "isol init"), .. Letter(Alef, "isol fina")]);
+        Check(made.LeftOut.Count == 0, $"left out: {string.Join("; ", made.LeftOut)}");
+        string said = string.Join("; ", made.StandIns.Select(s => $"{(int)s.Text[0]:X4} {s.Form} by {s.By}").Order(StringComparer.Ordinal));
+        Check(said == "0628 isol by fina; 062A fina by medi; 062A init by medi; 062A isol by medi; 0631 isol by fina", $"the stand-ins: {said}");
+        int Glyph(string letter, string form) => made.Glyphs.Single(g => g.Text == letter && g.Form == form).Glyph;
+        foreach (var face in new[] { made.Face, WrittenAndRead(made.Face) })
+        {
+            Check(face.Glyph(Beh[0]) == Glyph(Beh, "fina") && face.Glyph(Teh[0]) == Glyph(Teh, "medi") && face.Glyph(Reh[0]) == Glyph(Reh, "fina"), "a letter by itself is shown by a joined form of it");
+            void Shows(string word, params int[] glyphs)
+            {
+                var shaped = ShapeJoined(face, word);
+                Check(shaped.Select(s => s.Glyph).Reverse().SequenceEqual(glyphs) && shaped.All(s => s.XAdvance > 0), $"'{word}': {string.Join(" ", shaped)}, expected from the right {string.Join(" ", glyphs)}");
+            }
+
+            Shows(Beh + Teh + Beh, Glyph(Beh, "init"), Glyph(Teh, "medi"), Glyph(Beh, "fina"));
+            Shows(Teh + Beh + Teh, Glyph(Teh, "medi"), Glyph(Beh, "medi"), Glyph(Teh, "medi"));
+            Shows(Reh + Beh, Glyph(Reh, "fina"), Glyph(Beh, "fina"));
+
+            // A letter written by itself: its plain glyph, as before.
+            Shows(Meem + Meem, Glyph(Meem, "init"), Glyph(Meem, "isol"));
+        }
+
+        Check(JoinedMade.Value.Made.StandIns.Count == 0 && LatinMade.Value.Made.StandIns.Count == 0, "whole sheets need none");
+    }
+
+    // The darkest ink in each pixel column where two letters of a word meet, at its lightest: 1 where the strokes run into
+    // each other, less where light shows between them.
+    private static (double Least, double Mean) Joins(IFontFace face, string word, float size)
+    {
+        var block = TextLayout.Layout(word, new TextStyle(face, size));
+        int width = (int)block.Width + 41, height = (int)block.Height + 40;
+        double least = 1, sum = 0;
+        int count = 0;
+        for (int phase = 0; phase < 4; phase++)
+        {
+            var ink = new float[width * height];
+            TextRenderer.Draw(block, 20 + phase / 4f, 20, ink, width, height);
+            foreach (var g in block.Lines.SelectMany(l => l.Glyphs).Skip(1))
+            {
+                int at = (int)(20 + phase / 4f + g.X);
+                double lightest = 1;
+                for (int x = at - 1; x <= at + 1; x++)
+                {
+                    double darkest = 0;
+                    for (int y = 0; y < height; y++)
+                    {
+                        darkest = Math.Max(darkest, ink[y * width + x]);
+                    }
+
+                    lightest = Math.Min(lightest, darkest);
+                }
+
+                least = Math.Min(least, lightest);
+                sum += lightest;
+                count++;
+            }
+        }
+
+        return (least, sum / count);
+    }
+
+    // A letter's joined form with round stroke ends: a bar along the baseline and a stroke up.
+    private sealed class RoundFace : IFontFace
+    {
+        private const float Pen = 90, Half = Pen / 2;
+
+        public string Family => "Round Ends";
+
+        public string Style => "Regular";
+
+        public string Format => "test";
+
+        public FontMetrics Metrics => new(1000, 900, -300, 0);
+
+        public int GlyphCount => 2;
+
+        public int Glyph(int codePoint) => 0;
+
+        public int Advance(int glyph) => 420;
+
+        public GlyphOutline Outline(int glyph)
+        {
+            var verbs = new List<OutlineVerb>();
+            var points = new List<float>();
+            void Round(float x0, float y0, float x1, float y1)
+            {
+                const int Sides = 24;
+                double turn = Math.Atan2(y1 - y0, x1 - x0);
+                for (int i = 0; i < 2 * Sides; i++)
+                {
+                    double a = turn - Math.PI / 2 + Math.PI * (i < Sides ? i / (Sides - 1.0) : 1 + (i - Sides) / (Sides - 1.0));
+                    verbs.Add(i == 0 ? OutlineVerb.Move : OutlineVerb.Line);
+                    points.AddRange([(i < Sides ? x1 : x0) + Half * (float)Math.Cos(a), (i < Sides ? y1 : y0) + Half * (float)Math.Sin(a)]);
+                }
+
+                verbs.Add(OutlineVerb.Close);
+            }
+
+            Round(Half, Half, 400, Half);
+            Round(220, Half, 220, 400);
+            return new GlyphOutline(verbs.ToArray(), points.ToArray());
+        }
+
+        public ReadOnlyMemory<byte> Table(string tag) => default;
+    }
+
+    internal static void MadeFontJoins(Device device)
+    {
+        CpuOnly(device);
+        const string Word = "\u0628\u064A\u062A\u0628";                       // four letters, each joined to the next
+        float[] sizes = [20, 28, 40, 64, 96];
+        var round = new RoundFace();
+        SheetCell[] corners = [.. JoinedSheet(Cairo.Value)];
+        SheetCell[] bars = [.. new[] { "\u0628", "\u064A", "\u062A" }.SelectMany(l => new[] { "isol", "init", "medi", "fina" }.Select(f => new SheetCell(l, f, 1)))];
+        foreach (var (name, source, cells) in new[] { ("Cairo's ends", Cairo.Value, corners), ("round ends", (IFontFace)round, bars) })
+        {
+            var found = new Dictionary<string, double[]>();
+            foreach (string overlap in new[] { "0", "0.01", "0.02", "0.03", "0.04", "0.06", "auto" })
+            {
+                var made = MakeHand(source, cells, (TracedFontMaker.JoinOverlapKey, overlap));
+                var seen = sizes.Select(s => Joins(made.Face, Word, s)).ToList();
+                found[overlap] = [.. seen.Select(s => s.Least)];
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"    {name}, overlap {overlap}: the lightest join at {string.Join(", ", sizes.Zip(seen, (size, s) => $"{size:0} px {s.Least:F2}"))}; on the mean {seen.Average(s => s.Mean):F3}"));
+            }
+
+            // Strokes that only touch leave a line a quarter lighter or more at every size. At the smallest size a stroke is
+            // under two pixels and no darker itself: as dark as with a wide overlap.
+            Check(found["auto"].Zip(found["0.06"]).All(p => p.First >= Math.Min(0.97, p.Second - 0.02)) && found["auto"][1..].All(l => l >= 0.97) && found["0"].All(l => l < 0.75),
+                string.Create(CultureInfo.InvariantCulture, $"{name}: the lightest joins with the overlap found {string.Join(", ", found["auto"].Select(l => l.ToString("F2", CultureInfo.InvariantCulture)))}, with none {string.Join(", ", found["0"].Select(l => l.ToString("F2", CultureInfo.InvariantCulture)))}"));
+        }
+
+        // The word's glyph widths stay: only what runs over is ink.
+        var plain = MakeHand(Cairo.Value, corners, (TracedFontMaker.JoinOverlapKey, "0"));
+        foreach (var glyph in plain.Glyphs.Where(g => g.Form is "init" or "medi" or "fina"))
+        {
+            var stroke = GlyphShape.Of(plain.Face.Outline(glyph.Glyph)).Pieces().MaxBy(p => p.Bounds.Width * p.Bounds.Height)!.Bounds;
+            int advance = plain.Face.Advance(glyph.Glyph);
+            Check((glyph.Form == "fina" ? stroke.MinX >= -1 : Math.Abs(stroke.MinX) <= 1) && (glyph.Form == "init" ? stroke.MaxX <= advance + 1 : Math.Abs(stroke.MaxX - advance) <= 1),
+                string.Create(CultureInfo.InvariantCulture, $"an overlap of 0 is strokes that touch: '{glyph.Text}' {glyph.Form}: {stroke.MinX:0.#} to {stroke.MaxX:0.#}, advance {advance}"));
+        }
+    }
+
+    internal static void MadeFontPlainPart(Device device)
+    {
+        CpuOnly(device);
+        const string Lam = "\u0644", Hamza = "\u0623", Together = Lam + Hamza, Beh = "\u0628";
+        SheetCell Ligature(string form)
+        {
+            string text = form == "fina" ? Zwj + Together : Together;
+            var shaped = TextShapers.Shape(Cairo.Value, text, new TextRun(0, text.Length, "Arab", true) { Clusters = TextClusters.Characters });
+            return new SheetCell(Together, form, shaped.Single(s => s.Cluster == text.IndexOf(Lam, StringComparison.Ordinal)).Glyph);
+        }
+
+        SheetCell[] letters = [.. Letter(Lam, "isol init medi fina"), .. Letter(Beh, "isol init medi fina"), .. Letter(Hamza, "isol")];
+        var made = MakeHand(Cairo.Value, [.. letters, Ligature("isol"), Ligature("fina")], (TracedFontMaker.LigatureFeatureKey, "rlig"));
+        Check(made.LeftOut.Count == 0, $"left out: {string.Join("; ", made.LeftOut)}");
+        int Glyph(string form) => made.Glyphs.Single(g => g.Text == Together && g.Form == form).Glyph;
+        foreach (var face in new[] { made.Face, WrittenAndRead(made.Face) })
+        {
+            Check(ShapeJoined(face, Together).Single().Glyph == Glyph("isol") && ShapeJoined(face, Beh + Together) is { Length: 2 } after && after[0].Glyph == Glyph("fina"),
+                $"by itself {string.Join(" ", ShapeJoined(face, Together))}, after a letter {string.Join(" ", ShapeJoined(face, Beh + Together))}");
+        }
+
+        // A lam written only by itself: both ligatures would replace the same two glyphs.
+        var one = MakeHand(Cairo.Value, [.. Letter(Lam, "isol"), .. Letter(Hamza, "isol"), Ligature("isol"), Ligature("fina")]);
+        Check(one.LeftOut.Single() is { Form: "fina" } left && left.Reason.Contains("tell it from", StringComparison.Ordinal) && ShapeJoined(one.Face, Together).Length == 1, $"left out: {string.Join("; ", one.LeftOut)}");
+
+        // A letter not written at all: the ligature has nothing to be made of.
+        var none = MakeHand(Cairo.Value, [.. Letter(Lam, "isol init medi fina"), Ligature("isol")]);
+        Check(none.LeftOut.Single().Reason.Contains("U+0623 was not written", StringComparison.Ordinal), $"left out: {string.Join("; ", none.LeftOut)}");
     }
 
     internal static void MadeFontAlternates(Device device)
@@ -561,17 +865,22 @@ internal abstract partial class Tests
         }
     }
 
-    // Each made glyph that is not a mark: its ink a side bearing in from its origin and from its advance (none for the
-    // joined forms), to the rounding of whole units.
+    // Each made glyph that is not a mark: its ink a side bearing in from its origin and from its advance, to the rounding of
+    // whole units; a joined form (of a script that runs from the right) none, its stroke running over the letter after it
+    // on the left and the one before it on the right, and no further on a side that joins nothing.
     private static void CheckAdvances(MadeFont made, string[] joined)
     {
         var face = made.Face;
         foreach (var glyph in made.Glyphs.Where(g => !(g.Text.Length == 1 && CharUnicodeInfo.GetUnicodeCategory(g.Text[0]) == UnicodeCategory.NonSpacingMark)))
         {
-            int bearing = glyph.Form is { } form && joined.Contains(form) ? 0 : made.Metrics.SideBearing;
-            var (minX, _, maxX, _) = face.Outline(glyph.Glyph).Bounds();
+            string? join = glyph.Form is { } form && joined.Contains(form) ? form : null;
+            int bearing = join is not null ? 0 : made.Metrics.SideBearing;
+            var ink = GlyphShape.Of(face.Outline(glyph.Glyph)).Bounds;
+            var (minX, _, maxX, _) = join is null ? face.Outline(glyph.Glyph).Bounds() : ((float)ink.MinX, 0f, (float)ink.MaxX, 0f);
             int advance = face.Advance(glyph.Glyph);
-            Check(MathF.Abs(minX - bearing) <= 0.5f && advance == (int)MathF.Round(maxX + bearing),
+            float least = 0.01f * face.Metrics.UnitsPerEm - 1, most = 0.2f * face.Metrics.UnitsPerEm + 1;
+            Check((join is "init" or "medi" ? -minX >= least && -minX <= most : MathF.Abs(minX - bearing) <= (join is null ? 0.5f : 1f))
+                  && (join is "medi" or "fina" ? maxX - advance >= least && maxX - advance <= most : MathF.Abs(advance - maxX - bearing) <= (join is null ? 0.5f : 1.5f)),
                 string.Create(CultureInfo.InvariantCulture, $"'{glyph.Text}'{(glyph.Form is null ? "" : $" ({glyph.Form})")} fill {glyph.Fill}: ink from {minX} to {maxX}, advance {advance}, bearing {bearing}"));
         }
     }

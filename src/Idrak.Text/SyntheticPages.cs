@@ -234,6 +234,13 @@ public sealed record SyntheticPageOptions
     /// <summary>Records read at most (0 for all), for a trial.</summary>
     public int Limit { get; init; }
 
+    /// <summary>
+    /// The characters the style's fonts are completed with before the first page, where they lack them
+    /// (<see cref="FontCompleters"/>), so that a font without digits or marks can set every record; null, the default: the
+    /// fonts as they are.
+    /// </summary>
+    public FontCompletionOptions? Completion { get; init; }
+
     /// <summary>What the pages are written as: an image each (<see cref="SyntheticPageOutput.Images"/>, the default, as <see cref="ImageFormat"/> says) or documents.</summary>
     public SyntheticPageOutput Output { get; init; }
 
@@ -256,6 +263,40 @@ public sealed record SyntheticPageOptions
     public DocumentWriteOptions WriteOptions { get; init; } = new();
 
     internal bool Documents => Output != SyntheticPageOutput.Images;
+
+    // The fonts these options last completed: pages made one by one complete them once.
+    private readonly CompletedFonts _completed = new();
+
+    /// <summary>These options with their fonts completed (<see cref="Completion"/>); these themselves when nothing is asked.</summary>
+    internal SyntheticPageOptions Completed() => Completion is not { } wanted ? this
+        : this with { Style = Style with { Fonts = _completed.Of(Style.Fonts, wanted) }, Completion = null };
+
+    // Fonts completed once for the fonts and the characters asked. What was worked out is no part of what options say: any
+    // two of these are equal, so options are compared by their settings alone.
+    private sealed class CompletedFonts
+    {
+        private readonly Lock _gate = new();
+        private (IReadOnlyList<IFontFace> From, FontCompletionOptions With, IReadOnlyList<IFontFace> Fonts)? _last;
+
+        public IReadOnlyList<IFontFace> Of(IReadOnlyList<IFontFace> fonts, FontCompletionOptions wanted)
+        {
+            lock (_gate)
+            {
+                if (_last is { } last && ReferenceEquals(last.From, fonts) && ReferenceEquals(last.With, wanted))
+                {
+                    return last.Fonts;
+                }
+
+                var completed = FontCompleters.Complete(fonts, wanted);
+                _last = (fonts, wanted, completed);
+                return completed;
+            }
+        }
+
+        public override bool Equals(object? obj) => obj is CompletedFonts;
+
+        public override int GetHashCode() => 0;
+    }
 
     internal void Check()
     {
@@ -655,6 +696,7 @@ public static class SyntheticPages
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(options);
         options.Check();
+        options = options.Completed();
         return Draw(SyntheticAnswer.Parse(answer, options.FullTextKey, where), options, record, variant, where);
     }
 
@@ -685,6 +727,7 @@ public static class SyntheticPages
         ArgumentException.ThrowIfNullOrEmpty(output);
         ArgumentNullException.ThrowIfNull(options);
         options.Check();
+        options = options.Completed();
         var format = options.Format is null ? SyntheticRecordFormats.Detect(input) : SyntheticRecordFormats.Get(options.Format);
         int total = Count(input, options) * options.Variants;
 

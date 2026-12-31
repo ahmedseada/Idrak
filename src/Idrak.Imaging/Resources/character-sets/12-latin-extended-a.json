@@ -1,0 +1,5 @@
+{
+  "name": "latin-extended-a",
+  "summary": "the letters of Latin Extended-A (U+0100 to U+017F), and the dotless j and capital sharp s",
+  "groups": [{"characters": ["U+0100..U+017F", "U+0237", "U+1E9E"]}]
+}

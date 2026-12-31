@@ -1,0 +1,12 @@
+{
+  "name": "more-punctuation",
+  "summary": "what printed text has beyond the set punctuation: quotes, dashes, bullets, daggers, primes, the ellipsis",
+  "groups": [
+    {
+      "characters": [
+        "U+00A1", "U+00A7", "U+00AB", "U+00B6", "U+00B7", "U+00BB", "U+00BF", "U+2010..U+2027", "U+2030..U+203E", "U+2043", "U+2044", "U+2047..U+2049",
+        "U+2057"
+      ]
+    }
+  ]
+}

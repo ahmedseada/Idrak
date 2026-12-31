@@ -1,0 +1,5 @@
+{
+  "name": "latin",
+  "summary": "Latin letters, digits, signs and combining marks",
+  "sets": ["ascii", "latin-1", "latin-extended-a", "latin-marks"]
+}

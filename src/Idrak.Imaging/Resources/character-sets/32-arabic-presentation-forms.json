@@ -1,0 +1,6 @@
+{
+  "name": "arabic-presentation-forms",
+  "summary": "joining forms and lam-alef ligatures under their own old codes, for text and programs that write them",
+  "rightToLeft": true,
+  "groups": [{"characters": ["U+FB50..U+FBB1", "U+FBD3..U+FBDC", "U+FBDE", "U+FBDF", "U+FBE2..U+FBE9", "U+FBFC..U+FBFF", "U+FE80..U+FEFC"]}]
+}

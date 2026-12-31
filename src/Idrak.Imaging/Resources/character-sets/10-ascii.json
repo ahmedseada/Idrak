@@ -1,0 +1,5 @@
+{
+  "name": "ascii",
+  "summary": "the printable characters of ASCII",
+  "groups": [{"characters": ["U+0020..U+007E"]}]
+}

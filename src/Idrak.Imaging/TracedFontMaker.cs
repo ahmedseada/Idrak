@@ -5,6 +5,9 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Idrak.Abstraction.Text;
+using Idrak.Imaging.Completion;
+using Idrak.Imaging.Shaping;
 
 namespace Idrak.Imaging;
 
@@ -18,8 +21,11 @@ namespace Idrak.Imaging;
 /// least half the median ink height (a dot, a comma or a dash is neither), split by Otsu's level of their tops, and the
 /// pen is the strokes' median thickness (<see cref="Heights"/>). Each glyph is placed with a side bearing either
 /// side of its ink (<see cref="SideBearingKey"/>: half the pen unless set), none for the forms that join their neighbours
-/// (<see cref="JoinedFormsKey"/>) and for marks; its advance reaches the bearing past its ink. The outlines are kept as
-/// TrueType gives them back (whole units; <see cref="GlyphEncoder.Whole"/>), so the font written from the face is the face.
+/// (<see cref="JoinedFormsKey"/>) and for marks; its advance reaches the bearing past its ink. A joined form's stroke runs a
+/// little over its neighbour's where they meet (<see cref="JoinOverlapKey"/>), so no light shows between them. A letter whose
+/// plain glyph was not among the glyphs is shown by one of its joined forms (<see cref="MadeFont.StandIns"/>). Marks written
+/// together are a mark, given in place of its marks. The outlines are kept as TrueType gives them back (whole units;
+/// <see cref="GlyphEncoder.Whole"/>), so the font written from the face is the face.
 /// The forms, ligatures, marks (placed above or below from where their ink sat) and alternates (a character's other fills)
 /// are written into a font map as data (glyphs by "#id"; the script tags and the ligatures' feature from the settings),
 /// which <see cref="FontMaps.Apply(IFontFace, FontMap)"/> applies: the "opentype" mapper makes the GSUB, GDEF and GPOS
@@ -37,6 +43,19 @@ internal sealed class TracedFontMaker : IFontMaker
 
     /// <summary>The joining forms whose glyphs take no side bearing, their strokes meeting their neighbours' (a list between ':'; init:medi:fina unless set; none for no form).</summary>
     internal const string JoinedFormsKey = "joined-forms";
+
+    /// <summary>
+    /// How far two joined strokes run over each other where they meet, from their ends (a dot that stands further out hangs
+    /// over the neighbour): "auto" (each <see cref="LeastReach"/> of the em further than its end needs to be as thick as the
+    /// stroke, so a round or slanted end reaches further than a straight one; the default) or a share of the em from 0 (the
+    /// ends touch) to 0.2, half of it each.
+    /// </summary>
+    internal const string JoinOverlapKey = "join-overlap";
+
+    // How far each of two joined strokes reaches past where it is full, the most it reaches past its end, and the most a
+    // letter's dots stand over its neighbour, shares of the em. The first is measured on joined words drawn at 20 to 96 pixels
+    // an em: every join as dark as the strokes that meet there.
+    private const double LeastReach = 0.01, MostReach = 0.1, MostOver = 0.2;
 
     /// <summary>The share of the glyphs' ink tops (and bottoms) the ascender (and descender) hold, the rest outliers (0.5 to 1; 0.95 unless set).</summary>
     internal const string InkShareKey = "ink-share";
@@ -68,6 +87,13 @@ internal sealed class TracedFontMaker : IFontMaker
     /// <summary>The threads glyphs are traced on: "auto" (<see cref="ComputeResources.MaxCpuThreads"/>; the default) or 1 to 1,024 (1: one thread).</summary>
     internal const string ThreadsKey = "threads";
 
+    /// <summary>
+    /// The characters the made font is completed with where the glyphs lack them (<see cref="FontCompleters"/>; a list between
+    /// ':' of character sets and U+XXXX; none unless set), with the completion settings of
+    /// <see cref="FontCompletionOptions.SettingsVariable"/>.
+    /// </summary>
+    internal const string CompleteKey = "complete";
+
     // The forms a ligature's components take inside a whole of each form: the first, the middle ones, the last.
     private static readonly Dictionary<string, (string First, string Middle, string Last)> LigatureForms = new(StringComparer.Ordinal)
     {
@@ -77,8 +103,18 @@ internal sealed class TracedFontMaker : IFontMaker
         ["fina"] = ("medi", "medi", "fina"),
     };
 
-    private static readonly OptionKeys Own = new(UnitsKey, SideBearingKey, JoinedFormsKey, InkShareKey, LineGapKey, SpaceKey, ScriptsKey, LigatureFeatureKey, AlternatesKey,
-        MeasureKey, MarkGapKey, MarkWindowKey, ThreadsKey);
+    // The feature marks written together are given under: glyph composition, which every shaper applies first.
+    private const string MarksFeature = "ccmp";
+
+    // The most marks written together whose every order is given (a text may hold them in any).
+    private const int MostOrdered = 4;
+
+    // Which of a letter's forms shows a form that was not written, the likest first: the one that joins on the same side.
+    private static readonly (string Form, string[] By)[] StandInOrder =
+        [("isol", ["fina", "init", "medi"]), ("init", ["medi", "fina"]), ("medi", ["init", "fina"]), ("fina", ["medi", "init"])];
+
+    private static readonly OptionKeys Own = new(UnitsKey, SideBearingKey, JoinedFormsKey, JoinOverlapKey, InkShareKey, LineGapKey, SpaceKey, ScriptsKey, LigatureFeatureKey, AlternatesKey,
+        MeasureKey, MarkGapKey, MarkWindowKey, ThreadsKey, CompleteKey);
 
     private static readonly Settings Defaults = new(PageOptions.None);
 
@@ -142,10 +178,10 @@ internal sealed class TracedFontMaker : IFontMaker
         var roles = new Role[found.Count];
         for (int i = 0; i < found.Count; i++)
         {
-            string text = found[i].Text.IsNormalized(NormalizationForm.FormC) ? found[i].Text : found[i].Text.Normalize(NormalizationForm.FormC);
+            string text = UnicodeNormalization.Normalize(found[i].Text);         // the library's own tables: the same on every platform
             int[] codes = [.. text.EnumerateRunes().Select(r => r.Value)];
             string? form = codes.Length == 1 && found[i].Form == "isol" ? null : found[i].Form;
-            roles[i] = new Role(text, codes, form, codes.Length == 1 && UnicodeText.IsMark(codes[0]));
+            roles[i] = new Role(text, codes, form, codes.All(UnicodeText.IsMark));
         }
 
         var metrics = MeasureInk(own, roles, inks);
@@ -162,7 +198,13 @@ internal sealed class TracedFontMaker : IFontMaker
                 continue;
             }
 
-            int bearing = roles[i].Mark || roles[i].Form is { } f && own.JoinedForms.Contains(f) ? 0 : metrics.SideBearing;
+            if (!roles[i].Mark && roles[i].Form is { } f && own.JoinedForms.Contains(f))
+            {
+                placed[i] = Joined(roles[i], outlines[i], own, metrics.Pen, tolerance);
+                continue;
+            }
+
+            int bearing = roles[i].Mark ? 0 : metrics.SideBearing;
             var (minX, _, _, _) = outlines[i].Bounds();
             var outline = GlyphEncoder.Whole(Shifted(outlines[i], bearing - minX), tolerance);
             placed[i] = (outline, Math.Clamp((int)MathF.Round(outline.Bounds().MaxX + bearing), 0, MadeFontFaceBuilder.MostAdvance));
@@ -214,16 +256,33 @@ internal sealed class TracedFontMaker : IFontMaker
             usable[key] = role.Codes.Length == 1
                 ? role.Form is null ? null
                 : role.Mark ? "a mark takes no joining form"
-                : !FontMap.Forms.Contains(role.Form) ? $"'{role.Form}' is not a positional form a font map shapes ({string.Join(", ", FontMap.Forms)})"
-                : groups.ContainsKey((role.Text, null)) ? null : "the character has no plain glyph its forms are substituted from"
+                : !FontMap.Forms.Contains(role.Form) ? $"'{role.Form}' is not a positional form a font map shapes ({string.Join(", ", FontMap.Forms)})" : null
                 : null;
         }
 
+        // A letter written joined and never by itself: its joined forms stand in for those it lacks, so no word has a gap.
+        var standing = StandIns(order, groups, roles, usable);
+
         var components = new Dictionary<(string Text, string? Form), FontMapComponent[]>();
+        var replaced = new Dictionary<string, string>(StringComparer.Ordinal);       // what a ligature replaces, and the ligature
         foreach (var key in order.Where(k => roles[groups[k][0]].Codes.Length > 1))
         {
             var role = roles[groups[key][0]];
-            var (parts, why) = Components(role, groups, roles);
+            var (parts, why) = role.Mark ? Stacked(role, outlines[groups[key][0]], metrics, groups) : Components(role, groups, roles, standing);
+            if (parts is not null)
+            {
+                // Two ligatures of the same glyphs (their letters' forms shown by one form) cannot be told apart: the first stays.
+                string glyphs = string.Join(' ', parts.Select(p =>
+                {
+                    var part = (char.ConvertFromUtf32(p.CodePoint), p.Form == "isol" ? null : p.Form);
+                    return $"{p.CodePoint:X4}.{(standing.TryGetValue(part, out string? by) ? by : part.Item2)}";
+                }));
+                if (!replaced.TryAdd(glyphs, Named(key)))
+                {
+                    (parts, why) = (null, $"its letters have no glyphs that tell it from {replaced[glyphs]}: the joined forms it is written with were not among the glyphs");
+                }
+            }
+
             usable[key] = why;
             if (parts is not null)
             {
@@ -276,6 +335,12 @@ internal sealed class TracedFontMaker : IFontMaker
             ids[key] = glyphs;
         }
 
+        // A letter whose plain glyph was not written answers with the form that stands in for it.
+        foreach (var ((letter, form), by) in standing.Where(s => s.Key.Form is null))
+        {
+            builder.Map(char.ConvertToUtf32(letter, 0), ids[(letter, by)][0]);
+        }
+
         // A space when none was written: no ink, its advance measured (or set); a no-break space shares it.
         if (!ids.ContainsKey((" ", null)))
         {
@@ -287,10 +352,137 @@ internal sealed class TracedFontMaker : IFontMaker
         }
 
         var face = builder.Build();
-        var map = FontMap.Parse(MapJson(request, own, metrics, order, roles, groups, ids, components, inks), $"{family} (made)");
+        var map = FontMap.Parse(MapJson(request, own, metrics, order, roles, groups, ids, components, standing, inks), $"{family} (made)");
         made.Sort((a, b) => a.Index.CompareTo(b.Index));
-        return new MadeFont(FontMaps.Apply(face, map), map, metrics, [.. made.Select(m => m.Glyph)], leftOut);
+        var mapped = FontMaps.Apply(face, map);
+        var completion = own.Complete is { } wanted ? FontCompleters.Complete(mapped, new FontCompletionOptions(wanted)) : null;
+        return new MadeFont(completion?.Face ?? mapped, map, metrics, [.. made.Select(m => m.Glyph)], leftOut)
+        {
+            Completion = completion, StandIns = [.. standing.Select(s => new GlyphStandIn(s.Key.Text, s.Key.Form ?? "isol", s.Value ?? "isol"))],
+        };
     }
+
+    private static string Named((string Text, string? Form) key) =>
+        $"'{key.Text}'{(key.Form is null ? "" : $" ({key.Form})")}";
+
+    // The forms no glyph was written for, of each letter that has a joined form and no plain glyph, and the written form that
+    // stands in for each: only the forms the letter takes (one that joins nothing after it has no first or middle form).
+    private static Dictionary<(string Text, string? Form), string?> StandIns(List<(string Text, string? Form)> order, Dictionary<(string Text, string? Form), List<int>> groups, Role[] roles,
+        Dictionary<(string Text, string? Form), string?> usable)
+    {
+        var standing = new Dictionary<(string Text, string? Form), string?>();
+        foreach (string letter in order.Where(k => k.Form is not null && usable[k] is null && roles[groups[k][0]].Codes.Length == 1 && !groups.ContainsKey((k.Text, null))).Select(k => k.Text).Distinct())
+        {
+            bool Has(string form) => groups.ContainsKey((letter, form));
+            var type = UnicodeText.Joining(char.ConvertToUtf32(letter, 0));
+            foreach (var (form, by) in StandInOrder)
+            {
+                if (!Has(form) && (form == "isol" || type == JoiningType.D || (form == "fina" && type == JoiningType.R)) && by.FirstOrDefault(Has) is { } found)
+                {
+                    standing[(letter, form == "isol" ? null : form)] = found;
+                }
+            }
+        }
+
+        return standing;
+    }
+
+    // A joined form placed: where it joins, its stroke runs past the glyph's side into its neighbour's; elsewhere its ink
+    // starts at the side. The first and middle forms join the letter after them, the middle and last the one before; which
+    // side that is follows from the way the letter's script runs. Measured on the ink: an outline's curves stay inside their
+    // control points, and strokes placed by those would stand apart.
+    private static (GlyphOutline Outline, int Advance) Joined(Role role, GlyphOutline outline, Settings own, int pen, double tolerance)
+    {
+        bool rightToLeft = UnicodeText.Bidi(role.Codes[0]) is BidiClass.R or BidiClass.AL;
+        bool after = role.Form is "init" or "medi", before = role.Form is "medi" or "fina";
+        var shape = GlyphShape.Of(outline);
+        var letter = shape.Pieces().MaxBy(p => p.Bounds.Width * p.Bounds.Height) ?? shape;          // apart from its dots
+        Extent ink = shape.Bounds, stroke = letter.Bounds;
+        double most = Math.Min(MostReach * own.UnitsPerEm, stroke.Width / 4);                       // a narrow letter keeps half its width at least
+        double Side(bool joins, bool right)
+        {
+            if (!joins)
+            {
+                return right ? ink.MaxX : ink.MinX;
+            }
+
+            double reach = Math.Min(most, own.JoinOverlap is { } share ? share * own.UnitsPerEm / 2 : End(letter, right, Math.Max(1, pen)) + LeastReach * own.UnitsPerEm);
+            double over = MostOver * own.UnitsPerEm;                                                // dots stand no further over the neighbour than this
+            return right ? Math.Max(stroke.MaxX - reach, ink.MaxX - over) : Math.Min(stroke.MinX + reach, ink.MinX + over);
+        }
+
+        double left = Side(rightToLeft ? after : before, right: false), end = Side(rightToLeft ? before : after, right: true);
+        return (GlyphEncoder.Whole(Shifted(outline, (float)-left), tolerance), Math.Clamp((int)Math.Round(end - left), 0, MadeFontFaceBuilder.MostAdvance));
+    }
+
+    // How far in from its end a letter's stroke is as thick as it goes on to be: nothing for one cut straight, up to half the
+    // pen for a round end.
+    private static double End(GlyphShape letter, bool right, double pen)
+    {
+        const int Steps = 12;
+        double inward = right ? -1 : 1, edge = right ? letter.Bounds.MaxX : letter.Bounds.MinX;
+
+        // The stroke `depth` in from its end: of the runs of ink there, the one nearest a height.
+        (double From, double To)? Stroke(double depth, double height)
+        {
+            var runs = letter.Runs(edge + inward * depth, down: true);
+            return runs.Count == 0 ? null : runs.MinBy(r => height < r.From ? r.From - height : height > r.To ? height - r.To : 0);
+        }
+
+        double step = pen / 2 / Steps;
+        if (Stroke(step / 2, 0) is not { } tip)
+        {
+            return 0;
+        }
+
+        double middle = (tip.From + tip.To) / 2, full = 0;
+        var thick = new double[Steps];
+        for (int k = 0; k < Steps; k++)
+        {
+            thick[k] = Stroke((k + 0.5) * step, middle) is { } run ? run.To - run.From : 0;
+            full = thick[k] <= 1.5 * pen ? Math.Max(full, thick[k]) : full;
+        }
+
+        return Math.Max(0, Array.FindIndex(thick, t => t >= 0.95 * full)) * step;
+    }
+
+    // The marks of a glyph several were written in, one after the other: their letter's text gives them, and the glyph takes
+    // their place. Null and why when they stand on both sides of the letter (each is placed on its own side then), or one was
+    // not written by itself and is not drawn into the font either.
+    private static (FontMapComponent[]? Parts, string? Why) Stacked(Role role, GlyphOutline outline, MadeFontMetrics metrics, Dictionary<(string Text, string? Form), List<int>> groups)
+    {
+        if (role.Form is not null)
+        {
+            return (null, "a mark takes no joining form");
+        }
+
+        var spans = GlyphShape.Of(outline).Pieces().Select(p => (p.Bounds.MinY, p.Bounds.MaxY)).OrderBy(s => s.MinY).ToList();
+        double reached = spans.Count > 0 ? spans[0].MaxY : 0;
+        foreach (var (low, high) in spans)
+        {
+            if (low - reached > metrics.XHeight / 2.0)
+            {
+                return (null, "its marks stand over and under the letter: each is placed on its own side");
+            }
+
+            reached = Math.Max(reached, high);
+        }
+
+        foreach (int code in role.Codes)
+        {
+            if (!groups.ContainsKey((char.ConvertFromUtf32(code), null)) && !(FontMaps.Drawing.Marks && DrawnGlyphData.Library.Sets.Any(s => s.Mark && s.Glyphs.Any(g => g.CodePoint == code))))
+            {
+                return (null, $"its mark U+{code:X4} was not written by itself, and is not drawn");
+            }
+        }
+
+        return ([.. role.Codes.Select(c => new FontMapComponent(c, null))], null);
+    }
+
+    // The orders a text may hold a stack's marks in: every one of a few, as given of more.
+    private static IEnumerable<FontMapComponent[]> Orders(FontMapComponent[] marks) =>
+        marks.Length is 1 or > MostOrdered ? [marks]
+        : marks.SelectMany((first, i) => Orders([.. marks[..i], .. marks[(i + 1)..]]).Select(rest => (FontMapComponent[])[first, .. rest])).DistinctBy(o => string.Join(' ', o));
 
     // The face's metrics from the ink of the glyphs that are not marks (all of them when every glyph is a mark).
     private static MadeFontMetrics MeasureInk(Settings own, Role[] roles, InkStats?[] inks)
@@ -358,9 +550,10 @@ internal sealed class TracedFontMaker : IFontMaker
     }
 
     // A ligature's components, each its letter in the form it takes inside the whole (by the ligature's form: a name the
-    // rule reads, or each component's form between '+'; none: the letters' plain glyphs); null and why when one of its
-    // letters has no plain glyph or not that form.
-    private static (FontMapComponent[]? Parts, string? Why) Components(Role role, Dictionary<(string Text, string? Form), List<int>> groups, Role[] roles)
+    // rule reads, or each component's form between '+'; none: the letters' plain glyphs), as the text shows it: the plain
+    // glyph of a letter that has not that form. Null and why when one of its letters has no glyph.
+    private static (FontMapComponent[]? Parts, string? Why) Components(Role role, Dictionary<(string Text, string? Form), List<int>> groups, Role[] roles,
+        Dictionary<(string Text, string? Form), string?> standing)
     {
         int n = role.Codes.Length;
         var forms = new string?[n];
@@ -399,17 +592,13 @@ internal sealed class TracedFontMaker : IFontMaker
                 return (null, $"'{forms[c]}' is not a positional form a font map shapes ({string.Join(", ", FontMap.Forms)})");
             }
 
-            if (!groups.TryGetValue((letter, null), out var plain) || roles[plain[0]].Mark)
+            if (groups.TryGetValue((letter, null), out var plain) ? roles[plain[0]].Mark : !standing.ContainsKey((letter, null)))
             {
-                return (null, $"its letter U+{role.Codes[c]:X4} has no plain glyph");
+                return (null, $"its letter U+{role.Codes[c]:X4} was not written, by itself or joined");
             }
 
-            if (part is not null && !groups.ContainsKey((letter, part)))
-            {
-                return (null, $"its letter U+{role.Codes[c]:X4} has no {part} form");
-            }
-
-            parts[c] = new FontMapComponent(role.Codes[c], forms[c]);
+            bool shown = part is null || groups.ContainsKey((letter, part)) || standing.ContainsKey((letter, part));
+            parts[c] = new FontMapComponent(role.Codes[c], shown ? forms[c] : null);
         }
 
         return (parts, null);
@@ -419,7 +608,7 @@ internal sealed class TracedFontMaker : IFontMaker
     // ligatures, the alternates, the anchors and the characters measured for the drawn glyphs.
     private static ReadOnlyMemory<byte> MapJson(FontMakerRequest request, Settings own, MadeFontMetrics metrics, List<(string Text, string? Form)> order, Role[] roles,
         Dictionary<(string Text, string? Form), List<int>> groups, Dictionary<(string Text, string? Form), List<int>> ids,
-        Dictionary<(string Text, string? Form), FontMapComponent[]> components, InkStats?[] inks)
+        Dictionary<(string Text, string? Form), FontMapComponent[]> components, Dictionary<(string Text, string? Form), string?> standing, InkStats?[] inks)
     {
         static string Id(int glyph) => "#" + glyph.ToString(CultureInfo.InvariantCulture);
         static string Code(int code) => string.Create(CultureInfo.InvariantCulture, $"U+{code:X4}");
@@ -439,15 +628,18 @@ internal sealed class TracedFontMaker : IFontMaker
             w.WriteEndArray();
 
             bool IsMark((string Text, string? Form) key) => roles[groups[key][0]].Mark;
+            List<int>? Shown(string letter, string? form) => ids.TryGetValue((letter, form), out var own) ? own : standing.TryGetValue((letter, form), out string? by) ? ids[(letter, by)] : null;
+            string Place((string Text, string? Form) key) => inks[groups[key][0]] is { } i && (i.MinY + i.MaxY) / 2 >= metrics.XHeight / 2.0 ? "above" : "below";
             w.WriteStartObject("letters");
             int letters = 0;
-            foreach (var key in order.Where(k => k.Form is null && ids.ContainsKey(k) && roles[groups[k][0]].Codes.Length == 1 && !IsMark(k)))
+            foreach (string letter in order.Where(k => k.Form is null && ids.ContainsKey(k) && roles[groups[k][0]].Codes.Length == 1 && !IsMark(k)).Select(k => k.Text)
+                         .Concat(standing.Keys.Where(k => k.Form is null).Select(k => k.Text)))
             {
-                w.WriteStartObject(Code(roles[groups[key][0]].Codes[0]));
-                w.WriteString("isol", Id(ids[key][0]));
+                w.WriteStartObject(Code(char.ConvertToUtf32(letter, 0)));
+                w.WriteString("isol", Id(Shown(letter, null)![0]));
                 foreach (string form in FontMap.Forms.Skip(1))
                 {
-                    if (ids.TryGetValue((key.Text, form), out var formed))
+                    if (Shown(letter, form) is { } formed)
                     {
                         w.WriteString(form, Id(formed[0]));
                     }
@@ -463,18 +655,16 @@ internal sealed class TracedFontMaker : IFontMaker
                 throw new ArgumentException("A font is made from characters: the glyphs given hold marks and nothing else (a font map shapes letters).");
             }
 
-            var marks = order.Where(k => ids.ContainsKey(k) && IsMark(k)).ToList();
+            var marks = order.Where(k => ids.ContainsKey(k) && IsMark(k) && roles[groups[k][0]].Codes.Length == 1).ToList();
             if (marks.Count > 0)
             {
                 w.WriteStartObject("marks");
                 foreach (var key in marks)
                 {
                     // Above the base when its ink's middle sat over half the x-height, else below it.
-                    var ink = inks[groups[key][0]];
-                    bool above = ink is { } i && (i.MinY + i.MaxY) / 2 >= metrics.XHeight / 2.0;
                     w.WriteStartObject(Code(roles[groups[key][0]].Codes[0]));
                     w.WriteString("glyph", Id(ids[key][0]));
-                    w.WriteString("place", above ? "above" : "below");
+                    w.WriteString("place", Place(key));
                     w.WriteEndObject();
                 }
 
@@ -487,17 +677,28 @@ internal sealed class TracedFontMaker : IFontMaker
                 w.WriteStartArray("ligatures");
                 foreach (var key in ligatures)
                 {
-                    w.WriteStartObject();
-                    w.WriteString("feature", own.LigatureFeature);
-                    w.WriteStartArray("components");
-                    foreach (var part in components[key])
+                    // Marks written together: a mark in place of its marks, in whichever order a text (or its shaping) has them.
+                    bool stacked = IsMark(key);
+                    foreach (var parts in stacked ? Orders(components[key]) : [components[key]])
                     {
-                        w.WriteStringValue(part.ToString());
-                    }
+                        w.WriteStartObject();
+                        w.WriteString("feature", stacked ? MarksFeature : own.LigatureFeature);
+                        w.WriteStartArray("components");
+                        foreach (var part in parts)
+                        {
+                            w.WriteStringValue(part.ToString());
+                        }
 
-                    w.WriteEndArray();
-                    w.WriteString("glyph", Id(ids[key][0]));
-                    w.WriteEndObject();
+                        w.WriteEndArray();
+                        w.WriteString("glyph", Id(ids[key][0]));
+                        if (stacked)
+                        {
+                            w.WriteString("place", Place(key));
+                            w.WriteBoolean("drawn", true);
+                        }
+
+                        w.WriteEndObject();
+                    }
                 }
 
                 w.WriteEndArray();
@@ -554,7 +755,8 @@ internal sealed class TracedFontMaker : IFontMaker
         return new GlyphOutline(outline.Verbs.ToArray(), points);
     }
 
-    // A glyph's role: its text (composed), its code points, its form (null: plain) and whether it is a combining mark.
+    // A glyph's role: its text (composed), its code points, its form (null: plain) and whether it is a combining mark (or
+    // several, written together).
     private readonly record struct Role(string Text, int[] Codes, string? Form, bool Mark);
 
     // The settings read once from a maker's options.
@@ -576,6 +778,9 @@ internal sealed class TracedFontMaker : IFontMaker
                         break;
                     case JoinedFormsKey:
                         JoinedForms = value.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? [] : [.. PageOptions.List($"{what} (forms between ':', or none)", value)];
+                        break;
+                    case JoinOverlapKey:
+                        JoinOverlap = Auto(value) ? null : PageOptions.Number($"{what} (auto, or a share of the em)", value, 0f, 0.2f);
                         break;
                     case InkShareKey:
                         InkShare = PageOptions.Number(what, value, 0.5f, 1f);
@@ -607,6 +812,10 @@ internal sealed class TracedFontMaker : IFontMaker
                     case ThreadsKey:
                         Threads = Auto(value) ? 0 : PageOptions.Integer($"{what} (auto, or a number)", value, 1, 1024);
                         break;
+                    case CompleteKey:
+                        Complete = value.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? null
+                            : string.Join(',', PageOptions.List($"{what} (character sets and U+XXXX between ':', or none)", value));
+                        break;
                     default:
                         throw new ArgumentException($"The font maker traced does not take '{raw}'; it takes: {Own}.", nameof(options));
                 }
@@ -618,6 +827,8 @@ internal sealed class TracedFontMaker : IFontMaker
         public float? SideBearing { get; }
 
         public IReadOnlyList<string> JoinedForms { get; } = ["init", "medi", "fina"];
+
+        public float? JoinOverlap { get; }
 
         public float InkShare { get; } = 0.95f;
 
@@ -638,6 +849,8 @@ internal sealed class TracedFontMaker : IFontMaker
         public float MarkWindow { get; } = 0.13f;
 
         public int Threads { get; }
+
+        public string? Complete { get; }
 
         private static bool Auto(string value) => value.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase);
 

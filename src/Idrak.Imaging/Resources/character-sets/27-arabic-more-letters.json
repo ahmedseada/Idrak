@@ -1,0 +1,23 @@
+{
+  "name": "arabic-more-letters",
+  "summary": "the letters Persian and Urdu add to arabic-letters, and the wasla alef, each in its joining forms",
+  "rightToLeft": true,
+  // How a form is shown (joined to a stroke on the side it joins) and where its own stroke runs on.
+  "forms": {
+    "isol": { "label": "{0}" },
+    "init": { "label": "{0}\u0640", "joins": ["left"] },
+    "medi": { "label": "\u0640{0}\u0640", "joins": ["left", "right"] },
+    "fina": { "label": "\u0640{0}", "joins": ["right"] }
+  },
+  "groups": [
+    { "characters": ["U+0671"], "forms": ["isol", "fina"] },
+    { "characters": ["U+0679", "U+067E", "U+0686"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+0688", "U+0691", "U+0698"], "forms": ["isol", "fina"] },
+    { "characters": ["U+06A9", "U+06AF", "U+06BA", "U+06BB", "U+06BE"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+06C0"], "forms": ["isol", "fina"] },
+    { "characters": ["U+06C1", "U+06C2"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+06C3"], "forms": ["isol", "fina"] },
+    { "characters": ["U+06CC"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+06D2", "U+06D3", "U+06D5"], "forms": ["isol", "fina"] }
+  ]
+}

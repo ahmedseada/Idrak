@@ -57,6 +57,98 @@ internal sealed class LayoutClosure
         }
     }
 
+    /// <summary>
+    /// What the rules of a GSUB table put in place of what, wherever they do it: a glyph by another (each of its alternates
+    /// apart), a glyph by several, several by one.
+    /// </summary>
+    public static List<(int[] From, int[] To)> Steps(LayoutTable gsub)
+    {
+        var steps = new List<(int[], int[])>();
+        var t = gsub.Data.Span;
+        if (t.Length < 10)
+        {
+            return steps;
+        }
+
+        foreach (var lookup in gsub.Lookups)
+        {
+            for (int s = 0; s < lookup.Subtables.Length; s++)
+            {
+                int type = lookup.Types[s], at = lookup.Subtables[s], format = Bytes.U16(t, at);
+                if (type is not (1 or 2 or 3 or 4 or 8) || format is not (1 or 2) || (type != 1 && format != 1))
+                {
+                    continue;
+                }
+
+                var covered = Completion.LayoutEditor.Covered(t, at + Bytes.U16(t, at + 2));
+                if (type == 8)
+                {
+                    int next = at + 6 + 2 * Bytes.U16(t, at + 4);
+                    next += 2 + 2 * Bytes.U16(t, next);
+                    for (int i = 0; i < Math.Min(covered.Count, Bytes.U16(t, next)); i++)
+                    {
+                        steps.Add(([covered[i]], [Bytes.U16(t, next + 2 + 2 * i)]));
+                    }
+
+                    continue;
+                }
+
+                for (int i = 0; i < covered.Count; i++)
+                {
+                    if (type == 1 && format == 1)
+                    {
+                        steps.Add(([covered[i]], [covered[i] + Bytes.I16(t, at + 4) & 0xFFFF]));
+                        continue;
+                    }
+
+                    if (i >= Bytes.U16(t, at + 4))
+                    {
+                        break;
+                    }
+
+                    int value = Bytes.U16(t, at + 6 + 2 * i), set = at + value;
+                    if (type == 1)
+                    {
+                        steps.Add(([covered[i]], [value]));
+                        continue;
+                    }
+
+                    var each = new int[Bytes.U16(t, set)];
+                    for (int k = 0; k < each.Length; k++)
+                    {
+                        each[k] = Bytes.U16(t, set + 2 + 2 * k);
+                    }
+
+                    if (type == 2)
+                    {
+                        steps.Add(([covered[i]], each));
+                        continue;
+                    }
+
+                    foreach (int one in each)
+                    {
+                        if (type == 3)
+                        {
+                            steps.Add(([covered[i]], [one]));
+                            continue;
+                        }
+
+                        var from = new int[Math.Max(1, Bytes.U16(t, set + one + 2))];
+                        from[0] = covered[i];
+                        for (int k = 1; k < from.Length; k++)
+                        {
+                            from[k] = Bytes.U16(t, set + one + 2 + 2 * k);
+                        }
+
+                        steps.Add((from, [Bytes.U16(t, set + one)]));
+                    }
+                }
+            }
+        }
+
+        return steps;
+    }
+
     /// <summary>The longest context of any lookup of <paramref name="gsub"/> and <paramref name="gpos"/> (0 when neither has one).</summary>
     public static int MaxContext(ReadOnlySpan<byte> gsub, ReadOnlySpan<byte> gpos) => Math.Max(LongestContext(gsub, positioning: false), LongestContext(gpos, positioning: true));
 

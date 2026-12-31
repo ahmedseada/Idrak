@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Text;
+using Idrak.Abstraction.Text;
 
 namespace Idrak.Imaging;
 
@@ -164,20 +166,35 @@ public sealed class GlyphSheet
     private readonly (float X, float Y, float Width, float Height) _frame;
 
     /// <summary>The sheet of <paramref name="characters"/> laid out as <paramref name="options"/> ask (the defaults when null).</summary>
-    /// <exception cref="ArgumentException">Cells, sizes or margins that do not fit the page, or more pages than a sheet has.</exception>
+    /// <exception cref="ArgumentException">Cells, sizes or margins that do not fit the page, more pages than a sheet has, or no character that leaves ink.</exception>
     public GlyphSheet(CharacterList characters, GlyphSheetOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(characters);
-        Characters = characters;
+        Characters = ToWrite(characters);
         Options = options ?? new GlyphSheetOptions();
         Layout = Options.Plan();
         _frame = Options.Frame();
-        _places = Places(characters, Layout);
+        _places = Places(Characters, Layout);
         PageCount = _places.Length == 0 ? 1 : _places[^1].Page + 1;
         if (PageCount > GlyphSheetMark.MostPages)
         {
-            throw new ArgumentException($"{characters.Count} cells need {PageCount} pages; a sheet has at most {GlyphSheetMark.MostPages}.", nameof(characters));
+            throw new ArgumentException($"{Characters.Count} cells need {PageCount} pages; a sheet has at most {GlyphSheetMark.MostPages}.", nameof(characters));
         }
+    }
+
+    /// <summary>What a sheet asks for of <paramref name="characters"/>: all but what leaves no ink (<see cref="IsWritten"/>), which a font has and no hand writes.</summary>
+    /// <exception cref="ArgumentException">None of them leaves ink.</exception>
+    public static CharacterList ToWrite(CharacterList characters)
+    {
+        ArgumentNullException.ThrowIfNull(characters);
+        return characters.Where(IsWritten);
+    }
+
+    /// <summary>Whether a hand can write <paramref name="item"/>: false for spaces, joiners, direction marks and other characters that show nothing.</summary>
+    public static bool IsWritten(CharacterSetItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return item.Text.EnumerateRunes().Any(r => !Rune.IsWhiteSpace(r) && !Rune.IsControl(r) && !UnicodeText.IsDefaultIgnorable(r.Value));
     }
 
     /// <summary>What the sheet asks for, a cell each.</summary>
@@ -246,11 +263,16 @@ public sealed class GlyphSheet
     /// <summary>The pixels of one sheet unit on a page drawn at <paramref name="dpi"/> pixels an inch.</summary>
     public float PixelsPerUnit(float dpi) => _frame.Width / GlyphSheetLayout.FrameWidth * dpi / MillimetresPerInch;
 
-    /// <summary>The characters whose label none of <paramref name="fonts"/> draws (their cells are labelled with their code points instead), once each.</summary>
+    /// <summary>
+    /// The characters whose cells are labelled with their code points, once each: none of <paramref name="fonts"/> draws their
+    /// label. A mark none of them has is drawn into the first that has what it stands on, or, when that cannot be, shown on a
+    /// letter written with it (Unicode's decomposition) that one of them has.
+    /// </summary>
     public IReadOnlyList<CharacterSetItem> Unlabelled(IReadOnlyList<IFontFace> fonts)
     {
         ArgumentNullException.ThrowIfNull(fonts);
-        return [.. Characters.Entries.Select(e => e.Item).Distinct().Where(item => FontOf(item.Label, fonts) is null)];
+        var marked = WithMarks(fonts);
+        return [.. Characters.Entries.Select(e => e.Item).Distinct().Where(item => LabelOf(item, fonts, marked) is null)];
     }
 
     /// <summary>
@@ -364,6 +386,7 @@ public sealed class GlyphSheet
         }
 
         // The cells written on this page.
+        var marked = WithMarks(fonts);
         var texts = new List<(TextBlock, float, float)>();
         int rows = 0;
         float line = Math.Max(0.5f, layout.GuideWidth * unit), tone = Options.Guides;
@@ -423,7 +446,7 @@ public sealed class GlyphSheet
                 }
             }
 
-            Label(texts, item, Characters.Entries[i].Set.RightToLeft, fonts, X(x), Y(y), layout.CellWidth * unit, layout.LabelHeight * unit);
+            Label(texts, item, Characters.Entries[i].Set.RightToLeft, fonts, marked, X(x), Y(y), layout.CellWidth * unit, layout.LabelHeight * unit);
         }
 
         // The borders of the rows in use, and a dot at every corner of the grid.
@@ -467,13 +490,75 @@ public sealed class GlyphSheet
         return new ShapeArea(points, 1f);
     }
 
+    private static bool IsMarks(CharacterSetItem item) => item.Text.EnumerateRunes().All(r => UnicodeText.IsMark(r.Value));
+
+    // The first of the fonts that has what the sheet's marks stand on in their labels, with the marks no font has a label's
+    // glyphs for drawn into it, in its own pen; null when no mark lacks one, no font has the rest, or its licence forbids it.
+    private IFontFace? WithMarks(IReadOnlyList<IFontFace> fonts)
+    {
+        IFontFace? on = null;
+        var lacked = new List<int>();
+        foreach (var item in Characters.Entries.Where(e => e.Copy == 0).Select(e => e.Item).Where(i => IsMarks(i) && FontOf(i.Label, fonts) is null))
+        {
+            on ??= fonts.FirstOrDefault(f => item.Label.EnumerateRunes().All(r => UnicodeText.IsMark(r.Value) || f.Glyph(r.Value) != 0));
+            lacked.AddRange(item.Text.EnumerateRunes().Select(r => r.Value));
+        }
+
+        if (on is null || FontCompleters.Find(FontCompleters.Matched) is not { } completer)
+        {
+            return null;
+        }
+
+        try
+        {
+            return completer.Complete(new FontCompletionRequest(on, [.. lacked.Distinct()], completer.Read(FontCompletionOptions.FromEnvironment()))).Face;
+        }
+        catch (NotSupportedException)
+        {
+            return null;                                                       // the font may not be changed: a letter that carries the mark
+        }
+    }
+
+    // A label's text and the font it is drawn in; null when it is the code points that say it.
+    private static (string Text, IFontFace Font)? LabelOf(CharacterSetItem item, IReadOnlyList<IFontFace> fonts, IFontFace? marked)
+    {
+        if (FontOf(item.Label, fonts) is { } font)
+        {
+            return (item.Label, font);
+        }
+
+        if (!IsMarks(item))
+        {
+            return null;
+        }
+
+        return marked is not null && FontOf(item.Label, [marked]) is not null ? (item.Label, marked) : Carrying(item.Text, fonts);
+    }
+
+    // The first letter Unicode writes as a letter and these marks that one of the fonts has.
+    private static (string Text, IFontFace Font)? Carrying(string marks, IReadOnlyList<IFontFace> fonts)
+    {
+        const int Last = 0xFFFF;                                               // the composed letters are all in the first plane
+        int[] wanted = [.. marks.EnumerateRunes().Select(r => r.Value)];
+        Span<int> parts = stackalloc int[UnicodeNormalization.MaxDecompositionLength(false)];
+        for (int c = 0xC0; c <= Last; c++)
+        {
+            if (Rune.IsValid(c) && UnicodeNormalization.Decompose(c, parts, compatibility: false) == wanted.Length + 1 && parts.Slice(1, wanted.Length).SequenceEqual(wanted)
+                && !UnicodeText.IsMark(parts[0]) && FontOf(char.ConvertFromUtf32(c), fonts) is { } font)
+            {
+                return (char.ConvertFromUtf32(c), font);
+            }
+        }
+
+        return null;
+    }
+
     // A cell's label at the start of its strip, on a line common to every label, smaller where it would not fit, and its
     // note beside it at the other end where there is room.
-    private static void Label(List<(TextBlock, float, float)> texts, CharacterSetItem item, bool rightToLeft, IReadOnlyList<IFontFace> fonts, float x, float y, float width, float height)
+    private static void Label(List<(TextBlock, float, float)> texts, CharacterSetItem item, bool rightToLeft, IReadOnlyList<IFontFace> fonts, IFontFace? marked, float x, float y, float width, float height)
     {
         float inset = 0.06f * width, line = y + 0.72f * height;
-        string text = item.Label;
-        var font = FontOf(text, fonts);
+        var (text, font) = LabelOf(item, fonts, marked) is { } label ? (label.Text, (IFontFace?)label.Font) : (item.Label, null);
         float size = 0.86f * height;
         if (font is null)
         {

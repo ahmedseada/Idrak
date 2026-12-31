@@ -1580,6 +1580,7 @@ public sealed record Idrak.Text.SyntheticPage : System.IEquatable<Idrak.Text.Syn
 public sealed record Idrak.Text.SyntheticPageOptions : System.IEquatable<Idrak.Text.SyntheticPageOptions>
   [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public SyntheticPageOptions()
   public Idrak.Abstraction.Data.DocumentWriteOptions WriteOptions { get; init; }
+  public Idrak.Abstraction.Data.FontCompletionOptions? Completion { get; init; }
   public Idrak.Text.SyntheticPageOutput Output { get; init; }
   public Idrak.Text.SyntheticPageParts Parts { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Layouts { get; init; }

@@ -346,6 +346,21 @@ public static class Conformance
     }
 
     /// <summary>
+    /// Checks a font completer (<see cref="FontCompleterSuite"/>) on fonts and characters of its own choosing: every wanted
+    /// character there, made or left out with a reason, what the font has not changed, marks with no advance, the face
+    /// written as TrueType and read back the same, the same face again and from several threads, a restricted font and an
+    /// option it does not take refused. Two random parts unless <paramref name="options"/> says otherwise.
+    /// </summary>
+    /// <param name="completer">The completer.</param>
+    /// <param name="samples">Fonts and the characters wanted of them (at least one sample).</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckFontCompleter(IFontCompleter completer, IReadOnlyList<FontCompleterSample> samples, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(completer);
+        return Check(completer, new FontCompleterSuite(samples), options ?? new ContractCheckOptions { RandomCases = 2 });
+    }
+
+    /// <summary>
     /// Checks a shape (<see cref="ShapeSuite"/>): the same plan for the same step and context, regions inside the box
     /// asked for and not overlapping, widths honoured from the start side, paths inside the box give or take their
     /// stroke, and an option it does not take refused; on <paramref name="steps"/> (its name alone when none: give steps

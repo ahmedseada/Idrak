@@ -546,6 +546,7 @@ subcommands work on local files.
 | `idrak data fonts` | Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz |
 | `idrak data font-sheet` | The blank sheet to write a font on by hand: a cell for each character, as a PDF or page images |
 | `idrak data font-from` | Make a font of handwriting: a filled sheet, or scans with their text |
+| `idrak data font-complete` | Give fonts the characters they lack, in their own look, and report how each was made |
 | `idrak data redact` | Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite |
 | `idrak data font-extract` | List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them |
 | `idrak data audio` | Convert, resample and split sound files into a folder of WAV files with a manifest.jsonl |
@@ -568,7 +569,23 @@ idrak data redact newsletter.pdf --boxes areas.json -o newsletter-public.pdf    
 idrak data font-extract newsletter.pdf -o newsletter-fonts                             # its embedded fonts as font files
 idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office  # page images, text hidden over them
 idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
+idrak data fonts fonts --sets latin,arabic,punctuation                                 # what each font lacks of each set
+idrak data font-complete MyHand.ttf --chars latin,arabic -o MyHand-whole.ttf --proof hand.png --report hand.json
+idrak data synth letters.txt -o pages.jsonl --fonts fonts --complete latin-digits,arabic-marks   # completed as they are read
 ```
+
+`idrak data font-complete` gives any font (modern, a hand's, an old one with its own encoding, regular or bold) the
+characters asked for that it lacks: `--chars` names character sets (`--list`), characters and ranges, with `-` before
+what to take away (`latin,arabic,-currency,U+2022`), `--chars-file` a set of your own and `--text` takes those a text is
+written with; every one the library knows unless given. `data fonts --sets`, `data synth --complete` and
+`data font-sheet --chars` take the same names and lists.
+Each is found in the font under another name, composed from the font's own glyphs, taken from a `--from` donor and
+restyled, or drawn from strokes with the font's own pen, heights and slant; every joining form, required ligature and
+place for a mark joins the font's layout, and nothing the font has is changed. The table, `--detail` and `--report` say
+how every character came to be there, or why it was left out (exit code 1), and `--proof` draws them all, tinted by
+how they were made, with lines of text large and small: look at it, drawn glyphs are plain and a donor in the same
+style may suit a font better. `--set` and `IDRAK_FONT_COMPLETION` hold the settings, `--complete` completes the fonts
+of `data synth`.
 
 `idrak data synth --format pdf` writes each page as a scan-like PDF page: its image, look and all, with its text as a
 hidden layer on the lines as drawn, so a PDF reader finds and selects it where it shows. `--format pdf-vector` writes
@@ -587,7 +604,8 @@ character, traces it and writes the font, which `idrak data synth --fonts` and `
 - What is on the sheet: `--chars latin-letters*2,latin-digits*3,arabic-letters,arabic-marks` (`--list` names the sets;
   `*N` asks for a character N times, and its copies become alternates that drawn text picks from), or `--chars-file` with
   characters of your own (JSON or plain text; give the same file to `font-from`). `--fonts` gives the fonts of the
-  labels; characters none of them has are labelled by their code, and the command says which.
+  labels; a mark none of them has is drawn in the pen of one of them (or shown on a letter written with it), other
+  characters none of them has are labelled by their code, and the command says which.
 - How it is printed: `--sheet page=letter,cell=22x26,size=12,guides=0.25` (page, margin, cell, writing size, guides,
   title, note); `-o sheet.pdf` writes vector pages, `-o sheet.png` one image a page (`--dpi`).
 - What came of it: the command names the characters left out and why (an empty cell, ink in two cells, a cell filled
@@ -599,7 +617,11 @@ character, traces it and writes the font, which `idrak data synth --fonts` and `
   is the page's, line by line as written, a line of `---` between pages; `--reference` is a font of the same script. Only
   ink that agrees with its text is used, so a wrong text gives no glyphs, and the command says what was left out and why.
   Letters cut out of words are less even than a sheet's and some are left out: prefer the sheet where the writer can fill
-  one, and on a page of words write each letter once by itself too (its joined forms need it).
+  one, and on a page of words write each letter once by itself too: a letter never written alone is shown by one of its
+  joined forms, and the command names them.
+- Marks written together (a shadda with a vowel mark over it) become one mark of the font. Joined letters run a little
+  over each other so no light shows between them; `--maker-options join-overlap=0.03` sets how far (a share of the em;
+  `auto` measures it from the strokes' ends).
 - A copy that is unlike the others of its character is kept but doubted: `--confidence 0.9` leaves such copies out, and
   `--leave-out` drops characters by name.
 
@@ -886,6 +908,7 @@ stored by `idrak login`, not here. The most used:
 | `IDRAK_FONT_MAP_STYLE2`, `IDRAK_FONT_MAP_WORDS` | The chances (0 to 1; `0.5` each) a page drawn in a mapped legacy font writes the font's second style of letter pairs, and the words it draws whole as one glyph, each drawn per page from its seed (`0` or `off`: never; `--font-maps style2=` and `words=` win) |
 | `IDRAK_FONT_MAP_ALTERNATES` | The chance (0 to 1; `1`) a page drawn in a font with a hand's alternates (a made font's several fills of a glyph, under its `ALTS` feature) picks among them, one per glyph from the page's seed (`0` or `off`: never; `--font-maps alternates=` wins) |
 | `IDRAK_FONT_MAP_SHORT_MARKS` | Which bases take a mapped legacy font's lower marks drawn for short letters: `auto` (the default: bases under the height the font's own lower marks clear, measured per font), a share (0 to 1) of the tall letters' height, or `0` or `off`: never (`--font-maps short-marks=` wins) |
+| `IDRAK_FONT_COMPLETION` | Settings of the font completer wherever fonts are completed, `KEY=VALUE,...`: `found`, `composed`, `taken`, `drawn`, `symbol`, `anchors`, `rights`, `notdef`, `ends`, `slant`, `pen`, `gap`, `tolerance`, `data`, `threads` (`--set` of `data font-complete` and `--complete-set` of `data synth` win, key by key) |
 | `HF_TOKEN`, `HF_ENDPOINT`, `HF_HOME` | The Hugging Face token, hub address and folder |
 | `IDRAK_API_KEY` | The key `serve` requires and the client commands send |
 | `IDRAK_PORT` | The port `serve` and `ui` listen on and the client commands call (`--port` wins; default 7317) |

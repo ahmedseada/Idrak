@@ -149,7 +149,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
             if (sets is not null || files.Count > 0)
             {
-                Characters = CharacterList.Parse(sets, times, [.. files]);
+                Characters = GlyphSheet.ToWrite(CharacterList.Parse(sets, times, [.. files]));
             }
 
             if (page > 0)

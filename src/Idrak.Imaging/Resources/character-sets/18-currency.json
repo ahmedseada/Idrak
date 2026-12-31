@@ -1,0 +1,5 @@
+{
+  "name": "currency",
+  "summary": "currency signs",
+  "groups": [{"characters": ["U+0024", "U+00A2..U+00A5", "U+0192", "U+060B", "U+20A0..U+20C0", "U+FDFC"]}]
+}

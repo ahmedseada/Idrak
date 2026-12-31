@@ -42,7 +42,8 @@ public sealed record FontMakerSample(FoundGlyphs Glyphs)
 /// <item>each made glyph sits where its ink sat: its top, bottom and width those of its ink (the pixels whose coverage
 /// reaches half, where a tracer's edge is promised) at the size and baseline it was written at, within the tracer's
 /// promise and a pixel;</item>
-/// <item>each glyph that is not a mark has an advance that holds its ink;</item>
+/// <item>each glyph that is not a mark has an advance that holds its ink, but for a joined form's, whose stroke runs over its
+/// neighbour's and whose dots may stand over it (<see cref="MostReach"/> of the em at most);</item>
 /// <item>the face's metrics are those the maker says it measured, the ascender above the baseline and the descender at or
 /// below it;</item>
 /// <item>the face is written as TrueType and read back with the same glyphs, advances, characters and layout tables (when a
@@ -84,6 +85,9 @@ public sealed class FontMakerSuite : ContractSuite<IFontMaker>
 
     /// <summary>The family name the suite gives the fonts it has made.</summary>
     public const string Family = "Suite Hand";
+
+    /// <summary>How far a joined form's ink may pass its advance on either side, a share of the em.</summary>
+    public const float MostReach = 0.25f;
 
     /// <inheritdoc />
     public override string Name => "font-maker";
@@ -295,19 +299,21 @@ public sealed class FontMakerSuite : ContractSuite<IFontMaker>
         return top < 0 ? ink.InkBox : new PixelBox(left, top, right - left, bottom - top);
     }
 
-    // Each made glyph that is not a mark: an advance above 0 that holds its ink (a unit's rounding either side).
+    // Each made glyph that is not a mark: an advance above 0 that holds its ink (a unit's rounding either side; a joined
+    // form's stroke reaches into its neighbour).
     private static string? Advances(MadeFont made, IFontFace face)
     {
         foreach (var glyph in made.Glyphs)
         {
-            if (Single(glyph.Text) is { } code && CharUnicodeInfo.GetUnicodeCategory(code) is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark)
+            if (glyph.Text.EnumerateRunes().All(r => Rune.GetUnicodeCategory(r) is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark))
             {
                 continue;
             }
 
+            float reach = 1f + (glyph.Form is null or "isol" ? 0 : MostReach * face.Metrics.UnitsPerEm);
             int advance = face.Advance(glyph.Glyph);
             var (minX, _, maxX, _) = Extent(face.Outline(glyph.Glyph));
-            if (advance <= 0 || minX < -1f || maxX > advance + 1f)
+            if (advance <= 0 || minX < -reach || maxX > advance + reach)
             {
                 return string.Create(CultureInfo.InvariantCulture, $"'{glyph.Text}'{Form(glyph.Form)} fill {glyph.Fill}: its ink spans x {minX:0.#} to {maxX:0.#}, its advance is {advance}");
             }

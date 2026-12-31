@@ -51,8 +51,8 @@ Gemma 3 (`Idrak.Vision.Plugins`) and IdrakVision plug-ins build their towers fro
   lines, half of the sheet's outlines lie within 0.0014 of the size of what was drawn and all within 0.003, half of the
   words' within 0.006 to 0.008 and nine in ten within 0.014 to 0.03, now and then a letter is cut in the wrong place, and
   hands whose letters stand over each other lose up to half of their letters and marks. Use the sheet where the writer can
-  fill one. A font keeps a letter's joined forms only with the letter as it stands alone, so write each letter once by
-  itself on the page too.
+  fill one, and write each letter once by itself on a page of words too: the font shows a letter never written alone by
+  one of its joined forms (`MadeFont.StandIns` names them).
 
 The settings of both: `reference`, `lines` (projection), `ink`, `level`, `strong`, `speck`, `rulings` (on), `size` and
 `slant` (auto), `agreement` (4.5: how sure it must be that the page holds its text, in standard deviations from chance;

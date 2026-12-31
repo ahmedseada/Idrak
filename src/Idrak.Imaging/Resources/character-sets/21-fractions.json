@@ -1,0 +1,5 @@
+{
+  "name": "fractions",
+  "summary": "fractions written as one character, and the fraction slash",
+  "groups": [{"characters": ["U+00BC..U+00BE", "U+2044", "U+2150..U+215F", "U+2189"]}]
+}

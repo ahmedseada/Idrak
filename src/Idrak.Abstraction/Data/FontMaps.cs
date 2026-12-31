@@ -94,6 +94,13 @@ public sealed record FontMapLigature(string Feature, IReadOnlyList<FontMapCompon
 {
     /// <summary>The font families (as their name table gives them, ignoring case) the ligature is made for; empty for every font the map fits.</summary>
     public IReadOnlyList<string> Fonts { get; init; } = [];
+
+    /// <summary>
+    /// Whether the ligature is made of drawn marks too: where the font has the stacked mark and not every mark of it, those it
+    /// lacks are drawn in (<see cref="FontMapDrawing.Marks"/>) and still give its own stacked glyph; false: the drawn marks are
+    /// placed one on the other.
+    /// </summary>
+    public bool OfDrawn { get; init; }
 }
 
 /// <summary>A mark of a <see cref="FontMap"/>: its glyph, which gets no width and the mark class, and where it sits on its base.</summary>
@@ -142,7 +149,8 @@ public sealed record FontMapAlternates(FontGlyphRef Glyph, IReadOnlyList<FontGly
 /// <item><term>characters</term><description>other characters to glyphs ({"U+0660": "U+F230"}).</description></item>
 /// <item><term>aliases</term><description>characters that take another's form ({"U+FE8E": "U+0627.fina"}).</description></item>
 /// <item><term>ligatures</term><description>[{"feature": "rlig", "components": ["U+0644.init", "U+0627.fina"], "glyph": "U+F2DC", "place": "above" (for a stacked mark),
-/// "fonts": ["Family"] (only for these font families, where fonts sharing a layout draw a code differently)}]. Ligatures under
+/// "fonts": ["Family"] (only for these font families, where fonts sharing a layout draw a code differently), "drawn": true (of
+/// marks the font lacks too, which are drawn in)}]. Ligatures under
 /// <see cref="PairFeature"/> are a hand's letter pairs, under <see cref="SecondStyleFeature"/> its second style of some pairs,
 /// under <see cref="WordFeature"/> words it draws whole: a page turns each on at its chance (<see cref="FontMapDrawing.Pairs"/>,
 /// <see cref="FontMapDrawing.SecondStyle"/>, <see cref="FontMapDrawing.Words"/>).</description></item>
@@ -196,7 +204,7 @@ public sealed class FontMap
 
     private static readonly string[] TopKeys = ["name", "summary", "scripts", "detect", "prefixes", "letters", "characters", "aliases", "ligatures", "marks", "shortMarks", "fallbacks", "anchors", "measure", "alternates"];
     private static readonly string[] DetectKeys = ["share", "minGlyphs", "withoutTables"];
-    private static readonly string[] LigatureKeys = ["feature", "components", "glyph", "place", "fonts"];
+    private static readonly string[] LigatureKeys = ["feature", "components", "glyph", "place", "fonts", "drawn"];
     private static readonly string[] MarkKeys = ["glyph", "place"];
     private static readonly string[] ShortMarkKeys = ["glyph", "short", "fonts"];
     private static readonly string[] AnchorKeys = ["gap", "window"];
@@ -554,14 +562,17 @@ public sealed class FontMap
                     throw Bad($"{key}.components", "must list at least two characters (\"U+0644.init\")");
                 }
 
-                var components = comps.EnumerateArray().Select(e => Checked(Component(Text(e, $"{key}.components"), $"{key}.components"), $"{key}.components")).ToList();
+                bool drawn = l.TryGetProperty("drawn", out var drawnValue)
+                    && (drawnValue.ValueKind is JsonValueKind.True or JsonValueKind.False ? drawnValue.GetBoolean() : throw Bad($"{key}.drawn", "is true or false"));
+                var components = comps.EnumerateArray().Select(e => Component(Text(e, $"{key}.components"), $"{key}.components"))
+                    .Select(c => drawn && c.Form is null ? c : Checked(c, $"{key}.components")).ToList();
                 var glyph = l.TryGetProperty("glyph", out var g) ? Glyphs(g, $"{key}.glyph") : throw Bad($"{key}.glyph", "is missing");
                 FontMarkPlace? place = l.TryGetProperty("place", out var p) ? Place(p, $"{key}.place") : null;
                 IReadOnlyList<string> fonts = !l.TryGetProperty("fonts", out var families) ? []
                     : families.ValueKind == JsonValueKind.Array && families.GetArrayLength() > 0
                         ? [.. families.EnumerateArray().Select(e => Text(e, $"{key}.fonts"))]
                         : throw Bad($"{key}.fonts", "must be a list of font family names ([\"Family\"])");
-                ligatures.Add(new FontMapLigature(feature, components, glyph, place) { Fonts = fonts });
+                ligatures.Add(new FontMapLigature(feature, components, glyph, place) { Fonts = fonts, OfDrawn = drawn });
             }
         }
 
@@ -916,7 +927,10 @@ public static class FontMaps
     private static readonly SlotTable<string, FontMap> Registry = new(nameof(FontMaps), guard: null, StringComparer.OrdinalIgnoreCase, newestFirst: true,
         unguarded: "font maps are data: an app's map is tried before the library's and replaces one of its name");
 
-    private static readonly ConditionalWeakTable<IFontFace, FontMap> Mapped = [];
+    private static readonly ConditionalWeakTable<IFontFace, Work> Mapped = [];
+
+    // The map that made a face, and how many of its glyphs were the font's own before it.
+    private sealed record Work(FontMap Map, int Own);
 
     static FontMaps() => LibraryDefaults.Ensure(typeof(FontMaps));
 
@@ -970,11 +984,21 @@ public static class FontMaps
     public static FontMap? MappedBy(IFontFace face)
     {
         ArgumentNullException.ThrowIfNull(face);
-        return Mapped.TryGetValue(face, out var map) ? map : null;
+        return Mapped.TryGetValue(face, out var work) ? work.Map : null;
+    }
+
+    /// <summary>
+    /// How many of the glyphs of <paramref name="face"/>, which a map made (or <see cref="FontCache"/> converted), are the
+    /// font's own: those numbered from there on are what the map drew in or composed. Null for a face no map made.
+    /// </summary>
+    public static int? OwnGlyphs(IFontFace face)
+    {
+        ArgumentNullException.ThrowIfNull(face);
+        return Mapped.TryGetValue(face, out var work) ? work.Own : null;
     }
 
     // A converted font is the map's work too: MappedBy names the map for it.
-    internal static void Remember(IFontFace face, FontMap map) => Mapped.AddOrUpdate(face, map);
+    internal static void Remember(IFontFace face, FontMap map, int own) => Mapped.AddOrUpdate(face, new Work(map, own));
 
     /// <summary>The map file that belongs beside the font file <paramref name="fontPath"/>: FONT.ttf, FONT.map.json.</summary>
     public static string SidecarOf(string fontPath)
@@ -1008,7 +1032,7 @@ public static class FontMaps
             mapper ??= FontMappers.Get(Mapper);
             if (mapper.Map(face, map, detect: true, drawing) is { } mapped)
             {
-                Mapped.AddOrUpdate(mapped, map);
+                Remember(mapped, map, face.GlyphCount);
                 return mapped;
             }
         }
@@ -1042,7 +1066,7 @@ public static class FontMaps
         ArgumentNullException.ThrowIfNull(map);
         var mapped = FontMappers.Get(Mapper).Map(face, map, detect: false, Drawing)
             ?? throw new InvalidDataException($"{map.Source}: none of the map's {map.Letters.Count} letters is in the font {face.Family} {face.Style}.");
-        Mapped.AddOrUpdate(mapped, map);
+        Remember(mapped, map, face.GlyphCount);
         return mapped;
     }
 

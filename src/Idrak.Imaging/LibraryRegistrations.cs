@@ -44,13 +44,14 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(FontWriters)] = () => FontWriters.Register(new TrueTypeWriter()),            // .ttf, whole and subsets, the format Idrak works from
         [typeof(FontMappers)] = () => FontMappers.Register(new OpenTypeFontMapper()),       // a map's forms, ligatures and marks as OpenType tables
         [typeof(FontMaps)] = RegisterFontMaps,                                   // the legacy layouts the library ships, as data
-        [typeof(CharacterSets)] = RegisterCharacterSets,                         // the characters a glyph sheet asks for, as data
+        [typeof(CharacterSets)] = RegisterCharacterSets,                         // the characters a sheet asks for and a font is completed with, as data
         [typeof(OutlineRasterizers)] = () => OutlineRasterizers.Register(new CoverageRasterizer()),
         [typeof(DocumentPageDrawers)] = () => DocumentPageDrawers.Register(new CoverageDocumentDrawer()),   // "coverage": any document's pages to pixels
         [typeof(DocumentFontMatchers)] = () => DocumentFontMatchers.Register(new LikenessFontMatcher()),   // "likeness": a stand-in for a font a document does not give
         [typeof(DocumentTextSetters)] = () => DocumentTextSetters.Register(new ShapedTextSetter()),        // "shaped": a form field's text set in any script
         [typeof(OutlineTracers)] = () => OutlineTracers.Register(new ContourTracer()),     // contour
         [typeof(FontMakers)] = () => FontMakers.Register(new TracedFontMaker()),           // traced
+        [typeof(FontCompleters)] = () => FontCompleters.Register(new Completion.MatchedFontCompleter()),   // matched
         [typeof(TextShapers)] = RegisterShapers,                                 // general for every script, arabic for the joining scripts
         [typeof(ReadingOrders)] = () =>                                          // bidi (UAX #9), runs
         {
@@ -126,7 +127,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
     }
 
     // The library's character sets: every Resources/character-sets/*.json, read once when CharacterSets is first used, in
-    // the order of the files' names.
+    // the order of the files' names (a set made of others comes after them).
     private static void RegisterCharacterSets()
     {
         const string prefix = "Idrak.Imaging.character-sets.";

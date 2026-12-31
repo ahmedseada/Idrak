@@ -1,0 +1,5 @@
+{
+  "name": "latin-1",
+  "summary": "the letters and signs of Latin-1 (U+00A0 to U+00FF)",
+  "groups": [{"characters": ["U+00A0..U+00FF"]}]
+}

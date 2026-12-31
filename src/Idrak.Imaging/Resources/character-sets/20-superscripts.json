@@ -1,0 +1,5 @@
+{
+  "name": "superscripts",
+  "summary": "superscript and subscript digits and signs, and the ordinal indicators",
+  "groups": [{"characters": ["U+00AA", "U+00B2", "U+00B3", "U+00B9", "U+00BA", "U+2070", "U+2071", "U+2074..U+208E"]}]
+}

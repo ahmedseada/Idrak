@@ -1,0 +1,5 @@
+{
+  "name": "digits",
+  "summary": "the digits of the three kinds: latin-digits, arabic-indic-digits, extended-arabic-indic-digits",
+  "sets": ["latin-digits", "arabic-indic-digits", "extended-arabic-indic-digits"]
+}

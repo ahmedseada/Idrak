@@ -1,0 +1,5 @@
+{
+  "name": "arrows",
+  "summary": "arrows",
+  "groups": [{"characters": ["U+2190..U+21EA", "U+21F3..U+21FF", "U+2794", "U+279C", "U+27A1", "U+27A2", "U+27A4", "U+27F5..U+27F7", "U+2B05..U+2B07"]}]
+}

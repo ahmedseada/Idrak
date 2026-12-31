@@ -62,7 +62,7 @@ FontWriters.Save(face, "out/sans-subset.ttf", new FontWriteOptions { Glyphs = [0
   strings, the face's own (its copyright and licence) kept. The same face and options write the same bytes. The PDF
   writer embeds its subsets through this writer.
 - **Not written:** OpenType with CFF outlines, WOFF2, a variable font's variations (its default instance is written),
-  and the `kern`, `BASE`, `JSTF` and `MATH` tables.
+  and the `BASE`, `JSTF` and `MATH` tables (`kern` is, with `KeepLayout`).
 - **Legacy fonts converted once:** a face a font map makes complete (`FontMaps`: a legacy layout's characters, the glyphs
   drawn for what it lacks, its ligatures and pairs as layout tables) is written once as a TrueType font and kept by
   `FontCache` in a folder (`IDRAK_FONT_CACHE`; default `fonts` under the cache folder; `0`, `off`, `false` or `no`: not
@@ -88,15 +88,60 @@ sheet.Write(document.AddPage(sheet.PageSize.Width, sheet.PageSize.Height), 0, la
 
 - **What to write is data.** `CharacterSets` holds the sets by name: `latin-digits`, `arabic-indic-digits`,
   `extended-arabic-indic-digits`, `latin-letters`, `arabic-letters` (every joining form, and the lam-alef ligatures),
-  `arabic-marks` (each vowel mark, and the shadda with each), `punctuation` and `arabic-punctuation`; each is a JSON file
-  among this package's resources, and nothing in the code names a script. A set of your own is a JSON file in the same
-  form (characters or ranges, forms with their labels and joins, notes, the carrier drawn under marks) or plain text
-  (every different character of it), read by `CharacterSet.Read` and registered with `CharacterSets.Register`.
+  `arabic-marks` (each vowel mark, and the shadda with each), `punctuation` and `arabic-punctuation`; then signs, spaces,
+  further letters and marks, and sets made of others (`latin`, `arabic`, `symbols`, up to `all`;
+  `CharacterSets.Describe()` lists them); each is a JSON file among this package's resources, and nothing in the code
+  names a script. A set of your own is a JSON file in the same form (characters or ranges, other sets by name, forms with
+  their labels and joins, notes, the carrier drawn under marks) or plain text (every different character of it), read by
+  `CharacterSet.Read` and registered with `CharacterSets.Register`.
+- **A list** is one text wherever characters are asked for (a sheet, a font to complete, the `idrak data` commands):
+  `latin-letters*2,latin-1,-currency,U+2022,U+2190..U+2193` names sets, characters and ranges, `*N` asks for each N
+  times, and `-` takes away what is written with those characters. `CharacterList.Parse` reads it; `CodePoints` is what a
+  font needs for it, `CharacterSet.LackedBy` what a font lacks. Characters that leave no ink (spaces, joiners) have no
+  cell on a sheet.
 - **Settings** (`GlyphSheetOptions`): the page (A4, Letter, A5 or a size in millimetres), margin, cell, writing size,
   label strip, the guides' heights, darkness and thickness, the title and the instructions. The frame is at most 186 x
   253 mm, so a sheet made for A4 prints on Letter at its own size too.
 - `PerspectiveWarp` is the shared helper that straightens a page (and that the "perspective" and "desk" transforms use):
   a homography from four corners or fitted to many points, and planes warped by any map of rows.
+
+## Fonts completed
+
+`FontCompleters.Complete` gives any face (read from a file, mapped, made from a sheet, embedded in a document with a
+handful of glyphs and no tables) the characters it lacks, in its own look, and says of every one how it came to be there:
+
+```csharp
+IFontFace face = FontFormats.Read("fonts/hand.ttf")[0];
+FontCompletion made = FontCompleters.Complete(face, new FontCompletionOptions("latin,arabic,-currency,U+2022")
+{
+    Donors = FontFormats.Read("fonts/sans.ttf"),                           // none needed
+});
+foreach (CompletedCharacter c in made.Characters.Where(c => c.Way == FontCompletionWay.LeftOut))
+{
+    Console.WriteLine(c);                                                  // never left out, or drawn, without saying so
+}
+
+FontWriters.Save(made.Face, "out/hand-whole.ttf");
+ImageEncoders.Save("out/hand-whole.png", FontProof.Draw(made));            // look at it
+```
+
+- **How a glyph is made** by the built-in completer, "matched", in this order, each way a setting that turns it off:
+  *found* (its name, a symbol font's code, a form's own character, a character that looks the same), *composed* from the
+  font's glyphs (a letter and its marks by Unicode's decomposition, a letter on the shape and with the dots of one like it,
+  fractions, turned and mirrored signs), *taken* from a donor and restyled (heights, pen, slant, spacing), or *drawn* from
+  strokes. What the font looks like is measured from its own ink. How characters are made is data
+  (`completion-glyphs.json`, drawn for Idrak; `data=FILE` reads yours over it), as are the character sets
+  (`character-sets/*.json`, `CharacterSets`): no code names a script.
+- **Layout:** each joining form gets its substitution, each required ligature its rule, and each mark a place on every
+  letter, in every form and on ligatures, and over other marks. A font whose marks have no places, or places on some
+  letters only, is given the missing ones. What the font has (glyphs, advances, rules, places) is not changed.
+- **Refused:** a font (or donor) whose licence bits (OS/2 `fsType`) forbid changing it, unless `rights=on` says you have
+  the right.
+- **Settings:** `FontCompletionOptions.Settings`, or `IDRAK_FONT_COMPLETION` (`pen=1.1,ends=round`). The same font,
+  characters and settings make the same bytes on any number of threads.
+- **Elsewhere:** `SyntheticPageOptions.Completion` completes the fonts pages are drawn with, and the font maker's
+  `complete` option what a sheet lacks; both are off unless set. Another completer registers in `FontCompleters` and is
+  checked by `Conformance.CheckFontCompleter`.
 
 ## Documents
 

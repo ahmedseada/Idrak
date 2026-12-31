@@ -18,3 +18,6 @@ src/Idrak.Imaging/PostScriptFontTables.cs holds the CFF specification's 391 stan
 fontTools is under the MIT licence, Copyright (c) 2017 Just van Rossum and the fontTools contributors), and its
 predefined Expert encoding and Expert and Expert Subset charsets (appendix C; the charsets as fontTools' cffLib names
 them, the encoding as the specification lists it, checked against pdf.js's and FreeType's copies).
+
+src/Idrak.Imaging/Resources/glyph-names.json holds glyph names of the Adobe Glyph List (those of the characters in
+the character-sets files), Copyright 2002-2019 Adobe, used under the BSD 3-clause licence quoted in that file.

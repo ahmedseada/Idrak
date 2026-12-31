@@ -1,0 +1,5 @@
+{
+  "name": "check-marks",
+  "summary": "check marks, crosses and ballot boxes",
+  "groups": [{"characters": ["U+2610..U+2612", "U+2713..U+2718"]}]
+}

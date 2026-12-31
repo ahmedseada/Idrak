@@ -1,0 +1,17 @@
+{
+  "name": "arabic-more-marks",
+  "summary": "the other combining marks of the block U+0600: signs, small letters, pause and reading marks; and the dotted circle",
+  "rightToLeft": true,
+  // The faint shape a mark is written over or under, as in arabic-marks.
+  "carriers": {
+    "tooth": { "width": 0.06, "strokes": [[[-0.42, 0.03], [0.42, 0.03]], [[0.08, 0.09], [0.08, 0.34]]] }
+  },
+  "groups": [
+    {
+      "characters": ["U+0610..U+061A", "U+0656..U+065F", "U+06D6..U+06DC", "U+06DF..U+06E4", "U+06E7", "U+06E8", "U+06EA..U+06ED"],
+      "label": "\u0640{0}\u0640",
+      "carrier": "tooth"
+    },
+    { "characters": ["U+25CC"] }
+  ]
+}

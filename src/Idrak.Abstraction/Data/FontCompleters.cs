@@ -1,0 +1,373 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+namespace Idrak.Abstraction.Data;
+
+/// <summary>
+/// A font completer's settings, read once from its options (<see cref="IFontCompleter.Read"/>) and used for every font
+/// completed with them: the options as given, and whatever a completer parses them into (a completer's own settings
+/// derive from this class).
+/// </summary>
+public class FontCompleterSettings
+{
+    /// <summary>Settings of <paramref name="options"/> (none when null).</summary>
+    public FontCompleterSettings(IReadOnlyDictionary<string, string>? options = null) => Options = options ?? PageOptions.None;
+
+    /// <summary>No options: a completer's defaults.</summary>
+    public static FontCompleterSettings None { get; } = new();
+
+    /// <summary>The options as given, by key.</summary>
+    public IReadOnlyDictionary<string, string> Options { get; }
+}
+
+/// <summary>How a wanted character of a completed font came to be there (<see cref="CompletedCharacter.Way"/>).</summary>
+public enum FontCompletionWay
+{
+    /// <summary>The font already answers for it: nothing was changed.</summary>
+    Present,
+
+    /// <summary>The font had its glyph under another name or character: it now answers for this character too.</summary>
+    Found,
+
+    /// <summary>A new glyph with no ink, as the character has none: a space of its width, or a format character of no width.</summary>
+    Blank,
+
+    /// <summary>A new glyph put together from the font's own glyphs (a letter and its mark, a form, a turned or scaled character).</summary>
+    Composed,
+
+    /// <summary>A new glyph taken from a donor font and restyled to the font's measures.</summary>
+    Taken,
+
+    /// <summary>A new glyph drawn from pen strokes with the font's measured pen and heights.</summary>
+    Drawn,
+
+    /// <summary>Not made: <see cref="CompletedCharacter.How"/> says why.</summary>
+    LeftOut,
+}
+
+/// <summary>One glyph a completed font answers a character (or a sequence) with: its joining form, its id and how it came to be there.</summary>
+/// <param name="Form">The joining form ("isol", "init", "medi", "fina"), or null for a character that has none.</param>
+/// <param name="Glyph">Its glyph id in the completed face.</param>
+/// <param name="Way">How it came to be there.</param>
+public readonly record struct CompletedGlyph(string? Form, int Glyph, FontCompletionWay Way);
+
+/// <summary>What became of one wanted character: how the completed font answers for it, and how that was made or why it was not.</summary>
+/// <param name="Text">The character, or the characters of a ligature.</param>
+/// <param name="Way">How it came to be there; of a character with several forms, the last of their ways in the order <see cref="FontCompletionWay"/> lists them.</param>
+/// <param name="Glyph">The glyph the completed face answers with (0 when left out).</param>
+/// <param name="How">How it was made ("from e and its acute"), or why it was left out; empty for a character the font had whole.</param>
+public sealed record CompletedCharacter(string Text, FontCompletionWay Way, int Glyph, string How)
+{
+    /// <summary>The character's code point (a ligature's first).</summary>
+    public int CodePoint => Rune.TryGetRuneAt(Text, 0, out var rune) ? rune.Value : 0;
+
+    /// <summary>Each form's glyph, for a character that joins its neighbours; one entry with no form for any other.</summary>
+    public IReadOnlyList<CompletedGlyph> Glyphs { get; init; } = [];
+
+    /// <summary>"U+00E9: composed, from e and its acute".</summary>
+    public override string ToString()
+    {
+        var text = new StringBuilder();
+        foreach (var rune in Text.EnumerateRunes())
+        {
+            text.Append(text.Length > 0 ? " " : "").Append(CultureInfo.InvariantCulture, $"U+{rune.Value:X4}");
+        }
+
+        text.Append(": ").Append(Way.ToString().ToLowerInvariant());
+        return How.Length > 0 ? text.Append(", ").Append(How).ToString() : text.ToString();
+    }
+}
+
+/// <summary>What a completer added to a font's layout tables, so that the text in it shapes with the new glyphs and its marks sit where they belong.</summary>
+/// <param name="Forms">Glyphs given a joining form's substitution.</param>
+/// <param name="Ligatures">Ligatures added.</param>
+/// <param name="BaseAnchors">Pairs of a letter's glyph and a mark that had no place for the mark and have one now.</param>
+/// <param name="MarkAnchors">Pairs of two marks that had no place for the second over (or under) the first and have one now.</param>
+public readonly record struct FontLayoutAdditions(int Forms, int Ligatures, int BaseAnchors, int MarkAnchors)
+{
+    /// <summary>Whether nothing was added.</summary>
+    public bool IsEmpty => this == default;
+}
+
+/// <summary>
+/// What a font completer is asked: the face to complete, the characters it is wanted to have, the donor fonts glyphs may
+/// be taken from, and the completer's settings.
+/// </summary>
+/// <param name="Face">The face to complete: any face (read from a file, embedded in a document, mapped or made), one with few characters and no layout tables too.</param>
+/// <param name="Characters">The wanted characters as code points (<see cref="CharacterList.CodePoints"/>); repeated ones count once.</param>
+/// <param name="Settings">The completer's settings (<see cref="IFontCompleter.Read"/>).</param>
+public sealed record FontCompletionRequest(IFontFace Face, IReadOnlyList<int> Characters, FontCompleterSettings Settings)
+{
+    /// <summary>The face to complete.</summary>
+    public IFontFace Face { get; init; } = Face ?? throw new ArgumentNullException(nameof(Face));
+
+    /// <summary>The wanted characters.</summary>
+    public IReadOnlyList<int> Characters { get; init; } = Characters is { Count: > 0 } ? Characters
+        : throw new ArgumentException("A completion names the characters it wants: none was given.", nameof(Characters));
+
+    /// <summary>The completer's settings.</summary>
+    public FontCompleterSettings Settings { get; init; } = Settings ?? throw new ArgumentNullException(nameof(Settings));
+
+    /// <summary>The fonts glyphs may be taken from, the first that has a character giving it; none unless given.</summary>
+    public IReadOnlyList<IFontFace> Donors { get; init; } = [];
+
+    /// <summary>
+    /// Characters whose glyph in <see cref="Face"/> the caller knows and the face does not say (a document's embedded font
+    /// whose text the document gives): code point to glyph id. Null for none.
+    /// </summary>
+    public IReadOnlyDictionary<int, int>? Known { get; init; }
+
+    /// <summary>Told how many of the wanted characters are done, as they are done (from any thread); null for nobody.</summary>
+    public IProgress<int>? Progress { get; init; }
+}
+
+/// <summary>
+/// A completed font: the face (every glyph the given face had, unchanged and under its id, then the new ones), what became
+/// of each wanted character, the ligatures made for them, what its layout tables gained, and anything else worth saying.
+/// </summary>
+/// <param name="Face">The completed face, used like any face and written through <see cref="FontWriters"/>; the given face itself when nothing was added.</param>
+/// <param name="Characters">Each wanted character once, in code point order.</param>
+public sealed record FontCompletion(IFontFace Face, IReadOnlyList<CompletedCharacter> Characters)
+{
+    /// <summary>The completed face.</summary>
+    public IFontFace Face { get; init; } = Face ?? throw new ArgumentNullException(nameof(Face));
+
+    /// <summary>Each wanted character once, in code point order.</summary>
+    public IReadOnlyList<CompletedCharacter> Characters { get; init; } = Characters ?? throw new ArgumentNullException(nameof(Characters));
+
+    /// <summary>The ligatures the wanted characters need: those the font had, and those made.</summary>
+    public IReadOnlyList<CompletedCharacter> Ligatures { get; init; } = [];
+
+    /// <summary>What the layout tables gained.</summary>
+    public FontLayoutAdditions Layout { get; init; }
+
+    /// <summary>What else the caller should know (what could not be measured, a table that was left as it was), a sentence each.</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
+
+    /// <summary>How many of the wanted characters came to be there <paramref name="way"/>.</summary>
+    public int Count(FontCompletionWay way)
+    {
+        int count = 0;
+        foreach (var c in Characters)
+        {
+            count += c.Way == way ? 1 : 0;
+        }
+
+        return count;
+    }
+
+    /// <summary>"812 wanted: 95 present, 24 found, 3 blank, 210 composed, 0 taken, 480 drawn, 0 left out".</summary>
+    public override string ToString() => string.Create(CultureInfo.InvariantCulture,
+        $"{Characters.Count} wanted: {Count(FontCompletionWay.Present)} present, {Count(FontCompletionWay.Found)} found, {Count(FontCompletionWay.Blank)} blank, {Count(FontCompletionWay.Composed)} composed, {Count(FontCompletionWay.Taken)} taken, {Count(FontCompletionWay.Drawn)} drawn, {Count(FontCompletionWay.LeftOut)} left out");
+}
+
+/// <summary>
+/// Completes a font: gives a face a glyph for every character asked for that it lacks, in the font's own look, and says of
+/// every one how it came to be there or why it is not. What the face has is never changed: its glyphs keep their ids,
+/// outlines and advances, its layout tables their rules, and each character that has a glyph with ink keeps it; new glyphs
+/// come after its own and join its layout (joining forms, required ligatures, anchors for marks). Which characters there
+/// are, and how each is made, is data: nothing here names a script. A font whose licence bits forbid changing it is
+/// refused unless a setting says the caller has the right. The same request makes the same face, from any thread and on
+/// any number of them. Register one with <see cref="FontCompleters.Register"/>.
+/// </summary>
+public interface IFontCompleter : IConfigurableKind
+{
+    /// <summary>The completer's settings from <paramref name="options"/> (its own keys, <see cref="IConfigurableKind.Keys"/>; defaults for those not given).</summary>
+    /// <exception cref="ArgumentException">A key it does not take (the message names its keys), or a bad value.</exception>
+    FontCompleterSettings Read(IReadOnlyDictionary<string, string> options);
+
+    /// <summary>The font of <paramref name="request"/>, completed.</summary>
+    /// <exception cref="NotSupportedException">The font's licence bits (or a donor's) forbid it and no setting says the caller has the right, or it cannot hold the glyphs; the message says which.</exception>
+    FontCompletion Complete(FontCompletionRequest request);
+}
+
+/// <summary>
+/// How fonts are completed where a caller gives only fonts and settings (<see cref="FontCompleters.Complete(IFontFace, FontCompletionOptions)"/>,
+/// the synthetic pages, the command line): the wanted characters, the completer and its settings, and the donor fonts.
+/// </summary>
+/// <param name="Characters">The wanted characters: set names, characters and ranges between ',' (as <see cref="CharacterList.Parse"/> reads them).</param>
+public sealed record FontCompletionOptions(string Characters)
+{
+    /// <summary>The variable holding the completer's settings where none are given (<c>KEY=VALUE,...</c>): "IDRAK_FONT_COMPLETION".</summary>
+    public const string SettingsVariable = "IDRAK_FONT_COMPLETION";
+
+    /// <summary>The wanted characters.</summary>
+    public string Characters { get; init; } = !string.IsNullOrWhiteSpace(Characters) ? Characters
+        : throw new ArgumentException("A completion names the characters it wants (a set's name, or characters as U+XXXX).", nameof(Characters));
+
+    /// <summary>The completer, by name (<see cref="FontCompleters.Matched"/> unless set).</summary>
+    public string Completer { get; init; } = FontCompleters.Matched;
+
+    /// <summary>The completer's settings, by key: the variable <see cref="SettingsVariable"/>'s unless set.</summary>
+    public IReadOnlyDictionary<string, string> Settings { get; init; } = FromEnvironment();
+
+    /// <summary>The fonts glyphs may be taken from, in order; none unless given.</summary>
+    public IReadOnlyList<IFontFace> Donors { get; init; } = [];
+
+    /// <summary>Settings written <c>KEY=VALUE,...</c> as options (the last of a key given twice wins).</summary>
+    public static IReadOnlyDictionary<string, string> Parse(string? settings)
+    {
+        var pairs = PageOptions.Split(settings);
+        if (pairs.Count == 0)
+        {
+            return PageOptions.None;
+        }
+
+        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in pairs)
+        {
+            options[key] = value;
+        }
+
+        return options;
+    }
+
+    /// <summary>The settings the variable <see cref="SettingsVariable"/> gives (none when it is not set).</summary>
+    public static IReadOnlyDictionary<string, string> FromEnvironment() => Parse(Environment.GetEnvironmentVariable(SettingsVariable));
+}
+
+/// <summary>
+/// The font completers, by name (ignoring case). Built in (Idrak.Imaging): "matched" (<see cref="Matched"/>: the font's own
+/// glyphs reached another way, then glyphs composed from its parts, taken from donor fonts and restyled, and drawn from
+/// strokes, each to the font's measured pen, heights and slant). A package registers its own with <see cref="Register"/>,
+/// and one registered under a library name shadows the library's, which <see cref="Unregister"/> brings back, guarded by
+/// its <see cref="SetPolicy">policy</see>.
+/// </summary>
+public static class FontCompleters
+{
+    /// <summary>The library's completer (Idrak.Imaging): glyphs found, composed, taken and drawn to match the font.</summary>
+    public const string Matched = "matched";
+
+    private static readonly KindTable<IFontCompleter> Table = new(nameof(FontCompleters), "Font completer",
+        "add it with FontCompleters.Register, or reference a package that registers it (Idrak.Imaging registers matched)",
+        (slot, app, library) => new GuardedCompleter(slot, app, library), StringComparer.OrdinalIgnoreCase);
+
+    static FontCompleters() => LibraryDefaults.Ensure(typeof(FontCompleters));
+
+    /// <summary>Registers <paramref name="completer"/> under its <see cref="IKind.Name"/> (over the library's of that name, which stays behind it).</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]   // the caller is the registering assembly (its Origin)
+    public static void Register(IFontCompleter completer) => Table.Register(completer, System.Reflection.Assembly.GetCallingAssembly());
+
+    /// <summary>Removes the app's completer <paramref name="name"/> (a library name gets the library's back); false when the app registered none.</summary>
+    public static bool Unregister(string name) => Table.Unregister(name);
+
+    /// <summary>The registered names, in the order they were registered.</summary>
+    public static IReadOnlyCollection<string> Names => Table.Names;
+
+    /// <summary>The completer registered as <paramref name="name"/>, or null.</summary>
+    public static IFontCompleter? Find(ReadOnlySpan<char> name) => Table.Find(name);
+
+    /// <summary>The completer registered as <paramref name="name"/>; an app's, guarded by its <see cref="SetPolicy">policy</see>.</summary>
+    /// <exception cref="NotRegisteredException">None is: the message names the registered ones and what to do.</exception>
+    public static IFontCompleter Get(ReadOnlySpan<char> name) => Table.Get(name);
+
+    /// <summary>The library's completer <paramref name="name"/>, whatever an app registered over it; null when the library has none.</summary>
+    public static IFontCompleter? Default(string name) => Table.Default(name);
+
+    /// <summary>Who registered the completer <paramref name="name"/>: <see cref="Overrides.Library"/> or the app's assembly; null when none is.</summary>
+    public static string? Origin(string name) => Table.Origin(name);
+
+    /// <summary>
+    /// What happens when the app's completer <paramref name="name"/> fails (<see cref="SlotPolicy.Throw"/> unless set;
+    /// <see cref="SlotPolicy.FallBack"/> completes the font with the library's; <see cref="SlotPolicy.Shadow"/> lets the
+    /// library's complete it and compares the app's (each wanted character's way and advance) on a sample of requests).
+    /// </summary>
+    public static void SetPolicy(string name, SlotPolicy policy, double shadowRate = Slot.DefaultShadowRate) => Table.SetPolicy(name, policy, shadowRate);
+
+    /// <summary>Each registered completer as "name: summary", one per line.</summary>
+    public static string Describe() => Table.Describe();
+
+    /// <summary>The keys of every registered completer, each once, in registration order.</summary>
+    public static IReadOnlyList<string> AllKeys() => [.. Table.Kinds.SelectMany(m => m.Keys).Distinct(StringComparer.OrdinalIgnoreCase)];
+
+    /// <summary>
+    /// <paramref name="face"/> completed with the characters of <paramref name="options"/>: the one call that completes any
+    /// face, wherever it was read (<c>FontCompleters.Complete(face, new("latin-digits,punctuation")).Face</c>).
+    /// </summary>
+    /// <exception cref="NotSupportedException">The font's licence bits (or a donor's) forbid it and no setting says the caller has the right.</exception>
+    /// <exception cref="ArgumentException">A setting that does not exist, or no character asked for.</exception>
+    /// <exception cref="NotRegisteredException">No completer, or no character set, of that name.</exception>
+    public static FontCompletion Complete(IFontFace face, FontCompletionOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(face);
+        ArgumentNullException.ThrowIfNull(options);
+        var completer = Get(options.Completer);
+        return completer.Complete(new FontCompletionRequest(face, CharacterList.Parse(options.Characters).CodePoints, completer.Read(options.Settings)) { Donors = options.Donors });
+    }
+
+    /// <summary>Each of <paramref name="faces"/> completed (<see cref="Complete(IFontFace, FontCompletionOptions)"/>), in order: the faces alone.</summary>
+    /// <exception cref="NotSupportedException">A font's licence bits (or a donor's) forbid it and no setting says the caller has the right.</exception>
+    /// <exception cref="ArgumentException">A setting that does not exist, or no character asked for.</exception>
+    /// <exception cref="NotRegisteredException">No completer, or no character set, of that name.</exception>
+    public static IReadOnlyList<IFontFace> Complete(IReadOnlyList<IFontFace> faces, FontCompletionOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(faces);
+        ArgumentNullException.ThrowIfNull(options);
+        var completer = Get(options.Completer);
+        var settings = completer.Read(options.Settings);
+        var characters = CharacterList.Parse(options.Characters).CodePoints;
+        var completed = new IFontFace[faces.Count];
+        for (int i = 0; i < completed.Length; i++)
+        {
+            completed[i] = completer.Complete(new FontCompletionRequest(faces[i], characters, settings) { Donors = options.Donors }).Face;
+        }
+
+        return completed;
+    }
+
+    // The app's settings and the library's, read from the same options (the library's null when it refuses them).
+    private sealed class GuardedSettings(FontCompleterSettings app, FontCompleterSettings? library, IReadOnlyDictionary<string, string> options) : FontCompleterSettings(options)
+    {
+        public FontCompleterSettings App => app;
+
+        public FontCompleterSettings? Library => library;
+    }
+
+    // An app's completer over the library's: a failed font is completed by the library's, or both are compared on a sample.
+    private sealed class GuardedCompleter(Slot slot, IFontCompleter app, IFontCompleter library) : IFontCompleter
+    {
+        public string Name => app.Name;
+
+        public string Summary => app.Summary;
+
+        public IReadOnlySet<string> Keys => app.Keys;
+
+        public FontCompleterSettings Read(IReadOnlyDictionary<string, string> options)
+        {
+            var own = app.Read(options);
+            FontCompleterSettings? theirs;
+            try
+            {
+                theirs = library.Read(PageOptions.Only(options, library.Keys));
+            }
+            catch (ArgumentException)
+            {
+                theirs = null;
+            }
+
+            return new GuardedSettings(own, theirs, options);
+        }
+
+        public FontCompletion Complete(FontCompletionRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            var (own, theirs) = request.Settings is GuardedSettings g ? (g.App, g.Library) : (request.Settings, request.Settings);
+            var mine = request with { Settings = own };
+            if (theirs is null)
+            {
+                return app.Complete(mine);
+            }
+
+            var forLibrary = request with { Settings = theirs };
+            return slot.Call(() => app.Complete(mine), () => library.Complete(forLibrary), (a, b) => Comparisons.Exact(Described(a), Described(b)));
+        }
+
+        // Each wanted character's way and advance (ids may differ between completers).
+        private static string Described(FontCompletion made) =>
+            string.Join("; ", made.Characters.Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.CodePoint:X4} {c.Way} {made.Face.Advance(c.Glyph)}")));
+    }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "format",
+  "summary": "characters that show nothing: joiners, direction marks, the soft hyphen, the byte order mark, variation selectors",
+  "groups": [{"characters": ["U+00AD", "U+034F", "U+061C", "U+200B..U+200F", "U+2028..U+202E", "U+2060..U+2064", "U+2066..U+2069", "U+FE00..U+FE0F", "U+FEFF"]}]
+}

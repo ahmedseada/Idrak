@@ -1,0 +1,5 @@
+{
+  "name": "spaces",
+  "summary": "the space, the no-break space and the spaces of set widths",
+  "groups": [{"characters": ["U+0020", "U+00A0", "U+2000..U+200A", "U+202F", "U+205F", "U+3000"]}]
+}

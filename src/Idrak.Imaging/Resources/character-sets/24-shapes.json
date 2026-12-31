@@ -1,0 +1,5 @@
+{
+  "name": "shapes",
+  "summary": "geometric shapes (U+25A0 to U+25FF)",
+  "groups": [{"characters": ["U+25A0..U+25FF"]}]
+}

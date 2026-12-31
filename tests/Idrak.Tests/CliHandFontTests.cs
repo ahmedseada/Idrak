@@ -89,7 +89,7 @@ internal abstract partial class DesktopTests
         Check(alternate.Length == 2 && alternate[0].Glyph != face.Glyph('a'), "the second copy of a letter is its alternate");
         Check(output.Contains("scan-1.jpg (page 2 of 4)", StringComparison.Ordinal) && output.Contains("My Hand:", StringComparison.Ordinal) && output.Contains(font, StringComparison.Ordinal), $"what is said: {output}");
         var drawn = ImageCodecs.Decode(proof);
-        Check(drawn is { Width: 1600, Channels: >= 3 } && drawn.Height > 1000 && Directory.GetFiles(Path.Combine(HandFontFolder(), "pages"), "page-*.png").Length == 4, $"the proof, {drawn.Width} x {drawn.Height}, and the pages");
+        Check(drawn is { Width: > 1200, Channels: >= 3 } && drawn.Height > 1000 && Tinted(drawn) > 1000 && Directory.GetFiles(Path.Combine(HandFontFolder(), "pages"), "page-*.png").Length == 4, $"the proof, {drawn.Width} x {drawn.Height}, and the pages");
 
         // Read like any font.
         string text = Path.Combine(folder, "lines.txt"), fonts = Directory.CreateDirectory(Path.Combine(folder, "fonts")).FullName;
@@ -100,6 +100,18 @@ internal abstract partial class DesktopTests
         File.WriteAllText(text, "Thank you for your letter of 12 May.\nThe report is attached.\n");
         (code, output, error) = RedactCli("data", "synth", text, "--fonts", fonts, "-o", Path.Combine(folder, "synth.jsonl"), "--limit", "1");
         Check(code == 0 && File.Exists(Path.Combine(folder, "synth.jsonl")), $"data synth: exit {code}: {error}{output}");
+    }
+
+    // How many pixels are clearly blue: the ink as it was written, beside the font's in black.
+    private static int Tinted(ImageData image)
+    {
+        int count = 0, plane = image.Width * image.Height;
+        for (int i = 0; i < plane; i++)
+        {
+            count += image.Pixels[2 * plane + i] - image.Pixels[i] > 0.4f ? 1 : 0;
+        }
+
+        return count;
     }
 
     // A seven-segment figure as pen strokes, each a list of places in shares of its box (x right, y down).
@@ -245,10 +257,16 @@ internal abstract partial class DesktopTests
         System.IO.File.WriteAllText(File("letter-said.txt"), output);
         var hand = FontFormats.Read(File("letter.ttf")).Single();
 
-        // All but the three this page does not show whole by themselves: one never stands alone, one is written without its inner stroke, one is in doubt.
+        // Every one but the letter whose ink is doubted each time it is written, though two more are not seen whole by
+        // themselves (one is written without its inner stroke, one is in doubt): a joined form of each stands in, and the
+        // command says so.
         int letters = GenericLetter[0].Where(c => c != ' ').Distinct().Count(c => hand.Glyph(c) != 0);
-        Check(letters >= GenericLetter[0].Where(c => c != ' ').Distinct().Count() - 3 && hand.Glyph(0x64E) != 0 && hand.Glyph(0x650) != 0, $"the words' font has {letters} letters of its first line: {output}");
+        Check(letters >= GenericLetter[0].Where(c => c != ' ').Distinct().Count() - 1 && hand.Glyph(0x64E) != 0 && hand.Glyph(0x650) != 0, $"the words' font has {letters} letters of its first line: {output}");
         Check(MarksPlaced("the words' font", hand, Timetable) >= 7, "the marks of a line");
+        var made = JsonNode.Parse(System.IO.File.ReadAllText(File("letter.json")))!["font"]!;
+        Check(output.Contains("shown by another form of the letter", StringComparison.Ordinal) && made["standIns"]!.AsArray().Count > 0, $"what stands in is said: {output}");
+        string[] gone = ["has no plain glyph", "no plain glyph its forms are substituted from", "has no fina form"];
+        Check(!gone.Any(g => output.Contains(g, StringComparison.Ordinal)), $"nothing is left out for want of a plain or a joined form: {output}");
 
         // Another page's text: nothing agrees, no font is written, and the command says why.
         (code, output, error) = RedactCli("data", "font-from", File("letter.png"), "--source", "words", "--text", File("other.txt"), "--reference", amiri, "--name", "Other", "-o", File("other.ttf"));

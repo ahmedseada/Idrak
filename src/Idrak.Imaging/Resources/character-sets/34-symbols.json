@@ -1,0 +1,5 @@
+{
+  "name": "symbols",
+  "summary": "signs, arrows, shapes and marks of every kind",
+  "sets": ["currency", "math", "superscripts", "fractions", "letterlike", "arrows", "shapes", "check-marks", "list-markers"]
+}

@@ -472,8 +472,9 @@ internal sealed class MappedFontFace : IFontFace
 
             var components = lig.Components.Select(FormGlyph).ToArray();
             int glyph = resolver.Resolve(lig.Glyph);
-            // A ligature of glyphs one of which is drawn is left out: the drawn glyphs are placed by anchors instead.
-            if (glyph == 0 || components.Any(c => c == 0 || c >= inner.GlyphCount) || lig.Components.Any(c => drawnCodes.Contains(c.CodePoint)))
+            // A ligature of glyphs one of which is drawn is left out (the drawn glyphs are placed by anchors instead), unless
+            // the map says the font's own stacked mark is used all the same.
+            if (glyph == 0 || components.Any(c => c == 0 || (c >= inner.GlyphCount && !lig.OfDrawn)) || (!lig.OfDrawn && lig.Components.Any(c => drawnCodes.Contains(c.CodePoint))))
             {
                 continue;
             }
@@ -612,6 +613,9 @@ internal sealed class MappedFontFace : IFontFace
 
     /// <summary>The face the map was applied to: glyph ids below its count are its glyphs.</summary>
     internal IFontFace Inner => _inner;
+
+    /// <summary>The map that was applied.</summary>
+    internal FontMap Map => _map;
 
     /// <summary>The code points the map answers (the others are the inner face's).</summary>
     internal IEnumerable<int> MappedCodes => _cmap.Keys;
@@ -1383,6 +1387,17 @@ internal sealed class TableWriter
 
         BinaryPrimitives.WriteUInt16BigEndian(_bytes.AsSpan(slot), (ushort)distance);
     }
+
+    /// <summary>Bytes as they are.</summary>
+    public void Raw(ReadOnlySpan<byte> bytes)
+    {
+        Ensure(bytes.Length);
+        bytes.CopyTo(_bytes.AsSpan(Position));
+        Position += bytes.Length;
+    }
+
+    /// <summary>Fills the 16-bit slot at <paramref name="slot"/>.</summary>
+    public void Patch(int slot, ushort value) => BinaryPrimitives.WriteUInt16BigEndian(_bytes.AsSpan(slot), value);
 
     public byte[] ToArray() => _bytes.AsSpan(0, Position).ToArray();
 

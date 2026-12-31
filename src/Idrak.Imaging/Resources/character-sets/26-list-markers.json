@@ -1,0 +1,13 @@
+{
+  "name": "list-markers",
+  "summary": "bullets, boxes, diamonds, stars, arrows and circled numbers that lists are marked with",
+  "groups": [
+    {
+      "characters": [
+        "U+00B7", "U+2013", "U+2014", "U+2022", "U+2023", "U+2043", "U+2460..U+2473", "U+24EA", "U+25A0", "U+25A1", "U+25AA", "U+25AB", "U+25B6", "U+25BA",
+        "U+25C6", "U+25C7", "U+25CA", "U+25CB", "U+25CF", "U+25E6", "U+2605", "U+2606", "U+2610..U+2612", "U+2713", "U+2714", "U+2726", "U+2727", "U+2756",
+        "U+2794", "U+27A2", "U+27A4"
+      ]
+    }
+  ]
+}

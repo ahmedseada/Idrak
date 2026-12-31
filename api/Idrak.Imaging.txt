@@ -35,6 +35,20 @@ public static class Idrak.Imaging.DocumentShapes
   public static void Write(Idrak.Abstraction.Data.IDocumentPageBuilder page, Idrak.Abstraction.Data.ShapePlan plan, Idrak.Imaging.DocumentShapeStyle style, Idrak.Imaging.TextStyle lettering, string? pageText = null, bool rightToLeft = false)
   public static void Write(Idrak.Abstraction.Data.IDocumentPageBuilder page, Idrak.Imaging.TextBlock block, string text, float x, float y, Idrak.Imaging.DocumentShapeStyle style, Idrak.Abstraction.Data.DocumentTextMode mode = (Idrak.Abstraction.Data.DocumentTextMode)0)
 
+public static class Idrak.Imaging.FontProof
+  public static Idrak.Abstraction.Data.ImageData Draw(Idrak.Abstraction.Data.FontCompletion completion, Idrak.Imaging.FontProofOptions? options = null)
+  public static Idrak.Abstraction.Data.ImageData Draw(Idrak.Abstraction.Data.MadeFont font, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.LabelledGlyph> glyphs, Idrak.Imaging.FontProofOptions? options = null)
+
+public sealed record Idrak.Imaging.FontProofOptions : System.IEquatable<Idrak.Imaging.FontProofOptions>
+  public FontProofOptions()
+  public System.Collections.Generic.IReadOnlyList<float> TextSizes { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string>? Text { get; init; }
+  public bool Own { get; init; }
+  public float GlyphSize { get; init; }
+  public int Columns { get; init; }
+  public int Most { get; init; }
+  public int Threads { get; init; }
+
 public sealed class Idrak.Imaging.GaussianNoise : Idrak.Abstraction.Data.ISampleTransform
   public GaussianNoise(float standardDeviation, bool clamp = false)
   public bool Clamp { get; }
@@ -55,6 +69,8 @@ public sealed class Idrak.Imaging.GlyphSheet
   public float PixelsPerUnit(float dpi)
   public int PageCount { get; }
   public static (int, int, int)[] Places(Idrak.Abstraction.Data.CharacterList characters, Idrak.Imaging.GlyphSheetLayout layout)
+  public static Idrak.Abstraction.Data.CharacterList ToWrite(Idrak.Abstraction.Data.CharacterList characters)
+  public static bool IsWritten(Idrak.Abstraction.Data.CharacterSetItem item)
   public void Write(Idrak.Abstraction.Data.IDocumentPageBuilder to, int page, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts)
 
 public sealed record Idrak.Imaging.GlyphSheetLayout : System.IEquatable<Idrak.Imaging.GlyphSheetLayout>
