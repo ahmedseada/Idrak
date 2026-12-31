@@ -356,14 +356,17 @@ internal sealed class SourceFont
             return;
         }
 
-        // An old font may name its glyphs after another font's: a name is no evidence where the font writes another letter
-        // with the glyph, nor is any letter's name of a script whose names are wrong time and again.
+        // An old font may name its glyphs after another font's: a name is no evidence where the font writes something else
+        // with the glyph. Where a script's names are wrong time and again, none of its letters' names counts, nor a digit's,
+        // nor the name of a sign whose glyph the font writes for another.
         var readings = Readings(Characters);
         bool Wrong((int Character, int Glyph, string Name) n) => readings.TryGetValue(n.Glyph, out int read) && Differs(n.Character, read);
         var untrusted = named.Where(Wrong).GroupBy(n => UnicodeText.Script(n.Character)).Where(s => s.Count() > 2).Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
+        bool Doubted((int Character, int Glyph, string Name) n) => untrusted.Count > 0
+            && (untrusted.Contains(UnicodeText.Script(n.Character)) || Rune.IsDigit(new Rune(n.Character)) || readings.GetValueOrDefault(n.Glyph, n.Character) != n.Character);
         foreach (var n in named)
         {
-            if (!Wrong(n) && !(untrusted.Count > 0 && (untrusted.Contains(UnicodeText.Script(n.Character)) || Rune.IsDigit(new Rune(n.Character)))))
+            if (!Wrong(n) && !Doubted(n))
             {
                 _reached.TryAdd(n.Character, (n.Glyph, $"the font's glyph named {n.Name}"));
             }
@@ -437,7 +440,8 @@ internal sealed class SourceFont
         return readings;
     }
 
-    // Whether a glyph read as one character cannot also be another: a letter of another script, or a digit written otherwise.
+    // Whether a glyph read as one character cannot also be another: a letter of another script, a digit written otherwise, or
+    // a letter or digit where the font writes a sign. An operator may be the letter it is drawn after (U+2206 and U+0394).
     private static bool Differs(int character, int read)
     {
         if (character == read)
@@ -450,7 +454,13 @@ internal sealed class SourceFont
             return character < 0x80 != read < 0x80;
         }
 
-        return (Rune.IsLetter(new Rune(read)) || UnicodeText.IsMark(read)) && UnicodeText.Script(read) is not ("Zyyy" or "Zinh" or "Zzzz") and var script && script != UnicodeText.Script(character);
+        string script = UnicodeText.Script(character);
+        if (Rune.IsLetter(new Rune(read)) || UnicodeText.IsMark(read))
+        {
+            return UnicodeText.Script(read) is not ("Zyyy" or "Zinh" or "Zzzz") and var other && other != script;
+        }
+
+        return read is not (>= 0x2200 and < 0x2300) && (Rune.IsDigit(new Rune(character)) || (Rune.IsLetter(new Rune(character)) && script is not ("Zyyy" or "Zinh" or "Zzzz")));
     }
 
     // A letter the face knows only by its forms' own characters answers with the isolated one.

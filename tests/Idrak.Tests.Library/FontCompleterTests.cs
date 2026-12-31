@@ -1041,6 +1041,27 @@ internal abstract partial class Tests
         var made = FontCompleters.Complete(hand, new FontCompletionOptions("U+0041..U+005A,U+0061..U+007A,latin-digits,arabic-letters"));
         Check(made.Characters.Where(c => c.CodePoint < 0x80).All(c => c.Way == FontCompletionWay.Drawn && c.Glyph >= hand.GlyphCount), $"an old hand's Latin letters and digits: {string.Join("; ", made.Characters.Where(c => c.CodePoint < 0x80 && c.Way != FontCompletionWay.Drawn).Take(8))}");
 
+        // Names left over from another font, on glyphs the font writes its signs with: no letter, digit or other sign is found
+        // by them, one alone or many. A name is right where the sign is drawn after the letter.
+        var latin = FontFormats.Read(FontData("extension/source-sans-3.ttf")).Single();
+        IFontFace Renamed(params (char Sign, string Name, int Character)[] names) => new Faced(latin)
+        {
+            Hidden = names.Select(n => n.Character).ToHashSet(),
+            Tables = new Dictionary<string, byte[]> { ["post"] = NamesTable(latin.GlyphCount, names.ToDictionary(n => latin.Glyph(n.Sign), n => n.Name)) },
+        };
+        (char Sign, string Name, int Character)[] stale = [('!', "greater", '>'), ('\u00AB', "at", '@'), ('\u00BB', "A", 'A'), ('\u00D7', "C", 'C'), ('(', "E", 'E'), ('+', "H", 'H'), ('=', "Z", 'Z'), ('[', "x", 'x'), (')', "seven", '7')];
+        foreach (var some in new[] { stale, stale[4..5], stale[8..] })
+        {
+            var misnamed = FontCompleters.Complete(Renamed(some), new FontCompletionOptions(string.Join(',', some.Select(s => $"U+{s.Character:X4}"))));
+            Check(misnamed.Characters.Count == some.Length && misnamed.Characters.All(c => c.Way is FontCompletionWay.Drawn or FontCompletionWay.Composed), $"names left over from another font: {string.Join("; ", misnamed.Characters)}");
+        }
+
+        var tall = FontCompleters.Complete(Renamed(stale), new FontCompletionOptions("U+0048"));
+        Extent capital = GlyphShape.Of(tall.Face.Outline(tall.Face.Glyph('H'))).Bounds, real = GlyphShape.Of(latin.Outline(latin.Glyph('H'))).Bounds;
+        Check(Math.Abs(capital.MaxY - real.MaxY) <= 0.03 * latin.Metrics.UnitsPerEm, $"a capital stands as high as the font's others, not as its signs: {capital.MaxY} of {real.MaxY}");
+        var delta = FontCompleters.Complete(Renamed(('\u2206', "uni0394", 0x394)), new FontCompletionOptions("U+0394"));
+        Check(delta.Characters[0] is { Way: FontCompletionWay.Found } && delta.Characters[0].Glyph == latin.Glyph(0x2206), $"an operator drawn after a letter: {delta.Characters[0]}");
+
         // What the font map drew in is made again when it is asked for, said so, and stays otherwise and where every way is off.
         Check(made.Characters.Single(c => c.CodePoint == '5').How.Contains("the font map drew in", StringComparison.Ordinal), $"a digit the map drew: {made.Characters.Single(c => c.CodePoint == '5')}");
         var other = FontCompleters.Complete(hand, new FontCompletionOptions("arrows"));
@@ -1056,6 +1077,23 @@ internal abstract partial class Tests
             && Enumerable.Range('n', 13).All(c => read.Face.Glyph(c) == old.Glyph(c)), $"codes that hold other letters: {string.Join("; ", read.Characters.Take(4))}");
         Check(FontCompleters.Complete(old, new FontCompletionOptions("U+0061") { Settings = FontCompletionOptions.Parse("composed=off,taken=off,drawn=off") }).Characters[0] is { Way: FontCompletionWay.LeftOut, How: var why }
             && why.Contains("U+0628", StringComparison.Ordinal), "left out, it says what its code shows");
+    }
+
+    // A names table (format 2.0) that names these glyphs and no others.
+    private static byte[] NamesTable(int glyphs, Dictionary<int, string> names)
+    {
+        var bytes = new byte[34 + 2 * glyphs + names.Values.Sum(n => 1 + n.Length)];
+        BinaryPrimitives.WriteInt32BigEndian(bytes, 0x00020000);
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(32), (ushort)glyphs);
+        int at = 34 + 2 * glyphs, index = 258;
+        foreach (var (glyph, name) in names)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(34 + 2 * glyph), (ushort)index++);
+            bytes[at] = (byte)name.Length;
+            at += 1 + Encoding.ASCII.GetBytes(name, bytes.AsSpan(at + 1));
+        }
+
+        return bytes;
     }
 
     // A face with more characters than its own.
