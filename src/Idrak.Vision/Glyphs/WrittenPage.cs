@@ -357,7 +357,7 @@ internal sealed class WrittenPage : IDisposable
     }
 
     // Ruled lines and a table's borders: straight runs far longer than any stroke, thin, taken out where no stroke
-    // passes through them (SheetGuides follows a line that is not quite straight).
+    // passes through them (a SheetGuide follows a line that is not quite straight).
     private void LiftRulings(byte level, double lineHeight)
     {
         // Borders may have joined several lines into one: no line is taken taller than 2.5 times the pieces half of the
@@ -375,8 +375,9 @@ internal sealed class WrittenPage : IDisposable
         }
 
         int across = Math.Max(80, Math.Max((int)(4 * lineHeight), Width / 10)), down = Math.Max(80, Math.Max((int)(2.2 * lineHeight), Height / 20));
-        var found = new List<SheetGuides.Line>();
+        var found = new List<SheetGuide>();
         const double Loose = 3;
+        const int Piece = 12;
 
         // Across: long runs row by row, those on touching rows one line.
         var open = new List<(int X0, int X1, int Top, int Bottom)>();
@@ -476,15 +477,17 @@ internal sealed class WrittenPage : IDisposable
         byte[] raw = ArrayPool<byte>.Shared.Rent(Width * Height);
         try
         {
+            // Measured on the page as it is, taken out where nothing is written on them, then where something is.
+            var tones = new InkTones(PenTone(_ink.AsSpan(0, Width * Height)), level, InkShapes.PenWidth(pieces, letters.Contains));
             _ink.AsSpan(0, Width * Height).CopyTo(raw);
-            foreach (var line in found)
-            {
-                line.Measure(raw, Width, Height);
-                line.Lift(raw, _ink, Width, Height, new PixelBox(0, 0, Width, Height), (byte)Math.Max(0, line.Tone), line.Thin >= 0.1);
-            }
+            found.ForEach(line => line.Measure(raw, tones));
+            found.ForEach(line => line.LiftBare(_ink, tones));
+            _ink.AsSpan(0, Width * Height).CopyTo(raw);
+            found.ForEach(line => line.LiftCovered(raw, _ink, tones));
         }
         finally
         {
+            found.ForEach(line => line.Dispose());
             ArrayPool<byte>.Shared.Return(raw);
         }
 
@@ -493,7 +496,10 @@ internal sealed class WrittenPage : IDisposable
             // No thicker than a line is: a filled bar or a picture is not one.
             if (last - first <= Math.Max(8, 0.02 * (to - from) + 4))
             {
-                found.Add(new SheetGuides.Line(kind, (first + last) / 2.0, from, to, (last - first) / 2.0, Loose));
+                double middle = (first + last) / 2.0;
+                var line = new SheetGuide(kind, kind == GuideKind.Down, (last - first) / 2.0, Loose, Piece, 0, Width, Height);
+                line.Add(from - 1, middle, to + 1, middle);
+                found.Add(line);
             }
         }
     }

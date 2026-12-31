@@ -12,14 +12,14 @@ internal static class InkShapes
     /// <summary>
     /// The width of the strokes of <paramref name="pieces"/>, in pixels: twice their area over their outline's length, which
     /// their runs count (an outline crosses a row at each run's two ends, and pi / 2 times as long as it crosses rows when
-    /// it runs in every direction alike). 1 at the least.
+    /// it runs in every direction alike). 1 at the least. <paramref name="counts"/>: which pieces are the pen's (all).
     /// </summary>
-    public static double PenWidth(InkPieces pieces)
+    public static double PenWidth(InkPieces pieces, Func<int, bool>? counts = null)
     {
         long area = 0, runs = 0;
         for (int p = 0; p < pieces.Count; p++)
         {
-            if (pieces.Areas[p] >= 8)
+            if (pieces.Areas[p] >= 8 && counts?.Invoke(p) != false)
             {
                 area += pieces.Areas[p];
                 runs += pieces.Runs(p).Length;

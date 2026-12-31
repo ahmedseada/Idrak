@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using Idrak.Imaging;
 
 namespace Idrak.Vision;
@@ -13,8 +14,9 @@ namespace Idrak.Vision;
 /// </summary>
 internal static class SheetFinder
 {
-    // A corner mark found: its middle, in pixels (the middle of pixel 0 is 0.5), and the pixels of one sheet unit there.
-    private readonly record struct CornerMark(double X, double Y, double Unit);
+    // A corner mark found: its middle, in pixels (the middle of pixel 0 is 0.5), the pixels of one sheet unit there, and how
+    // dark its black came out, 0 to 255 (a photo of a page printed with little toner: under a half).
+    private readonly record struct CornerMark(double X, double Y, double Unit, double Tone);
 
     /// <summary>
     /// The sheet on <paramref name="page"/>, or null with why not. <paramref name="known"/> is a page mark to use when the
@@ -22,15 +24,22 @@ internal static class SheetFinder
     /// </summary>
     public static SheetMap? Locate(InkPage page, GlyphSheetMark? known, out string? why)
     {
+        // Print as dark as ink first, then the greys it comes out as in a dim photo or from a tired printer: at each level
+        // the marks taken four at a time (the most alike in size first), as other shapes may look like one.
         List<CornerMark> marks = [];
-        foreach (byte level in (ReadOnlySpan<byte>)[128, 90, 170])
+        foreach (byte level in (ReadOnlySpan<byte>)[128, 90, 170, 60, 40])
         {
             var found = CornerMarks(page, level);
-            marks = found.Count > marks.Count ? found : marks;
-            if (marks.Count >= 4)
+            foreach (var four in Choices(found, 4).Take(16))
             {
-                break;
+                if (Around(four) is { } corners && Read(page, corners, missing: -1, known: null) is { } sheet)
+                {
+                    why = null;
+                    return sheet;
+                }
             }
+
+            marks = found.Count > marks.Count ? found : marks;
         }
 
         if (marks.Count < 3)
@@ -40,23 +49,13 @@ internal static class SheetFinder
             return null;
         }
 
-        // The marks taken four at a time (the most alike in size first), then three at a time.
-        foreach (var four in Choices(marks, 4).Take(16))
-        {
-            if (Around(four) is { } corners && Read(page, corners, missing: -1, known: null) is { } sheet)
-            {
-                why = null;
-                return sheet;
-            }
-        }
-
         foreach (var three in Choices(marks, 3).Take(6))
         {
             // The missing corner stands opposite the mark between the other two (the one across the longest side).
             var (a, b, c) = (three[0], three[1], three[2]);
             double ab = Distance(a, b), bc = Distance(b, c), ca = Distance(c, a);
             var (p, middle, q) = ab >= bc && ab >= ca ? (a, c, b) : bc >= ca ? (b, a, c) : (c, b, a);
-            var fourth = new CornerMark(p.X + q.X - middle.X, p.Y + q.Y - middle.Y, middle.Unit);
+            var fourth = new CornerMark(p.X + q.X - middle.X, p.Y + q.Y - middle.Y, middle.Unit, middle.Tone);
             if (Around([p, middle, q, fourth]) is { } corners && Read(page, corners, corners.IndexOf(fourth), known: null) is { } sheet)
             {
                 why = null;
@@ -136,18 +135,26 @@ internal static class SheetFinder
     private static CornerMark Measure(InkPage page, InkPieces pieces, int centre)
     {
         double sum = 0, x = 0, y = 0;
+        Span<int> histogram = stackalloc int[256];
+        histogram.Clear();
         foreach (var run in pieces.Runs(centre))
         {
             var row = page.Row(run.Y);
             for (int i = run.X0; i < run.X1; i++)
             {
+                histogram[row[i]]++;
                 sum += row[i];
                 x += row[i] * (i + 0.5);
                 y += row[i] * (run.Y + 0.5);
             }
         }
 
-        return new CornerMark(x / sum, y / sum, Math.Sqrt(pieces.Areas[centre]) / 3);
+        int tone = 0;
+        for (int below = pieces.Areas[centre] / 2; tone < 255 && (below -= histogram[tone]) >= 0; tone++)
+        {
+        }
+
+        return new CornerMark(x / sum, y / sum, Math.Sqrt(pieces.Areas[centre]) / 3, tone);
     }
 
     // Every choice of `size` of the marks, those nearest one size first (of the eight most alike at most).
@@ -270,7 +277,8 @@ internal static class SheetFinder
             [marks[0].X, marks[0].Y, marks[1].X, marks[1].Y, marks[2].X, marks[2].Y, marks[3].X, marks[3].Y]);
     }
 
-    // The page mark read where the corners place it, its middle `bow` units lower than its ends; null when it holds none.
+    // The page mark read where the corners place it, its middle `bow` units lower than its ends, and then once more with its
+    // columns followed sideways, as paper that curls is narrower in places; null when it holds none.
     private static GlyphSheetMark? Mark(InkPage page, CornerMark[] marks, double frameHeight, double bow, bool[] modules)
     {
         var map = Corners(marks, frameHeight);
@@ -279,10 +287,110 @@ internal static class SheetFinder
             return null;
         }
 
+        Span<double> aside = stackalloc double[GlyphSheetMark.Columns];
+        aside.Clear();
+        return Modules(page, map, bow, aside, modules) ?? (Sideways(page, map, bow, aside) ? Modules(page, map, bow, aside, modules) : null);
+    }
+
+    // How far to the side each column of the page mark lies from where the map puts it, into `aside`: the columns' edges are
+    // where the ink changes along the strip, so the shifts, a piece of the strip at a time and little different from piece
+    // to piece, are the ones that put the edges on the most change. False when they are none.
+    private static bool Sideways(InkPage page, double[] map, double bow, Span<double> aside)
+    {
+        const double Step = 0.1, Most = 2.4;
+        const int Reach = (int)(Most / Step), Shifts = 2 * Reach + 1, Piece = 5, Pieces = GlyphSheetMark.Columns / Piece, PerModule = 14;
+        double left = GlyphSheetMark.ModuleCentre(0, 0).X - GlyphSheetMark.ModuleSize / 2;
+        int places = GlyphSheetMark.Columns * PerModule + 2 * Reach + 1;
+        float[] change = ArrayPool<float>.Shared.Rent(places);
+        try
+        {
+            // How much the ink changes along the strip, summed over its rows of modules.
+            Array.Clear(change, 0, places);
+            for (int row = 0; row < GlyphSheetMark.Rows; row++)
+            {
+                double y = GlyphSheetMark.ModuleCentre(0, row).Y;
+                float Ink(int place)
+                {
+                    double x = left + (place - Reach) * Step, along = x / GlyphSheetLayout.FrameWidth;
+                    var (px, py) = PerspectiveWarp.Apply(map, x, y + 4 * bow * along * (1 - along));
+                    return Sample(page, px, py);
+                }
+
+                float two = Ink(-2), one = Ink(-1), here = Ink(0), next = Ink(1);
+                for (int k = 0; k < places; k++)
+                {
+                    float after = Ink(k + 2);
+                    change[k] += Math.Abs(next + after - two - one);
+                    (two, one, here, next) = (one, here, next, after);
+                }
+            }
+
+            // The best way through the pieces: each piece's shift scored by the change at its columns' edges.
+            var best = new float[Pieces, Shifts];
+            var from = new int[Pieces, Shifts];
+            for (int p = 0; p < Pieces; p++)
+            {
+                for (int s = 0; s < Shifts; s++)
+                {
+                    float score = 0;
+                    for (int c = p * Piece; c < (p + 1) * Piece; c++)
+                    {
+                        score += change[c * PerModule + s];
+                    }
+
+                    // The strip's ends stand beside the corner marks the map was made from.
+                    int way = -1;
+                    float before = p == 0 ? -Math.Abs(s - Reach) * 6f : float.MinValue;
+                    for (int d = -3; p > 0 && d <= 3; d++)
+                    {
+                        if ((uint)(s + d) < (uint)Shifts && best[p - 1, s + d] - 12f * Math.Abs(d) is var value && value > before)
+                        {
+                            (before, way) = (value, s + d);
+                        }
+                    }
+
+                    best[p, s] = before + score - (p == Pieces - 1 ? Math.Abs(s - Reach) * 6f : 0);
+                    from[p, s] = way;
+                }
+            }
+
+            int at = 0;
+            for (int s = 1; s < Shifts; s++)
+            {
+                at = best[Pieces - 1, s] > best[Pieces - 1, at] ? s : at;
+            }
+
+            Span<double> shifts = stackalloc double[Pieces];
+            bool any = false;
+            for (int p = Pieces - 1; p >= 0; p--)
+            {
+                shifts[p] = (at - Reach) * Step;
+                any |= at != Reach;
+                at = from[p, at];
+            }
+
+            for (int c = 0; c < aside.Length; c++)
+            {
+                double place = (c + 0.5) / Piece - 0.5;
+                int p = Math.Clamp((int)Math.Floor(place), 0, Pieces - 2);
+                aside[c] = shifts[p] + (shifts[p + 1] - shifts[p]) * Math.Clamp(place - p, 0, 1);
+            }
+
+            return any;
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(change);
+        }
+    }
+
+    private static GlyphSheetMark? Modules(InkPage page, double[] map, double bow, ReadOnlySpan<double> aside, bool[] modules)
+    {
         Span<float> levels = stackalloc float[modules.Length];
         for (int i = 0; i < levels.Length; i++)
         {
             var (x, y) = GlyphSheetMark.ModuleCentre(i / GlyphSheetMark.Rows, i % GlyphSheetMark.Rows);
+            x += (float)aside[i / GlyphSheetMark.Rows];
             double along = x / GlyphSheetLayout.FrameWidth, lower = 4 * bow * along * (1 - along);
             float sum = 0;
             const double Aside = 0.3 * GlyphSheetMark.ModuleSize;
@@ -350,6 +458,9 @@ internal static class SheetFinder
 
         Array.Sort(order);
 
+        // How dark the page's black is, as a share of a clean scan's: what a dot is told by follows it.
+        double black = Math.Clamp(marks.Where((_, i) => i != absent).Min(m => m.Tone) / 230, 0.15, 1);
+
         // Twice: the second time from the homography that fits the dots of the first.
         for (int round = 0; round < 2; round++)
         {
@@ -361,11 +472,12 @@ internal static class SheetFinder
                 var (dx, dy) = Beside(next, map, layout, across, down, node);
                 var (ux, uy) = PerspectiveWarp.Apply(map, sx + 1, sy);
                 var (vx, vy) = PerspectiveWarp.Apply(map, sx, sy + 1);
-                double unit = Math.Sqrt(Math.Abs((ux - px) * (vy - py) - (uy - py) * (vx - px)));
-                next[node] = Dot(page, px + dx, py + dy, unit, round == 0 ? 2.0 : 1.4);
+                bool[] arms = [node % across < across - 1, node % across > 0, node / across < down - 1, node / across > 0];
+                next[node] = Dot(page, px + dx, py + dy, (ux - px, uy - py), (vx - px, vy - py), arms, round == 0 ? 2.0 : 1.4, black);
             }
 
             Outliers(next, map, layout, across, down, marks);
+            Bent(page, next, map, layout, across, down, marks, black);
             found = next;
             var from = new List<double>();
             var to = new List<double>();
@@ -398,6 +510,167 @@ internal static class SheetFinder
         return new SheetMap(mark, map, found, absent >= 0);
     }
 
+    // The dots checked against the page's one smooth bend: how far they lie from the homography, as a polynomial of the third
+    // degree of where they are, fitted so that dots far from it count little. A dot well off it is looked for again where
+    // the bend says it is, or taken out: a few neighbours that agree on a wrong place do not stand against the whole page.
+    private static void Bent(InkPage page, (double X, double Y)?[] found, double[] map, GlyphSheetLayout layout, int across, int down, CornerMark[] marks, double black)
+    {
+        const int Terms = 10, Passes = 12;
+        double unit = marks.Average(m => m.Unit);
+        Span<double> terms = stackalloc double[Terms];
+        double[] bendX = new double[Terms], bendY = new double[Terms];
+        for (int round = 0; round < 3; round++)
+        {
+            var nodes = Enumerable.Range(0, found.Length).Where(n => found[n] is not null).ToArray();
+            if (nodes.Length < 3 * Terms)
+            {
+                return;
+            }
+
+            // Weighed by how near the last fit a dot lies, from "all alike" on: the fit settles on what most dots say.
+            var off = new (double X, double Y)[nodes.Length];
+            var weight = new double[nodes.Length];
+            Array.Fill(weight, 1);
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                var (x, y) = layout.CellCorner(nodes[i] % across, nodes[i] / across);
+                var (px, py) = PerspectiveWarp.Apply(map, x, y);
+                off[i] = (found[nodes[i]]!.Value.X - px, found[nodes[i]]!.Value.Y - py);
+            }
+
+            for (int pass = 0; pass < Passes; pass++)
+            {
+                var matrix = new double[Terms, Terms + 2];
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    Powers(nodes[i], across, down, terms);
+                    for (int a = 0; a < Terms; a++)
+                    {
+                        for (int b = 0; b < Terms; b++)
+                        {
+                            matrix[a, b] += weight[i] * terms[a] * terms[b];
+                        }
+
+                        matrix[a, Terms] += weight[i] * terms[a] * off[i].X;
+                        matrix[a, Terms + 1] += weight[i] * terms[a] * off[i].Y;
+                    }
+                }
+
+                Solve(matrix, bendX, bendY);
+
+                // From half a cell's worth of doubt down to a fifth of a unit.
+                double scale = Math.Max(0.2, 2 * PortableMath.Pow(0.75, pass)) * unit;
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    var (bx, by) = At(nodes[i], across, down, bendX, bendY);
+                    double ex = off[i].X - bx, ey = off[i].Y - by, r = (ex * ex + ey * ey) / (scale * scale);
+                    weight[i] = 1 / ((1 + r) * (1 + r));
+                }
+            }
+
+            // Looked for again where the bend puts them.
+            int moved = 0;
+            for (int node = 0; node < found.Length; node++)
+            {
+                var (sx, sy) = layout.CellCorner(node % across, node / across);
+                var (px, py) = PerspectiveWarp.Apply(map, sx, sy);
+                var (bx, by) = At(node, across, down, bendX, bendY);
+                double x = px + bx, y = py + by;
+                if (found[node] is { } at && (at.X - x) * (at.X - x) + (at.Y - y) * (at.Y - y) <= 0.5 * unit * unit)
+                {
+                    continue;
+                }
+
+                var (ux, uy) = PerspectiveWarp.Apply(map, sx + 1, sy);
+                var (vx, vy) = PerspectiveWarp.Apply(map, sx, sy + 1);
+                bool[] arms = [node % across < across - 1, node % across > 0, node / across < down - 1, node / across > 0];
+                var again = Dot(page, x, y, (ux - px, uy - py), (vx - px, vy - py), arms, 0.8, black);
+                moved += again is not null || found[node] is not null ? 1 : 0;
+                found[node] = again;
+            }
+
+            if (moved == 0)
+            {
+                return;
+            }
+        }
+    }
+
+    // The powers a bend is made of at a node, its column and row from -1 to 1.
+    private static void Powers(int node, int across, int down, Span<double> terms)
+    {
+        double u = 2.0 * (node % across) / Math.Max(1, across - 1) - 1, v = 2.0 * (node / across) / Math.Max(1, down - 1) - 1;
+        (terms[0], terms[1], terms[2], terms[3], terms[4]) = (1, u, v, u * u, u * v);
+        (terms[5], terms[6], terms[7], terms[8], terms[9]) = (v * v, u * u * u, u * u * v, u * v * v, v * v * v);
+    }
+
+    private static (double X, double Y) At(int node, int across, int down, double[] bendX, double[] bendY)
+    {
+        Span<double> terms = stackalloc double[bendX.Length];
+        Powers(node, across, down, terms);
+        double x = 0, y = 0;
+        for (int i = 0; i < terms.Length; i++)
+        {
+            (x, y) = (x + terms[i] * bendX[i], y + terms[i] * bendY[i]);
+        }
+
+        return (x, y);
+    }
+
+    // The two solutions of the normal equations whose right sides are the last two columns; a term the dots say nothing of
+    // (one row of cells has no bend down the page) is 0.
+    private static void Solve(double[,] matrix, double[] x, double[] y)
+    {
+        int n = x.Length;
+        double most = 0;
+        for (int i = 0; i < n; i++)
+        {
+            most = Math.Max(most, matrix[i, i]);
+            matrix[i, i] *= 1 + 1e-9;
+        }
+
+        for (int column = 0; column < n; column++)
+        {
+            int pivot = column;
+            for (int row = column + 1; row < n; row++)
+            {
+                pivot = Math.Abs(matrix[row, column]) > Math.Abs(matrix[pivot, column]) ? row : pivot;
+            }
+
+            if (Math.Abs(matrix[pivot, column]) < 1e-7 * most)
+            {
+                for (int k = 0; k < n + 2; k++)
+                {
+                    matrix[column, k] = k == column ? 1 : 0;
+                }
+
+                continue;
+            }
+
+            for (int k = 0; k < n + 2; k++)
+            {
+                (matrix[column, k], matrix[pivot, k]) = (matrix[pivot, k], matrix[column, k]);
+            }
+
+            for (int row = 0; row < n; row++)
+            {
+                if (row != column && matrix[row, column] != 0)
+                {
+                    double factor = matrix[row, column] / matrix[column, column];
+                    for (int k = column; k < n + 2; k++)
+                    {
+                        matrix[row, k] -= factor * matrix[column, k];
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            (x[i], y[i]) = (matrix[i, n] / matrix[i, i], matrix[i, n + 1] / matrix[i, i]);
+        }
+    }
+
     // How far the dots found beside a node lie from where the homography puts them: carried on along each side that has
     // two in a row, else the mean of those around.
     private static (double X, double Y) Beside((double X, double Y)?[] found, double[] map, GlyphSheetLayout layout, int across, int down, int node)
@@ -421,8 +694,10 @@ internal static class SheetFinder
         {
             if (Off(column + dc, row + dr) is { } one && Off(column + 2 * dc, row + 2 * dr) is { } two)
             {
-                sx += 2 * one.X - two.X;
-                sy += 2 * one.Y - two.Y;
+                // Carried on, but by no more than half a unit: a wrong dot must not throw the next one further off.
+                double limit = 0.5 * Math.Sqrt(Math.Abs(map[0] * map[4] - map[1] * map[3])) / Math.Max(1e-9, map[8] * map[8]);
+                sx += one.X + Math.Clamp(one.X - two.X, -limit, limit);
+                sy += one.Y + Math.Clamp(one.Y - two.Y, -limit, limit);
                 count++;
             }
         }
@@ -450,30 +725,130 @@ internal static class SheetFinder
         return weights > 0 ? (sx / weights, sy / weights) : (0, 0);
     }
 
-    // The dot nearest (x, y): the place within `reach` units where a disc of its size is darkest against the ring around
-    // it, then the middle of the ink there; null when nothing there looks like one.
-    private static (double X, double Y)? Dot(InkPage page, double x, double y, double unit, double reach)
+    // The dot nearest (x, y): of the places within `reach` units where a disc of its size is darkest against the ring around
+    // it, the one the cells' borders run through (a label's letter or round zero beside the corner looks like a dot too, and
+    // no line meets there), then the middle of the ink there; null when nothing there looks like one. `right` and `down` are
+    // the sheet's unit steps on the page, `arms` which borders the grid has there (right, left, down, up), `black` how dark
+    // black came out, 0 to 1.
+    private static (double X, double Y)? Dot(InkPage page, double x, double y, (double X, double Y) right, (double X, double Y) down, ReadOnlySpan<bool> arms, double reach, double black)
     {
-        const double Radius = GlyphSheetLayout.DotSize / 2;
-        double step = Math.Max(0.5, 0.2 * unit), best = 0, bx = 0, by = 0;
-        int steps = (int)Math.Ceiling(reach * unit / step);
-        for (int j = -steps; j <= steps; j++)
+        const int Most = 6;
+        double unit = Math.Sqrt(Math.Abs(right.X * down.Y - right.Y * down.X)), step = Math.Max(0.5, 0.2 * unit);
+        int steps = (int)Math.Ceiling(reach * unit / step), side = 2 * steps + 3;
+        double[] scores = ArrayPool<double>.Shared.Rent(side * side);
+        try
         {
-            for (int i = -steps; i <= steps; i++)
+            Array.Clear(scores, 0, side * side);
+            for (int j = -steps; j <= steps; j++)
             {
-                double score = Score(page, x + i * step, y + j * step, unit) - 4 * Math.Sqrt(i * i + j * j) / steps;
-                if (score > best)
+                for (int i = -steps; i <= steps; i++)
                 {
-                    (best, bx, by) = (score, x + i * step, y + j * step);
+                    scores[(j + steps + 1) * side + i + steps + 1] = Score(page, x + i * step, y + j * step, unit);
                 }
             }
-        }
 
-        if (best < 60)
+            // The highest places, each higher than those around it.
+            Span<(double Score, int At)> high = stackalloc (double, int)[Most];
+            int count = 0;
+            for (int j = 1; j < side - 1; j++)
+            {
+                for (int i = 1; i < side - 1; i++)
+                {
+                    int at = j * side + i;
+                    double v = scores[at];
+                    if (v < 40 * black || v < scores[at - 1] || v < scores[at - side] || v <= scores[at + 1] || v <= scores[at + side]
+                        || v < scores[at - side - 1] || v < scores[at - side + 1] || v <= scores[at + side - 1] || v <= scores[at + side + 1])
+                    {
+                        continue;
+                    }
+
+                    int place = count;
+                    while (place > 0 && high[place - 1].Score < v)
+                    {
+                        place--;
+                    }
+
+                    if (place < Most)
+                    {
+                        count = Math.Min(Most, count + 1);
+                        high[place..(count - 1)].CopyTo(high[(place + 1)..count]);
+                        high[place] = (v, at);
+                    }
+                }
+            }
+
+            (double X, double Y)? found = null;
+            double best = 60 * black;
+            foreach (var (score, at) in high[..count])
+            {
+                double px = x + (at % side - steps - 1) * step, py = y + (at / side - steps - 1) * step;
+                if (Settled(page, px, py, unit, black) is not { } middle)
+                {
+                    continue;
+                }
+
+                double far = ((middle.X - x) * (middle.X - x) + (middle.Y - y) * (middle.Y - y)) / (reach * reach * unit * unit);
+                double value = score + 4 * Math.Clamp(Arms(page, middle.X, middle.Y, right, down, arms), 0, 30 * black) - 12 * black * far;
+                if (value > best)
+                {
+                    (best, found) = (value, middle);
+                }
+            }
+
+            return found;
+        }
+        finally
         {
-            return null;
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
+    // How much darker the lines from (x, y) along the sheet's sides are than the paper beside them, 0 to 255: each side's
+    // middle value, over a third of a cell so that a letter's stroke is no line, and the mean of the sides that have one, the
+    // palest left out (a page's last row of cells may end there).
+    private static double Arms(InkPage page, double x, double y, (double X, double Y) right, (double X, double Y) down, ReadOnlySpan<bool> arms)
+    {
+        const int Steps = 17;
+        const double From = 1.2, To = 7, Aside = 0.6;
+        Span<double> line = stackalloc double[Steps];
+        double sum = 0, least = double.MaxValue;
+        int count = 0;
+        for (int side = 0; side < 4; side++)
+        {
+            if (!arms[side])
+            {
+                continue;
+            }
+
+            var (along, across) = side < 2 ? (right, down) : (down, right);
+            int sign = side % 2 == 0 ? 1 : -1;
+            for (int k = 0; k < Steps; k++)
+            {
+                double t = sign * (From + (To - From) * k / (Steps - 1)), px = x + t * along.X, py = y + t * along.Y;
+
+                // The darkest of the places near it across, as paper bends away from straight.
+                double on = 0;
+                for (int j = -2; j <= 2; j++)
+                {
+                    on = Math.Max(on, Sample(page, px + 0.12 * j * across.X, py + 0.12 * j * across.Y));
+                }
+
+                line[k] = on - Math.Max(Sample(page, px + Aside * across.X, py + Aside * across.Y), Sample(page, px - Aside * across.X, py - Aside * across.Y));
+            }
+
+            line.Sort();
+            sum += line[Steps / 2];
+            least = Math.Min(least, line[Steps / 2]);
+            count++;
         }
 
+        return count > 2 ? (sum - least) / (count - 1) : count > 0 ? sum / count : 0;
+    }
+
+    // The middle of the ink around a place that looks like a dot, or null where there is none.
+    private static (double X, double Y)? Settled(InkPage page, double bx, double by, double unit, double black)
+    {
+        const double Radius = GlyphSheetLayout.DotSize / 2;
         for (int pass = 0; pass < 3; pass++)
         {
             // The ink's middle inside a circle a little wider than the dot, over the least ink on the circle.
@@ -486,7 +861,7 @@ internal static class SheetFinder
                     double dx = i + 0.5 - bx, dy = j + 0.5 - by, inside = Math.Clamp(window + 0.5 - Math.Sqrt(dx * dx + dy * dy), 0, 1);
                     if (inside > 0 && (uint)i < (uint)page.Width && (uint)j < (uint)page.Height)
                     {
-                        double w = inside * Math.Max(0, page.Ink[j * page.Width + i] - 70);
+                        double w = inside * Math.Max(0, page.Ink[j * page.Width + i] - 70 * black);
                         sum += w;
                         sx += w * (i + 0.5);
                         sy += w * (j + 0.5);

@@ -23,6 +23,8 @@ internal abstract partial class Tests
         ("glyph sheet: sheet is the library's source (registered by default, its keys); its options are refused naming the key or the range; what is no sheet, a sheet of characters not given and the wrong characters are said in words", SheetSourceRegistry),
         ("glyph sheet: filled with DejaVu, Amiri and two hand fonts and read back as drawn: every glyph found under its label, in place to a pixel, its outline and baseline within a hundredth of the size; empty cells named; the first and a warm page's time measured", SheetReadBack),
         ("glyph sheet: read through scan looks (an office scan, upside down, sideways, tilted on a desk, uneven light and shadow, a curled page, low resolution, a hard black and white copy): every glyph found under its label, its outline within the stated distance", SheetScanLooks),
+        ("glyph sheet: pages put through a scanning app's filter (local contrast raised, sharpened with a halo, the faint lines dark, uneven and broken, bent a little, JPEG) at three strengths: every cell read, each glyph the shape that was written, no printed line left on it", SheetFilteredScans),
+        ("glyph sheet: pages photographed at an angle, dim and unevenly lit, bent, their black printed grey: the four corner marks and every cell's corner found, every cell read as written; and pages of one sheet read alike when one is a photo and one came out of a filter", SheetPhotos),
         ("glyph sheet: the sheets printed before (digits, letters and marks; every set) are still their lists: the same sets under the same numbers, the same page marks to the bit, and each page filled in and read back untold", SheetPrintedBefore),
         ("glyph sheet: a mark the label fonts lack is drawn in the pen of the font that has its place, or shown on a letter that carries it where that font may not be changed; only then its code; the cells and the page mark are the same either way", SheetMarkLabels),
         ("glyph sheet: pens across the guides: strokes over every line keep their width and stay whole; a coloured pen told from black print; a pencil's grey", SheetPens),
@@ -103,9 +105,11 @@ internal abstract partial class Tests
     // everything made smaller where it would leave its cell, as a person writes. What the font lacks is written with the
     // second font; cells neither has a glyph for, or that `skip` names, stay empty.
     internal static (ImageData Page, List<WrittenCell> Cells, List<CharacterSetItem> Empty) FillPage(GlyphSheet sheet, int page, IReadOnlyList<IFontFace> labels, IFontFace hand, float dpi = 300,
-        (float R, float G, float B)? pen = null, Func<int, bool>? skip = null, Action<float[], int, int, GlyphSheet>? also = null, IFontFace? second = null)
+        (float R, float G, float B)? pen = null, Func<int, bool>? skip = null, Action<float[], int, int, GlyphSheet>? also = null, IFontFace? second = null, Func<ImageData, ImageData>? print = null)
     {
+        // `print`: what the printer made of the blank page before anything was written on it.
         var blank = sheet.Draw(page, labels, dpi);
+        blank = print?.Invoke(blank) ?? blank;
         var layout = sheet.Layout;
         float unit = sheet.PixelsPerUnit(dpi), em = layout.Size * unit;
         var cells = new List<WrittenCell>();
@@ -797,6 +801,200 @@ internal abstract partial class Tests
         Check(over.Count == 0, string.Join("; ", over));
     }
 
+    // The sheet of every set the library has for writing by hand, and the two fonts that fill it: a hand's, and one that has
+    // what the hand lacks.
+    private static (GlyphSheet Sheet, IFontFace[] Labels, IFontFace Hand, IFontFace Second) FullSheet() =>
+        (SheetOf("arabic-indic-digits*2,latin-digits*2,arabic-letters,arabic-marks,arabic-punctuation,latin-letters,punctuation,extended-arabic-indic-digits"),
+            [HandFace("arabic/amiri.ttf"), SubsetFace()], HandFace("arabic/FS_Hand_Style.ttf"), SubsetFace());
+
+    // Noise as smooth as `wave` pixels, from -1 to 1: random values on a grid, read between them.
+    private static float[] Smooth(int width, int height, double wave, int seed)
+    {
+        int across = (int)(width / wave) + 3, down = (int)(height / wave) + 3;
+        var random = new Random(seed);
+        var grid = new float[across * down];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            grid[i] = 2 * random.NextSingle() - 1;
+        }
+
+        var noise = new float[width * height];
+        Parallel.For(0, height, y =>
+        {
+            double v = y / wave;
+            int j = (int)v;
+            float fy = (float)(v - j);
+            for (int x = 0; x < width; x++)
+            {
+                double u = x / wave;
+                int i = (int)u, at = j * across + i;
+                float fx = (float)(u - i), top = grid[at] + (grid[at + 1] - grid[at]) * fx, bottom = grid[at + across] + (grid[at + across + 1] - grid[at + across]) * fx;
+                noise[y * width + x] = top + (bottom - top) * fy;
+            }
+        });
+        return noise;
+    }
+
+    // An image's mean over a square of `side` pixels to each side.
+    private static float[] Mean(float[] image, int width, int height, int side)
+    {
+        var rows = new float[image.Length];
+        var mean = new float[image.Length];
+        Parallel.For(0, height, y =>
+        {
+            for (int x = 0; x < width; x++)
+            {
+                float sum = 0;
+                for (int k = -side; k <= side; k++)
+                {
+                    sum += image[y * width + Math.Clamp(x + k, 0, width - 1)];
+                }
+
+                rows[y * width + x] = sum / (2 * side + 1);
+            }
+        });
+        Parallel.For(0, height, y =>
+        {
+            for (int k = -side; k <= side; k++)
+            {
+                int from = Math.Clamp(y + k, 0, height - 1) * width;
+                for (int x = 0; x < width; x++)
+                {
+                    mean[y * width + x] += rows[from + x] / (2 * side + 1);
+                }
+            }
+        });
+        return mean;
+    }
+
+    // Faint print as printers lay it: grey made of dots, darker here and paler there.
+    private static ImageData Printed(ImageData blank, float uneven, float black, int seed)
+    {
+        float[] broad = Smooth(blank.Width, blank.Height, 60, seed), fine = Smooth(blank.Width, blank.Height, 3.1, seed + 1);
+        var pixels = (float[])blank.Pixels.Clone();
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            float dark = 1 - pixels[i];
+            pixels[i] = 1 - black * (dark < 0.5f ? dark * Math.Max(0, 1 + uneven * (0.6f * broad[i % broad.Length] + fine[i % fine.Length])) : dark);
+        }
+
+        return new ImageData(pixels, blank.Channels, blank.Height, blank.Width);
+    }
+
+    // What a scanning app makes of a page: its paper white, its contrast raised around each place, its edges sharpened until
+    // a white halo stands beside every stroke, so faint lines come out dark, broken, and stop short of the ink.
+    private static ImageData Enhanced(ImageData page, float gain, float sharpen, int seed)
+    {
+        int width = page.Width, height = page.Height, size = width * height;
+        var grey = new float[size];
+        var paper = Smooth(width, height, 2.3, seed);
+        for (int i = 0; i < size; i++)
+        {
+            grey[i] = page.Pixels[page.Channels == 3 ? size + i : i] + 0.012f * paper[i];
+        }
+
+        grey = Mean(grey, width, height, 1);
+        float[] near = Mean(grey, width, height, 3), wide = Mean(grey, width, height, 14);
+        var pixels = new float[size];
+        for (int i = 0; i < size; i++)
+        {
+            // The paper around a place is lighter than its mean by what is dark there.
+            float white = Math.Max(wide[i], 0.93f), sharp = grey[i] + sharpen * (grey[i] - near[i]);
+            pixels[i] = Math.Clamp(1 - gain * (white - 0.015f - sharp), 0f, 1f);
+        }
+
+        return ImageTransformPipeline.Parse("jpeg=72").Apply(new ImageData(pixels, 1, height, width));
+    }
+
+    // The page bent a little everywhere, by up to `most` pixels in waves of a few cells.
+    private static ImageData Waved(ImageData page, double most, double wave)
+    {
+        var planes = PillowImageOps.Bytes(page);
+        var output = planes.Select(_ => new byte[page.Width * page.Height]).ToArray();
+        PerspectiveWarp.WarpPlanes(planes, page.Width, page.Height, output, page.Width, page.Height, (y, xs, ys) =>
+        {
+            for (int x = 0; x < xs.Length; x++)
+            {
+                (xs[x], ys[x]) = (x + most * Math.Sin(y / wave + 1) * Math.Cos(0.6 * x / wave), y + most * Math.Sin(x / wave) * Math.Cos(0.7 * y / wave + 0.5));
+            }
+        }, [.. planes.Select(_ => (byte)255)]);
+        return PillowImageOps.FromBytes(output, page.Height, page.Width);
+    }
+
+    // The pages of the full sheet through a look, read and held against what was written: what is wrong, or nothing. The
+    // limits, in shares of the size (78 pixels at 180 dots an inch): 0.04 is three pixels, half a pen's width, which the
+    // smallest marks written over the printed shape need; a leftover piece of a line or a lost end of a stroke is over 0.08.
+    private static List<FoundGlyphs> ReadLooks(string name, float dpi, float uneven, float black, Func<ImageData, int, ImageData> look, double typicalMost, double mostMost, List<string> wrong)
+    {
+        var (sheet, labels, hand, second) = FullSheet();
+        var pages = new List<FoundGlyphs>();
+        for (int page = 0; page < sheet.PageCount; page++)
+        {
+            var (image, cells, empty) = FillPage(sheet, page, labels, hand, dpi, second: second, print: blank => Printed(blank, uneven, black, 10 * page + 3));
+            var scan = look(image, page);
+            string file = $"{name.Replace(' ', '-')}-{page + 1}";
+            ImageEncoders.Save(Path.Combine(SheetFolder(), file + ".png"), scan);
+            var found = ReadSheet(scan, ("straightened", "on"));
+            pages.Add(found);
+            if (found.Straightened is { } straight)
+            {
+                ImageEncoders.Save(Path.Combine(SheetFolder(), file + "-straight.png"), Outlined(straight, found));
+            }
+
+            // Every cell, then every glyph's shape.
+            var said = found.Glyphs.Select(g => (g.Text, g.Form)).ToList();
+            int read = cells.Count(c => said.Contains((c.Text, c.Form)));
+            if (read < cells.Count || found.Glyphs.Count != cells.Count || found.LeftOut.Count != empty.Count || found.Notes.Count > 0)
+            {
+                wrong.Add($"{name}, page {page + 1}: {read} of {cells.Count} cells read, {found.Glyphs.Count} glyphs; {string.Join("; ", found.Notes.Concat(found.LeftOut.Take(4).Select(l => l.ToString())))}");
+                continue;
+            }
+
+            var each = new (double Typical, double Most)[cells.Count];
+            Parallel.For(0, cells.Count, i => each[i] = EdgeDistance(found.Glyphs[i], cells[i]));
+            var off = Enumerable.Range(0, cells.Count).Where(i => each[i].Typical > typicalMost || each[i].Most > mostMost).ToList();
+            int doubted = found.Glyphs.Count(g => g.Doubt is not null);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"    {name}, page {page + 1}: {found.Glyphs.Count} of {cells.Count} cells; outlines within {each.Max(e => e.Typical):F4} of the size (95 % of each), {each.Max(e => e.Most):F4} at most; {off.Count} off, {doubted} doubted{(doubted > 0 ? ": " + string.Join(", ", found.Glyphs.Where(g => g.Doubt is not null).Take(6).Select(g => $"{g} {g.Doubt}")) : "")}"));
+            if (off.Count > 0)
+            {
+                wrong.Add($"{name}, page {page + 1}: {off.Count} of {cells.Count} glyphs are not the shape written: {string.Join(", ", off.OrderByDescending(i => each[i].Most).Take(8).Select(i => string.Create(CultureInfo.InvariantCulture, $"{cells[i].Text} {cells[i].Form} {each[i].Typical:F3}/{each[i].Most:F3}")))}");
+            }
+
+            // Print left on a glyph is said: none that is far off its shape is sure of itself.
+            wrong.AddRange(off.Where(i => found.Glyphs[i].Confidence >= 1 && each[i].Most > 2 * mostMost).Select(i => $"{name}, page {page + 1}: {cells[i].Text} {cells[i].Form} is {each[i].Most:F3} off and sure of itself"));
+        }
+
+        return pages;
+    }
+
+    internal static void SheetFilteredScans(Device device)
+    {
+        CpuOnly(device);
+        var wrong = new List<string>();
+        foreach (var (name, gain, sharpen, uneven, typical, most) in new[]
+                 {
+                     ("a light filter", 1.8f, 0.8f, 0.4f, 0.04, 0.08), ("a filter", 3.5f, 1.4f, 0.7f, 0.04, 0.08), ("a strong filter", 6f, 2.2f, 0.9f, 0.045, 0.09),
+                 })
+        {
+            ReadLooks(name, 180, uneven, 1f, (page, i) => Enhanced(Waved(page, 2.5, 75), gain, sharpen, 40 + i), typical, most, wrong);
+        }
+
+        Check(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
+    internal static void SheetPhotos(Device device)
+    {
+        CpuOnly(device);
+        ImageData Look(ImageData page, string look) => ImageTransformPipeline.Parse(look).Apply(page);
+        var wrong = new List<string>();
+        ReadLooks("a dim photo", 185, 0.2f, 0.5f, (page, i) => Look(OnTable(page, i == 1 ? -2.5 : 1.5, 50, 120), $"perspective=0.04,seed={i + 2},curl=0.35,seed={i + 3},light=0.35,seed={i + 1},blur=0.5,noise=3,seed={i + 4},jpeg=80"), 0.04, 0.08, wrong);
+
+        // One page a photo, the next out of a filter: nothing is asked, each is read as it is.
+        ReadLooks("a photo and a filtered page", 180, 0.6f, 0.8f, (page, i) => i % 2 == 0 ? Look(OnTable(page, 2, 40, 110), "perspective=0.03,seed=5,curl=0.3,seed=4,light=0.3,seed=2,noise=3,seed=6,jpeg=80") : Enhanced(Waved(page, 2, 80), 3.5f, 1.4f, 60), 0.04, 0.08, wrong);
+        Check(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
     // A page with each found glyph's box, line and ink drawn over it, for looking at.
     internal static ImageData Outlined(ImageData page, FoundGlyphs found)
     {
@@ -1047,10 +1245,30 @@ internal abstract partial class Tests
         });
         var result = ReadSheet(spoiled);
         var texts = sheet.Characters.Entries.Select(e => e.Item.Text).ToList();
-        Check(result.LeftOut.Count == 3 && result.LeftOut[0].Text == texts[3] && result.LeftOut[0].Reason.Contains("filled over", StringComparison.Ordinal) && result.LeftOut[0].Reason.Contains("page 1, row 1, column 4", StringComparison.Ordinal)
-              && result.LeftOut[1].Text == texts[16] && result.LeftOut[1].Reason.Contains($"'{texts[17]}'", StringComparison.Ordinal) && result.LeftOut[2].Text == texts[17]
-              && result.LeftOut[2].Reason.Contains($"'{texts[16]}'", StringComparison.Ordinal), $"spoiled cells: {string.Join("; ", result.LeftOut)}");
-        Check(result.Glyphs.Count == sheet.Characters.Count - 3, $"{result.Glyphs.Count} glyphs beside the spoiled cells");
+        Check(result.LeftOut.Count == 1 && result.LeftOut[0].Text == texts[3] && result.LeftOut[0].Reason.Contains("filled over", StringComparison.Ordinal) && result.LeftOut[0].Reason.Contains("page 1, row 1, column 4", StringComparison.Ordinal),
+            $"spoiled cells: {string.Join("; ", result.LeftOut)}");
+        Check(result.Glyphs.Count == sheet.Characters.Count - 1, $"{result.Glyphs.Count} glyphs beside the spoiled cell");
+
+        // The two joined by a stroke are cut apart where they meet, each with its own ink, and both say so.
+        var pair = (Left: result.Glyphs[15], Right: result.Glyphs[16]);
+        float border = sheet.ToPixels(layout.CellCorner(sheet.Place(17).Column, sheet.Place(17).Row).X, 0, Dpi).X;
+        Check(pair.Left.Text == texts[16] && pair.Left.Doubt?.Contains($"'{texts[17]}'", StringComparison.Ordinal) == true && pair.Left.Confidence < 1 && Math.Abs(pair.Left.Box.Right - border) <= 2 * unit
+              && pair.Right.Text == texts[17] && pair.Right.Doubt?.Contains($"'{texts[16]}'", StringComparison.Ordinal) == true && pair.Right.Confidence < 1 && Math.Abs(pair.Right.Box.X - border) <= 2 * unit,
+            $"two cells joined by a stroke: {pair.Left} {pair.Left.Box} {pair.Left.Doubt}; {pair.Right} {pair.Right.Box} {pair.Right.Doubt}; the border at {border:F0}");
+
+        // A long tail that ends in the next cell, beside its own letter without touching it, stays with the letter it is of.
+        var (tailed, _, _) = FillPage(sheet, 0, [SubsetFace()], SubsetFace(), Dpi, skip: i => i == 17, also: (ink, w, h, _) =>
+        {
+            var (_, c, r) = sheet.Place(17);
+            var (x, y) = sheet.ToPixels(layout.CellCorner(c, r).X, layout.CellCorner(c, r).Y, Dpi);
+            Stroke(ink, w, h, x + 0.7f * layout.CellWidth * unit, y + 0.35f * layout.CellHeight * unit, x + 0.7f * layout.CellWidth * unit, y + 0.75f * layout.CellHeight * unit, 6);
+            var (_, c0, r0) = sheet.Place(16);
+            var (x1, y1) = sheet.ToPixels(layout.CellCorner(c0, r0).X + 0.5f * layout.CellWidth, layout.CellCorner(c0, r0).Y + 0.6f * layout.CellHeight, Dpi);
+            Stroke(ink, w, h, x1, y1, x1 + 0.72f * layout.CellWidth * unit, y1 + 3, 5);
+        });
+        var tail = ReadSheet(tailed);
+        Check(tail.Glyphs.Count == sheet.Characters.Count && tail.Glyphs[16].Box.Right > border + 2 * unit && tail.Glyphs[16].Doubt is not null && tail.Glyphs[17].Box.X > border + 4 * unit && tail.Glyphs[17].Doubt is null,
+            $"a tail into the next cell: {tail.Glyphs[16].Box} {tail.Glyphs[16].Doubt}; {tail.Glyphs[17].Box} {tail.Glyphs[17].Doubt}; the border at {border:F0}");
 
         // A copy unlike its fellows is doubted: a 5 written as an x.
         var (odd, _, _) = FillPage(sheet, 0, [SubsetFace()], SubsetFace(), Dpi, skip: i => i == 52 + 16, also: Crossed(52 + 16, Dpi));

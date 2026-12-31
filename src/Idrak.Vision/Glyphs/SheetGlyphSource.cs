@@ -11,11 +11,12 @@ namespace Idrak.Vision;
 /// <summary>
 /// "sheet": a filled glyph sheet (<see cref="GlyphSheet"/>) read back. The page is found however it lies in the image (its
 /// corner marks, its page mark, the dots at its cells' corners: <see cref="SheetFinder"/>), its ink straightened at the
-/// image's own scale, and what was printed taken off it: each guide's tone is measured where it runs and taken out of the
-/// ink over it, so a pen stroke across a guide stays whole; a guide printed or scanned as dark as ink is taken out except
-/// where a stroke passes through it. The ink's pieces then go to the cell that holds most of them, specks (smaller than
-/// the pen makes) are dropped, and each cell's ink is a glyph with the sheet's own baseline and size. Cells without ink,
-/// filled over, or running into a neighbour are reported by what they were asked for. Which characters the sheet asks for
+/// image's own scale, and what was printed taken off it: each printed line is followed along the page and its place, width
+/// and tone measured where it runs (<see cref="SheetGuide"/>), so it is taken out of the ink over it whether it came out
+/// pale, uneven, broken or as dark as the pen, and a stroke across it stays whole. The ink's pieces then go to the cell
+/// that holds most of them, writing that touches the next cell's is cut from it and said to be, specks (smaller than the
+/// pen makes) are dropped, and each cell's ink is a glyph with the sheet's own baseline and size. Cells without ink or
+/// filled over are reported by what they were asked for. Which characters the sheet asks for
 /// comes from its page mark (<see cref="CharacterSets"/>) or the settings; nothing here names a script.
 /// </summary>
 internal sealed class SheetGlyphSource : IGlyphSource
@@ -41,10 +42,13 @@ internal sealed class SheetGlyphSource : IGlyphSource
     /// <summary>The least darkness a piece of ink reaches somewhere to count, a share of the pen's own (0.5).</summary>
     internal const string StrongKey = "strong";
 
-    /// <summary>The smallest piece kept, a share of the square of the pen's width (0.3: a dot the pen makes is about 0.8).</summary>
+    /// <summary>
+    /// The smallest piece kept: its ink (a pixel as dark as the pen counts 1, a paler one less) as a share of the square of
+    /// the pen's width (0.25). Measured on real pages, a pen's smallest dots hold 0.3 and more, specks of the paper 0.2 at most.
+    /// </summary>
     internal const string SpeckKey = "speck";
 
-    /// <summary>The share of a piece's ink that may lie in a neighbouring cell before both cells are left out (0.15).</summary>
+    /// <summary>The share of a piece's ink that may lie in a neighbouring cell before it is looked at as the writing of both, and cut between them (0.15).</summary>
     internal const string OverlapKey = "overlap";
 
     /// <summary>The share of a cell's writing space covered with ink that counts as filled over (0.5).</summary>
@@ -169,7 +173,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
         public float Strong { get; } = 0.5f;
 
-        public float Speck { get; } = 0.3f;
+        public float Speck { get; } = 0.25f;
 
         public float Overlap { get; } = 0.15f;
 
@@ -198,6 +202,9 @@ internal sealed class SheetGlyphSource : IGlyphSource
         private readonly int[] _entry;                                         // each cell's entry of the characters, or -1
         private bool _labelsLikePen;                                           // the labels came out as dark as the pen: told by their place alone
         private byte _labelLimit;                                              // else the tone between theirs and the pen's (0: no label)
+        private readonly List<SheetGuide>[] _across, _down;                    // the printed lines, by row and by column of cells
+        private SheetGuide[] _guides = [];
+        private InkTones _tones;
 
         public Page(ImageData image, InkPage ink, InkPage? tint, SheetMap map, CharacterList characters, Settings own)
         {
@@ -256,6 +263,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
             _columnAt[^1] = _window.Width;
             _rowAt[^1] = _window.Height;
+            (_across, _down) = Guides();
         }
 
         /// <summary>Whether the canvas is the image itself.</summary>
@@ -304,6 +312,11 @@ internal sealed class SheetGlyphSource : IGlyphSource
             }
             finally
             {
+                foreach (var guide in _guides)
+                {
+                    guide.Dispose();
+                }
+
                 ArrayPool<byte>.Shared.Return(raw);
                 ArrayPool<byte>.Shared.Return(clean);
                 if (tint is not null)
@@ -361,85 +374,99 @@ internal sealed class SheetGlyphSource : IGlyphSource
             return new ImageData(output, _canvasHeight, _canvasWidth, levels);
         }
 
-        // Takes what was printed out of the ink: `raw` is read, `clean` written, each cell its own pixels, so the cells are
-        // done in any order with the same result.
+        // Takes what was printed out of the ink: `raw` is read, `clean` written. Each printed line is followed and measured
+        // along the whole page; then lines that nothing is written on go, and of the others what is print. Lines across the
+        // page are done before lines down it, each row or column of cells by itself, so any thread count gives one result.
         private void Lift(byte[] raw, byte[] clean)
         {
-            int width = _window.Width, cells = _layout.Columns * _rows;
-            var lines = new List<SheetGuides.Line>[cells];
-            var carriers = new SheetGuides.Carrier?[cells];
+            int width = _window.Width, height = _window.Height, size = width * height, cells = _layout.Columns * _rows;
             var labels = new byte[cells];
             HostParallel.For(cells, 1, (first, last) =>
             {
                 for (int cell = first; cell < last; cell++)
                 {
-                    lines[cell] = Lines(cell);
-                    foreach (var line in lines[cell])
-                    {
-                        line.Measure(raw, width, _window.Height);
-                    }
-
-                    if (_entry[cell] is >= 0 and var entry && _characters.Entries[entry].Item.Carrier is { Count: > 0 } strokes)
-                    {
-                        carriers[cell] = Carried(cell, strokes);
-                        carriers[cell]!.Measure(raw, width, _window.Height);
-                    }
-
                     labels[cell] = Label(raw, cell);
                 }
             });
 
-            // How dark each kind of guide is on this page: the lightest quarter of its measures (the others have ink on them).
-            var tones = new byte[SheetGuides.Kinds];
-            for (int kind = 0; kind < tones.Length; kind++)
-            {
-                tones[kind] = Quarter([.. lines.SelectMany(l => l).Where(l => (int)l.Kind == kind && l.Tone >= 0).Select(l => l.Tone)]);
-            }
-
-            // A hard copy prints a guide as dark as ink, often broken: told by its thin runs on most lines of the kind.
-            var dark = new bool[SheetGuides.Kinds];
-            for (int kind = 0; kind < dark.Length; kind++)
-            {
-                double[] shares = [.. lines.SelectMany(l => l).Where(l => (int)l.Kind == kind && l.Tone >= 0).Select(l => l.Thin).Order()];
-                dark[kind] = shares.Length > 0 && shares[shares.Length / 4] >= 0.1;
-            }
-
-            byte carrierTone = Quarter([.. carriers.Where(c => c is not null).Select(c => c!.Tone)]);
-            byte tick = Math.Max((byte)Math.Min(255, tones[(int)GuideKind.Baseline] * 1.4), carrierTone), pen = Pen(raw), label = Half([.. labels.Where(l => l > 0)]);
+            // As dark as nearly all labels are: some fonts' and letters' labels come out paler than others.
+            byte[] printed = [.. labels.Where(l => l > 0).Order()];
+            byte pen = Pen(raw), label = printed.Length > 0 ? printed[(int)(0.9 * (printed.Length - 1))] : (byte)0;
+            var tones = _tones = new InkTones(pen, (byte)Math.Clamp((int)(_own.Level * pen), 1, 255));
 
             // Labels lighter than the pen are told from it by that; labels as dark are dropped piece by piece later.
             _labelsLikePen = label >= 0.82f * pen;
             byte labelLimit = _labelLimit = label > 0 && label < 0.82f * pen ? (byte)Math.Min(255, label + 0.35f * (pen - label)) : (byte)0;
-            HostParallel.For(cells, 1, (first, last) =>
+
+            var guides = _guides = [.. _across.Concat(_down).SelectMany(g => g)];
+            HostParallel.For(guides.Length, 1, (first, last) =>
             {
-                for (int cell = first; cell < last; cell++)
+                for (int g = first; g < last; g++)
                 {
-                    var box = CellBox(cell);
-                    for (int y = box.Y; y < box.Bottom; y++)
-                    {
-                        raw.AsSpan(y * width + box.X, box.Width).CopyTo(clean.AsSpan(y * width + box.X, box.Width));
-                    }
-
-                    foreach (var line in lines[cell])
-                    {
-                        line.Lift(raw, clean, width, _window.Height, box, line.Kind == GuideKind.Join ? tick : tones[(int)line.Kind], dark[(int)line.Kind]);
-                    }
-
-                    carriers[cell]?.Lift(raw, clean, width, _window.Height, box, carrierTone);
-                    if (labelLimit > 0)
-                    {
-                        DropLabel(raw, clean, cell, labelLimit);
-                    }
+                    guides[g].Measure(raw, tones);
                 }
             });
 
-            Dots(raw, clean, dark[(int)GuideKind.Across] || dark[(int)GuideKind.Down]);
-        }
+            // A line written over from end to end takes the tones of the page's others of its kind.
+            foreach (var kind in guides.GroupBy(g => g.Kind))
+            {
+                var known = kind.Where(g => g.Known > 0).Select(g => g.Whole()).ToList();
+                if (known.Count > 0)
+                {
+                    var usual = (Half([.. known.Select(k => k.Tone)]), Half([.. known.Select(k => k.High)]), Half([.. known.Select(k => k.Left)]));
+                    foreach (var guide in kind)
+                    {
+                        guide.Assume(usual);
+                    }
+                }
+            }
 
-        private static byte Quarter(int[] tones)
-        {
-            Array.Sort(tones);
-            return tones.Length == 0 ? (byte)0 : (byte)tones[tones.Length / 4];
+            raw.AsSpan(0, size).CopyTo(clean);
+            byte[] seen = ArrayPool<byte>.Shared.Rent(size);
+            try
+            {
+                foreach (var set in (List<SheetGuide>[][])[_across, _down])
+                {
+                    HostParallel.For(set.Length, 1, (first, last) =>
+                    {
+                        for (int g = first; g < last; g++)
+                        {
+                            set[g].ForEach(guide => guide.LiftBare(clean, tones));
+                        }
+                    });
+                }
+
+                // What is left is the writing, the labels, the dots and scraps of the lines beside them: how wide the pen is
+                // is told by the pieces larger than a dot.
+                var pieces = InkPieces.Find(clean.AsSpan(0, size), width, new PixelBox(0, 0, width, height), tones.Edge);
+                tones = _tones = tones with { Width = InkShapes.PenWidth(pieces, p => pieces.Areas[p] >= 1.3 * _unit * _unit && !Printed(pieces, p, CellOf(pieces.Boxes[p]), clean)) };
+
+                // The dots go before it is asked what lies beside a line: they stand on the borders' ends.
+                Dots(clean, tones);
+                clean.AsSpan(0, size).CopyTo(seen);
+                foreach (var set in (List<SheetGuide>[][])[_across, _down])
+                {
+                    HostParallel.For(set.Length, 1, (first, last) =>
+                    {
+                        for (int g = first; g < last; g++)
+                        {
+                            set[g].ForEach(guide => guide.LiftCovered(seen, clean, tones));
+                        }
+                    });
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(seen);
+            }
+
+            if (labelLimit > 0)
+            {
+                for (int cell = 0; cell < cells; cell++)
+                {
+                    DropLabel(raw, clean, cell, labelLimit);
+                }
+            }
         }
 
         private static byte Half(byte[] tones)
@@ -455,59 +482,118 @@ internal sealed class SheetGlyphSource : IGlyphSource
             return new PixelBox(_columnAt[c], _rowAt[r], _columnAt[c + 1] - _columnAt[c], _rowAt[r + 1] - _rowAt[r]);
         }
 
-        // The lines printed in a cell and along its borders, in window pixels.
-        private List<SheetGuides.Line> Lines(int cell)
+        // Every line printed on the page, in window pixels: those across it by row of cells, those down it by column.
+        private (List<SheetGuide>[] Across, List<SheetGuide>[] Down) Guides()
         {
-            var (x, y) = _layout.CellCorner(cell % _layout.Columns, cell / _layout.Columns);
-            double half = _layout.GuideWidth / 2 * _unit, x0 = Column(x), x1 = Column(x + _layout.CellWidth), y0 = RowOf(y), y1 = RowOf(y + _layout.CellHeight);
-            double loose = 0.22 * _unit + 0.75, near = 0.7 * _unit;
-            var lines = new List<SheetGuides.Line>
-            {
-                new(GuideKind.Across, y0, x0 + near, x1 - near, half, loose),
-                new(GuideKind.Across, y1, x0 + near, x1 - near, half, loose),
-                new(GuideKind.Down, x0, y0 + near, y1 - near, half, loose),
-                new(GuideKind.Down, x1, y0 + near, y1 - near, half, loose),
-            };
-            if (_entry[cell] is >= 0 and var entry)
-            {
-                var item = _characters.Entries[entry].Item;
-                double left = Column(x + GlyphSheetLayout.Inset), right = Column(x + _layout.CellWidth - GlyphSheetLayout.Inset), baseline = y + _layout.Baseline, em = _layout.Size;
-                foreach (var (from, to) in _layout.BaselineRuns(item))
-                {
-                    lines.Add(new(GuideKind.Baseline, RowOf(baseline), Column(x + from), Column(x + to), half, loose));
-                }
+            // The dots place the page's map to about a fifth of a unit; the paper bends by as much between them.
+            double half = _layout.GuideWidth / 2 * _unit, near = 0.7 * _unit, loose = 0.22 * _unit + 0.75;
 
-                lines.Add(new(GuideKind.Height, RowOf(baseline - _layout.XHeight * em), left, right, half, loose));
-                lines.Add(new(GuideKind.Height, RowOf(baseline - _layout.Ascender * em), left, right, half, loose));
-                if (_layout.Descender > 0)
-                {
-                    lines.Add(new(GuideKind.Height, RowOf(baseline + _layout.Descender * em), left, right, half, loose));
-                }
+            // A line's ends are round, and a scan's blur carries them a little further.
+            double tip = half + 1.5;
+            var across = Enumerable.Range(0, _rows + 1).Select(_ => new List<SheetGuide>()).ToArray();
+            var down = Enumerable.Range(0, _layout.Columns + 1).Select(_ => new List<SheetGuide>()).ToArray();
+            SheetGuide Guide(List<SheetGuide> to, GuideKind kind, bool runsDown, double thick)
+            {
+                int texture = thick > 1.5 * half ? Math.Clamp((int)Math.Round(0.2 * _unit), 1, 4) : 0;
+                to.Add(new SheetGuide(kind, runsDown, thick, loose, Math.Max(6, (int)Math.Round(_unit)), texture, _window.Width, _window.Height));
+                return to[^1];
+            }
 
-                foreach (var (from, to) in _layout.JoinRuns(item))
+            for (int r = 0; r <= _rows; r++)
+            {
+                var line = Guide(across[r], GuideKind.Across, false, half);
+                for (int c = 0; c < _layout.Columns; c++)
                 {
-                    lines.Add(new(GuideKind.Join, RowOf(baseline), Column(x + from), Column(x + to), GlyphSheetLayout.JoinThickness * half, loose));
+                    var (x, y) = _layout.CellCorner(c, r);
+                    line.Add(Column(x) + near, RowOf(y), Column(x + _layout.CellWidth) - near, RowOf(y));
                 }
             }
 
-            return lines;
-        }
-
-        private SheetGuides.Carrier Carried(int cell, IReadOnlyList<ShapePath> strokes)
-        {
-            var (x, y) = _layout.CellCorner(cell % _layout.Columns, cell / _layout.Columns);
-            double middle = x + _layout.CellWidth / 2, baseline = y + _layout.Baseline, em = _layout.Size;
-            var segments = new List<(double, double, double, double)>();
-            foreach (var stroke in strokes)
+            for (int c = 0; c <= _layout.Columns; c++)
             {
-                var points = stroke.Points.Span;
-                for (int i = 2; i < points.Length; i += 2)
+                var line = Guide(down[c], GuideKind.Down, true, half);
+                for (int r = 0; r < _rows; r++)
                 {
-                    segments.Add((Column(middle + points[i - 2] * em), RowOf(baseline - points[i - 1] * em), Column(middle + points[i] * em), RowOf(baseline - points[i + 1] * em)));
+                    var (x, y) = _layout.CellCorner(c, r);
+                    line.Add(RowOf(y) + near, Column(x), RowOf(y + _layout.CellHeight) - near, Column(x));
                 }
             }
 
-            return new SheetGuides.Carrier(segments, strokes.Max(s => s.Width) / 2 * em * _unit, 0.22 * _unit + 0.75);
+            // In the cells: the baseline and its thicker ends, the heights, and the shapes marks are written on, each stroke
+            // of a shape a line of its own along its row or column of cells.
+            var columnShapes = new List<SheetGuide>[_layout.Columns];
+            double em = _layout.Size;
+            for (int r = 0; r < _rows; r++)
+            {
+                var row = across[r];
+                var baseline = Guide(row, GuideKind.Baseline, false, half);
+                var join = Guide(row, GuideKind.Join, false, GlyphSheetLayout.JoinThickness * half);
+                double[] heights = _layout.Descender > 0 ? [-_layout.XHeight, -_layout.Ascender, _layout.Descender] : [-_layout.XHeight, -_layout.Ascender];
+                var levels = heights.Select(_ => Guide(row, GuideKind.Height, false, half)).ToArray();
+                var rowShapes = new List<SheetGuide>();
+                for (int c = 0; c < _layout.Columns; c++)
+                {
+                    if (_entry[r * _layout.Columns + c] is not (>= 0 and var entry))
+                    {
+                        continue;
+                    }
+
+                    var item = _characters.Entries[entry].Item;
+                    var (x, y) = _layout.CellCorner(c, r);
+                    double line = RowOf(y + _layout.Baseline), middle = x + _layout.CellWidth / 2;
+                    foreach (var (from, to) in _layout.BaselineRuns(item))
+                    {
+                        baseline.Add(Column(x + from) - tip, line, Column(x + to) + tip, line);
+                    }
+
+                    foreach (var (from, to) in _layout.JoinRuns(item))
+                    {
+                        double end = GlyphSheetLayout.JoinThickness * half + 1.5;
+                        join.Add(Column(x + from) - end, line, Column(x + to) + end, line);
+                    }
+
+                    for (int h = 0; h < levels.Length; h++)
+                    {
+                        double level = RowOf(y + _layout.Baseline + heights[h] * em);
+                        levels[h].Add(Column(x + GlyphSheetLayout.Inset) - tip, level, Column(x + _layout.CellWidth - GlyphSheetLayout.Inset) + tip, level);
+                    }
+
+                    int flat = 0, steep = 0;
+                    foreach (var stroke in item.Carrier)
+                    {
+                        var points = stroke.Points.Span;
+                        double thick = stroke.Width / 2 * em * _unit;
+                        for (int i = 2; i < points.Length; i += 2)
+                        {
+                            var (ax, ay) = (Column(middle + points[i - 2] * em), RowOf(y + _layout.Baseline - points[i - 1] * em));
+                            var (bx, by) = (Column(middle + points[i] * em), RowOf(y + _layout.Baseline - points[i + 1] * em));
+                            if (Math.Abs(bx - ax) >= Math.Abs(by - ay))
+                            {
+                                ((ax, ay), (bx, by)) = ax <= bx ? ((ax, ay), (bx, by)) : ((bx, by), (ax, ay));
+                                while (rowShapes.Count <= flat)
+                                {
+                                    rowShapes.Add(Guide(row, GuideKind.Carrier, false, thick));
+                                }
+
+                                rowShapes[flat++].Add(ax - thick - 1.5, ay, bx + thick + 1.5, by);
+                            }
+                            else
+                            {
+                                ((ax, ay), (bx, by)) = ay <= by ? ((ax, ay), (bx, by)) : ((bx, by), (ax, ay));
+                                var shapes = columnShapes[c] ??= [];
+                                while (shapes.Count <= steep)
+                                {
+                                    shapes.Add(Guide(down[c], GuideKind.Carrier, true, thick));
+                                }
+
+                                shapes[steep++].Add(ay - thick - 1.5, ax, by + thick + 1.5, bx);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return (across, down);
         }
 
         // The strip of a cell that holds its label, inside its borders.
@@ -604,31 +690,48 @@ internal sealed class SheetGlyphSource : IGlyphSource
             }
         }
 
-        // The dots at the cells' corners, except where a stroke passes over one (ink on the circle around it; borders as
-        // dark as ink cross it too, straight up and across, and do not count).
-        private void Dots(byte[] raw, byte[] clean, bool darkBorders)
+        // The dots at the cells' corners. Where strokes pass over one (ink on the circle around it, the borders being gone),
+        // what lies between the places they cross the circle at stays.
+        private void Dots(byte[] clean, InkTones tones)
         {
             int width = _window.Width, height = _window.Height;
-            double radius = (GlyphSheetLayout.DotSize / 2 + 0.25) * _unit + 0.75, around = radius + 0.2 * _unit + 0.75, border = darkBorders ? (_layout.GuideWidth / 2 + 0.22) * _unit + 0.75 : -1;
+            double radius = (GlyphSheetLayout.DotSize / 2 + 0.25) * _unit + 0.75, around = radius + 0.2 * _unit + 0.75;
+            int places = Math.Max(24, (int)Math.Ceiling(2 * Math.PI * around));
+            var inked = new bool[places];
+            var strokes = new List<(double X, double Y, double Half)>();
             for (int r = 0; r <= _rows; r++)
             {
                 for (int c = 0; c <= _layout.Columns; c++)
                 {
                     var (sx, sy) = _layout.CellCorner(c, r);
-                    double x = Column(sx), y = RowOf(sy);
-                    int dark = 0;
-                    const int Places = 24;
-                    for (int k = 0; k < Places; k++)
+                    double x = Column(sx), y = RowOf(sy), step = 2 * Math.PI / places;
+                    int free = -1;
+                    for (int k = 0; k < places; k++)
                     {
-                        double angle = 2 * Math.PI * k / Places;
-                        double ox = around * PortableMath.Cos(angle), oy = around * PortableMath.Sin(angle);
-                        int px = (int)Math.Floor(x + ox), py = (int)Math.Floor(y + oy);
-                        dark += Math.Min(Math.Abs(ox), Math.Abs(oy)) > border && (uint)px < (uint)width && (uint)py < (uint)height && raw[py * width + px] >= 150 ? 1 : 0;
+                        int px = (int)Math.Floor(x + around * PortableMath.Cos(k * step)), py = (int)Math.Floor(y + around * PortableMath.Sin(k * step));
+                        inked[k] = (uint)px < (uint)width && (uint)py < (uint)height && clean[py * width + px] >= tones.Edge;
+                        free = inked[k] ? free : k;
                     }
 
-                    if (dark >= 3)
+                    // The strokes crossing the circle: runs of ink along it about half as long as the pen is wide, or as wide
+                    // as the pen where a border runs, which may not be gone so near the dot.
+                    strokes.Clear();
+                    for (int k = 1, run = 0; free >= 0 && k <= places; k++)
                     {
-                        continue;                                              // a stroke's width is about this much of the circle
+                        if (inked[(free + k) % places])
+                        {
+                            run++;
+                            continue;
+                        }
+
+                        double wide = run * step * around, angle = (free + k - (run + 1) / 2.0) * step;
+                        bool border = around * Math.Min(Math.Abs(PortableMath.Cos(angle)), Math.Abs(PortableMath.Sin(angle))) < 0.35 * _unit;
+                        if (wide >= (border ? 0.8 : 0.45) * tones.Width && run > 0)
+                        {
+                            strokes.Add((x + around * PortableMath.Cos(angle), y + around * PortableMath.Sin(angle), wide / 2 + 0.5));
+                        }
+
+                        run = 0;
                     }
 
                     for (int py = Math.Max(0, (int)Math.Floor(y - radius)); py <= Math.Min(height - 1, (int)Math.Ceiling(y + radius)); py++)
@@ -636,13 +739,32 @@ internal sealed class SheetGlyphSource : IGlyphSource
                         for (int px = Math.Max(0, (int)Math.Floor(x - radius)); px <= Math.Min(width - 1, (int)Math.Ceiling(x + radius)); px++)
                         {
                             double dx = px + 0.5 - x, dy = py + 0.5 - y;
-                            if (dx * dx + dy * dy <= radius * radius)
+                            if (dx * dx + dy * dy <= radius * radius && free >= 0 && !Passes(px + 0.5, py + 0.5, x, y))
                             {
                                 clean[py * width + px] = 0;
                             }
                         }
                     }
                 }
+            }
+
+            // Whether a place lies on a stroke between two crossings, or on its way to the dot's middle from the only one.
+            bool Passes(double px, double py, double x, double y)
+            {
+                for (int k = 0; k < strokes.Count; k++)
+                {
+                    var from = strokes[k];
+                    var to = strokes.Count == 2 ? strokes[1 - k] : (X: x, Y: y, from.Half);
+                    double dx = to.X - from.X, dy = to.Y - from.Y, length = Math.Max(1e-9, dx * dx + dy * dy);
+                    double t = Math.Clamp(((px - from.X) * dx + (py - from.Y) * dy) / length, 0, 1), ex = px - from.X - t * dx, ey = py - from.Y - t * dy;
+                    double half = from.Half + (to.Half - from.Half) * t;
+                    if (ex * ex + ey * ey <= half * half)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
             }
         }
 
@@ -652,19 +774,40 @@ internal sealed class SheetGlyphSource : IGlyphSource
             int width = _window.Width, height = _window.Height, cells = _layout.Columns * _rows;
             byte pen = Pen(clean), level = (byte)Math.Clamp((int)(_own.Level * pen), 1, 255), strong = (byte)Math.Clamp((int)(_own.Strong * pen), 1, 255);
             var pieces = InkPieces.Find(clean.AsSpan(0, width * height), width, new PixelBox(0, 0, width, height), level);
-            double stroke = InkShapes.PenWidth(pieces);
-            double least = Math.Max(2, _own.Speck * stroke * stroke);
 
-            // Each piece's cell, by most of its ink; a piece that has much of it in another as well spoils both.
-            var owner = new int[pieces.Count];
-            var beside = new Dictionary<int, int>();                           // a cell its ink ran out of or into, and the other
+            // The pen's width from the writing alone: the labels are printed thinner than a pen writes.
+            double stroke = InkShapes.PenWidth(pieces, p => Reaches(clean, pieces.Runs(p), strong) && !Printed(pieces, p, CellOf(pieces.Boxes[p]), clean));
+
+            // A speck is told against the pen its own cell was written with, as several may have been used.
+            var (inks, edges) = (new long[cells], new long[cells]);
+            for (int p = 0; p < pieces.Count; p++)
+            {
+                int cell = CellOf(pieces.Boxes[p]);
+                if (pieces.Areas[p] >= 8 && Reaches(clean, pieces.Runs(p), strong) && !Printed(pieces, p, cell, clean) && !Hugs(pieces.Boxes[p], 0.6 * stroke))
+                {
+                    inks[cell] += pieces.Areas[p];
+                    edges[cell] += pieces.Runs(p).Length;
+                }
+            }
+
+            double Least(int cell)
+            {
+                double wide = edges[cell] > 0 ? Math.Min(stroke, 2.0 * inks[cell] / (Math.PI * edges[cell])) : stroke;
+                return Math.Max(2, _own.Speck * wide * wide);
+            }
+
+            // Each piece's cell, by most of its ink. A piece with much of it in another cell as well waits until the others
+            // are given out.
+            var mine = new List<Part>?[cells];
+            var alone = new long[cells];                                       // the ink a cell has of pieces that are its own
+            var across = new List<(int Piece, int[] Cells, int[] Shares)>();
             Span<int> share = cells <= 1024 ? stackalloc int[cells] : new int[cells];
             share.Clear();
             var touched = new List<int>();
             for (int p = 0; p < pieces.Count; p++)
             {
-                owner[p] = -1;
-                if (pieces.Areas[p] < least || !Reaches(clean, pieces.Runs(p), strong) || tint is not null && !Wanted(clean, tint, pieces.Runs(p), strong))
+                double least = Least(CellOf(pieces.Boxes[p]));
+                if (pieces.Areas[p] < least || Held(clean, pieces.Runs(p)) < least * pen || Hugs(pieces.Boxes[p], 0.6 * stroke) || !Reaches(clean, pieces.Runs(p), strong) || tint is not null && !Wanted(clean, tint, pieces.Runs(p), strong))
                 {
                     continue;
                 }
@@ -691,40 +834,98 @@ internal sealed class SheetGlyphSource : IGlyphSource
                     most = share[cell] > share[most] ? cell : most;
                 }
 
-                owner[p] = most;
-                foreach (int cell in touched)
+                int[] others = [.. touched.Where(c => c != most)];
+                bool wide = false;
+                foreach (int cell in others)
                 {
-                    if (cell != most && share[cell] > _own.Overlap * pieces.Areas[p] && share[cell] >= least)
+                    wide |= share[cell] > _own.Overlap * pieces.Areas[p] && share[cell] >= least;
+                }
+
+                if (wide)
+                {
+                    int[] owners = [most, .. others], shares = new int[owners.Length];
+                    for (int i = 0; i < owners.Length; i++)
                     {
-                        beside[most] = cell;
-                        beside[cell] = most;
+                        shares[i] = share[owners[i]];
                     }
 
+                    across.Add((p, owners, shares));
+                }
+                else if (!Printed(pieces, p, most, clean) && !Tick(pieces.Boxes[p], most))
+                {
+                    (mine[most] ??= []).Add(new Part(p, pieces.Boxes[p], pieces.Areas[p], null));
+                    alone[most] += pieces.Areas[p];
+                }
+
+                foreach (int cell in touched)
+                {
                     share[cell] = 0;
                 }
             }
 
-            var mine = new List<int>?[cells];
-            for (int p = 0; p < owner.Length; p++)
+            var beside = new int[cells];                                       // a cell whose writing runs into another's: that cell and
+            var parted = new bool[cells];                                      // whether the two were written together and cut apart
+            Array.Fill(beside, -1);
+            foreach (var (p, owners, shares) in across)
             {
-                if (owner[p] >= 0 && !Printed(pieces, p, owner[p], clean) && !Tick(pieces.Boxes[p], owner[p]))
+                double least = Least(owners[0]);
+
+                // Ink in a cell nothing was asked in, or in one whose own writing is more than it, only runs over from its
+                // own cell; else it is the writing of both, joined where they touch.
+                var both = new List<int> { owners[0] };
+                for (int i = 1; i < owners.Length; i++)
                 {
-                    (mine[owner[p]] ??= []).Add(p);
+                    if (_entry[owners[i]] >= 0 && shares[i] > _own.Overlap * pieces.Areas[p] && shares[i] >= least && alone[owners[i]] < shares[i])
+                    {
+                        both.Add(owners[i]);
+                    }
+                }
+
+                if (both.Count == 1)
+                {
+                    (mine[owners[0]] ??= []).Add(new Part(p, pieces.Boxes[p], pieces.Areas[p], null));
+                    beside[owners[0]] = beside[owners[0]] < 0 ? owners[1] : beside[owners[0]];
+                    continue;
+                }
+
+                foreach (var (cell, part) in Parted(pieces, p, both))
+                {
+                    (mine[cell] ??= []).Add(part);
+                    parted[cell] = true;
+                    beside[cell] = both[0] == cell ? both[1] : both[0];
                 }
             }
 
+            // The writing alone, to see whether print is left in it.
+            byte[] written = ArrayPool<byte>.Shared.Rent(width * height);
             var glyphs = new LabelledGlyph?[cells];
             var reasons = new string?[cells];
-            HostParallel.For(cells, 1, (first, last) =>
+            try
             {
-                for (int cell = first; cell < last; cell++)
+                Array.Clear(written, 0, width * height);
+                foreach (var part in mine.Where(m => m is not null).SelectMany(m => m!))
                 {
-                    if (_entry[cell] >= 0)
+                    foreach (var run in part.Of(pieces))
                     {
-                        (glyphs[cell], reasons[cell]) = Glyph(cell, mine[cell], pieces, clean, pen, beside.TryGetValue(cell, out int other) ? other : -1);
+                        clean.AsSpan(run.Y * width + run.X0, run.Length).CopyTo(written.AsSpan(run.Y * width + run.X0));
                     }
                 }
-            });
+
+                HostParallel.For(cells, 1, (first, last) =>
+                {
+                    for (int cell = first; cell < last; cell++)
+                    {
+                        if (_entry[cell] >= 0)
+                        {
+                            (glyphs[cell], reasons[cell]) = Glyph(cell, mine[cell], pieces, clean, written, pen, stroke, beside[cell], parted[cell]);
+                        }
+                    }
+                });
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(written);
+            }
 
             // In the list's order, whichever way the cells run.
             var order = Enumerable.Range(0, cells).Where(c => _entry[c] >= 0).OrderBy(c => _entry[c]).ToList();
@@ -746,7 +947,114 @@ internal sealed class SheetGlyphSource : IGlyphSource
             return (InkShapes.Doubted(found, _own.Likeness), left);
         }
 
+        // A piece of ink that is a cell's, or the part of it that is.
+        private readonly record struct Part(int Piece, PixelBox Box, long Area, InkRun[]? Runs)
+        {
+            public ReadOnlySpan<InkRun> Of(InkPieces pieces) => Runs is { } own ? own : pieces.Runs(Piece);
+        }
+
+        // A piece written in several cells at once, cut apart between them: at each border, where the least ink crosses near
+        // it. What lies in a cell that is none of them goes to the nearest that is.
+        private List<(int Cell, Part Part)> Parted(InkPieces pieces, int piece, List<int> owners)
+        {
+            int columns = _layout.Columns, near = Math.Max(2, (int)(1.5 * _unit));
+            int[] columnAt = [.. _columnAt], rowAt = [.. _rowAt];
+            foreach (int cell in owners)
+            {
+                if (cell % columns < columns - 1 && owners.Contains(cell + 1))
+                {
+                    int c = cell % columns + 1, r = cell / columns;
+                    var crossing = new int[2 * near + 1];
+                    foreach (var run in pieces.Runs(piece))
+                    {
+                        for (int k = 0; k < crossing.Length && run.Y >= _rowAt[r] && run.Y < _rowAt[r + 1]; k++)
+                        {
+                            int x = _columnAt[c] - near + k;
+                            crossing[k] += run.X0 < x && x < run.X1 ? 1 : 0;
+                        }
+                    }
+
+                    columnAt[c] = _columnAt[c] - near + Least(crossing);
+                }
+
+                if (owners.Contains(cell + columns))
+                {
+                    int r = cell / columns + 1, c = cell % columns;
+                    var crossing = new int[2 * near + 1];
+                    var rows = pieces.Runs(piece);
+                    for (int i = 0; i < rows.Length; i++)
+                    {
+                        int k = rows[i].Y - _rowAt[r] + near;
+                        if (k >= 0 && k < crossing.Length)
+                        {
+                            crossing[k] += Math.Max(0, Math.Min(rows[i].X1, _columnAt[c + 1]) - Math.Max(rows[i].X0, _columnAt[c]));
+                        }
+                    }
+
+                    rowAt[r] = _rowAt[r] - near + Least(crossing);
+                }
+            }
+
+            var runs = new List<InkRun>[owners.Count];
+            foreach (var run in pieces.Runs(piece))
+            {
+                int row = CellAt(rowAt, run.Y);
+                for (int c = CellAt(columnAt, run.X0); c < columns && columnAt[c] < run.X1; c++)
+                {
+                    var part = new InkRun(run.Y, Math.Max(run.X0, columnAt[c]), Math.Min(run.X1, columnAt[c + 1]));
+                    if (part.Length <= 0)
+                    {
+                        continue;
+                    }
+
+                    int owner = owners.IndexOf(row * columns + c), away = int.MaxValue;
+                    for (int i = 0; owner < 0 && i < owners.Count; i++)
+                    {
+                        away = Math.Min(away, Math.Abs(owners[i] / columns - row) + Math.Abs(owners[i] % columns - c));
+                    }
+
+                    owner = owner >= 0 ? owner : owners.FindIndex(o => Math.Abs(o / columns - row) + Math.Abs(o % columns - c) == away);
+                    (runs[owner] ??= []).Add(part);
+                }
+            }
+
+            var parts = new List<(int, Part)>();
+            for (int i = 0; i < owners.Count; i++)
+            {
+                if (runs[i] is { } own)
+                {
+                    var box = new PixelBox(own[0].X0, own[0].Y, own[0].Length, 1);
+                    long area = 0;
+                    foreach (var run in own)
+                    {
+                        box = box.Union(new PixelBox(run.X0, run.Y, run.Length, 1));
+                        area += run.Length;
+                    }
+
+                    parts.Add((owners[i], new Part(piece, box, area, [.. own])));
+                }
+            }
+
+            return parts;
+
+            // The place with the least ink, the nearest to the middle of those alike.
+            static int Least(int[] ink)
+            {
+                int middle = ink.Length / 2, best = middle;
+                for (int k = 1; k <= middle; k++)
+                {
+                    best = ink[middle - k] < ink[best] ? middle - k : best;
+                    best = ink[middle + k] < ink[best] ? middle + k : best;
+                }
+
+                return best;
+            }
+        }
+
         private string Where(int cell) => string.Create(CultureInfo.InvariantCulture, $"page {_map.Mark.Page}, row {cell / _layout.Columns + 1}, column {cell % _layout.Columns + 1}");
+
+        // The cell a box's middle lies in.
+        private int CellOf(PixelBox box) => CellAt(_rowAt, box.Y + box.Height / 2) * _layout.Columns + CellAt(_columnAt, box.X + box.Width / 2);
 
         private static int CellAt(int[] starts, int place)
         {
@@ -757,6 +1065,39 @@ internal sealed class SheetGlyphSource : IGlyphSource
             }
 
             return cell;
+        }
+
+        // Whether a piece is a sliver of a printed line of its cell.
+        private bool Hugs(PixelBox box, double thin)
+        {
+            int row = CellAt(_rowAt, box.Y + box.Height / 2), column = CellAt(_columnAt, box.X + box.Width / 2);
+            foreach (var lines in (ReadOnlySpan<List<SheetGuide>>)[_across[row], _across[row + 1], _down[column], _down[column + 1]])
+            {
+                foreach (var line in lines)
+                {
+                    if (line.Hugs(box, thin, _tones))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        // The ink of a piece's pixels together.
+        private long Held(byte[] ink, ReadOnlySpan<InkRun> runs)
+        {
+            long sum = 0;
+            foreach (var run in runs)
+            {
+                foreach (byte v in ink.AsSpan(run.Y * _window.Width + run.X0, run.Length))
+                {
+                    sum += v;
+                }
+            }
+
+            return sum;
         }
 
         private bool Reaches(byte[] ink, ReadOnlySpan<InkRun> runs, byte strong)
@@ -833,25 +1174,19 @@ internal sealed class SheetGlyphSource : IGlyphSource
         }
 
         // A cell's glyph from its pieces, or why there is none.
-        private (LabelledGlyph? Glyph, string? Why) Glyph(int cell, List<int>? mine, InkPieces pieces, byte[] clean, byte pen, int beside)
+        private (LabelledGlyph? Glyph, string? Why) Glyph(int cell, List<Part>? mine, InkPieces pieces, byte[] clean, byte[] written, byte pen, double stroke, int beside, bool parted)
         {
-            if (beside >= 0)
-            {
-                string other = _entry[beside] >= 0 ? _characters.Entries[_entry[beside]].Item.ToString() : "an unused cell";
-                return (null, $"its ink runs into the cell beside it, {other}");
-            }
-
             if (mine is null)
             {
                 return (null, "no ink in its cell");
             }
 
-            var box = pieces.Boxes[mine[0]];
+            var box = mine[0].Box;
             long area = 0;
-            foreach (int p in mine)
+            foreach (var part in mine)
             {
-                box = box.Union(pieces.Boxes[p]);
-                area += pieces.Areas[p];
+                box = box.Union(part.Box);
+                area += part.Area;
             }
 
             var (x, y) = _layout.CellCorner(cell % _layout.Columns, cell / _layout.Columns);
@@ -863,9 +1198,9 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
             var ink = new float[box.Width * box.Height];
             float scale = 1f / pen;
-            foreach (int p in mine)
+            foreach (var part in mine)
             {
-                foreach (var run in pieces.Runs(p))
+                foreach (var run in part.Of(pieces))
                 {
                     var from = clean.AsSpan(run.Y * _window.Width + run.X0, run.Length);
                     var to = ink.AsSpan((run.Y - box.Y) * box.Width + run.X0 - box.X, run.Length);
@@ -882,10 +1217,21 @@ internal sealed class SheetGlyphSource : IGlyphSource
             var region = (own with { X = own.X + _window.X, Y = own.Y + _window.Y }).Union(place);
             double edge = 0.35 * _unit;
             bool cut = box.X < Column(x) + edge || box.Right > Column(x + _layout.CellWidth) - edge || box.Y < RowOf(y) + edge || box.Bottom > RowOf(y + _layout.CellHeight) - edge;
-            string? doubt = cut ? "its ink reaches the edge of its cell" : null;
+            int left = 0;
+            foreach (var guide in _across[cell / _layout.Columns].Concat(_across[cell / _layout.Columns + 1]).Concat(_down[cell % _layout.Columns]).Concat(_down[cell % _layout.Columns + 1]))
+            {
+                left = Math.Max(left, guide.Remains(written, own, _tones));
+            }
+
+            // Print left in the writing is the worst of it, then a cut that had to be guessed.
+            string other = beside < 0 ? "" : _entry[beside] >= 0 ? _characters.Entries[_entry[beside]].Item.ToString() : "an unused cell";
+            var (doubt, sure) = left > Math.Max(3, stroke) ? ("a piece of a printed line may be left in it", 0.5f)
+                : beside >= 0 && parted ? ($"its ink touched the writing in the cell beside it, {other}, and was cut from it", 0.6f)
+                : beside >= 0 ? ($"its ink runs into the cell beside it, {other}", 0.7f)
+                : cut ? ("its ink reaches the edge of its cell", 0.7f) : ((string?)null, 1f);
             return (new LabelledGlyph(item.Text, item.Form, new GlyphCoverage(ink, box.Width, box.Height), place, region, (float)(_top + (y + _layout.Baseline) * _unit), (float)(_layout.Size * _unit))
             {
-                Doubt = doubt, Confidence = doubt is null ? 1f : 0.7f,
+                Doubt = doubt, Confidence = sure,
             }, null);
         }
     }
