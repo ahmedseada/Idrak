@@ -466,6 +466,7 @@ public sealed record Idrak.Maui.Abstractions.TerminalCommand : System.IEquatable
   public string Unavailable { get; init; }
 
 public sealed record Idrak.Maui.Abstractions.VisionLoadRequest : System.IEquatable<Idrak.Maui.Abstractions.VisionLoadRequest>
+  public Idrak.Abstraction.Generation.IKeyValueLayout CacheLayout { get; }
   public Idrak.Abstraction.Generation.KeyValueFormat CacheFormat { get; init; }
   public VisionLoadRequest(string Model, string Path, string Device, string? Weights, Idrak.Abstraction.Generation.KeyValueFormat CacheFormat, int Context)
   public int Context { get; init; }
@@ -473,6 +474,7 @@ public sealed record Idrak.Maui.Abstractions.VisionLoadRequest : System.IEquatab
   public string Key { get; }
   public string Model { get; init; }
   public string Path { get; init; }
+  public string? CacheName { get; init; }
   public string? Weights { get; init; }
 
 public sealed record Idrak.Maui.Abstractions.VisionReaderInfo : System.IEquatable<Idrak.Maui.Abstractions.VisionReaderInfo>
@@ -906,6 +908,7 @@ public static class Idrak.Maui.ConversationText
   public static Idrak.Maui.Abstractions.ConversationSummary Summary(Idrak.Maui.Abstractions.ChatConversation chat)
   public static string Group(System.DateTimeOffset updated, System.DateTimeOffset now)
   public static string NewId(System.DateTimeOffset now)
+  public static string Said(Idrak.Abstraction.Generation.ChatMessage message)
   public static string Title(string question)
   public static string When(System.DateTimeOffset updated, System.DateTimeOffset now)
 
@@ -922,6 +925,18 @@ public sealed class Idrak.Maui.CpuStartupStep : Idrak.Abstraction.IKind, Idrak.M
 public sealed class Idrak.Maui.DeviceInformation : Idrak.Maui.Abstractions.IDeviceInformation
   public DeviceInformation()
   public Idrak.Maui.Abstractions.DeviceReport Read(System.Collections.Generic.IReadOnlyList<string>? devices = null)
+
+public sealed record Idrak.Maui.DocumentFile : System.IEquatable<Idrak.Maui.DocumentFile>
+  public DocumentFile(string Path, string Name, bool IsCopy = false)
+  public bool IsCopy { get; init; }
+  public string Name { get; init; }
+  public string Path { get; init; }
+
+public static class Idrak.Maui.DocumentFiles
+  public static Idrak.Abstraction.Generation.DocumentInputOptions Options(string? settings, string? mode = null)
+  public static Microsoft.Maui.Storage.FilePickerFileType Types()
+  public static System.Threading.Tasks.Task<Idrak.Maui.DocumentFile?> PickAsync(Microsoft.Maui.Storage.IFilePicker? picker = null, System.Threading.CancellationToken cancellationToken = default)
+  public static string Readable()
 
 public sealed class Idrak.Maui.FileConversationStore : Idrak.Maui.Abstractions.IConversationStore
   public FileConversationStore(string folder)
@@ -1056,6 +1071,7 @@ public sealed class Idrak.Maui.IdrakMauiOptions
   public double? LiveFrameRate { get; set; }
   public double? SplashPictureSize { get; set; }
   public double? TuningBudgetMs { get; set; }
+  public double? TuningChangeGain { get; set; }
   public double? TuningNeighbourOctaves { get; set; }
   public double? WorkspaceShare { get; set; }
   public int? ChatContext { get; set; }
@@ -1080,6 +1096,7 @@ public sealed class Idrak.Maui.IdrakMauiOptions
   public string? ChatKeyValueFormat { get; set; }
   public string? ChatSystemPrompt { get; set; }
   public string? ChatWeights { get; set; }
+  public string? DocumentInput { get; set; }
   public string? FrameClock { get; set; }
   public string? HuggingFaceToken { get; set; }
   public string? LookupTables { get; set; }
@@ -1481,6 +1498,7 @@ public sealed class Idrak.Maui.OcrLabOptions
   public int? MaxTokens { get; set; }
   public int? PreviewPixels { get; set; }
   public int? RepeatStop { get; set; }
+  public string? CacheName { get; set; }
   public string? Model { get; set; }
   public string? Pipeline { get; set; }
   public string? Prompt { get; set; }
@@ -1838,6 +1856,7 @@ public sealed class Idrak.Maui.ViewModels.ChatBubble : Idrak.Maui.ViewModels.Vie
   public System.Windows.Input.ICommand StopCommand { get; }
   public System.Windows.Input.ICommand ToggleThinkingCommand { get; }
   public bool CanRegenerate { get; }
+  public bool HasAttachments { get; }
   public bool HasFooter { get; }
   public bool HasMeta { get; }
   public bool HasThinking { get; }
@@ -1848,6 +1867,7 @@ public sealed class Idrak.Maui.ViewModels.ChatBubble : Idrak.Maui.ViewModels.Vie
   public bool IsUser { get; }
   public double ThinkingSeconds { get; }
   public int Updates { get; }
+  public string Attachments { get; }
   public string FirstTokenText { get; }
   public string Footer { get; }
   public string LiveText { get; }
@@ -1901,6 +1921,7 @@ public sealed class Idrak.Maui.ViewModels.ChatViewModel : Idrak.Maui.ViewModels.
   public Idrak.Maui.ChatReplyOptions ReplyOptions { get; }
   public Idrak.Maui.Controls.LiveLevels? DictationLevels { get; }
   public Idrak.Maui.ViewModels.ChatModelChoice? SelectedModel { get; set; }
+  public Microsoft.Maui.Storage.IFilePicker? DocumentPicker { get; set; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> History { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> RequestMessages()
   public System.Collections.Generic.IReadOnlyList<double> RateHistory { get; }
@@ -1908,16 +1929,20 @@ public sealed class Idrak.Maui.ViewModels.ChatViewModel : Idrak.Maui.ViewModels.
   public System.Collections.ObjectModel.ObservableCollection<Idrak.Maui.ViewModels.ChatModelChoice> Models { get; }
   public System.Collections.ObjectModel.ObservableCollection<Idrak.Maui.ViewModels.ChatReplyGroup> Tuning { get; }
   public System.Collections.ObjectModel.ObservableCollection<Idrak.Maui.ViewModels.ConversationGroup> Conversations { get; }
+  public System.Collections.ObjectModel.ObservableCollection<Idrak.Maui.ViewModels.DocumentViewModel> Documents { get; }
   public System.Collections.ObjectModel.ObservableCollection<string> Suggestions { get; }
   public System.Func<System.Threading.Tasks.Task>? OpenModels { get; set; }
   public System.Func<string, System.Threading.Tasks.Task>? Copy { get; set; }
   public System.Threading.Tasks.Task RefreshAsync()
   public System.Threading.Tasks.Task ReloadConversationsAsync()
+  public System.Threading.Tasks.Task<bool> AttachDocumentAsync(Idrak.Maui.DocumentFile file)
   public System.Threading.Tasks.Task<bool> LoadAsync(Idrak.Maui.ViewModels.ChatModelChoice model)
+  public System.Threading.Tasks.Task<bool> PickDocumentAsync()
   public System.Threading.Tasks.Task<bool> RegenerateAsync()
   public System.Threading.Tasks.Task<bool> SendAsync()
   public System.Threading.Tasks.Task<bool> ToggleDictationAsync()
   public System.Threading.Tasks.Task<bool>? Loading { get; }
+  public System.Windows.Input.ICommand AttachDocumentCommand { get; }
   public System.Windows.Input.ICommand CloseTuningCommand { get; }
   public System.Windows.Input.ICommand DeleteConversationCommand { get; }
   public System.Windows.Input.ICommand DictateCommand { get; }
@@ -1938,6 +1963,7 @@ public sealed class Idrak.Maui.ViewModels.ChatViewModel : Idrak.Maui.ViewModels.
   public bool EnterSends { get; }
   public bool HasCold { get; }
   public bool HasDictationNote { get; }
+  public bool HasDocuments { get; }
   public bool HasError { get; }
   public bool HasModels { get; }
   public bool HasNoModels { get; }
@@ -2101,6 +2127,63 @@ public sealed class Idrak.Maui.ViewModels.DevicesViewModel : Idrak.Maui.ViewMode
   public string Error { get; }
   public string Summary { get; }
   public string Title { get; }
+
+public sealed class Idrak.Maui.ViewModels.DocumentPageEntry : Idrak.Maui.ViewModels.ViewModel
+  public Microsoft.Maui.Controls.ImageSource? Thumbnail { get; }
+  public System.Windows.Input.ICommand SelectCommand { get; }
+  public System.Windows.Input.ICommand ToggleCommand { get; }
+  public bool IsChosen { get; set; }
+  public bool IsSelected { get; }
+  public int Number { get; }
+  public string Description { get; }
+  public string Problem { get; }
+  public string Title { get; }
+
+public sealed class Idrak.Maui.ViewModels.DocumentViewModel : Idrak.Maui.ViewModels.ViewModel, System.IDisposable
+  public DocumentViewModel(Idrak.Maui.DocumentFile file, Idrak.Abstraction.Generation.DocumentInputOptions? options = null, Microsoft.Maui.Dispatching.IDispatcher? dispatcher = null, int? previewPixels = null)
+  public Idrak.Abstraction.Generation.DocumentInput Input()
+  public Idrak.Abstraction.Generation.DocumentInputOptions Reading()
+  public Idrak.Maui.DocumentFile File { get; }
+  public Idrak.Maui.ViewModels.DocumentPageEntry? SelectedPage { get; }
+  public Microsoft.Maui.Controls.ImageSource? PreviewSource { get; }
+  public System.Action<Idrak.Maui.ViewModels.DocumentViewModel>? Removed { get; set; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Maui.ViewModels.DocumentPageEntry> Pages { get; }
+  public System.Collections.Generic.IReadOnlyList<string> Modes { get; }
+  public System.Func<Idrak.Abstraction.Generation.DocumentInputPage, System.TimeSpan, System.Threading.Tasks.Task>? PageRead { get; set; }
+  public System.Func<System.Threading.Tasks.Task>? Opened { get; set; }
+  public System.IDisposable? Hold()
+  public System.Threading.Tasks.Task<bool> OpenAsync()
+  public System.Threading.Tasks.Task<bool> SelectAsync(Idrak.Maui.ViewModels.DocumentPageEntry page)
+  public System.Windows.Input.ICommand ChooseAllCommand { get; }
+  public System.Windows.Input.ICommand ChooseNoneCommand { get; }
+  public System.Windows.Input.ICommand OpenCommand { get; }
+  public System.Windows.Input.ICommand RemoveCommand { get; }
+  public System.Windows.Input.ICommand ToggleCommand { get; }
+  public bool HasError { get; }
+  public bool HasPreview { get; init; }
+  public bool HasPreviewPicture { get; }
+  public bool HasPreviewText { get; }
+  public bool HasRangeError { get; }
+  public bool IsBusy { get; }
+  public bool IsExpanded { get; set; }
+  public bool IsOpen { get; }
+  public bool NeedsPassword { get; }
+  public bool ReadsPictures { get; }
+  public bool ShowsPages { get; }
+  public bool ShowsPreview { get; }
+  public int ChosenCount { get; }
+  public int PageCount { get; }
+  public string Error { get; }
+  public string Mode { get; set; }
+  public string Name { get; }
+  public string PageRange { get; set; }
+  public string Password { get; set; }
+  public string PreviewNote { get; }
+  public string PreviewText { get; }
+  public string Problem { get; }
+  public string RangeError { get; }
+  public string Summary { get; }
+  public void Dispose()
 
 public sealed class Idrak.Maui.ViewModels.EffectChip : Idrak.Maui.ViewModels.ViewModel
   public EffectChip(string name, string summary, System.Windows.Input.ICommand toggle)
@@ -2458,8 +2541,10 @@ public sealed class Idrak.Maui.ViewModels.OcrViewModel : Idrak.Maui.ViewModels.V
   public Idrak.Maui.Abstractions.VisionReaderInfo? Model { get; }
   public Idrak.Maui.OcrLabOptions Options { get; }
   public Idrak.Maui.Photo? Photo { get; }
+  public Idrak.Maui.ViewModels.DocumentViewModel? Document { get; }
   public Idrak.Maui.ViewModels.VisionModelEntry? SelectedModel { get; set; }
   public Microsoft.Maui.Controls.ImageSource? PageSource { get; }
+  public Microsoft.Maui.Storage.IFilePicker? DocumentPicker { get; set; }
   public OcrViewModel(Idrak.Maui.Abstractions.IModelStore store, Idrak.Maui.Abstractions.IVisionReaderService readers, Idrak.Maui.Abstractions.IPermissionService permissions, Idrak.Maui.Abstractions.IShareService share, Idrak.Maui.IdrakMauiOptions options, Idrak.Maui.Abstractions.ISettingsStore settings, Idrak.Maui.OcrLabOptions? defaults = null, Microsoft.Maui.Dispatching.IDispatcher? dispatcher = null, Microsoft.Maui.ApplicationModel.DataTransfer.IClipboard? clipboard = null, Microsoft.Maui.Media.IMediaPicker? picker = null, System.TimeProvider? time = null)
   public System.Collections.ObjectModel.ObservableCollection<Idrak.Maui.ViewModels.LabSettingEntry> Settings { get; }
   public System.Collections.ObjectModel.ObservableCollection<Idrak.Maui.ViewModels.VisionModelEntry> VisionModels { get; }
@@ -2468,17 +2553,22 @@ public sealed class Idrak.Maui.ViewModels.OcrViewModel : Idrak.Maui.ViewModels.V
   public System.Threading.Tasks.Task<bool> CopyAsync()
   public System.Threading.Tasks.Task<bool> LoadModelAsync()
   public System.Threading.Tasks.Task<bool> OpenAsync(Idrak.Abstraction.Generation.ChatImage file, string name)
+  public System.Threading.Tasks.Task<bool> OpenDocumentAsync(Idrak.Maui.DocumentFile file)
+  public System.Threading.Tasks.Task<bool> PickDocumentAsync()
   public System.Threading.Tasks.Task<bool> PrepareAsync()
   public System.Threading.Tasks.Task<bool> ReadAsync()
+  public System.Threading.Tasks.Task<bool> ReadDocumentAsync()
   public System.Threading.Tasks.Task<bool> ShareAsync()
   public System.Threading.Tasks.Task<bool> TakePhotoAsync(bool camera)
   public System.Windows.Input.ICommand ApplySettingsCommand { get; }
   public System.Windows.Input.ICommand CopyCommand { get; }
   public System.Windows.Input.ICommand GoToModelsCommand { get; }
   public System.Windows.Input.ICommand OpenPermissionSettingsCommand { get; }
+  public System.Windows.Input.ICommand PickDocumentCommand { get; }
   public System.Windows.Input.ICommand PickPhotoCommand { get; }
   public System.Windows.Input.ICommand PrepareCommand { get; }
   public System.Windows.Input.ICommand ReadCommand { get; }
+  public System.Windows.Input.ICommand ReadDocumentCommand { get; }
   public System.Windows.Input.ICommand RefreshCommand { get; }
   public System.Windows.Input.ICommand ShareCommand { get; }
   public System.Windows.Input.ICommand StopCommand { get; }
@@ -2486,6 +2576,7 @@ public sealed class Idrak.Maui.ViewModels.OcrViewModel : Idrak.Maui.ViewModels.V
   public System.Windows.Input.ICommand ToggleSettingsCommand { get; }
   public bool ApplySettings()
   public bool HasCold { get; }
+  public bool HasDocument { get; }
   public bool HasError { get; }
   public bool HasNoPage { get; }
   public bool HasNoText { get; }
@@ -3100,6 +3191,9 @@ public class Idrak.Maui.Views.DevicesView : Idrak.Maui.Controls.AdaptiveView
   public DevicesView(Idrak.Maui.ViewModels.DevicesViewModel viewModel, System.IServiceProvider? services = null)
   public Idrak.Maui.ViewModels.DevicesViewModel ViewModel { get; }
   public override void Shown()
+
+public class Idrak.Maui.Views.DocumentPanel : Microsoft.Maui.Controls.ContentView
+  public DocumentPanel()
 
 public sealed class Idrak.Maui.Views.FailedView : Microsoft.Maui.Controls.ContentView
   public FailedView(string title, System.Exception error)

@@ -189,6 +189,13 @@ public sealed class IdrakMauiOptions
     public string? ChatKeyValueFormat { get; set; }
 
     /// <summary>
+    /// How the documents attached in Chat and Read text are read: <see cref="DocumentInputSettings"/> as "key=value" with ";"
+    /// between them ("dpi=200; max_pages=20"); null: the library's defaults (<see cref="DocumentInputOptions"/>). Taken by the
+    /// next document attached; each document's pages and what is given of them are chosen where it is attached.
+    /// </summary>
+    public string? DocumentInput { get; set; }
+
+    /// <summary>
     /// The window width, in device-independent units, from which the app shows its wide layout: the side rail and the
     /// pages in several columns or panes (the measured width of the window, so it follows rotation and split screen); below
     /// it, the bottom bar and one column. 840 by default.

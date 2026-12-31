@@ -347,6 +347,9 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             choices: ["default", .. KeyValueLayouts.Names.Order(StringComparer.Ordinal)]),
         new("chat_enter_sends", "Chat: Enter sends", "On a desktop keyboard, Enter sends the message and Shift+Enter makes a new line; off, Enter makes a new line and the send button sends. A phone's soft keyboard is not changed.",
             IdrakSettingKind.Choice, o => Text(o.ChatEnterSends), (o, t) => o.ChatEnterSends = Switch(t), placeholder: "on", choices: ["on", "off"]),
+        new("document_input", "Documents: how they are read", "Settings for the documents given to a model, with a message or in Read text (DocumentInputSettings, IDRAK_DOCUMENT_INPUT*), as key=value with ; between them: "
+                + $"{string.Join(", ", DocumentInputSettings.Names.Where(static n => n != "password"))}. Taken by the next document attached.",
+            IdrakSettingKind.Text, o => o.DocumentInput ?? "", (o, t) => o.DocumentInput = Documents(t), placeholder: "dpi=150; over_limit=refuse", group: "Documents"),
         .. TerminalSettings(),
     ];
 
@@ -415,6 +418,18 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
         {
             throw new FormatException(e.Message, e);
         }
+    }
+
+    // The document settings' text when it reads; a password is never kept here, in plain text.
+    private static string? Documents(string text)
+    {
+        if (text.Length == 0)
+        {
+            return null;
+        }
+
+        return DocumentFiles.Options(text).Document.Password is null ? text
+            : throw new FormatException("A password is not kept here: it is asked for where the document is attached.");
     }
 
     // "default" or "float32" is the library's own (null); a registered key/value layout otherwise.

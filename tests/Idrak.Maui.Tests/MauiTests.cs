@@ -133,6 +133,11 @@ internal static partial class MauiTests
         ("maui splash: the host lays the splash over Home (made underneath), back does nothing while it shows, and it is taken away when it has faded; off and an app that does not ask show none; the start-up steps run under it, the tabs made ahead and the device read", SplashHandOver),
         ("maui splash: it draws in light (the tile) and dark (the bare mark), stacked on a narrow window and side by side on a wide one, from the theme's colours, the names and the status line", SplashDraws),
         ("maui splash: a frame (the timeline moved, the view drawn) allocates nothing, across the animation, the status line's changes and both layouts", SplashNoAllocation),
+        ("maui documents: a document attached: its pages chosen by ranges and one by one, a page shown as its text or its picture by the mode, the small pictures drawn when the strip asks, the file closed (and the app's copy removed) when the last reader lets go", DocumentPages),
+        ("maui documents: a password asked for, a damaged file says why; the setting document_input read, wrong values and a password refused", DocumentRefused),
+        ("maui documents: in Chat: picked, its pages go before the message (text, a scan as its picture), the bubble says what was given and left out; asked again with the same pages; kept with the conversation; refused (a text model, the context window, a limit) with everything back in the composer", DocumentInChat),
+        ("maui documents: in Read text: a page read as a photo is, the chosen pages one after another under their headings, pages of text without a model, a document in the place of another", DocumentRead),
+        ("maui documents: the panel's colours and sizes are theme keys, both labs show it, and made over an open document it shows its pages, their choice and the page tapped", DocumentPanelTheme),
         ("maui settings: the splash's length, its timings and the system picture's size are settings (Layout and motion, found by the search), kept and read back; a bad value is refused", SplashSettings),
         ("public API: api/Idrak.Maui.txt matches the public surface of Idrak.Maui (IDRAK_UPDATE_API=1 rewrites it)", ApiSurfaceCurrent),
     ];

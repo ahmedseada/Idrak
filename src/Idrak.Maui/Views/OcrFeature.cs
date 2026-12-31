@@ -74,7 +74,7 @@ public sealed class OcrFeature : IMobileFeature
             services.GetService<ISettingsStore>() ?? new MemorySettingsStore(),
             services.GetService<OcrLabOptions>(),
             clipboard: services.GetService<IClipboard>(),
-            picker: services.GetService<IMediaPicker>());
+            picker: services.GetService<IMediaPicker>()) { DocumentPicker = services.GetService<IFilePicker>() };
     }
 
     /// <inheritdoc />

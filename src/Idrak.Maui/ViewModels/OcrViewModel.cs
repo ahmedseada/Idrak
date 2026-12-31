@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 using System.Windows.Input;
+using Idrak.Imaging;
 using Idrak.Maui.Abstractions;
 using Idrak.Models.Abstractions;
 using Idrak.Text.Generation;
@@ -50,8 +51,10 @@ public sealed class VisionModelEntry
 /// (refused with the limit named when it does not fit); the page handed to the reader as prepared (decoded and
 /// transformed once, rule 75); the answer streamed with its tokens per second, the text shown at most once a progress
 /// interval whatever the number of tokens; the first read after a load (cold) reported apart from the warm ones (rule 76);
-/// Stop keeps what came; the text copied or shared. The instruction, the pipeline and the reading options are settings
-/// (<see cref="OcrSettings"/>), the library's own where none is set.
+/// Stop keeps what came; the text copied or shared. A document (a PDF, or any format registered in
+/// <see cref="DocumentFormats"/>) is opened in place of a photo: its pages are chosen on their small pictures, one is shown
+/// and read as a photo is, or the chosen ones are read one after another. The instruction, the pipeline and the reading
+/// options are settings (<see cref="OcrSettings"/>), the library's own where none is set.
 /// </summary>
 public sealed class OcrViewModel : ViewModel
 {
@@ -86,6 +89,7 @@ public sealed class OcrViewModel : ViewModel
     private string _pipeline;
     private string _modelStatus = "", _modelsText = "", _photoText = "", _pageText = "", _text = "", _liveText = "", _coldText = "", _warmText = "";
     private string _status = "", _error = "", _settingsMessage = "";
+    private DocumentViewModel? _document;
 
     /// <summary>The page over the app's services; <paramref name="clipboard"/> and <paramref name="picker"/> are MAUI's own when null.</summary>
     /// <param name="store">The model store.</param>
@@ -126,6 +130,8 @@ public sealed class OcrViewModel : ViewModel
 
         TakePhotoCommand = new Command(async () => await TakePhotoAsync(camera: true));
         PickPhotoCommand = new Command(async () => await TakePhotoAsync(camera: false));
+        PickDocumentCommand = new Command(async () => await PickDocumentAsync());
+        ReadDocumentCommand = new Command(async () => await ReadDocumentAsync());
         PrepareCommand = new Command(async () => await PrepareAsync());
         ReadCommand = new Command(async () => await ReadAsync());
         StopCommand = new Command(Stop);
@@ -228,6 +234,22 @@ public sealed class OcrViewModel : ViewModel
 
     /// <summary>The photo opened, or null.</summary>
     public Photo? Photo => _photo;
+
+    /// <summary>The document open, or null.</summary>
+    public DocumentViewModel? Document
+    {
+        get => _document;
+        private set
+        {
+            if (SetProperty(ref _document, value))
+            {
+                OnPropertyChanged(nameof(HasDocument));
+            }
+        }
+    }
+
+    /// <summary>Whether a document is open (or waits for its password).</summary>
+    public bool HasDocument => Document is not null;
 
     /// <summary>The preprocessing pipeline's text (kept in the settings when the page is prepared).</summary>
     public string Pipeline
@@ -406,7 +428,7 @@ public sealed class OcrViewModel : ViewModel
     public string Prompt => _options.Prompt ?? OcrSettings.LibraryPrompt;
 
     /// <summary>The formats the library reads, for the page.</summary>
-    public string Formats => $"The library's own codecs read {Photos.Readable()} (not HEIC).";
+    public string Formats => $"The library's own codecs read {Photos.Readable()} (not HEIC), and documents: {DocumentFiles.Readable()}.";
 
     /// <summary>How many times the streaming text was handed to the UI thread (each a UI update), for the batching's measure.</summary>
     public int UiUpdates { get; private set; }
@@ -419,6 +441,15 @@ public sealed class OcrViewModel : ViewModel
 
     /// <summary>Picks a photo from the gallery.</summary>
     public ICommand PickPhotoCommand { get; }
+
+    /// <summary>Picks a document (a PDF, or any registered format).</summary>
+    public ICommand PickDocumentCommand { get; }
+
+    /// <summary>Reads the chosen pages of the document, one after another (<see cref="ReadDocumentAsync"/>).</summary>
+    public ICommand ReadDocumentCommand { get; }
+
+    /// <summary>What picks a document; null: MAUI's file picker.</summary>
+    public IFilePicker? DocumentPicker { get; set; }
 
     /// <summary>Runs the pipeline on the photo and shows the page as the model will see it.</summary>
     public ICommand PrepareCommand { get; }
@@ -586,6 +617,211 @@ public sealed class OcrViewModel : ViewModel
         return await PrepareAsync().ConfigureAwait(true);
     }
 
+    /// <summary>Picks a document and opens it (<see cref="OpenDocumentAsync"/>); false when none was picked or it does not open.</summary>
+    public async Task<bool> PickDocumentAsync()
+    {
+        if (!IsIdle)
+        {
+            return false;
+        }
+
+        Error = "";
+        IsPermissionRefused = false;
+        try
+        {
+            return await DocumentFiles.PickAsync(DocumentPicker).ConfigureAwait(true) is { } file && await OpenDocumentAsync(file).ConfigureAwait(true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Error = e.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Opens the document <paramref name="file"/> in place of the one open, its pages given as pictures unless the app's
+    /// document setting (<see cref="IdrakMauiOptions.DocumentInput"/>) or the document's own choice says otherwise, and shows
+    /// its first page. False when it does not open: it stays with why, so a password can be given.
+    /// </summary>
+    public async Task<bool> OpenDocumentAsync(DocumentFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (!IsIdle)
+        {
+            return false;
+        }
+
+        Error = "";
+        DocumentInputOptions reading;
+        try
+        {
+            reading = DocumentFiles.Options(_app.DocumentInput, DocumentInputModes.Images);
+        }
+        catch (FormatException e)
+        {
+            Error = $"The document setting: {e.Message}";
+            return false;
+        }
+
+        CloseDocument();
+        var document = new DocumentViewModel(file, reading, _dispatcher, _options.PreviewPixels) { HasPreview = false, Removed = _ => CloseDocument(), PageRead = ShowPageAsync };
+        document.Opened = () => document.Pages.Count > 0 ? document.SelectAsync(document.Pages[0]) : Task.CompletedTask;
+        Document = document;
+        return await document.OpenAsync().ConfigureAwait(true);
+    }
+
+    // The document let go of: its file is closed when the last work on it ends.
+    private void CloseDocument()
+    {
+        var closed = Document;
+        Document = null;
+        closed?.Dispose();
+    }
+
+    // A page of the document shown: its picture becomes the page to read, as a photo does; a page given as its own text shows it.
+    private async Task ShowPageAsync(DocumentInputPage page, TimeSpan took)
+    {
+        if (!IsIdle || Document is not { } document)
+        {
+            return;
+        }
+
+        if (page.Picture is not null)
+        {
+            await UsePageAsync(document.Name, page, took).ConfigureAwait(true);
+            return;
+        }
+
+        (_photo, _prepared, _preparedFor) = (null, null, null);
+        PageSource = null;
+        PageText = "";
+        PhotoText = document.PreviewNote;
+        if (page.Text is { } text)
+        {
+            Text = text;
+            LiveText = "";
+            Status = "The page's own text: no model is needed. Choose images for the model to read its picture.";
+        }
+    }
+
+    // A page's picture as the page to read: decoded already, encoded once for the request, then through the pipeline.
+    private async Task<bool> UsePageAsync(string name, DocumentInputPage page, TimeSpan took)
+    {
+        var file = await Task.Run(() => page.Image!).ConfigureAwait(true);
+        _photo = new Photo($"{name}, page {page.Number.ToString(CultureInfo.InvariantCulture)}", file, page.Picture!, ChatImageDecoder.FormatOf(file) ?? ImageSettings.Png, 1, took);
+        (_prepared, _preparedFor) = (null, null);
+        PhotoText = _photo.Describe();
+        return await PrepareAsync().ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// Reads the chosen pages of the document in order: a page given as its picture by the reader, as <see cref="ReadAsync"/>
+    /// reads a photo; one given as its own text as it stands, without a model. The text grows page by page, each under its
+    /// heading; a page that is left out is named. Stop keeps what came. True when every page was read (or it was stopped).
+    /// </summary>
+    public async Task<bool> ReadDocumentAsync()
+    {
+        if (!IsIdle)
+        {
+            return false;
+        }
+
+        Error = "";
+        if (Document is not { } document)
+        {
+            Error = "Open a document first.";
+            return false;
+        }
+
+        using var hold = document.Hold();
+        if (hold is null || document.Problem.Length > 0)
+        {
+            Error = document.Problem;
+            return false;
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        _cancellation = cancellation;
+        IsReading = true;
+        Text = "";
+        LiveText = "";
+        int given = 0;
+        var left = new List<int>();
+        IEnumerator<DocumentInputPage>? pages = null;
+        try
+        {
+            var input = document.Input();
+            bool alone = input.SelectedCount == 1;
+            string before = "";
+            pages = input.Read(cancellation.Token).GetEnumerator();
+            while (!cancellation.IsCancellationRequested)
+            {
+                Status = string.Create(CultureInfo.InvariantCulture, $"{document.Name}: page {given + left.Count + 1:N0} of {input.SelectedCount:N0}…");
+                long start = _time.GetTimestamp();
+                if (!await Task.Run(pages.MoveNext).ConfigureAwait(true))
+                {
+                    break;
+                }
+
+                var page = pages.Current;
+                string heading = input.HeadingOf(page, alone);
+                before += heading.Length == 0 ? "" : heading + "\n";
+                if (page.Picture is not null)
+                {
+                    if (SelectedModel is not { } model)
+                    {
+                        Status = "";
+                        Error = NoModel();
+                        return false;
+                    }
+
+                    if (!await UsePageAsync(document.Name, page, _time.GetElapsedTime(start)).ConfigureAwait(true)
+                        || await ReadPageAsync(model, _photo!, _prepared!, before, cancellation.Token).ConfigureAwait(true) is not { } read)
+                    {
+                        Status = "";
+                        return false;                                            // said why
+                    }
+
+                    before += read + "\n\n";
+                    given++;
+                }
+                else if (page.Text is { } text)
+                {
+                    before += text + "\n\n";
+                    Text = before.TrimEnd();
+                    given++;
+                }
+                else
+                {
+                    left.Add(page.Number);
+                    before += $"({(page.Notes is [{ } why, ..] ? why.Detail : "left out")})\n\n";
+                    Text = before.TrimEnd();
+                }
+            }
+
+            Status = string.Create(CultureInfo.InvariantCulture, $"{(cancellation.IsCancellationRequested ? "Stopped" : "Read")}: {given:N0} page{(given == 1 ? "" : "s")} of {document.Name}")
+                + (left.Count > 0 ? $"; left out: {DocumentPageRanges.Format(left)}." : ".");
+            return given > 0;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            Status = "Stopped: what came so far is kept.";
+            return given > 0;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            Status = "";
+            Error = e is DocumentInputException ? e.Message : $"{document.Name}: {e.Message}";
+            return false;
+        }
+        finally
+        {
+            pages?.Dispose();
+            _cancellation = null;
+            IsReading = false;
+        }
+    }
+
     /// <summary>
     /// Runs the pipeline's text on the decoded photo once (never decoding it again; the photo itself when the pipeline is
     /// empty) and shows the page as the model will see it, its picture shrunk for the screen and made once; the pipeline is
@@ -679,6 +915,23 @@ public sealed class OcrViewModel : ViewModel
             return false;
         }
 
+        using var cancellation = new CancellationTokenSource();
+        _cancellation = cancellation;
+        IsReading = true;
+        try
+        {
+            return await ReadPageAsync(model, photo, prepared, "", cancellation.Token).ConfigureAwait(true) is not null;
+        }
+        finally
+        {
+            _cancellation = null;
+            IsReading = false;
+        }
+    }
+
+    // One prepared page read, its text shown after `before` (the pages before it) as it streams; its text, or null and why (Error).
+    private async Task<string?> ReadPageAsync(VisionModelEntry model, Photo photo, ImageData prepared, string before, CancellationToken cancellationToken)
+    {
         ImageReadRequest request;
         try
         {
@@ -687,38 +940,30 @@ public sealed class OcrViewModel : ViewModel
         catch (ArgumentException e)
         {
             Error = e.Message;
-            return false;
+            return null;
         }
 
         var load = LoadRequest(model);
-        using var cancellation = new CancellationTokenSource();
-        _cancellation = cancellation;
-        IsReading = true;
-        Text = "";
+        Text = before;
         LiveText = "";
         Status = $"Reading {photo.Name} with {model.Title}…";
         try
         {
-            var read = await Task.Run(() => Stream(load, request, prepared, cancellation.Token), CancellationToken.None).ConfigureAwait(true);
+            var read = await Task.Run(() => Stream(load, request, prepared, cancellationToken), CancellationToken.None).ConfigureAwait(true);
             if (read.Info is { } loaded)
             {
                 Show(loaded, loaded: true);                                     // memory pressure had taken it: loaded again for this read,
                 _readsSinceLoad = 1;                                            // which is the cold one
             }
 
-            Report(read);
-            return true;
+            Report(read, before);
+            return read.Text;
         }
         catch (Exception e)
         {
             Status = "";
             Error = ChatViewModel.Explain(e, model.Title);
-            return false;
-        }
-        finally
-        {
-            _cancellation = null;
-            IsReading = false;
+            return null;
         }
     }
 
@@ -967,8 +1212,8 @@ public sealed class OcrViewModel : ViewModel
         });
     }
 
-    // After the read: the text as the reader finished it, the live line's last word, the cold or warm line.
-    private void Report(Reading read)
+    // After the read: the text as the reader finished it (after the pages `before` it), the live line's last word, the cold or warm line.
+    private void Report(Reading read, string before)
     {
         var stats = read.Stats;
         int tokens = stats?.GeneratedTokens ?? read.Generated;
@@ -982,7 +1227,7 @@ public sealed class OcrViewModel : ViewModel
         {
             if (!read.Stopped && read.Text.Length > 0)
             {
-                Text = read.Text;                                               // the reader's own answer, trimmed
+                Text = before + read.Text;                                      // the reader's own answer, trimmed
             }
 
             LiveText = speed + tail;

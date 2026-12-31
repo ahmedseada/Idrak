@@ -3,7 +3,10 @@
 
 namespace Idrak.Maui.Abstractions;
 
-/// <summary>A chat kept between runs: its messages (user and assistant, their text and reasoning) and when it last changed.</summary>
+/// <summary>
+/// A chat kept between runs: its messages (user and assistant, their text and reasoning; what was asked is a message's last
+/// text, the pages of documents given with it the parts before) and when it last changed.
+/// </summary>
 /// <param name="Id">Its id (a file name's worth of letters and digits).</param>
 /// <param name="Title">Its title (its first question, shortened).</param>
 /// <param name="Updated">When it last changed.</param>

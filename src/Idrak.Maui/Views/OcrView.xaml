@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
   Read text, the OCR lab (the design's visual language for the Vision tab): the photo first and large
-  (the page as the model sees it, after the preprocessing steps), the camera and the gallery, the reader chip, the answer
+  (the page as the model sees it, after the preprocessing steps), the camera, the gallery and documents, the reader chip, the answer
   streamed with its tokens per second, Stop, copy and share. A wide window: the photo on the left, the answer on the
   right. Theme keys only.
 -->
@@ -49,6 +49,11 @@
                     <Button Text="Take a photo" Command="{Binding TakePhotoCommand}" IsEnabled="{Binding IsIdle}" Style="{DynamicResource IdrakWideGradientButton}" />
                     <Button Grid.Column="1" Text="From the gallery" Command="{Binding PickPhotoCommand}" IsEnabled="{Binding IsIdle}" Style="{DynamicResource IdrakSecondaryButton}" />
                 </Grid>
+                <Button Text="Open a document" Command="{Binding PickDocumentCommand}" IsEnabled="{Binding IsIdle}" Style="{DynamicResource IdrakSecondaryButton}" />
+                <VerticalStackLayout IsVisible="{Binding HasDocument}" Spacing="{DynamicResource IdrakSpacingSmall}">
+                    <views:DocumentPanel BindingContext="{Binding Document}" />
+                    <Button Text="Read the chosen pages" Command="{Binding ReadDocumentCommand}" IsEnabled="{Binding IsIdle}" Style="{DynamicResource IdrakGradientButton}" />
+                </VerticalStackLayout>
                 <Button Text="Allow the camera" Command="{Binding OpenPermissionSettingsCommand}" IsVisible="{Binding IsPermissionRefused}" Style="{DynamicResource IdrakSecondaryButton}" />
 
                 <!-- Preprocessing (optional). -->
@@ -87,7 +92,7 @@
                         <Label Text="{Binding Prompt, StringFormat='Asked: {0}'}" Style="{DynamicResource IdrakMicro}" />
                         <Label Text="{Binding Text}" IsVisible="{Binding HasText}" Style="{DynamicResource IdrakBody}" />
                         <ctl:CaretView IsBlinking="{Binding IsReading}" />
-                        <Label Text="Nothing read yet: take a photo, then Read." IsVisible="{Binding HasNoText}" Style="{DynamicResource IdrakCaption}" />
+                        <Label Text="Nothing read yet: take a photo or open a document, then Read." IsVisible="{Binding HasNoText}" Style="{DynamicResource IdrakCaption}" />
                         <HorizontalStackLayout Spacing="{DynamicResource IdrakSpacingTile}">
                             <Border Style="{DynamicResource IdrakRatePill}" IsVisible="{Binding IsReading}">
                                 <HorizontalStackLayout Spacing="{DynamicResource IdrakSpacingSmall}">

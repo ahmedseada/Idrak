@@ -12,7 +12,8 @@ namespace Idrak.Maui;
 /// <summary>
 /// The Chat lab's conversations kept as files, one JSON file a chat in <see cref="Folder"/> (the app's own storage by
 /// default: <c>conversations</c> beside the cache), written whole to a temporary file and moved over the old one, so a
-/// chat is never half written. Only the text of the messages is kept (user and assistant, and the reasoning).
+/// chat is never half written. Only the text of the messages is kept (user and assistant, and the reasoning; the text of
+/// the documents given with a message apart from what was asked, their pictures not).
 /// </summary>
 public sealed class FileConversationStore : IConversationStore
 {
@@ -62,7 +63,7 @@ public sealed class FileConversationStore : IConversationStore
             Title = conversation.Title,
             Updated = conversation.Updated,
             Model = conversation.Model,
-            Messages = [.. conversation.Messages.Select(m => new StoredMessage { Role = m.Role, Content = m.Content, Thinking = m.Thinking })],
+            Messages = [.. conversation.Messages.Select(m => new StoredMessage { Role = m.Role, Content = ConversationText.Said(m), Before = ConversationText.Before(m), Thinking = m.Thinking })],
         };
         lock (_gate)
         {
@@ -108,12 +109,20 @@ public sealed class FileConversationStore : IConversationStore
             var stored = JsonSerializer.Deserialize(stream, ConversationJson.Default.StoredConversation);
             return stored is null || string.IsNullOrEmpty(stored.Id) ? null
                 : new ChatConversation(stored.Id, stored.Title ?? "", stored.Updated, stored.Model,
-                    [.. (stored.Messages ?? []).Select(m => new ChatMessage(m.Role ?? "user", m.Content ?? "", string.IsNullOrEmpty(m.Thinking) ? null : m.Thinking))]);
+                    [.. (stored.Messages ?? []).Select(Message)]);
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;                                                         // a file that does not read is not listed
         }
+    }
+
+    private static ChatMessage Message(StoredMessage stored)
+    {
+        string? thinking = string.IsNullOrEmpty(stored.Thinking) ? null : stored.Thinking;
+        return stored.Before is { Count: > 0 } before
+            ? new ChatMessage(stored.Role ?? "user", (IReadOnlyList<ChatPart>)[.. before.Select(static t => new ChatText(t)), new ChatText(stored.Content ?? "")], thinking)
+            : new ChatMessage(stored.Role ?? "user", stored.Content ?? "", thinking);
     }
 }
 
@@ -158,7 +167,7 @@ public static class ConversationText
     public static ConversationSummary Summary(ChatConversation chat)
     {
         ArgumentNullException.ThrowIfNull(chat);
-        string last = chat.Messages.Count == 0 ? "" : chat.Messages[^1].Content.Trim().Split('\n')[0].Trim();
+        string last = chat.Messages.Count == 0 ? "" : Said(chat.Messages[^1]).Trim().Split('\n')[0].Trim();
         return new ConversationSummary(chat.Id, chat.Title, chat.Updated, last.Length <= 80 ? last : last[..79] + "…", chat.Model);
     }
 
@@ -182,6 +191,42 @@ public static class ConversationText
         var today = now.ToLocalTime().Date;
         return day == today ? "Today" : day == today.AddDays(-1) ? "Yesterday" : day > today.AddDays(-7) ? "This week" : "Earlier";
     }
+
+    /// <summary>What was said in <paramref name="message"/>: its last text, without the pages of documents given before it.</summary>
+    public static string Said(ChatMessage message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        if (message.Role != "user")
+        {
+            return message.Content;
+        }
+
+        for (int i = message.Parts.Count - 1; i >= 0; i--)
+        {
+            if (message.Parts[i] is ChatText text)
+            {
+                return text.Text;
+            }
+        }
+
+        return "";
+    }
+
+    // The texts before what was said (documents' pages), or null when there are none.
+    internal static List<string>? Before(ChatMessage message)
+    {
+        if (message.Role != "user" || message.Parts.Count < 2)
+        {
+            return null;
+        }
+
+        List<string> texts = [.. message.Parts.OfType<ChatText>().Select(static t => t.Text)];
+        return texts.Count < 2 ? null : texts[..^1];
+    }
+
+    // What a kept message was given beside what was said, for its bubble: "with 5,210 characters of documents"; or "".
+    internal static string Given(ChatMessage message) => Before(message) is { } before
+        ? string.Create(CultureInfo.InvariantCulture, $"With {before.Sum(static t => (long)t.Length):N0} characters of documents") : "";
 
     // An id is letters, digits and dashes only, so it never names a path outside the store's folder.
     internal static string CheckId(string id)
@@ -212,6 +257,9 @@ internal sealed class StoredMessage
     public string? Role { get; set; }
 
     public string? Content { get; set; }
+
+    // The texts given before the content: the pages of documents attached to it.
+    public List<string>? Before { get; set; }
 
     public string? Thinking { get; set; }
 }

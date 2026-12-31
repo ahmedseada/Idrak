@@ -69,6 +69,7 @@ public sealed class ChatBubble : ViewModel
     private string _rate = "", _tokens = "", _first = "", _live = "";
     private double _thinkingSeconds;
     private bool _streaming, _expanded, _canRegenerate;
+    private string _attachments = "";
 
     internal ChatBubble(string role, string text, Func<string, Task> copy, string model = "", ICommand? regenerate = null, ICommand? stop = null)
     {
@@ -190,6 +191,22 @@ public sealed class ChatBubble : ViewModel
         get => _text;
         private set => SetProperty(ref _text, value);
     }
+
+    /// <summary>The documents given with the message, a line each: what of them the model was given and what was left out; or "".</summary>
+    public string Attachments
+    {
+        get => _attachments;
+        internal set
+        {
+            if (SetProperty(ref _attachments, value))
+            {
+                OnPropertyChanged(nameof(HasAttachments));
+            }
+        }
+    }
+
+    /// <summary>Whether documents were given with the message.</summary>
+    public bool HasAttachments => Attachments.Length > 0;
 
     /// <summary>The model's reasoning so far, or "".</summary>
     public string Thinking
@@ -326,6 +343,7 @@ public sealed class ChatViewModel : ViewModel
     private string _firstTokenText = "";
     private double _liveRate;
     private int _liveTokens;
+    private bool _readsPictures = true;                                         // until a loaded model says otherwise
 
     /// <summary>A chat over <paramref name="store"/>'s models, loaded by <paramref name="chats"/>, with <paramref name="options"/>' settings.</summary>
     /// <param name="store">The model store.</param>
@@ -364,6 +382,8 @@ public sealed class ChatViewModel : ViewModel
         RefreshCommand = new Command(async () => await RefreshAsync());
         GoToModelsCommand = new Command(async () => await (OpenModels?.Invoke() ?? Task.CompletedTask));
         _conversationId = ConversationText.NewId(_time.GetUtcNow());
+        AttachDocumentCommand = new Command(async () => await PickDocumentAsync());
+        Documents.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasDocuments));
         RegenerateCommand = new Command(async () => await RegenerateAsync());
         SuggestCommand = new Command<string>(async text =>
         {
@@ -843,7 +863,7 @@ public sealed class ChatViewModel : ViewModel
         foreach (var message in chat.Messages.Where(m => m.Role is "user" or "assistant"))
         {
             _history.Add(message);
-            var bubble = new ChatBubble(message.Role, message.Content, CopyAsync, ShortName(chat.Model ?? ""), RegenerateCommand);
+            var bubble = new ChatBubble(message.Role, ConversationText.Said(message), CopyAsync, ShortName(chat.Model ?? ""), RegenerateCommand) { Attachments = ConversationText.Given(message) };
             if (message.Thinking is { Length: > 0 } thinking)
             {
                 bubble.Append("", thinking);
@@ -881,8 +901,8 @@ public sealed class ChatViewModel : ViewModel
     }
 
     /// <summary>
-    /// Asks the last question again: the last answer and its question leave the chat, and the question is sent anew. False
-    /// while an answer streams or when there is no answer to replace.
+    /// Asks the last question again: the last answer and its question leave the chat, and the question is sent anew (with the
+    /// pages of its documents as they were read then). False while an answer streams or when there is no answer to replace.
     /// </summary>
     public async Task<bool> RegenerateAsync()
     {
@@ -891,13 +911,21 @@ public sealed class ChatViewModel : ViewModel
             return false;
         }
 
-        string question = _history[^2].Content;
+        if (SelectedModel is not { } model)
+        {
+            Error = NoModel;
+            return false;
+        }
+
+        var question = _history[^2];
+        string attachments = Messages[^2].Attachments;
         _history.RemoveRange(_history.Count - 2, 2);
         Messages.RemoveAt(Messages.Count - 1);
         Messages.RemoveAt(Messages.Count - 1);
-        Draft = question;
-        return await SendAsync().ConfigureAwait(true);
+        return await AskAsync(model, question, attachments, []).ConfigureAwait(true);
     }
+
+    private const string NoModel = "Choose a model first, or pull one in Models.";
 
     private static string ShortName(string id) => id.Length == 0 ? "" : id[(id.TrimEnd('/').LastIndexOf('/') + 1)..];
 
@@ -920,7 +948,7 @@ public sealed class ChatViewModel : ViewModel
 
         try
         {
-            string first = _history.FirstOrDefault(m => m.Role == "user")?.Content ?? "Chat";
+            string first = _history.FirstOrDefault(m => m.Role == "user") is { } question ? ConversationText.Said(question) : "Chat";
             var conversation = new ChatConversation(_conversationId, ConversationText.Title(first), _time.GetUtcNow(), SelectedModel?.Model.Id, [.. _history]);
             _conversations.Save(conversation);
             var summary = ConversationText.Summary(conversation);                // the one chat kept, changed in the list read before: no file read again
@@ -1023,6 +1051,65 @@ public sealed class ChatViewModel : ViewModel
 
     /// <summary>The conversation's bubbles, oldest first.</summary>
     public ObservableCollection<ChatBubble> Messages { get; } = [];
+
+    /// <summary>The documents the next message takes along, in order: each page's text or picture goes before its text.</summary>
+    public ObservableCollection<DocumentViewModel> Documents { get; } = [];
+
+    /// <summary>Whether the next message has documents.</summary>
+    public bool HasDocuments => Documents.Count > 0;
+
+    /// <summary>Picks a document for the next message (<see cref="PickDocumentAsync"/>).</summary>
+    public ICommand AttachDocumentCommand { get; }
+
+    /// <summary>What picks a document; null: MAUI's file picker.</summary>
+    public IFilePicker? DocumentPicker { get; set; }
+
+    /// <summary>Picks a document (a PDF, or any registered format) for the next message; false when none was picked or it does not open.</summary>
+    public async Task<bool> PickDocumentAsync()
+    {
+        Error = "";
+        try
+        {
+            return await DocumentFiles.PickAsync(DocumentPicker).ConfigureAwait(true) is { } file && await AttachDocumentAsync(file).ConfigureAwait(true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Error = e.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Attaches the document <paramref name="file"/> to the next message, read as the app's document setting says
+    /// (<see cref="IdrakMauiOptions.DocumentInput"/>); false when it does not open: it stays attached with why, so a password
+    /// can be given, and no message is sent until it opens or is taken off.
+    /// </summary>
+    public async Task<bool> AttachDocumentAsync(DocumentFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        DocumentInputOptions reading;
+        try
+        {
+            reading = DocumentFiles.Options(_options.DocumentInput);
+        }
+        catch (FormatException e)
+        {
+            Error = $"The document setting: {e.Message}";
+            return false;
+        }
+
+        var document = new DocumentViewModel(file, reading, _dispatcher) { ReadsPictures = _readsPictures, Removed = TakeOff };
+        Documents.Add(document);
+        return await document.OpenAsync().ConfigureAwait(true);
+    }
+
+    private void TakeOff(DocumentViewModel document)
+    {
+        if (Documents.Remove(document))
+        {
+            document.Dispose();
+        }
+    }
 
     /// <summary>Whether a model is loading.</summary>
     public bool IsLoading
@@ -1377,6 +1464,12 @@ public sealed class ChatViewModel : ViewModel
         try
         {
             using var lease = await _chats.AcquireAsync(request).ConfigureAwait(true);
+            _readsPictures = lease.Chat.PartKinds.Contains(ChatParts.Image);
+            foreach (var document in Documents)
+            {
+                document.ReadsPictures = _readsPictures;
+            }
+
             Show(lease.Info, lease.Loaded);
             return true;
         }
@@ -1395,7 +1488,9 @@ public sealed class ChatViewModel : ViewModel
     /// <summary>
     /// Sends <see cref="Draft"/> and streams the answer into a new bubble (on a worker thread, the bubble updated at most once
     /// a progress interval); true when it ended (or was stopped) with an answer. The model is acquired for the answer only,
-    /// so between answers memory pressure may take it (the next answer loads it again and is reported cold).
+    /// so between answers memory pressure may take it (the next answer loads it again and is reported cold). The pages of
+    /// <see cref="Documents"/> are read first and go before the text, measured against the model's context window; when they
+    /// cannot be given (too many pages, nothing the model reads) the message is not sent: it stays in the draft and they stay attached.
     /// </summary>
     public async Task<bool> SendAsync()
     {
@@ -1407,14 +1502,56 @@ public sealed class ChatViewModel : ViewModel
 
         if (SelectedModel is not { } model)
         {
-            Error = "Choose a model first, or pull one in Models.";
+            Error = NoModel;
             return false;
         }
 
+        foreach (var attached in Documents)
+        {
+            if (attached.Problem is { Length: > 0 } problem)
+            {
+                Error = problem;
+                return false;
+            }
+        }
+
+        DocumentViewModel[] documents = [.. Documents];
+        Documents.Clear();
         Draft = "";
+        bool answered = await AskAsync(model, new ChatMessage("user", text), string.Join('\n', documents.Select(static d => $"{d.Name} ({d.Summary})")), documents).ConfigureAwait(true);
+        for (int i = 0; i < documents.Length; i++)
+        {
+            if (answered)
+            {
+                documents[i].Dispose();
+            }
+            else
+            {
+                Documents.Insert(i, documents[i]);                              // to choose fewer pages and send again
+            }
+        }
+
+        if (!answered && documents.Length > 0 && Draft.Length == 0)
+        {
+            Draft = text;
+            if (Messages.Count > 1 && Messages[^1].Text.Length == 0)            // nothing came: the message is back in the composer, not also above it
+            {
+                Messages.RemoveAt(Messages.Count - 1);
+                Messages.RemoveAt(Messages.Count - 1);
+                MarkLast();
+            }
+        }
+
+        return answered;
+    }
+
+    // Sends `question`, the pages of `documents` before its text, and streams the answer: the bubbles, the history, the request.
+    private async Task<bool> AskAsync(ChatModelChoice model, ChatMessage question, string attachments, DocumentViewModel[] documents)
+    {
         Error = "";
         Status = "";
-        Messages.Add(new ChatBubble("user", text, CopyAsync));
+        var asked = new ChatBubble("user", ConversationText.Said(question), CopyAsync) { Attachments = attachments };
+        Messages.Add(asked);
         var bubble = new ChatBubble("assistant", "", CopyAsync, ShortName(model.Title), RegenerateCommand, StopCommand) { IsStreaming = true };
         Messages.Add(bubble);
         MarkLast();
@@ -1425,7 +1562,7 @@ public sealed class ChatViewModel : ViewModel
 
         RateHistory = [];
         OnPropertyChanged(nameof(RateHistory));
-        _history.Add(new ChatMessage("user", text));
+        _history.Add(question);
         var generation = ReplyGeneration();
         var request = new ChatRequest(RequestMessages(), Think: HasThinkingSwitch ? Thinking : _reply.Thinking ?? _options.ChatThinking, Options: generation)
         {
@@ -1439,13 +1576,14 @@ public sealed class ChatViewModel : ViewModel
         ScrollToEndRequested?.Invoke(this, EventArgs.Empty);
         try
         {
-            var answer = await Task.Run(() => StreamAsync(load, request, bubble, cancellation.Token), CancellationToken.None).ConfigureAwait(true);
+            var answer = await Task.Run(() => StreamAsync(load, request, documents, asked, bubble, cancellation.Token), CancellationToken.None).ConfigureAwait(true);
             if (answer.Info is { } loaded)
             {
                 Show(loaded, loaded: true);                                     // memory pressure had taken it: loaded again for this answer,
                 _answersSinceLoad = 1;                                          // which is the cold one
             }
 
+            _history[^1] = answer.Question;                                     // with its documents' pages, for the questions after it
             _history.Add(answer.Message);
             Report(answer, bubble);
             Keep();
@@ -1453,6 +1591,7 @@ public sealed class ChatViewModel : ViewModel
         }
         catch (Exception e)
         {
+            Status = "";
             Error = Explain(e, model.Title);
             _history.RemoveAt(_history.Count - 1);                              // no answer: the history does not keep the question unanswered
 
@@ -1512,7 +1651,7 @@ public sealed class ChatViewModel : ViewModel
         string first = error.Message.Split('\n')[0].Trim();
         return error switch
         {
-            ModelDoesNotFitException => first,
+            ModelDoesNotFitException or DocumentInputException => first,
             NotRegisteredException missing => $"{model}: '{missing.Name}' is not registered in {missing.Registry} (registered: "
                 + $"{(missing.Registered.Count == 0 ? "none" : string.Join(", ", missing.Registered))}). The app registers the families it shows, each plug-in by its own Register call. {first}",
             OperationCanceledException => "Stopped.",
@@ -1555,9 +1694,14 @@ public sealed class ChatViewModel : ViewModel
     }
 
     // On a worker thread: the answer, its pieces gathered and handed to the UI thread at most once a progress interval.
-    private async Task<Answer> StreamAsync(ChatLoadRequest load, ChatRequest request, ChatBubble bubble, CancellationToken cancellationToken)
+    private async Task<Answer> StreamAsync(ChatLoadRequest load, ChatRequest request, DocumentViewModel[] documents, ChatBubble asked, ChatBubble bubble, CancellationToken cancellationToken)
     {
         using var lease = await _chats.AcquireAsync(load, cancellationToken).ConfigureAwait(false);
+        if (documents.Length > 0)
+        {
+            request = await ReadAsync(documents, lease.Chat, request, asked, cancellationToken).ConfigureAwait(false);
+        }
+
         bool cold = lease.Loaded || _answersSinceLoad == 0;
         lock (_pending)
         {
@@ -1620,7 +1764,58 @@ public sealed class ChatViewModel : ViewModel
         _answersSinceLoad++;
         double thinking = thinkStart == 0 ? 0 : _time.GetElapsedTime(thinkStart, thinkEnd == 0 ? _time.GetTimestamp() : thinkEnd).TotalSeconds;
         var firstToken = first == 0 ? TimeSpan.Zero : _time.GetElapsedTime(start, first);
-        return new Answer(message, final?.Stats, final?.Generated ?? _generated, cold, stopped, _time.GetElapsedTime(start), lease.Loaded ? lease.Info : null, thinking, firstToken);
+        return new Answer(request.Messages[^1], message, final?.Stats, final?.Generated ?? _generated, cold, stopped, _time.GetElapsedTime(start), lease.Loaded ? lease.Info : null, thinking, firstToken);
+    }
+
+    // On a worker thread: the request with the pages of `documents` before its last message's text, how far said in the
+    // status; the user's bubble then says what was given and what was left out.
+    private async Task<ChatRequest> ReadAsync(DocumentViewModel[] documents, IChatModel chat, ChatRequest request, ChatBubble asked, CancellationToken cancellationToken)
+    {
+        var holds = new IDisposable?[documents.Length];
+        try
+        {
+            var inputs = new DocumentInput[documents.Length];
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                holds[i] = documents[i].Hold() ?? throw new InvalidOperationException($"{documents[i].Name} was closed.");
+                inputs[i] = documents[i].Input();
+            }
+
+            var contents = await ChatDocuments.ReadAsync(inputs, chat, request, new PageProgress(this), cancellationToken).ConfigureAwait(false);
+            string given = string.Join('\n', contents.SelectMany(static c => c.Report.Lines()));
+            Post(() =>
+            {
+                asked.Attachments = given;
+                Status = "";
+            });
+            var question = request.Messages[^1];
+            return request with { Messages = [.. request.Messages.Take(request.Messages.Count - 1), question with { Parts = [.. contents.SelectMany(static c => c.Parts), .. question.Parts] }] };
+        }
+        finally
+        {
+            foreach (var hold in holds)
+            {
+                hold?.Dispose();
+            }
+        }
+    }
+
+    // How far the documents are read, shown at most once a progress interval.
+    private sealed class PageProgress(ChatViewModel page) : IProgress<DocumentInputProgress>
+    {
+        private long _last;
+
+        public void Report(DocumentInputProgress value)
+        {
+            long now = page._time.GetTimestamp();
+            if (value.Done > 0 && value.Done < value.Total && _last != 0 && page._time.GetElapsedTime(_last, now) < page._options.ProgressInterval)
+            {
+                return;
+            }
+
+            _last = now;
+            page.Post(() => page.Status = string.Create(CultureInfo.InvariantCulture, $"Reading {value.Name}: {value.Done:N0} of {value.Total:N0} page{(value.Total == 1 ? "" : "s")}"));
+        }
     }
 
     // Hands what came since the last showing to the UI thread: at once for the first piece and the last, else once the
@@ -1735,7 +1930,7 @@ public sealed class ChatViewModel : ViewModel
         }
     }
 
-    private sealed record Answer(ChatMessage Message, GenerationStats? Stats, int Generated, bool Cold, bool Stopped, TimeSpan Elapsed, ChatModelInfo? Info,
+    private sealed record Answer(ChatMessage Question, ChatMessage Message, GenerationStats? Stats, int Generated, bool Cold, bool Stopped, TimeSpan Elapsed, ChatModelInfo? Info,
         double ThinkingSeconds, TimeSpan FirstToken);
 }
 

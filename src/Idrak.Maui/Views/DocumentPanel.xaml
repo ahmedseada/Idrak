@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  A document attached in Chat or opened in Read text: its name and pages; its password when it does not open without one;
+  the pages chosen (as ranges, or on their small pictures, drawn as the strip shows them) and what is given of each; the
+  page tapped, as the model will be given it. Theme keys only.
+-->
+<ContentView xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:vm="clr-namespace:Idrak.Maui.ViewModels"
+             xmlns:ctl="clr-namespace:Idrak.Maui.Controls"
+             x:Class="Idrak.Maui.Views.DocumentPanel"
+             x:DataType="vm:DocumentViewModel">
+    <Border Style="{DynamicResource IdrakPanel}">
+        <VerticalStackLayout Spacing="{DynamicResource IdrakSpacingSmall}">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="{DynamicResource IdrakSpacingChip}">
+                <ctl:IconView Glyph="file" Size="18" Stroke="{DynamicResource IdrakTextMuted}" VerticalOptions="Center" />
+                <VerticalStackLayout Grid.Column="1" VerticalOptions="Center">
+                    <VerticalStackLayout.GestureRecognizers>
+                        <TapGestureRecognizer Command="{Binding ToggleCommand}" />
+                    </VerticalStackLayout.GestureRecognizers>
+                    <Label Text="{Binding Name}" Style="{DynamicResource IdrakItemTitle}" MaxLines="1" LineBreakMode="MiddleTruncation" />
+                    <Label Text="{Binding Summary}" Style="{DynamicResource IdrakMicro}" />
+                </VerticalStackLayout>
+                <ActivityIndicator Grid.Column="2" IsRunning="{Binding IsBusy}" IsVisible="{Binding IsBusy}" HeightRequest="20" WidthRequest="20" VerticalOptions="Center" />
+                <ctl:IconView Grid.Column="3" Glyph="close" Size="18" Stroke="{DynamicResource IdrakTextMuted}" InputTransparent="False" VerticalOptions="Center"
+                              SemanticProperties.Description="Take the document off">
+                    <ctl:IconView.GestureRecognizers>
+                        <TapGestureRecognizer Command="{Binding RemoveCommand}" />
+                    </ctl:IconView.GestureRecognizers>
+                </ctl:IconView>
+            </Grid>
+            <Label Text="{Binding Error}" IsVisible="{Binding HasError}" Style="{DynamicResource IdrakErrorText}" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource IdrakSpacingChip}" IsVisible="{Binding NeedsPassword}">
+                <Entry Text="{Binding Password}" Placeholder="Password" IsPassword="True" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" ReturnCommand="{Binding OpenCommand}" />
+                <Button Grid.Column="1" Text="Open" Command="{Binding OpenCommand}" Style="{DynamicResource IdrakSecondaryButton}" VerticalOptions="Center" />
+            </Grid>
+            <VerticalStackLayout IsVisible="{Binding ShowsPages}" Spacing="{DynamicResource IdrakSpacingSmall}">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource IdrakSpacingChip}">
+                    <Entry Text="{Binding PageRange}" Placeholder="All pages, or 1-3,7" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" ClearButtonVisibility="WhileEditing"
+                           SemanticProperties.Description="The pages given to the model" />
+                    <Picker Grid.Column="1" Title="Each page as" ItemsSource="{Binding Modes}" SelectedItem="{Binding Mode}" VerticalOptions="Center" />
+                    <Button Grid.Column="2" Text="None" Command="{Binding ChooseNoneCommand}" Style="{DynamicResource IdrakGhostButton}" VerticalOptions="Center" />
+                </Grid>
+                <Label Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" Style="{DynamicResource IdrakErrorText}" />
+                <CollectionView ItemsSource="{Binding Pages}" SelectionMode="None" HeightRequest="148" ItemSizingStrategy="MeasureFirstItem" HorizontalScrollBarVisibility="Default">
+                    <CollectionView.ItemsLayout>
+                        <LinearItemsLayout Orientation="Horizontal" ItemSpacing="8" />
+                    </CollectionView.ItemsLayout>
+                    <CollectionView.ItemTemplate>
+                        <DataTemplate x:DataType="vm:DocumentPageEntry">
+                            <Grid RowDefinitions="*,Auto" RowSpacing="{DynamicResource IdrakSpacingTiny}" WidthRequest="88">
+                                <Border Style="{DynamicResource IdrakChipBorder}" HeightRequest="112" SemanticProperties.Description="{Binding Description}">
+                                    <Border.Triggers>
+                                        <DataTrigger TargetType="Border" Binding="{Binding IsSelected}" Value="True">
+                                            <Setter Property="Stroke" Value="{DynamicResource IdrakSelectedStroke}" />
+                                            <Setter Property="Background" Value="{DynamicResource IdrakBrushSelected}" />
+                                        </DataTrigger>
+                                    </Border.Triggers>
+                                    <Border.GestureRecognizers>
+                                        <TapGestureRecognizer Command="{Binding SelectCommand}" />
+                                    </Border.GestureRecognizers>
+                                    <Grid>
+                                        <Image Source="{Binding Thumbnail}" Aspect="AspectFit" />
+                                        <Label Text="{Binding Problem}" Style="{DynamicResource IdrakMicro}" MaxLines="5" LineBreakMode="TailTruncation" />
+                                    </Grid>
+                                </Border>
+                                <HorizontalStackLayout Grid.Row="1" HorizontalOptions="Center" Spacing="{DynamicResource IdrakSpacingTiny}">
+                                    <CheckBox IsChecked="{Binding IsChosen}" VerticalOptions="Center" SemanticProperties.Description="{Binding Description}" />
+                                    <Label Text="{Binding Title}" Style="{DynamicResource IdrakMeta}" VerticalOptions="Center">
+                                        <Label.GestureRecognizers>
+                                            <TapGestureRecognizer Command="{Binding ToggleCommand}" />
+                                        </Label.GestureRecognizers>
+                                    </Label>
+                                </HorizontalStackLayout>
+                            </Grid>
+                        </DataTemplate>
+                    </CollectionView.ItemTemplate>
+                </CollectionView>
+                <VerticalStackLayout IsVisible="{Binding ShowsPreview}" Spacing="{DynamicResource IdrakSpacingSmall}">
+                    <Label Text="{Binding PreviewNote}" Style="{DynamicResource IdrakMicro}" />
+                    <Image Source="{Binding PreviewSource}" IsVisible="{Binding HasPreviewPicture}" Aspect="AspectFit" MaximumHeightRequest="280" SemanticProperties.Description="The page as the model sees it" />
+                    <ScrollView IsVisible="{Binding HasPreviewText}" MaximumHeightRequest="200">
+                        <Label Text="{Binding PreviewText}" Style="{DynamicResource IdrakCaption}" />
+                    </ScrollView>
+                </VerticalStackLayout>
+            </VerticalStackLayout>
+        </VerticalStackLayout>
+    </Border>
+</ContentView>

@@ -54,6 +54,11 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   until tapped again; with no speech model ready it says so and offers Models. The system prompt, temperature, top-p, top-k, max new tokens,
   context and seed are settings over the library's `GenerationOptions`. Idrak.Maui registers no model family: the app
   registers the ones it shows (`QwenPlugin.Register()` and so on), and a model of another family fails as not registered.
+  A document (PDF, or any format registered in `DocumentFormats`) is attached from the composer: its pages are chosen as
+  ranges or on small pictures drawn as the strip shows them, each given as its text or its picture (`auto`, `text`,
+  `images`, `both`), a page tapped shown as the model will get it, a password asked for when it needs one. The pages go
+  before the message, measured against the context window (too many are refused, saying how many fit), and the bubble
+  says what was given and left out. How documents are read is the setting `document_input` (`IdrakMauiOptions.DocumentInput`).
 - **Transcribe** page: live transcription from the microphone through the library's `LiveTranscriber` (the
   microphone permission asked first; the capture `AudioCaptures.ForThisMachine()` picks, aaudio on Android), with an
   optional live cleaning pipeline (`AudioPipeline` text, live steps only); or an audio file picked and decoded by the
@@ -136,6 +141,8 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   length, the repetition stop, the formats and the context are settings under `idrak.ocr.` (an app gives its own
   defaults by registering an `OcrLabOptions`). The library registers no family: the app does (Idrak.Mobile: Gemma 3
   vision, Qwen-VL, LLaVA).
+  A document is opened in place of a photo: the page tapped is read as a photo is, or the chosen pages one after another,
+  each under its heading; a page given as its own text (`auto`, `text`) needs no model.
 - **Image** page: a photo as above; the registered image transforms as chips (name, summary, inputs) that add a step to
   the pipeline's box, the scan profiles to draw steps from (a seed setting repeats a draw); the pipeline run on the
   decoded photo step by step with each step's time, the first run of a transform in the process (cold) apart from the

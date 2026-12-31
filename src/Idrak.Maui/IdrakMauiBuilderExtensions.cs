@@ -117,9 +117,9 @@ public static class IdrakMauiBuilderExtensions
             sp.GetRequiredService<IPermissionService>(), sp.GetRequiredService<IShareService>(), options, store, progress));
         services.TryAddSingleton<IDictation>(sp => new TranscribeDictation(sp.GetRequiredService<TranscribeViewModel>()));
         services.TryAddSingleton(sp => new ChatViewModel(sp.GetRequiredService<IModelStore>(), sp.GetRequiredService<IChatModelService>(), options,
-            conversations: sp.GetService<IConversationStore>(), dictation: sp.GetService<IDictation>(), settings: store));                       // a chat outlives its page
+            conversations: sp.GetService<IConversationStore>(), dictation: sp.GetService<IDictation>(), settings: store) { DocumentPicker = sp.GetService<IFilePicker>() });   // a chat outlives its page
         services.TryAddSingleton(sp => new OcrViewModel(sp.GetRequiredService<IModelStore>(), sp.GetRequiredService<IVisionReaderService>(),   // a read outlives its page
-            sp.GetRequiredService<IPermissionService>(), sp.GetRequiredService<IShareService>(), options, store, sp.GetService<OcrLabOptions>()));
+            sp.GetRequiredService<IPermissionService>(), sp.GetRequiredService<IShareService>(), options, store, sp.GetService<OcrLabOptions>()) { DocumentPicker = sp.GetService<IFilePicker>() });
         services.TryAddSingleton(sp => new TerminalViewModel(sp.GetService<ICommandRunner>(), store, startup.AppStorage, sp.GetService<TerminalLabOptions>(), options));   // a command outlives its page
         services.AddTransient(sp => new SettingsViewModel(options, settings, startup, progress, sp.GetService<IAppRestarter>()));
         services.AddTransient<SettingsPage>();
