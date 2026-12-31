@@ -38,8 +38,17 @@ internal abstract partial class DesktopTests : Tests
         ]);
     private static readonly ChatMessage CSharpDone = new("assistant", "Done.");
 
-    // The kept package folder of these tests: the test project's packages are downloaded once per machine.
-    private static string CSharpTestPackages => Path.Combine(Path.GetTempPath(), "idrak-csharp-test-packages");
+    // The kept package folder of these tests: the test project's packages are downloaded once per machine. A folder of temporary
+    // files is swept now and then, and a package that lost some of its files is not restored again by itself: a folder with one
+    // is left as it is, and the next one taken.
+    private static readonly Lazy<string> CSharpPackages = new(() =>
+    {
+        static bool IsWhole(string folder) => !Directory.Exists(folder) || Directory.EnumerateDirectories(folder).SelectMany(Directory.EnumerateDirectories).All(package => Directory.EnumerateFiles(package, "*.nupkg").Any());
+        string kept = Path.Combine(Path.GetTempPath(), "idrak-csharp-test-packages");
+        return Enumerable.Range(1, 100).Select(k => k == 1 ? kept : $"{kept}-{k}").First(IsWhole);
+    });
+
+    private static string CSharpTestPackages => CSharpPackages.Value;
 
     // A suite of one task: Calc (Add and Sub wrong, Twice right) and four hidden xunit tests; no setup or verification of its own.
     private static string WriteCSharpSolutionSuite(string root)
