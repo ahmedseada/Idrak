@@ -144,6 +144,7 @@ public sealed class Idrak.Imaging.OpenTypeFormat : Idrak.Abstraction.Data.IFontF
   public OpenTypeFormat()
   public System.Collections.Generic.IReadOnlyCollection<string> Extensions { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Read(System.ReadOnlyMemory<byte> file, string name)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> ReadEmbedded(System.ReadOnlyMemory<byte> program, string name)
   public bool Accepts(System.ReadOnlySpan<byte> header)
   public const string FormatName = "opentype"
   public string Name { get; }

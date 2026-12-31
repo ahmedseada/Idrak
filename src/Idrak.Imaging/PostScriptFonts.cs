@@ -25,6 +25,10 @@ internal sealed class CffFontFormat : IFontFormat
     public bool Accepts(ReadOnlySpan<byte> header) => header.Length >= 4 && header[0] == 1 && header[2] >= 4 && header[3] is >= 1 and <= 4;
 
     public IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name) => [new CffFace(file, name)];
+
+    // A document's program: one whose font holds no glyph is refused (its document's text is drawn another way), not a font of nothing.
+    public IReadOnlyList<IFontFace> ReadEmbedded(ReadOnlyMemory<byte> program, string name) =>
+        new CffFace(program, name) is { GlyphCount: > 0 } face ? [face] : throw new InvalidDataException($"{name}: the CFF program holds no glyph.");
 }
 
 /// <summary>A bare CFF program's first font as a face (see <see cref="CffFontFormat"/>).</summary>
@@ -44,16 +48,11 @@ internal sealed class CffFace : IFontFace
         _cff = new CffOutlines(file, UnitsPerEm, 0, name);
         Family = _cff.FontName ?? name;
         int count = _cff.Count;
-        var charset = _cff.Charset();
-        _names = new string[count];
-        for (int g = 0; g < count; g++)
-        {
-            _names[g] = g == 0 ? ".notdef" : _cff.CidKeyed ? string.Create(CultureInfo.InvariantCulture, $"cid{charset[g]:D5}") : _cff.String(charset[g]);
-        }
+        _names = _cff.GlyphNames();
 
         // The built-in encoding: a custom one's codes, else the predefined one's names (standard or Expert) through the charset.
         _encoding = _cff.CidKeyed ? new int[256]
-            : _cff.Encoding(charset) ?? ByNames(_cff.ExpertEncoded ? PostScriptFontTables.ExpertEncoding : PostScriptFontTables.StandardEncoding, _names);
+            : _cff.Encoding(_cff.Charset()) ?? ByNames(_cff.ExpertEncoded ? PostScriptFontTables.ExpertEncoding : PostScriptFontTables.StandardEncoding, _names);
         _outlines = new GlyphOutline?[count];
         _advances = new int[count];
         Array.Fill(_advances, -1);
@@ -155,6 +154,10 @@ internal sealed class Type1FontFormat : IFontFormat
         header.StartsWith("%!PS-AdobeFont"u8) || header.StartsWith("%!FontType1"u8) || (header.Length >= 2 && header[0] == 0x80 && header[1] == 0x01);
 
     public IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name) => [new Type1Face(file.Span, name)];
+
+    // A document's program: one with no glyph but .notdef (its private part cut off or not decrypted) is refused.
+    public IReadOnlyList<IFontFace> ReadEmbedded(ReadOnlyMemory<byte> program, string name) =>
+        new Type1Face(program.Span, name) is { GlyphCount: > 1 } face ? [face] : throw new InvalidDataException($"{name}: the Type 1 program's private part holds no glyph.");
 }
 
 /// <summary>A Type 1 program as a face (see <see cref="Type1FontFormat"/>).</summary>
@@ -172,6 +175,7 @@ internal sealed class Type1Face : IFontFace
     private readonly GlyphOutline?[] _outlines;
     private readonly int[] _advances;
     private readonly Lazy<byte[]> _post, _cmap;
+    private readonly byte[] _rights;           // the first fields of an "OS/2" table with the program's /FSType, when it states one
 
     public Type1Face(ReadOnlySpan<byte> program, string name)
     {
@@ -212,6 +216,7 @@ internal sealed class Type1Face : IFontFace
             _encoding[code] = _byName.TryGetValue(encodingNames[code], out int g) && g > 0 ? g : 0;
         }
 
+        _rights = Rights(text);
         _outlines = new GlyphOutline?[_names.Length];
         _advances = new int[_names.Length];
         Array.Fill(_advances, int.MinValue);
@@ -275,6 +280,7 @@ internal sealed class Type1Face : IFontFace
     {
         "post" => _post.Value,
         "cmap" => _cmap.Value,
+        "OS/2" => _rights,
         _ => ReadOnlyMemory<byte>.Empty,
     };
 
@@ -563,6 +569,29 @@ internal sealed class Type1Face : IFontFace
         }
 
         return names;
+    }
+
+    // The embedding rights a program states (/FSType, the same bits as an OpenType font's fsType), as the fields of an "OS/2"
+    // table up to them, version 0; none stated, no table.
+    private static byte[] Rights(string text)
+    {
+        const string Key = "/FSType";
+        int at = text.IndexOf(Key, StringComparison.Ordinal);
+        if (at < 0)
+        {
+            return [];
+        }
+
+        var value = text.AsSpan(at + Key.Length).TrimStart();
+        int end = value.IndexOfAnyExceptInRange('0', '9');
+        if (!ushort.TryParse(end < 0 ? value : value[..end], NumberStyles.None, CultureInfo.InvariantCulture, out ushort rights))
+        {
+            return [];
+        }
+
+        byte[] table = new byte[10];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(table.AsSpan(8), rights);
+        return table;
     }
 
     private static string? Literal(string text, string key)

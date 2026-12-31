@@ -9,7 +9,9 @@ namespace Idrak.Imaging;
 /// <summary>
 /// "opentype": OpenType and TrueType fonts (.ttf, .otf, .ttc), single fonts and collections, read in C#, with TrueType
 /// outlines (glyf) or CFF outlines (Type 2 charstrings, CID-keyed fonts included). CFF2 (variable fonts' outlines) is
-/// refused as not supported yet. Hinting is not run: outlines are drawn as designed, at any size.
+/// refused as not supported yet. Hinting is not run: outlines are drawn as designed, at any size. A font file needs a
+/// Unicode character map; a program a document embeds (<see cref="ReadEmbedded"/>) needs none, nor names, nor whole tables:
+/// its glyphs are drawn by their numbers, and a table that is missing, short or cut off costs only what it held.
 /// </summary>
 public sealed class OpenTypeFormat : IFontFormat
 {
@@ -28,7 +30,12 @@ public sealed class OpenTypeFormat : IFontFormat
                                || header[..4].SequenceEqual("OTTO"u8) || header[..4].SequenceEqual("ttcf"u8));
 
     /// <inheritdoc/>
-    public IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name)
+    public IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name) => Faces(file, name, embedded: false);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<IFontFace> ReadEmbedded(ReadOnlyMemory<byte> program, string name) => Faces(program, name, embedded: true);
+
+    private static IFontFace[] Faces(ReadOnlyMemory<byte> file, string name, bool embedded)
     {
         var data = file.Span;
         if (data.Length < 12)
@@ -47,17 +54,22 @@ public sealed class OpenTypeFormat : IFontFormat
             var faces = new IFontFace[count];
             for (int i = 0; i < count; i++)
             {
-                faces[i] = new OpenTypeFace(file, (int)BinaryPrimitives.ReadUInt32BigEndian(data[(12 + 4 * i)..]), $"{name} #{i}");
+                faces[i] = new OpenTypeFace(file, (int)BinaryPrimitives.ReadUInt32BigEndian(data[(12 + 4 * i)..]), $"{name} #{i}", embedded);
             }
 
             return faces;
         }
 
-        return [new OpenTypeFace(file, 0, name)];
+        return [new OpenTypeFace(file, 0, name, embedded)];
     }
 }
 
-/// <summary>One font of an OpenType file (TrueType outlines): glyphs by character, advances, outlines and raw tables.</summary>
+/// <summary>
+/// One font of an OpenType file (TrueType or CFF outlines): glyphs by character, advances, outlines and raw tables. One a
+/// document embeds is read as far as it goes (see <see cref="OpenTypeFormat"/>): its glyph count from what holds the glyphs
+/// when "maxp" is not there, its advances and places as far as their tables reach (a glyph past them has none), and, for
+/// CFF outlines with no "post" names, the glyphs' names (or CIDs) from the CFF charset.
+/// </summary>
 internal sealed class OpenTypeFace : IFontFace
 {
     private const int MaxComponentDepth = 16;
@@ -67,13 +79,18 @@ internal sealed class OpenTypeFace : IFontFace
     private readonly ushort[] _advances;
     private readonly int[]? _locations;                                 // TrueType outlines
     private readonly CffOutlines? _cff;                                 // or CFF outlines
-    private readonly ushort[]? _basic;                                  // code point 0 to FFFF to glyph (cmap format 4)
-    private readonly (uint Start, uint End, uint Glyph)[]? _groups;      // code point ranges to glyphs (cmap format 12)
+    private ushort[]? _basic;                                           // code point 0 to FFFF to glyph (cmap format 4)
+    private (uint Start, uint End, uint Glyph)[]? _groups;               // code point ranges to glyphs (cmap format 12)
     private readonly GlyphOutline?[] _outlines;                          // read once each, on first use
     private readonly string _name;
+    private readonly bool _embedded;                                     // read from a document: damage costs what it touches
+    private ushort[]? _symbol;                                           // an embedded font's code points F000 to F2FF to glyph (cmap (3, 0))
+    private volatile bool _mapped;                                       // whether the character map is read (an embedded font's: when first asked)
+    private readonly Lazy<byte[]>? _charsetNames;                        // an embedded CFF font's "post" table, made from its charset
 
-    public OpenTypeFace(ReadOnlyMemory<byte> file, int offset, string name)
+    public OpenTypeFace(ReadOnlyMemory<byte> file, int offset, string name, bool embedded = false)
     {
+        _embedded = embedded;
         _file = file;
         _name = name;
         var data = file.Span;
@@ -85,15 +102,49 @@ internal sealed class OpenTypeFace : IFontFace
         int tables = BinaryPrimitives.ReadUInt16BigEndian(data[(offset + 4)..]);
         for (int i = 0; i < tables; i++)
         {
+            if (embedded && offset + 12 + 16 * i + 16 > data.Length)
+            {
+                break;                                                          // a directory cut off: the tables it lists so far
+            }
+
             var record = data.Slice(offset + 12 + 16 * i, 16);
             string name4 = Encoding.ASCII.GetString(record[..4]);
             int at = (int)BinaryPrimitives.ReadUInt32BigEndian(record[8..]), length = (int)BinaryPrimitives.ReadUInt32BigEndian(record[12..]);
             if (at < 0 || length < 0 || (long)at + length > data.Length)
             {
+                if (embedded)
+                {
+                    if (at >= 0 && at < data.Length)
+                    {
+                        _tables[name4] = (at, data.Length - at);                // cut off by the program's end: what is there
+                    }
+
+                    continue;
+                }
+
                 throw new InvalidDataException($"{name}: the table '{name4}' ({at}, {length} bytes) lies outside the file.");
             }
 
             _tables[name4] = (at, length);
+        }
+
+        bool trueType = _tables.ContainsKey("glyf") && _tables.ContainsKey("loca");
+        if (embedded && (trueType || _tables.ContainsKey("CFF ")))
+        {
+            (Metrics, GlyphCount, _advances, _locations, _cff) = Embedded(trueType, name);
+            _outlines = new GlyphOutline?[GlyphCount];
+            (Family, Style) = ReadNames(name);
+            if (_cff is { } outlines && NamesNoGlyph(Span("post")))
+            {
+                _charsetNames = new Lazy<byte[]>(() => PostScriptFontTables.Post(outlines.GlyphNames()));
+            }
+
+            return;
+        }
+
+        if (embedded && !_tables.ContainsKey("CFF2"))
+        {
+            throw new InvalidDataException($"{name}: it holds no outlines a drawing can use: no 'glyf' and 'loca' tables, and no 'CFF ' table (its tables: {string.Join(", ", _tables.Keys)}).");
         }
 
         foreach (string required in (string[])["head", "hhea", "maxp", "hmtx", "cmap"])
@@ -104,7 +155,6 @@ internal sealed class OpenTypeFace : IFontFace
             }
         }
 
-        bool trueType = _tables.ContainsKey("glyf") && _tables.ContainsKey("loca");
         if (!trueType && !_tables.ContainsKey("CFF "))
         {
             throw new NotSupportedException(_tables.ContainsKey("CFF2")
@@ -147,6 +197,7 @@ internal sealed class OpenTypeFace : IFontFace
         }
 
         (_basic, _groups) = ReadCmap(Span("cmap"));
+        _mapped = true;
         _outlines = new GlyphOutline?[GlyphCount];
         (Family, Style) = ReadNames(name);
     }
@@ -163,6 +214,11 @@ internal sealed class OpenTypeFace : IFontFace
 
     public int Glyph(int codePoint)
     {
+        if (!_mapped)
+        {
+            ReadCharacters();
+        }
+
         if (_groups is { } groups)
         {
             int lo = 0, hi = groups.Length - 1;
@@ -188,7 +244,13 @@ internal sealed class OpenTypeFace : IFontFace
             return 0;
         }
 
-        return (uint)codePoint <= 0xFFFF ? _basic![codePoint] : 0;
+        if (_basic is null)
+        {
+            // An embedded font with no Unicode map: its symbol map's own code points, or none.
+            return _symbol is { } symbol && (uint)(codePoint - SymbolFirst) < (uint)symbol.Length ? symbol[codePoint - SymbolFirst] : 0;
+        }
+
+        return (uint)codePoint <= 0xFFFF ? _basic[codePoint] : 0;
     }
 
     public int Advance(int glyph) => (uint)glyph < (uint)GlyphCount ? _advances[glyph] : 0;
@@ -219,7 +281,7 @@ internal sealed class OpenTypeFace : IFontFace
         return outline;
     }
 
-    public ReadOnlyMemory<byte> Table(string tag) => _tables.TryGetValue(tag, out var t) ? _file.Slice(t.Offset, t.Length) : ReadOnlyMemory<byte>.Empty;
+    public ReadOnlyMemory<byte> Table(string tag) => _charsetNames is { } names && tag == "post" ? names.Value : _tables.TryGetValue(tag, out var t) ? _file.Slice(t.Offset, t.Length) : ReadOnlyMemory<byte>.Empty;
 
     /// <summary>Whether the outlines are TrueType glyph records (glyf and loca), which a writer can copy as they are.</summary>
     internal bool HasGlyphRecords => _locations is not null;
@@ -229,12 +291,13 @@ internal sealed class OpenTypeFace : IFontFace
     internal ReadOnlySpan<byte> GlyphRecord(int glyph)
     {
         int start = _locations![glyph], end = _locations[glyph + 1];
+        var glyf = Span("glyf");
+        end = _embedded ? RecordEnd(start, end, glyf) : end;
         if (end <= start)
         {
             return default;
         }
 
-        var glyf = Span("glyf");
         if (start < 0 || end > glyf.Length)
         {
             throw new InvalidDataException($"{_name}: glyph {glyph} ({start} to {end}) lies outside the glyf table.");
@@ -246,6 +309,11 @@ internal sealed class OpenTypeFace : IFontFace
     /// <summary>The code points the character map lists, ascending (<see cref="Glyph"/> answers each; some may answer 0).</summary>
     internal int[] MappedCodes()
     {
+        if (!_mapped)
+        {
+            ReadCharacters();
+        }
+
         if (_groups is { } groups)
         {
             var codes = new SortedSet<int>();
@@ -261,11 +329,12 @@ internal sealed class OpenTypeFace : IFontFace
         }
 
         var list = new List<int>();
-        for (int c = 0; c < _basic!.Length; c++)
+        var (basic, offset) = _basic is not null ? (_basic, 0) : (_symbol ?? [], SymbolFirst);
+        for (int c = 0; c < basic.Length; c++)
         {
-            if (_basic[c] != 0)
+            if (basic[c] != 0)
             {
-                list.Add(c);
+                list.Add(c + offset);
             }
         }
 
@@ -273,6 +342,168 @@ internal sealed class OpenTypeFace : IFontFace
     }
 
     private ReadOnlySpan<byte> Span(string tag) => Table(tag).Span;
+
+    // ---- an embedded program --------------------------------------------------------------------------------------------
+
+    private const int SymbolFirst = 0xF000, SymbolCount = 0x300;
+
+    // What an embedded program holds, whatever of its tables is missing or short: the units per em (its head's, else 1,000
+    // for CFF outlines and 2,048 for TrueType's), the ascent and descent, the glyph count (maxp's, within what loca can
+    // place, or the glyphs loca or the CFF font has), the advances hmtx reaches (0 past it) and the glyphs' places.
+    private (FontMetrics Metrics, int Glyphs, ushort[] Advances, int[]? Locations, CffOutlines? Cff) Embedded(bool trueType, string name)
+    {
+        var head = Span("head");
+        int units = head.Length >= 20 ? BinaryPrimitives.ReadUInt16BigEndian(head[18..]) : 0;
+        units = units > 0 ? units : trueType ? 2048 : 1000;
+        var maxp = Span("maxp");
+        int glyphs = maxp.Length >= 6 ? BinaryPrimitives.ReadUInt16BigEndian(maxp[4..]) : 0;
+        int[]? locations = null;
+        CffOutlines? cff = null;
+        if (trueType)
+        {
+            // The places are as wide as head says, unless they make sense only at the other width.
+            var loca = Span("loca");
+            int records = Span("glyf").Length;
+            bool declared = head.Length >= 52 && BinaryPrimitives.ReadInt16BigEndian(head[50..]) != 0;
+            bool wide = InOrder(loca, declared, glyphs, records) || !InOrder(loca, !declared, glyphs, records) ? declared : !declared;
+
+            int placed = loca.Length / (wide ? 4 : 2) - 1;
+            glyphs = glyphs > 0 ? glyphs : placed;
+            if (glyphs <= 0 || placed <= 0)
+            {
+                throw new InvalidDataException($"{name}: no glyph can be found: its 'loca' table holds {loca.Length} bytes.");
+            }
+
+            locations = new int[glyphs + 1];
+            for (int g = 0; g <= glyphs; g++)
+            {
+                // A glyph past the table's end has no outline.
+                locations[g] = g > placed ? locations[placed]
+                    : wide ? (int)Math.Min(BinaryPrimitives.ReadUInt32BigEndian(loca[(4 * g)..]), int.MaxValue) : 2 * BinaryPrimitives.ReadUInt16BigEndian(loca[(2 * g)..]);
+            }
+        }
+        else
+        {
+            cff = new CffOutlines(Table("CFF "), units, glyphs, name);
+            glyphs = glyphs > 0 ? glyphs : cff.Count;
+            if (cff.Count == 0)
+            {
+                throw new InvalidDataException($"{name}: its 'CFF ' table holds no glyph.");
+            }
+        }
+
+        var hhea = Span("hhea");
+        var metrics = hhea.Length >= 10
+            ? new FontMetrics(units, BinaryPrimitives.ReadInt16BigEndian(hhea[4..]), BinaryPrimitives.ReadInt16BigEndian(hhea[6..]), BinaryPrimitives.ReadInt16BigEndian(hhea[8..]))
+            : new FontMetrics(units, units * 4 / 5, -units / 5, 0);
+        var hmtx = Span("hmtx");
+        var advances = new ushort[glyphs];
+        int given = Math.Min(hhea.Length >= 36 ? BinaryPrimitives.ReadUInt16BigEndian(hhea[34..]) : glyphs, hmtx.Length / 4);
+        for (int g = 0; g < glyphs && given > 0; g++)
+        {
+            advances[g] = BinaryPrimitives.ReadUInt16BigEndian(hmtx[(4 * Math.Min(g, given - 1))..]);
+        }
+
+        return (metrics, glyphs, advances, locations, cff);
+    }
+
+    // Whether a loca table read at a width holds a place for each glyph and one more, none before the last and none past
+    // the glyph records' end (`glyphs` 0: as many as it holds).
+    private static bool InOrder(ReadOnlySpan<byte> loca, bool wide, int glyphs, int records)
+    {
+        int held = loca.Length / (wide ? 4 : 2) - 1, count = glyphs > 0 ? glyphs : held;
+        if (count <= 0 || count > held)
+        {
+            return false;
+        }
+
+        long last = 0;
+        for (int g = 0; g <= count; g++)
+        {
+            long at = wide ? BinaryPrimitives.ReadUInt32BigEndian(loca[(4 * g)..]) : 2L * BinaryPrimitives.ReadUInt16BigEndian(loca[(2 * g)..]);
+            if (at < last || at > records)
+            {
+                return false;
+            }
+
+            last = at;
+        }
+
+        return true;
+    }
+
+    // Where an embedded font's glyph record ends: its place's end, or the glyf table's when that lies past it or before the
+    // record's start (places out of order: the record says itself where it stops). A record of nothing but a few zero bytes
+    // (padding) is no outline.
+    private static int RecordEnd(int start, int end, ReadOnlySpan<byte> glyf)
+    {
+        if (end == start || start < 0 || start >= glyf.Length)
+        {
+            return end;                                                         // none, or (past the table) refused by the caller
+        }
+
+        end = end < start || end > glyf.Length ? glyf.Length : end;
+        return end - start < 10 && glyf[start..end].IndexOfAnyExcept((byte)0) < 0 ? start : end;
+    }
+
+    // An embedded font's character map, read when a character is first asked of it (most documents name glyphs by number
+    // alone): its Unicode map, else its symbol map; a damaged one maps nothing (the document says which glyph each code shows).
+    private void ReadCharacters()
+    {
+        lock (_tables)
+        {
+            if (_mapped)
+            {
+                return;
+            }
+
+            var characters = Span("cmap");
+            try
+            {
+                (_basic, _groups) = characters.Length >= 4 ? ReadCmap(characters) : (null, null);
+            }
+            catch (Exception e) when (e is ArgumentException or IndexOutOfRangeException or InvalidDataException)
+            {
+                (_basic, _groups) = (null, null);
+            }
+
+            if (_basic is null && _groups is null)
+            {
+                _symbol = SymbolCodes(characters);
+            }
+
+            _mapped = true;
+        }
+    }
+
+    // An embedded font's symbol map ((3, 0), format 4) as its code points F000 to F2FF give glyphs; null when it has none.
+    private ushort[]? SymbolCodes(ReadOnlySpan<byte> cmap)
+    {
+        int tables = cmap.Length >= 4 ? BinaryPrimitives.ReadUInt16BigEndian(cmap[2..]) : 0;
+        for (int i = 0; i < tables && 4 + 8 * i + 8 <= cmap.Length; i++)
+        {
+            var record = cmap.Slice(4 + 8 * i, 8);
+            long offset = BinaryPrimitives.ReadUInt32BigEndian(record[4..]);
+            if (BinaryPrimitives.ReadUInt32BigEndian(record) != 0x00030000 || offset + 16 > cmap.Length || BinaryPrimitives.ReadUInt16BigEndian(cmap[(int)offset..]) != 4)
+            {
+                continue;
+            }
+
+            try
+            {
+                return Segments(cmap[(int)offset..], SymbolFirst, SymbolCount);
+            }
+            catch (ArgumentException)
+            {
+                return null;                                                    // a damaged map
+            }
+        }
+
+        return null;
+    }
+
+    // Whether a "post" table gives no glyph a name (none, too short, or a version that holds none).
+    private static bool NamesNoGlyph(ReadOnlySpan<byte> post) => post.Length < 32 || BinaryPrimitives.ReadUInt32BigEndian(post) is not (0x00010000 or 0x00020000);
 
     // Appends glyph's contours, transformed by [a b; c d] then moved by (dx, dy) (a component of a composite glyph).
     private void AddGlyph(int glyph, float a, float b, float c, float d, float dx, float dy, List<TrueTypeContour> contours, int depth)
@@ -283,12 +514,13 @@ internal sealed class OpenTypeFace : IFontFace
         }
 
         int start = _locations![glyph], end = _locations[glyph + 1];
+        var glyf = Span("glyf");
+        end = _embedded ? RecordEnd(start, end, glyf) : end;
         if (end <= start)
         {
             return;                                                             // no outline (a space)
         }
 
-        var glyf = Span("glyf");
         if (end > glyf.Length)
         {
             throw new InvalidDataException($"{_name}: glyph {glyph} ({start} to {end}) lies outside the glyf table.");
@@ -488,7 +720,7 @@ internal sealed class OpenTypeFace : IFontFace
     private (ushort[]? Basic, (uint, uint, uint)[]? Groups) ReadCmap(ReadOnlySpan<byte> cmap)
     {
         int tables = BinaryPrimitives.ReadUInt16BigEndian(cmap[2..]);
-        int format4 = -1, format12 = -1;
+        int format4 = -1, format12 = -1, format6 = -1;
         for (int i = 0; i < tables; i++)
         {
             var record = cmap.Slice(4 + 8 * i, 8);
@@ -501,7 +733,11 @@ internal sealed class OpenTypeFace : IFontFace
             }
 
             int format = BinaryPrimitives.ReadUInt16BigEndian(cmap[offset..]);
-            if (format == 12 && format12 < 0)
+            if (_embedded && format == 6 && format6 < 0)
+            {
+                format6 = offset;
+            }
+            else if (format == 12 && format12 < 0)
             {
                 format12 = offset;
             }
@@ -515,6 +751,11 @@ internal sealed class OpenTypeFace : IFontFace
         {
             var table = cmap[format12..];
             int count = (int)BinaryPrimitives.ReadUInt32BigEndian(table[12..]);
+            if (count < 0 || 16 + 12L * count > table.Length)
+            {
+                throw new InvalidDataException($"{_name}: a character map of {(uint)count} ranges does not fit its {table.Length} bytes.");
+            }
+
             var groups = new (uint, uint, uint)[count];
             for (int i = 0; i < count; i++)
             {
@@ -525,20 +766,45 @@ internal sealed class OpenTypeFace : IFontFace
             return (null, groups);
         }
 
+        if (format4 < 0 && format6 >= 0)
+        {
+            // An embedded font's trimmed map: one run of codes.
+            var trimmed = cmap[format6..];
+            var characters = new ushort[65536];
+            int from = BinaryPrimitives.ReadUInt16BigEndian(trimmed[6..]), length = BinaryPrimitives.ReadUInt16BigEndian(trimmed[8..]);
+            for (int i = 0; i < length && from + i <= 0xFFFF && 12 + 2 * i <= trimmed.Length; i++)
+            {
+                int glyph = BinaryPrimitives.ReadUInt16BigEndian(trimmed[(10 + 2 * i)..]);
+                characters[from + i] = glyph < GlyphCount ? (ushort)glyph : (ushort)0;
+            }
+
+            return (characters, null);
+        }
+
         if (format4 < 0)
         {
+            if (_embedded)
+            {
+                return (null, null);                                            // none it can use: the document maps the codes
+            }
+
             throw new NotSupportedException($"{_name}: no Unicode character map of format 4 or 12.");
         }
 
-        var t = cmap[format4..];
+        return (Segments(cmap[format4..], 0, 65536), null);
+    }
+
+    // A format 4 subtable's codes [from, from + count) to glyphs.
+    private ushort[] Segments(ReadOnlySpan<byte> t, int from, int count)
+    {
         int segments = BinaryPrimitives.ReadUInt16BigEndian(t[6..]) / 2;
         int endAt = 14, startAt = endAt + 2 * segments + 2, deltaAt = startAt + 2 * segments, rangeAt = deltaAt + 2 * segments;
-        var map = new ushort[65536];
+        var map = new ushort[count];
         for (int s = 0; s < segments; s++)
         {
             int last = BinaryPrimitives.ReadUInt16BigEndian(t[(endAt + 2 * s)..]), first = BinaryPrimitives.ReadUInt16BigEndian(t[(startAt + 2 * s)..]);
             int delta = BinaryPrimitives.ReadInt16BigEndian(t[(deltaAt + 2 * s)..]), range = BinaryPrimitives.ReadUInt16BigEndian(t[(rangeAt + 2 * s)..]);
-            for (int code = first; code <= last && code != 0xFFFF; code++)
+            for (int code = Math.Max(first, from); code <= last && code < from + count && code != 0xFFFF; code++)
             {
                 int glyph;
                 if (range == 0)
@@ -555,11 +821,11 @@ internal sealed class OpenTypeFace : IFontFace
                     }
                 }
 
-                map[code] = glyph < GlyphCount ? (ushort)glyph : (ushort)0;
+                map[code - from] = glyph < GlyphCount ? (ushort)glyph : (ushort)0;
             }
         }
 
-        return (map, null);
+        return map;
     }
 
     // Family and style from the name table: the typographic names (16, 17) when present, else 1 and 2; Windows Unicode

@@ -467,6 +467,10 @@ internal abstract partial class Tests
             "pdfium does not find a TrueType glyph by its name in a post table of format 1 (the standard Macintosh order): it draws .notdef; the glyph ids are checked by documents pdf: text, and the same glyphs found through format 2 are compared"),
     };
 
+    // Samples showing characters the test's one font (a subset of DejaVu Sans) lacks: those are left out and counted
+    // (missing-font), never drawn as boxes.
+    private static readonly string[] PdfDrawMissing = ["standard14", "encodings", "actual-text"];
+
     private static void PdfDrawSamples(Device device)
     {
         CpuOnly(device);
@@ -520,7 +524,7 @@ internal abstract partial class Tests
                     failures.Add(scores[^1]);
                 }
 
-                var badIssues = drawing.Issues.Where(i => i.Kind is DocumentIssue.NotDrawn or DocumentIssue.MissingFont).ToList();
+                var badIssues = drawing.Issues.Where(i => i.Kind == DocumentIssue.NotDrawn || (i.Kind == DocumentIssue.MissingFont && !PdfDrawMissing.Contains(sample.Name))).ToList();
                 if (badIssues.Count > 0)
                 {
                     failures.Add($"{what}: {string.Join("; ", badIssues.Select(i => $"{i.Kind}: {i.Detail}"))}");

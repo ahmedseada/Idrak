@@ -11,12 +11,12 @@ namespace Idrak.Data.Pdf;
 /// glyphs through <c>/CIDToGIDMap</c>. Text comes, in this order: the font's ToUnicode CMap; a simple font's encoding (its
 /// base encoding and <c>/Differences</c>) with glyph names read by the Adobe Glyph List's rules; the embedded program's
 /// own <c>cmap</c> (through <see cref="FontFormats"/>), a glyph's lowest code point; otherwise none (the reader puts U+FFFD
-/// and counts it). Nothing here is for one language or script. Immutable once read, so one font serves every page and
-/// thread.
+/// and counts it). <see cref="Info"/> describes it to whoever draws or lists it (<see cref="DocumentFont"/>). Nothing here
+/// is for one language or script. Immutable once read, so one font serves every page and thread.
 /// </summary>
 internal sealed class PdfFont
 {
-    private readonly Lazy<PdfFontProgram?> _program;
+    private readonly Lazy<PdfProgramRead> _program;
 
     // A simple font's codes: a text of one character in _single (0: none), a longer one in _several.
     private readonly char[]? _single;
@@ -24,7 +24,8 @@ internal sealed class PdfFont
     private readonly double[]? _widths;
     private readonly int[]? _nameCodePoints;
     private readonly bool _programGlyphs;
-    private readonly bool _symbolic;
+    private readonly bool _byCode;             // a symbolic TrueType font: its codes reach glyphs by their number, not their name
+    private readonly int _firstChar;
     private readonly string?[]? _glyphNames;   // a font drawn by its glyphs' names (Type 1, a bare CFF, Type 3): each code's name
     private readonly bool _builtIn;            // a bare CFF with no /Encoding: its program's own encoding first
     private readonly byte[]?[]? _codeNames;    // a font whose codes reach glyphs through its program's cmap: each code's own name
@@ -41,12 +42,12 @@ internal sealed class PdfFont
     private readonly byte[]? _cidToGid;
 
     /// <summary>A simple font (<paramref name="programGlyphs"/>: whether codes reach glyphs through the embedded program's cmap, as TrueType and OpenType programs' do).</summary>
-    public PdfFont(string? name, char[] single, string?[]? several, double[] widths, int[] nameCodePoints, bool programGlyphs, bool symbolic, double ascent, double descent,
-        Func<PdfFontProgram?>? program, string?[]? glyphNames = null, bool builtIn = false, byte[]?[]? codeNames = null, int baseEncoding = -1)
+    public PdfFont(string? name, char[] single, string?[]? several, double[] widths, int[] nameCodePoints, bool programGlyphs, bool byCode, double ascent, double descent,
+        Func<PdfProgramRead>? program, string?[]? glyphNames = null, bool builtIn = false, byte[]?[]? codeNames = null, int baseEncoding = -1, int firstChar = 0)
     {
         Name = name;
-        _program = new Lazy<PdfFontProgram?>(program ?? (() => null), LazyThreadSafetyMode.ExecutionAndPublication);
-        (_single, _several, _widths, _nameCodePoints, _programGlyphs, _symbolic) = (single, several, widths, nameCodePoints, programGlyphs, symbolic);
+        _program = new Lazy<PdfProgramRead>(program ?? (static () => default), LazyThreadSafetyMode.ExecutionAndPublication);
+        (_single, _several, _widths, _nameCodePoints, _programGlyphs, _byCode, _firstChar) = (single, several, widths, nameCodePoints, programGlyphs, byCode, firstChar);
         (_glyphNames, _builtIn, _codeNames, _baseEncoding) = (glyphNames, builtIn, codeNames, baseEncoding);
         (Ascent, Descent) = (ascent, descent);
         Bytes = 4096 + 32L * (several?.Count(t => t is not null) ?? 0);
@@ -54,11 +55,11 @@ internal sealed class PdfFont
 
     /// <summary>A composite font.</summary>
     public PdfFont(string? name, PdfCMap encoding, PdfCMap? toUnicode, PdfCidMetrics widths, PdfCidMetrics? vertical, double defaultVertical, byte[]? cidToGid,
-        double ascent, double descent, Func<PdfFontProgram?>? program, bool cidKeyed = false, PdfCidMetrics? positionX = null, PdfCidMetrics? positionY = null)
+        double ascent, double descent, Func<PdfProgramRead>? program, bool cidKeyed = false, PdfCidMetrics? positionX = null, PdfCidMetrics? positionY = null)
     {
         Name = name;
         _cidKeyed = cidKeyed;
-        _program = new Lazy<PdfFontProgram?>(program ?? (() => null), LazyThreadSafetyMode.ExecutionAndPublication);
+        _program = new Lazy<PdfProgramRead>(program ?? (static () => default), LazyThreadSafetyMode.ExecutionAndPublication);
         (_encoding, _toUnicode, _cidWidths, _verticalMetrics, _defaultVertical, _cidToGid) = (encoding, toUnicode, widths, vertical, defaultVertical, cidToGid);
         (_positionX, _positionY) = (positionX, positionY);
         (Ascent, Descent, Vertical) = (ascent, descent, encoding.Vertical);
@@ -87,7 +88,71 @@ internal sealed class PdfFont
     public string? Note { get; init; }
 
     /// <summary>The embedded program as a face to draw with, or null.</summary>
-    public IFontFace? Face => _program.Value?.Face;
+    public IFontFace? Face => Program?.Face;
+
+    /// <summary>What the font dictionary says of the font's look and program.</summary>
+    public PdfFontLook Look { get; init; } = PdfFontLook.None;
+
+    private PdfFontProgram? Program => _program.Value.Program;
+
+    private DocumentFont? _info;
+
+    /// <summary>The font as the library's model describes it, made once.</summary>
+    public DocumentFont Info => Volatile.Read(ref _info) ?? Interlocked.CompareExchange(ref _info, Describe(), null) ?? _info;
+
+    private DocumentFont Describe() => new(Name, Look.Embedded ? () => (Face, _program.Value.Problem) : null, KnownGlyphs)
+    {
+        Kind = Look.Kind, Embedded = Look.Embedded, Family = Look.Family, Weight = Look.Weight, Italic = Look.Italic, FixedPitch = Look.FixedPitch, Serif = Look.Serif,
+        Script = Look.Script, Symbolic = Look.Symbolic, Numbers = _encoding is { ByCharacter: false } && !_cidKeyed ? DocumentGlyphNumbers.Glyphs : DocumentGlyphNumbers.Codes,
+    };
+
+    // The glyphs the font dictionary knows of: a simple font's codes, a composite font's codes of text and CIDs of widths;
+    // each glyph once, its first characters and width.
+    private List<DocumentFontGlyph> KnownGlyphs()
+    {
+        var glyphs = new List<DocumentFontGlyph>();
+        var seen = new HashSet<int>();
+        Span<char> chars = stackalloc char[PdfFontTables.MaxGlyphText];
+        if (_encoding is not { } encoding)
+        {
+            for (int code = 0; code < 256; code++)
+            {
+                int glyph = GlyphId((uint)code, 1), length = Text((uint)code, 1, chars);
+                double width = _widths![code];
+                if ((length > 0 || width != 0) && (Program is null || glyph > 0) && seen.Add(glyph))
+                {
+                    glyphs.Add(new DocumentFontGlyph(glyph, new string(chars[..length]), (float)width));
+                }
+            }
+
+            return glyphs;
+        }
+
+        foreach (var (code, bytes) in _toUnicode?.Codes() ?? [])
+        {
+            int cid = encoding.Cid(code, bytes), glyph = cid < 0 ? CharacterGlyph(encoding, code, bytes) : CidGlyph(cid), length = Text(code, bytes, chars);
+            if (glyph > 0 && seen.Add(glyph))
+            {
+                glyphs.Add(new DocumentFontGlyph(glyph, new string(chars[..length]), (float)(_cidWidths!.Get(cid) / 1000)));
+            }
+        }
+
+        // The CIDs of the width table, for a font whose codes are its CIDs.
+        if (!encoding.ByCharacter)
+        {
+            foreach (int cid in _cidWidths!.Given())
+            {
+                int glyph = CidGlyph(cid);
+                if (glyph > 0 && seen.Add(glyph))
+                {
+                    int length = ProgramText(glyph, chars);
+                    glyphs.Add(new DocumentFontGlyph(glyph, new string(chars[..length]), (float)(_cidWidths.Get(cid) / 1000)));
+                }
+            }
+        }
+
+        return glyphs;
+    }
 
     /// <summary>Whether it is a composite font (codes through a CMap), not a simple font of one byte a code.</summary>
     public bool Composite => _encoding is not null;
@@ -148,7 +213,8 @@ internal sealed class PdfFont
                 return count;
             }
 
-            return ProgramText(CidGlyph(encoding.Cid(code, length)), destination);
+            // A predefined CMap of a character encoding: the code's own character.
+            return encoding.Character(code, length, destination) is > 0 and var own ? own : ProgramText(CidGlyph(encoding.Cid(code, length)), destination);
         }
 
         char single = _single![code & 0xFF];
@@ -166,7 +232,7 @@ internal sealed class PdfFont
         }
 
         // The third way: the code's glyph in the embedded program, and that glyph's code point by the program's cmap.
-        return _programGlyphs && _program.Value is { } program ? ProgramText(SimpleGlyph(program, (int)(code & 0xFF)), destination) : 0;
+        return _programGlyphs && Program is { } program ? ProgramText(SimpleGlyph(program, (int)(code & 0xFF)), destination) : 0;
     }
 
     /// <summary>
@@ -178,32 +244,57 @@ internal sealed class PdfFont
     {
         if (_encoding is { } encoding)
         {
-            return CidGlyph(encoding.Cid(code, length));
+            int cid = encoding.Cid(code, length);
+            return cid >= 0 ? CidGlyph(cid) : CharacterGlyph(encoding, code, length);
         }
 
-        if (_glyphNames is { } names && _program.Value is { } named)
+        if (Program is not { } program || (_glyphNames is null && !_programGlyphs))
         {
-            int c = (int)(code & 0xFF);
-            if (_builtIn && named.SymbolGlyph(c) is > 0 and var own)
-            {
-                return own;
-            }
-
-            if (names[c] is { } glyphName && named.GlyphByName(glyphName) is > 0 and var byName)
-            {
-                return byName;
-            }
-
-            return Math.Max(0, named.SymbolGlyph(c));
+            return (int)code;
         }
 
-        return _programGlyphs && _program.Value is { } program ? Math.Max(0, SimpleGlyph(program, (int)(code & 0xFF))) : (int)code;
+        // Worked out once a font: which glyph a code shows never changes.
+        var glyphs = Volatile.Read(ref _simpleGlyphs);
+        if (glyphs is null)
+        {
+            glyphs = new int[256];
+            for (int c = 0; c < glyphs.Length; c++)
+            {
+                glyphs[c] = Math.Max(0, _glyphNames is null ? SimpleGlyph(program, c) : NamedGlyph(program, c));
+            }
+
+            Volatile.Write(ref _simpleGlyphs, glyphs);
+        }
+
+        return glyphs[code & 0xFF];
+    }
+
+    private int[]? _simpleGlyphs;
+
+    // The glyph of a font drawn by its glyphs' names.
+    private int NamedGlyph(PdfFontProgram program, int code) =>
+        _builtIn && program.SymbolGlyph(code) is > 0 and var own ? own
+        : _glyphNames![code] is { } name && program.GlyphByName(name) is > 0 and var named ? named
+        : program.SymbolGlyph(code);
+
+    // The glyph of a code whose CID cannot be told (a predefined CMap's, whose CIDs are a character collection's own): the
+    // code's character in the program's map, or the document's code itself with no program.
+    private int CharacterGlyph(PdfCMap encoding, uint code, int length)
+    {
+        if (Program is not { } program)
+        {
+            return (int)code;
+        }
+
+        Span<char> chars = stackalloc char[PdfFontTables.MaxGlyphText];
+        return encoding.Character(code, length, chars) is > 0 and var count && System.Text.Rune.DecodeFromUtf16(chars[..count], out var rune, out _) == System.Buffers.OperationStatus.Done
+            ? Math.Max(0, program.Face.Glyph(rune.Value)) : 0;
     }
 
     // The text a program's glyph stands for, by its own cmap (the third way).
     private int ProgramText(int glyph, Span<char> destination)
     {
-        int codePoint = glyph > 0 && _program.Value is { } program ? program.CodePoint(glyph) : -1;
+        int codePoint = glyph > 0 && Program is { } program ? program.CodePoint(glyph) : -1;
         if (codePoint < 0 || codePoint is >= 0xD800 and <= 0xDFFF || destination.Length < 2)
         {
             return 0;
@@ -212,24 +303,56 @@ internal sealed class PdfFont
         return new System.Text.Rune(codePoint).EncodeToUtf16(destination);
     }
 
-    // A simple TrueType font's code to its glyph (9.6.5.4): by the glyph name's character through the Unicode cmap when
-    // the font is not symbolic, else (or failing that) through the (3,0) and (1,0) subtables; failing those, by the code's
-    // glyph name in the program's own names (its post table: names of its own, or the standard Macintosh ones).
+    // A simple TrueType font's code to its glyph (9.6.5.4). By its name, unless the font is symbolic: the name's character
+    // through the Unicode cmap, the code through the symbol (3,0) one, the name's Macintosh code through the (1,0) one, the
+    // name in the program's own names (its post table: names of its own, or the standard Macintosh ones). By its number,
+    // for a symbolic font or when the name gives none: the (3,0) then the (1,0) subtable, then as a character. A program
+    // that maps nothing at all has its glyphs in the codes' order: a symbolic font's glyph is the code, another's the
+    // code's place from /FirstChar after the three glyphs every font begins with.
     private int SimpleGlyph(PdfFontProgram program, int code)
     {
-        if (!_symbolic && _nameCodePoints![code] >= 0 && program.Face.Glyph(_nameCodePoints[code]) is > 0 and var glyph)
+        var name = _codeNames?[code] is { } own ? own : _baseEncoding >= 0 ? PdfFontTables.EncodingName(_baseEncoding, code) : default;
+        int codePoint = _nameCodePoints![code];
+        if (!_byCode)
         {
-            return glyph;
+            if (codePoint >= 0 && program.Face.Glyph(codePoint) is > 0 and var glyph)
+            {
+                return glyph;
+            }
+
+            if (program.SymbolCode(code) is > 0 and var symbolic)
+            {
+                return symbolic;
+            }
+
+            if (!name.IsEmpty && PdfFontTables.MacintoshCode(name) is >= 0 and var macintosh && program.MacintoshGlyph(macintosh) is > 0 and var mapped)
+            {
+                return mapped;
+            }
+
+            if (!name.IsEmpty && program.GlyphByName(name) is > 0 and var named)
+            {
+                return named;
+            }
         }
 
-        int symbol = program.SymbolGlyph(code);
-        if (symbol > 0 || _codeNames is not { } names)
+        if (program.SymbolGlyph(code) is > 0 and var numbered)
         {
-            return symbol;
+            return numbered;
         }
 
-        var name = names[code] is { } own ? own : _baseEncoding >= 0 ? PdfFontTables.EncodingName(_baseEncoding, code) : default;
-        return !name.IsEmpty && program.GlyphByName(name) is > 0 and var named ? named : symbol;
+        if (!name.IsEmpty && program.GlyphByName(name) is > 0 and var byName)
+        {
+            return byName;
+        }
+
+        if (program.MapsNothing)
+        {
+            int glyph = _byCode ? code : code >= _firstChar ? code - _firstChar + 3 : 0;
+            return glyph < program.Face.GlyphCount ? glyph : 0;
+        }
+
+        return _byCode && program.Face.Glyph(codePoint >= 0 ? codePoint : code) is > 0 and var character ? character : -1;
     }
 
     // A CID's glyph: through the CIDToGIDMap stream (two bytes a CID), a CID-keyed CFF program's charset (its glyphs
@@ -242,7 +365,7 @@ internal sealed class PdfFont
             return at >= 0 && at + 1 < map.Length ? map[at] << 8 | map[at + 1] : 0;
         }
 
-        if (_cidKeyed && _program.Value is { } program && program.CidGlyph(cid) is >= 0 and var glyph)
+        if (_cidKeyed && Program is { } program && program.CidGlyph(cid) is >= 0 and var glyph)
         {
             return glyph;
         }
@@ -272,6 +395,18 @@ internal sealed class PdfCidMetrics
     }
 
     public long Bytes => 16L * _starts.Length;
+
+    /// <summary>The CIDs given a value of their own, up to 65,536 (every CID a two-byte code can be).</summary>
+    public IEnumerable<int> Given()
+    {
+        for (int i = 0; i < _starts.Length; i++)
+        {
+            for (int cid = Math.Max(0, _starts[i]); cid <= Math.Min(_ends[i], 0xFFFF); cid++)
+            {
+                yield return cid;
+            }
+        }
+    }
 
     public double Get(int cid)
     {
@@ -321,7 +456,8 @@ internal static class PdfFonts
         int standard = PdfFontTables.StandardFontIndex(name);
         int encoding = standard == PdfFontTables.Symbol ? PdfFontTables.SymbolEncoding : standard == PdfFontTables.ZapfDingbats ? PdfFontTables.ZapfDingbatsEncoding : PdfFontTables.StandardEncoding;
         var (ascent, descent) = PdfFontTables.StandardExtents(standard);
-        return Simple(name, new byte[]?[256], encoding, null, null, null, standard, standard == PdfFontTables.ZapfDingbats, false, false, 1 / 1000.0, ascent / 1000.0, descent / 1000.0, null);
+        return Simple(name, new byte[]?[256], encoding, null, null, null, standard, standard == PdfFontTables.ZapfDingbats, false, false, 1 / 1000.0, ascent / 1000.0, descent / 1000.0, null,
+            PdfFontLook.Of("Type 1", name));
     }
 
     /// <summary>
@@ -340,9 +476,9 @@ internal static class PdfFonts
         bool trueType = subtype is not null && subtype.Is("TrueType"u8);
         string? baseFont = file.Resolve(dictionary["BaseFont"u8]).AsName?.ToString();
         var descriptor = file.Dictionary(dictionary["FontDescriptor"u8]);
-        var fontFile = descriptor is null ? null : file.Resolve(descriptor["FontFile"u8]).AsStream;
-        var fontFile2 = descriptor is null ? null : file.Resolve(descriptor["FontFile2"u8]).AsStream;
-        var fontFile3 = descriptor is null ? null : file.Resolve(descriptor["FontFile3"u8]).AsStream;
+        var (fontFile, problem) = FontFile(file, descriptor, "FontFile"u8, null);
+        (var fontFile2, problem) = FontFile(file, descriptor, "FontFile2"u8, problem);
+        (var fontFile3, problem) = FontFile(file, descriptor, "FontFile3"u8, problem);
         bool embedded = fontFile is not null || fontFile2 is not null || fontFile3 is not null;
         int standard = type3 ? -1 : PdfFontTables.StandardFontIndex(baseFont);
         long flags = descriptor is not null && file.Resolve(descriptor["Flags"u8]).TryInteger(out long f) ? f : 0;
@@ -371,7 +507,7 @@ internal static class PdfFonts
         var subtype3 = fontFile3 is null ? null : file.Resolve(fontFile3.Dictionary["Subtype"u8]).AsName;
         bool bareCff = fontFile3 is not null && (subtype3 is null || !subtype3.Is("OpenType"u8));
         var names = new byte[]?[256];
-        Func<PdfFontProgram?>? builtInProgram = null;
+        Func<PdfProgramRead>? builtInProgram = null;
         if (baseEncoding < 0 && !type3)
         {
             byte[]?[]? builtIn = null;
@@ -392,9 +528,9 @@ internal static class PdfFonts
                 // A bare CFF program's own encoding (the standard or Expert one, or codes of its own): its codes' glyph
                 // names, the standard encoding's where it encodes none (what stood in for it before). The program is read
                 // here, once, and kept for drawing.
-                var cff = ProgramReader(file, fontFile3, baseFont)!();
+                var cff = ProgramReader(file, fontFile3, baseFont, "cff")!();
                 builtInProgram = () => cff;
-                builtIn = CffEncoding(cff);
+                builtIn = CffEncoding(cff.Program);
                 if (builtIn is not null)
                 {
                     baseEncoding = PdfFontTables.StandardEncoding;
@@ -433,9 +569,8 @@ internal static class PdfFonts
         double ascent = double.NaN, descent = double.NaN;
         if (type3)
         {
-            var matrix = file.Resolve(dictionary["FontMatrix"u8]).AsArray;
-            scale = Number(file, matrix, 0, 0.001);
-            ascentScale = Number(file, matrix, 3, 0.001);
+            var matrix = PdfType3Face.FontMatrix(file, dictionary);
+            (scale, ascentScale) = (matrix.A, matrix.D);
             if (file.Resolve(dictionary["FontBBox"u8]).AsArray is { Count: >= 4 } box)
             {
                 (ascent, descent) = (Number(file, box, 3, 800) * ascentScale, Number(file, box, 1, -200) * ascentScale);
@@ -448,31 +583,62 @@ internal static class PdfFonts
         }
 
         var toUnicode = ToUnicode(file, dictionary);
+        // A symbolic TrueType font's codes reach glyphs by their number, one's of an encoding that names every code by name.
+        bool byCode = symbolic && !(baseEncoding is PdfFontTables.WinAnsiEncoding or PdfFontTables.MacRomanEncoding && differences is null);
+        var look = PdfFontLook.Of(file, type3 ? "Type 3" : trueType ? "TrueType" : subtype?.ToString() is "MMType1" ? "Multiple master Type 1" : "Type 1", baseFont, descriptor, type3 || embedded || problem is not null) with
+        {
+            Symbolic = symbolic && standard < 0 && encoding.IsNull && toUnicode is null && !PdfSymbolFonts.Known(baseFont) && !Array.Exists(names, n => n is not null),
+        };
         bool programGlyphs = (trueType && fontFile2 is not null) || fontFile3 is not null;
-        var program = builtInProgram ?? (programGlyphs ? ProgramReader(file, fontFile2 ?? fontFile3, baseFont) : null);
+        var program = builtInProgram ?? (programGlyphs ? ProgramReader(file, fontFile2 ?? fontFile3, baseFont, fontFile2 is null && bareCff ? "cff" : "opentype") : null);
         // Fonts drawn by their glyphs' names: a Type 1 program (read for drawing only: its text comes from its encoding),
         // a bare CFF (FontFile3 that is not OpenType), Type 3's own glyphs.
-        bool byName = !trueType && (fontFile is not null || (fontFile3 is not null && bareCff) || type3);
+        bool byName = !trueType && (fontFile is not null || (fontFile3 is not null && bareCff) || type3) || fontFile is not null && fontFile2 is null && fontFile3 is null;
         if (type3)
         {
-            program = () => PdfType3Face.Read(file, dictionary, baseFont) is { } face ? PdfFontProgram.Of(face, face.Names) : null;
+            program = () => PdfType3Face.Read(file, dictionary, baseFont) is { } face ? new PdfProgramRead(PdfFontProgram.Of(face, face.Names), null) : new PdfProgramRead(null, "it has no /CharProcs");
         }
         else if (fontFile is not null && program is null)
         {
-            program = ProgramReader(file, fontFile, baseFont);
+            program = ProgramReader(file, fontFile, baseFont, "type1");
+        }
+        else if (program is null && (fontFile2 is not null || problem is not null))
+        {
+            // A program under a font of another subtype, or one the file names and does not hold.
+            program = fontFile2 is not null ? ProgramReader(file, fontFile2, baseFont, "opentype") : () => new PdfProgramRead(null, problem);
+            programGlyphs = fontFile2 is not null;
         }
 
         var widths = file.Resolve(dictionary["Widths"u8]).AsArray;
         long firstChar = file.Resolve(dictionary["FirstChar"u8]).TryInteger(out long first) ? first : 0;
         double missing = descriptor is not null && file.Resolve(descriptor["MissingWidth"u8]).TryNumber(out double m) ? m : 0;
-        return Simple(baseFont, names, baseEncoding, toUnicode, widths?.Items.Select(file.Resolve).ToArray(), (int)Math.Clamp(firstChar, -256, 256), standard, zapf, programGlyphs, symbolic, scale,
-            ascent, descent, program, missing, byName, builtIn: byName && fontFile3 is not null && encoding.IsNull);
+        return Simple(baseFont, names, baseEncoding, toUnicode, widths?.Items.Select(file.Resolve).ToArray(), (int)Math.Clamp(firstChar, -256, 256), standard, zapf, programGlyphs, byCode, scale,
+            ascent, descent, program, look, missing, byName, builtIn: byName && fontFile3 is not null && encoding.IsNull);
+    }
+
+    // The font program a descriptor names under `key`: its stream, or, when the file names one it does not hold or that
+    // cannot be read, why (`before`: what an earlier key said).
+    private static (PdfStream? Stream, string? Problem) FontFile(PdfFile file, PdfDictionary? descriptor, ReadOnlySpan<byte> key, string? before)
+    {
+        if (descriptor is null || !descriptor.TryGet(key, out var value) || value.IsNull)
+        {
+            return (null, before);
+        }
+
+        try
+        {
+            return file.Resolve(value).AsStream is { } stream ? (stream, before) : (null, $"the file does not hold it ({value})");
+        }
+        catch (InvalidDataException e) when (!PdfLimit.Is(e))
+        {
+            return (null, e.Message);
+        }
     }
 
     // A simple font's codes: each one's glyph name (an override of `names`, a Differences entry or the program's own
     // encoding, else the base encoding's), its text (the ToUnicode map's, else the name's) and its width.
     private static PdfFont Simple(string? name, byte[]?[] names, int baseEncoding, PdfCMap? toUnicode, PdfValue[]? widths, int? firstChar, int standard, bool zapf, bool programGlyphs,
-        bool symbolic, double scale, double ascent, double descent, Func<PdfFontProgram?>? program, double missing = 0, bool byName = false, bool builtIn = false)
+        bool byCode, double scale, double ascent, double descent, Func<PdfProgramRead>? program, PdfFontLook look, double missing = 0, bool byName = false, bool builtIn = false)
     {
         string?[]? glyphNames = byName ? new string?[256] : null;
         var single = new char[256];
@@ -496,6 +662,12 @@ internal static class PdfFonts
                 2 when char.IsSurrogatePair(chars[0], chars[1]) => char.ConvertToUtf32(chars[0], chars[1]),
                 _ => -1,
             };
+
+            // A font of signs used as letters: the sign, unless the document names the code's glyph or gives its characters.
+            if (names[code] is null && PdfSymbolFonts.Character(name, code) is not '\0' and var sign)
+            {
+                (chars[0], named) = (sign, 1);
+            }
 
             ReadOnlySpan<char> text = chars[..named];
             if (toUnicode is not null)
@@ -538,8 +710,8 @@ internal static class PdfFonts
 
         // A font whose codes reach glyphs through its program's cmap keeps each code's name for the last way (the program's
         // own names); one drawn by names has them in glyphNames.
-        return new PdfFont(name, single, several, advance, nameCodePoints, programGlyphs, symbolic, ascent, descent, program, glyphNames, builtIn,
-            programGlyphs && !byName ? names : null, baseEncoding);
+        return new PdfFont(name, single, several, advance, nameCodePoints, programGlyphs, byCode, ascent, descent, program, glyphNames, builtIn,
+            programGlyphs && !byName ? names : null, baseEncoding, firstChar ?? 0) { Look = look };
     }
 
     // The font's ascent and descent (thousandths): its descriptor's, its bounding box's, the standard font's, or a default.
@@ -578,16 +750,17 @@ internal static class PdfFonts
         string? name = file.Resolve(descendant["BaseFont"u8]).AsName?.ToString() ?? file.Resolve(dictionary["BaseFont"u8]).AsName?.ToString();
         var toUnicode = ToUnicode(file, dictionary);
 
-        // The encoding: Identity-H or -V, or an embedded CMap (with the one it uses); any other predefined CMap is not built in.
+        // The encoding: Identity-H or -V, a predefined CMap of a character encoding, or an embedded CMap (with the one it uses).
         PdfCMap encoding;
         string? note = null;
         var value = file.Resolve(dictionary["Encoding"u8]);
         if (value.AsName is { } predefined)
         {
-            encoding = predefined.Is("Identity-V"u8) ? PdfCMap.Identity(vertical: true) : PdfCMap.Identity(vertical: false);
-            if (!predefined.Is("Identity-H"u8) && !predefined.Is("Identity-V"u8))
+            bool identityV = predefined.Is("Identity-V"u8);
+            encoding = predefined.Is("Identity-H"u8) || identityV ? PdfCMap.Identity(identityV) : PdfCharacterCMaps.Find(predefined.ToString()) is { } characters ? characters : PdfCMap.Identity(vertical: false);
+            if (!encoding.ByCharacter && !predefined.Is("Identity-H"u8) && !identityV)
             {
-                note = $"the predefined CMap {predefined} is not built in (each is tied to one script): codes are read as two bytes, their text from the ToUnicode map alone";
+                note = $"the predefined CMap {predefined} is not built in: codes are read as two bytes, their text from the ToUnicode map alone";
             }
         }
         else if (value.AsStream is { } stream)
@@ -628,11 +801,24 @@ internal static class PdfFonts
             cidToGid = decoded.Span.ToArray();
         }
 
-        var fontFile = descriptor is null ? null : file.Resolve(descriptor["FontFile2"u8]).AsStream ?? file.Resolve(descriptor["FontFile3"u8]).AsStream;
+        var (fontFile2, problem) = FontFile(file, descriptor, "FontFile2"u8, null);
+        (var fontFile3, problem) = FontFile(file, descriptor, "FontFile3"u8, problem);
+        (var type1, problem) = FontFile(file, descriptor, "FontFile"u8, problem);
+        var fontFile = fontFile2 ?? fontFile3 ?? type1;
+        string declared = fontFile2 is not null || (fontFile3 is not null && file.Resolve(fontFile3.Dictionary["Subtype"u8]).IsName("OpenType"u8)) ? "opentype" : fontFile3 is not null ? "cff" : "type1";
         var (ascent, descent) = Extents(file, descriptor, -1);
-        bool cidKeyed = file.Resolve(descendant["Subtype"u8]).AsName is { } cidType && cidType.Is("CIDFontType0"u8);
+        bool cidKeyed = file.Resolve(descendant["Subtype"u8]).IsName("CIDFontType0"u8);
+        if (encoding.ByCharacter && cidKeyed && fontFile is not null)
+        {
+            note = $"the predefined CMap {value}'s numbers of its character collection are not built in: glyphs of the embedded program its own character map does not give are not drawn";
+        }
+
+        var look = PdfFontLook.Of(file, cidKeyed ? "CIDFontType0" : "CIDFontType2", name, descriptor, fontFile is not null || problem is not null);
         return new PdfFont(name, encoding, toUnicode, widths, vertical, defaultVertical, cidToGid, ascent, descent,
-            fontFile is null ? null : ProgramReader(file, fontFile, name), cidKeyed, positionX, positionY) { Note = note, VerticalOrigin = verticalOrigin / 1000 };
+            fontFile is not null ? ProgramReader(file, fontFile, name, declared) : problem is not null ? () => new PdfProgramRead(null, problem) : null, cidKeyed, positionX, positionY)
+        {
+            Note = note, VerticalOrigin = verticalOrigin / 1000, Look = look,
+        };
     }
 
     // /W ([c [w1 w2 ...]] or [cfirst clast w]) or /W2 ([c [w1y vx vy ...]] or [cfirst clast w1y vx vy]): number `at` (the
@@ -695,9 +881,9 @@ internal static class PdfFonts
         {
             parent = EmbeddedCMap(file, usedStream, depth + 1);
         }
-        else if (used.AsName is { } usedName && (usedName.Is("Identity-H"u8) || usedName.Is("Identity-V"u8)))
+        else if (used.AsName is { } usedName)
         {
-            parent = PdfCMap.Identity(usedName.Is("Identity-V"u8));
+            parent = usedName.Is("Identity-H"u8) || usedName.Is("Identity-V"u8) ? PdfCMap.Identity(usedName.Is("Identity-V"u8)) : PdfCharacterCMaps.Find(usedName.ToString());
         }
 
         bool vertical = file.Resolve(stream.Dictionary["WMode"u8]).TryInteger(out long mode) && mode == 1;
@@ -725,8 +911,9 @@ internal static class PdfFonts
         }
     }
 
-    // Reads the embedded TrueType or OpenType program when first needed.
-    private static Func<PdfFontProgram?>? ProgramReader(PdfFile file, PdfStream? stream, string? name)
+    // Reads an embedded program when first needed, `declared` the font format the descriptor's key says it is in; one that
+    // cannot be read says why.
+    private static Func<PdfProgramRead>? ProgramReader(PdfFile file, PdfStream? stream, string? name, string declared)
     {
         if (stream is null)
         {
@@ -738,11 +925,11 @@ internal static class PdfFonts
             try
             {
                 using var decoded = file.Decode(stream);
-                return PdfFontProgram.Read(decoded.Span.ToArray(), name ?? $"object {stream.Number}");
+                return PdfFontProgram.Read(decoded.Span.ToArray(), name ?? $"object {stream.Number}", declared);
             }
-            catch (InvalidDataException)
+            catch (InvalidDataException e)
             {
-                return null;   // a program that cannot be decoded: no third way
+                return new PdfProgramRead(null, e.Message);   // a program that cannot be decoded: no face, no third way
             }
         };
     }

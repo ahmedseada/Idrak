@@ -271,16 +271,26 @@ using (var editor = DocumentWriters.Get("pdf").Edit(source, output, new Document
 ### Draw a page
 
 ```csharp
-var drawing = document.DrawPage(0, new DocumentDrawOptions { Dpi = 200, Parts = DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths | DocumentParts.Annotations });
+var drawing = document.DrawPage(0, new DocumentDrawOptions { Dpi = 200, Fonts = "fonts" });
 ImageEncoders.Save("page-1.png", drawing.Image);
 foreach (var issue in drawing.Issues)
-    Console.WriteLine($"{issue.Kind}: {issue.Detail}");                  // missing-font: text whose font is not embedded or found
+    Console.WriteLine($"{issue.Kind}: {issue.Detail}");                  // substituted-font: drawn with another font; missing-font: left out
 var pages = DocumentPageDrawers.DrawPages(document, [0, 1, 2], new DocumentDrawOptions());   // several pages in parallel
 ```
 
 Any page is drawn to pixels, a scan's image or a vector page alike, through `DocumentPageDrawers` (the library's drawer,
-"coverage", is in Idrak.Imaging: its settings are in that package's README). Fonts a file does not embed come from a
-folder (`DocumentDrawOptions.Fonts`, `IDRAK_DOCUMENT_FONTS`); without one such text is left out and counted.
+"coverage", is in Idrak.Imaging: its settings are in that package's README). Embedded fonts are read however little of a
+font file they hold (a subset with no character map, tables missing or cut short, a bare CFF or Type 1 program): the
+document says which glyph each code shows. A font a file does not embed, or whose program cannot be read, is stood in for
+from a folder (`DocumentDrawOptions.Fonts`, `IDRAK_DOCUMENT_FONTS`), and from the machine's own fonts only when asked
+(`MachineFonts`, `IDRAK_DOCUMENT_MACHINE_FONTS=on`); each stand-in is counted (`substituted-font`: which font, why, and
+what stands in), and text nothing can draw is left out and counted (`missing-font`), never drawn as boxes. Stamps, notes
+and form fields are drawn as a viewer shows them, their flags honoured (`Parts` without `DocumentParts.Annotations`, or
+`IDRAK_DOCUMENT_ANNOTATIONS=off`, leaves them out; `Printed` draws those that print).
+
+`document.ReadFonts()` lists the fonts a file uses (`DocumentFont`: name, kind, look, whether embedded, why its program
+could not be read, its glyphs with their characters and widths, its licence bits); `font.MappedFace()` is an embedded
+font under the character map the document gives it, ready for `FontWriters` (`idrak data font-extract` does both).
 
 ### Options and variables
 
@@ -299,7 +309,7 @@ folder (`DocumentDrawOptions.Fonts`, `IDRAK_DOCUMENT_FONTS`); without one such t
 | | `EmbedFonts` | `IDRAK_DOCUMENT_EMBED_FONTS` | `subset` |
 | | `SaveMode` (when the app does not choose) | `IDRAK_DOCUMENT_SAVE_MODE` | `incremental` |
 | | `Compression`, `LineArtLevels`, `SmoothSteps`, `Version`, `Deterministic`, `ObjectStreams`, `Forms` | | 6; 32; 0.25; the writer's; true; true; `DocumentFormOptions` |
-| `DocumentDrawOptions` (drawing) | `Dpi`, `Fonts` and the drawer's settings | `IDRAK_DOCUMENT_DPI`, `IDRAK_DOCUMENT_FONTS`, ... | 150 dpi; none (Idrak.Imaging's README) |
+| `DocumentDrawOptions` (drawing) | `Dpi`, `Fonts`, `MachineFonts`, annotations and the drawer's settings | `IDRAK_DOCUMENT_DPI`, `IDRAK_DOCUMENT_FONTS`, `IDRAK_DOCUMENT_MACHINE_FONTS`, `IDRAK_DOCUMENT_ANNOTATIONS`, ... | 150 dpi; none; off; as on screen (Idrak.Imaging's README) |
 | `SignatureCheckOptions`, `SigningOptions` | `Online` | `IDRAK_DOCUMENT_SIGNATURE_ONLINE` | off |
 | `SignatureCheckOptions` | `MinimumRsaKeyBits` (0: any size) | `IDRAK_DOCUMENT_SIGNATURE_RSA_BITS` | 2048 bits (pyHanko's default) |
 | | `MaxChainLength` (certificates, the signer's and the trusted one's included) | `IDRAK_DOCUMENT_SIGNATURE_CHAIN` | 12 |
@@ -330,8 +340,9 @@ settings above recorded, `--save` and `--compare` as `idrak bench`'s (the `idrak
   or drawn (the page says `not-supported`) and their scripts are never run (each listed in the template's issues).
 - **Encryption:** the public-key handler (`Adobe.PubSec`) and other handlers are refused naming the handler; a damaged
   encrypted file whose cross-reference must be rebuilt and whose catalog lies in an object stream does not open.
-- **Text:** predefined CMaps other than Identity (tables tied to one script) are not built in: such codes are read as two
-  bytes and their text comes from `ToUnicode` alone (`not-supported`). A glyph with no code point by any route is
+- **Text:** the predefined CMaps of a character encoding (Shift-JIS, GBK, Big5, EUC-KR, UTF-16 and the like) are read as
+  that encoding: each code's character, and no number of its character collection, so an embedded font that is reached by
+  those numbers alone draws only what its own character map gives (`not-supported`). A glyph with no code point by any route is
   U+FFFD and counted in `unmapped-glyphs`.
 - **Images:** ICC profiles and calibrations are not applied. JPEG of 12 bits, lossless or arithmetic-coded, JPEG 2000's
   Part 2 extensions and its high-throughput code-blocks (Part 15), and JBIG2's colour and twelve-pixel templates are

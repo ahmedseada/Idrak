@@ -639,12 +639,7 @@ internal sealed partial class PdfContentReader
             if (at >= 0 && _file.Dictionary(category!.ValueAt(at)) is { } font && _file.Resolve(font["Subtype"u8]).IsName("Type3"u8)
                 && _file.Dictionary(font["CharProcs"u8]) is { } procs)
             {
-                var matrix = PdfShadings.Matrix(_file, font["FontMatrix"u8]);
-                if (matrix == PdfMatrix.Identity)
-                {
-                    matrix = new PdfMatrix(0.001, 0, 0, 0.001, 0, 0);          // as the face reads a font that gives none
-                }
-
+                var matrix = PdfType3Face.FontMatrix(_file, font);             // as the face reads it
                 var glyphs = new PdfName?[256];
                 if (_file.Dictionary(font["Encoding"u8]) is { } encoding && _file.Resolve(encoding["Differences"u8]).AsArray is { } differences)
                 {

@@ -11,7 +11,8 @@ namespace Idrak.Data.Pdf;
 /// composite font's encoding, its codes to text (<c>bfchar</c>, <c>bfrange</c> with a start or an array) for a ToUnicode
 /// map, and its writing mode. Ranges are kept as ranges (a range over every code costs one entry); a CMap it uses
 /// (<c>usecmap</c>) lends what this one does not define. The predefined Identity-H and Identity-V (two bytes, the code
-/// is the CID) are built in; the other predefined CMaps, tied to one script each, are not.
+/// is the CID) are built in; the predefined CMaps of a character encoding are read as that encoding
+/// (<see cref="PdfCharacterCMaps"/>: a code's character, and no CID but the Latin letters').
 /// Immutable once read, so safe from several threads.
 /// </summary>
 internal sealed class PdfCMap
@@ -24,6 +25,9 @@ internal sealed class PdfCMap
     private readonly List<CidRange> _notdefRanges = [];
     private PdfCMap? _parent;
     private bool _identity;
+    private Encoding? _characters;             // a predefined CMap of a character encoding: what decodes its codes
+    private bool _rows;                        // its two bytes a row and a cell, seven bits each
+    private int _latin;                        // the CID of its space, the first of the Latin letters' (0: not known)
 
     private PdfCMap()
     {
@@ -44,6 +48,77 @@ internal sealed class PdfCMap
         var map = new PdfCMap { _identity = true, Vertical = vertical };
         map._codeSpace.Add(new CodeRange(2, 0x0000, 0xFFFF));
         return map;
+    }
+
+    /// <summary>
+    /// A predefined CMap whose codes are those of a character encoding: its codes' lengths and ranges
+    /// (<paramref name="space"/>), what decodes them (<paramref name="rows"/>: once each byte's high bit is set) and the CID
+    /// of its space (<paramref name="latin"/>, the plain Latin letters following it; 0 when not known).
+    /// </summary>
+    public static PdfCMap Characters(ReadOnlySpan<(int Length, uint Low, uint High)> space, Encoding characters, bool rows, int latin, bool vertical)
+    {
+        var map = new PdfCMap { _characters = characters, _rows = rows, _latin = latin, Vertical = vertical };
+        foreach (var (length, low, high) in space)
+        {
+            map._codeSpace.Add(new CodeRange(length, low, high));
+        }
+
+        return map;
+    }
+
+    /// <summary>Whether its codes are characters of an encoding, not CIDs (<see cref="PdfCharacterCMaps"/>).</summary>
+    public bool ByCharacter => _characters is not null || _parent?.ByCharacter == true;
+
+    /// <summary>The character a code of a CMap <see cref="ByCharacter"/> is, written into <paramref name="destination"/>: the count written, else 0.</summary>
+    public int Character(uint code, int length, Span<char> destination)
+    {
+        if (_characters is not { } characters)
+        {
+            return _parent?.Character(code, length, destination) ?? 0;
+        }
+
+        Span<byte> bytes = stackalloc byte[4];
+        for (int i = 0; i < length; i++)
+        {
+            bytes[i] = (byte)((byte)(code >> (8 * (length - 1 - i))) | (_rows ? 0x80 : 0));
+        }
+
+        // A code of the encoding is one character (two units at most), and none is no character at all.
+        Span<char> chars = stackalloc char[8];
+        int count = characters.GetChars(bytes[..length], chars);
+        if (count is < 1 or > 2 || chars[0] is '\0' or '\uFFFD' || count > destination.Length)
+        {
+            return 0;
+        }
+
+        chars[..count].CopyTo(destination);
+        return count;
+    }
+
+    /// <summary>The codes it gives characters (<see cref="Unicode"/>), each with its length in bytes: at most 65,536 a range, and a million in all.</summary>
+    public IEnumerable<(uint Code, int Length)> Codes()
+    {
+        const int MostOfRange = 1 << 16, Most = 1_000_000;
+        int given = 0;
+        foreach (long key in _chars.Keys)
+        {
+            yield return ((uint)key, (int)(key >> 32));
+            given++;
+        }
+
+        foreach (var range in _ranges)
+        {
+            uint last = Math.Min(range.High, range.Low + (uint)(MostOfRange - 1));
+            for (long code = range.Low; code <= last && given < Most; code++, given++)
+            {
+                yield return ((uint)code, range.Length);
+            }
+        }
+
+        foreach (var code in _parent?.Codes() ?? [])
+        {
+            yield return code;
+        }
     }
 
     /// <summary>The CMap <paramref name="data"/> holds, over <paramref name="parent"/> (a CMap it uses, or null).</summary>
@@ -94,12 +169,17 @@ internal sealed class PdfCMap
     /// <summary>Whether it has code space ranges (its own or its parent's).</summary>
     public bool HasCodeSpace => CodeSpace.Count > 0;
 
-    /// <summary>The CID of a code: its mapping, the notdef range it is in, or 0.</summary>
+    /// <summary>The CID of a code: its mapping, the notdef range it is in, or 0; -1 for a character's whose CID is not known (<see cref="ByCharacter"/>).</summary>
     public int Cid(uint code, int length)
     {
         if (_identity)
         {
             return (int)code;
+        }
+
+        if (_characters is not null)
+        {
+            return _latin > 0 && code is >= 0x20 and <= 0x7E ? _latin + (int)(code - 0x20) : -1;
         }
 
         if (_cidChars.TryGetValue(Key(code, length), out int cid))
@@ -278,10 +358,7 @@ internal sealed class PdfCMap
                 else if (word.SequenceEqual("usecmap"u8) && previous.Kind == PdfToken.Name && _parent is null)
                 {
                     var used = data.Slice(previous.Start, previous.Length);
-                    if (used.SequenceEqual("Identity-H"u8) || used.SequenceEqual("Identity-V"u8))
-                    {
-                        _parent = Identity(used.EndsWith("V"u8));
-                    }
+                    _parent = used.SequenceEqual("Identity-H"u8) || used.SequenceEqual("Identity-V"u8) ? Identity(used.EndsWith("V"u8)) : PdfCharacterCMaps.Find(Encoding.Latin1.GetString(used));
                 }
 
                 (beforePrevious, previous) = (previous, new Tok(token, start, length, number));

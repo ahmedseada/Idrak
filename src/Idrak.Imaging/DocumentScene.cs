@@ -135,7 +135,7 @@ internal sealed class DocumentScene
                 }
             }
 
-            builder.ReportMissing();
+            builder.ReportFonts();
             foreach (var mask in page.SoftMasks)
             {
                 masks.Add(new SceneMask(mask, new Lazy<DocumentScene>(() => Build(mask.Content, map, width, height, context, DocumentParts.All, hidden: false, drawings))));
@@ -707,26 +707,89 @@ internal sealed class DocumentScene
 
     private sealed class Builder(DocumentPage page, Affine map, int width, int height, DrawContext context, bool drawings)
     {
-        private readonly Dictionary<string, int> _missing = new(StringComparer.Ordinal);
+        // The fonts with no face of their own, as the page met them: how many runs, what stood in, what is left out.
+        private readonly Dictionary<(string? Name, bool Embedded, bool Symbolic, string? Problem), Substituted> _substituted = [];
+        private readonly Dictionary<IFontFace, (int Count, string First)> _damaged = [];
+        private readonly Dictionary<IFontFace, int> _absent = [];              // how often a document's font was asked for a glyph it lacks
+        private readonly DocumentStandIns _standIns = new(page, context);
         private readonly float _scale = (float)map.Scale;
 
         // The options' numbers, read once a scene: a stroke's flatness (pixels), a shading's steps, the largest tile, and a
-        // face found for a font that is not embedded: its stretch bounds, slant and stroke (DocumentDrawOptions).
+        // stand-in's slant and stroke (DocumentDrawOptions).
         private readonly float _strokeFlatness = context.Options.StrokeFlatness;
         private readonly int _shadingSteps = context.Options.ShadingSteps;
         private readonly int _maxTilePixels = context.Options.MaxTilePixels;
-        private readonly float _minStretch = context.Options.MinSubstituteStretch;
-        private readonly float _maxStretch = context.Options.MaxSubstituteStretch;
         private readonly float _slant = context.Options.SubstituteSlant;
         private readonly float _embolden = context.Options.SubstituteStroke;
 
-        public void ReportMissing()
+        // What a font with no face of its own cost the page: its runs, the faces that stood in, the characters no face has
+        // and the glyphs with no character, the first few named.
+        private sealed class Substituted
         {
-            foreach (var (font, count) in _missing)
+            public int Runs, Missing, Lost, Unknown;
+            public List<string> Faces { get; } = [];
+            public List<int> First { get; } = [];
+        }
+
+        /// <summary>One issue a font for what stood in for it or was left out, and one a face for glyphs that could not be read.</summary>
+        public void ReportFonts()
+        {
+            string where = $"page {page.Index + 1}: ";
+            foreach (var (font, had) in _substituted)
             {
-                context.Issue(DocumentIssue.MissingFont,
-                    $"page {page.Index + 1}: the font {font} is not embedded and no font in {(context.Options.Fonts is { } f ? f : "DocumentDrawOptions.Fonts (none given)")} has its characters: its runs are left out", count);
+                string name = font.Name is { Length: > 0 } named ? named : "(no name)", folders = string.Join(", ", context.Options.FontFolders);
+                string characters = string.Join(", ", had.First.Select(c => $"U+{c:X4}")) + (had.First.Count == MostNamed ? ", ..." : "");
+                string why = !font.Embedded ? $"the font {name} is not embedded" : $"the font {name} is embedded, but its program cannot be read ({font.Problem ?? "no reason is given"})";
+                if (had.Runs > 0)
+                {
+                    context.Issue(DocumentIssue.SubstitutedFont, $"{where}{why}: drawn with {string.Join(", ", had.Faces)}", had.Runs);
+                }
+
+                if (had.Missing > 0)
+                {
+                    string cause = font.Symbolic ? "its signs are its own, so no other font can stand in" : folders.Length == 0 ? "no folder of fonts is given to find another in"
+                        : had.First.Count == 0 ? "the document gives no characters for its glyphs, so no other font can stand in" : $"no font in {folders} has its characters ({characters})";
+                    context.Issue(DocumentIssue.MissingFont, $"{where}{why}, and {cause}: its runs are left out ({context.FontsAdvice})", had.Missing);
+                }
+
+                if (had.Lost > 0)
+                {
+                    context.Issue(DocumentIssue.MissingFont, $"{where}{why}, and no font in {folders} has these of its characters: {characters}: they are left out ({context.FontsAdvice})", had.Lost);
+                }
+
+                if (had.Unknown > 0)
+                {
+                    context.Issue(DocumentIssue.MissingFont, $"{where}{why}, and the document gives no characters for some of its glyphs: they are left out", had.Unknown);
+                }
             }
+
+            foreach (var (face, (count, first)) in _damaged)
+            {
+                context.Issue(DocumentIssue.NotDrawn, $"{where}glyphs of {face.Family} could not be read and are left out (the first: {first})", count);
+            }
+
+            foreach (var (face, count) in _absent)
+            {
+                context.Issue(DocumentIssue.NotDrawn, $"{where}the document's font {face.Family} has no glyph for some of its text: its sign for a missing glyph is drawn there", count);
+            }
+        }
+
+        private const int MostNamed = 8;
+
+        // Fonts of one name and one fate are one: a file often has the same font several times, an encoding each.
+        private Substituted Had(DocumentFont font, IReadOnlyList<int> lost)
+        {
+            var key = (font.Name, font.Embedded, font.Symbolic, font.Problem);
+            var had = _substituted.TryGetValue(key, out var known) ? known : _substituted[key] = new Substituted();
+            foreach (int c in lost)
+            {
+                if (had.First.Count < MostNamed && !had.First.Contains(c))
+                {
+                    had.First.Add(c);
+                }
+            }
+
+            return had;
         }
 
         public void Path(DocumentPath path, List<SceneItem> items)
@@ -1286,41 +1349,19 @@ internal sealed class DocumentScene
         }
 
         // A run's glyphs as one outline in surface pixels (a new one, or added to `into`), or null when its font is not there
-        // (counted: the run is left out). A face found for a font the document does not embed draws each glyph stretched to
-        // the advance the document gives it (within the options' stretch bounds), slanted by the options' slant when the
-        // font's name says it is italic or oblique and the face is not, and says when the name says bold and the face is not
-        // and the options stroke such faces (`embolden`).
+        // and nothing stands in (counted: the run is left out). A stand-in's glyphs (DocumentStandIns) are slanted by the
+        // options' slant when the font is italic and the face is not, and `embolden` says when the font is bold, the face is
+        // not and the options stroke such faces.
         private PixelOutline? RunOutline(DocumentTextRun run, PixelOutline? into, out bool embolden, DocumentGlyphDrawing?[]? drawn = null)
         {
-            var face = run.Face;
-            bool substitute = false;
             embolden = false;
-            if (face is null)
+            if (run.Face is not { } face)
             {
-                face = context.Substitute(run);
-                substitute = true;
-                if (face is null)
-                {
-                    string name = run.Font ?? "(no name)";
-                    _missing[name] = _missing.TryGetValue(name, out int seen) ? seen + 1 : 1;
-                    return null;
-                }
+                return StandInOutline(run, into, out embolden);
             }
 
             int upem = face.Metrics.UnitsPerEm > 0 ? face.Metrics.UnitsPerEm : 1000;
             var m = run.GlyphMatrix ?? new DocumentMatrix(run.FontSize, 0f, 0f, -run.FontSize, 0f, 0f);
-            if (substitute)
-            {
-                string font = run.Font ?? "";
-                bool slanted = face.Style.Contains("Italic", StringComparison.OrdinalIgnoreCase) || face.Style.Contains("Oblique", StringComparison.OrdinalIgnoreCase);
-                if (_slant > 0f && !slanted && (font.Contains("Italic", StringComparison.OrdinalIgnoreCase) || font.Contains("Oblique", StringComparison.OrdinalIgnoreCase)))
-                {
-                    m = m with { C = m.C + _slant * m.A, D = m.D + _slant * m.B };
-                }
-
-                embolden = _embolden > 0f && font.Contains("Bold", StringComparison.OrdinalIgnoreCase) && !face.Style.Contains("Bold", StringComparison.OrdinalIgnoreCase);
-            }
-
             var outline = into ?? new PixelOutline();
             var glyphs = run.Glyphs.Span;
             if (glyphs.IsEmpty)
@@ -1339,36 +1380,71 @@ internal sealed class DocumentScene
                 return outline;
             }
 
-            // A face found for a run not embedded: each glyph by the character it stands for (one a glyph when they pair up).
-            int[]? mapped = null;
-            if (substitute)
+            for (int i = 0; i < glyphs.Length; i++)
             {
-                var runes = run.Text.EnumerateRunes().ToArray();
-                mapped = new int[glyphs.Length];
-                for (int i = 0; i < glyphs.Length; i++)
+                if (drawn?[i] is null)                                         // else drawn by its own parts
                 {
-                    mapped[i] = i < runes.Length ? face.Glyph(runes[i].Value) : 0;
+                    int before = outline.VerbCount;
+                    AddGlyph(outline, face, glyphs[i].Glyph, glyphs[i].X, glyphs[i].Y, m, upem);
+                    if (glyphs[i].Glyph == 0 && outline.VerbCount > before && into is null)
+                    {
+                        _absent[face] = _absent.GetValueOrDefault(face) + 1;
+                    }
                 }
             }
 
-            float across = MathF.Sqrt(m.A * m.A + m.B * m.B);
-            for (int i = 0; i < glyphs.Length; i++)
+            return outline;
+        }
+
+        private PixelOutline? StandInOutline(DocumentTextRun run, PixelOutline? into, out bool embolden)
+        {
+            embolden = false;
+            var font = context.FontOf(run);
+            var standIn = _standIns.Of(run);
+            if (ReferenceEquals(standIn, StandInRun.Blank))
             {
-                if (drawn?[i] is not null)
+                return into ?? new PixelOutline();
+            }
+
+            var had = into is null ? Had(font, standIn.Lost) : null;            // a clip's text is counted where it is drawn
+            if (standIn.Primary is not { } primary)
+            {
+                if (had is not null)
                 {
-                    continue;                                                  // drawn by its own parts
+                    had.Missing++;
                 }
 
-                var g = glyphs[i];
-                int id = mapped is null ? g.Glyph : mapped[i];
-                var placed = m;
-                if (mapped is not null && (uint)id < (uint)face.GlyphCount && face.Advance(id) > 0 && g.Advance > 0 && across > 0)
+                return null;
+            }
+
+            var name = FontNameParts.Of(font.Name);
+            bool italic = _slant > 0f && (name.Italic || font.Italic), bold = _embolden > 0f && (name.Bold || font.Weight >= 700);
+            var m = run.GlyphMatrix ?? new DocumentMatrix(run.FontSize, 0f, 0f, -run.FontSize, 0f, 0f);
+            var outline = into ?? new PixelOutline();
+            IFontFace? last = null;
+            var slanted = m;
+            foreach (var g in standIn.Glyphs)
+            {
+                if (!ReferenceEquals(g.Face, last))
                 {
-                    float stretch = Math.Clamp(g.Advance / (face.Advance(id) / (float)upem * across), _minStretch, _maxStretch);
-                    placed = m with { A = m.A * stretch, B = m.B * stretch };
+                    last = g.Face;
+                    var own = FontNameParts.Of(last.Family + " " + last.Style);
+                    slanted = italic && !own.Italic ? m with { C = m.C + _slant * m.A, D = m.D + _slant * m.B } : m;
+                    if (had is not null && $"{last.Family} {last.Style}" is var shown && !had.Faces.Contains(shown))
+                    {
+                        had.Faces.Add(shown);
+                    }
                 }
 
-                AddGlyph(outline, face, id, g.X, g.Y, placed, upem);
+                AddGlyph(outline, g.Face, g.Glyph, g.X, g.Y, slanted with { A = slanted.A * g.Stretch, B = slanted.B * g.Stretch }, g.Face.Metrics.UnitsPerEm > 0 ? g.Face.Metrics.UnitsPerEm : 1000);
+            }
+
+            embolden = bold && !FontNameParts.Of(primary.Family + " " + primary.Style).Bold;
+            if (had is not null)
+            {
+                had.Runs += standIn.Glyphs.Count > 0 ? 1 : 0;
+                had.Lost += standIn.Lost.Count;
+                had.Unknown += standIn.Unknown;
             }
 
             return outline;
@@ -1378,6 +1454,11 @@ internal sealed class DocumentScene
         {
             if (glyph < 0 || glyph >= face.GlyphCount)
             {
+                if (glyph > 0)
+                {
+                    Damaged(face, $"glyph {glyph} is not in the font, which has {face.GlyphCount}");
+                }
+
                 return;
             }
 
@@ -1388,7 +1469,7 @@ internal sealed class DocumentScene
             }
             catch (Exception e) when (e is InvalidDataException or NotSupportedException or IndexOutOfRangeException or ArgumentException)
             {
-                context.Issue(DocumentIssue.NotDrawn, $"page {page.Index + 1}: a glyph of {face.Family} could not be read ({e.Message})");
+                Damaged(face, e.Message);
                 return;
             }
 
@@ -1445,6 +1526,8 @@ internal sealed class DocumentScene
 
             outline.Close();
         }
+
+        private void Damaged(IFontFace face, string why) => _damaged[face] = _damaged.TryGetValue(face, out var had) ? (had.Count + 1, had.First) : (1, why);
 
         private SceneItem Place(SceneItem item, PixelOutline outline, int order, int clip, int group, int softMask, DocumentBlend blend) =>
             Set(item, (int)MathF.Floor(outline.MinX) - 1, (int)MathF.Floor(outline.MinY) - 1, (int)MathF.Ceiling(outline.MaxX) + 2, (int)MathF.Ceiling(outline.MaxY) + 2,

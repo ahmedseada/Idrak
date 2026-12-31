@@ -82,7 +82,7 @@ internal static class EnvironmentVariables
     // Read by the document options (DocumentOptions, DocumentWriteOptions, DocumentDrawOptions, SignatureCheckOptions)
     // and FontWriteOptions in Idrak.Abstraction, wherever documents are read, written or drawn and fonts written: idrak data
     // redact reads and writes documents, idrak bench documents measures all of it.
-    private static readonly string[] DocumentCommands = ["data redact", "bench documents"];
+    private static readonly string[] DocumentCommands = ["data redact", "bench documents", "data font-extract"];
 
     // idrak data synth writes its pages as PDFs (--format pdf, pdf-vector) through DocumentWriteOptions,
     // and gives them their size from the resolution DocumentDrawOptions reads; its options win.
@@ -579,7 +579,9 @@ internal static class EnvironmentVariables
         new("IDRAK_DOCUMENT_MAX_TILE_PIXELS", Documents, "1048576 (1 Mi)", "The most pixels the tile a document page's tiling pattern is drawn into may hold, 1 to 67108864: an upright tiling whose cell is larger, and any turned one, is drawn into a smaller tile and read back from it (DocumentDrawOptions.MaxTilePixels)", DocumentCommands),
         new("IDRAK_DOCUMENT_FILL_FLATNESS", Documents, "0.03125 (1/32)", "How far, in pixels (0.001 to 16), the lines a curve of a document page's fills, glyphs and clips is flattened into may stray from it (DocumentDrawOptions.FillFlatness)", DocumentCommands),
         new("IDRAK_DOCUMENT_STROKE_FLATNESS", Documents, "0.1", "How far, in pixels (0.001 to 16), the lines a stroked curve of a document page is flattened into, and a round join's, cap's or dot's polygon, may stray from the true curve (DocumentDrawOptions.StrokeFlatness)", DocumentCommands),
-        new("IDRAK_DOCUMENT_FONTS", Documents, "none (text whose font is not embedded is left out and counted)", "A folder of fonts for document text whose font the file does not embed, matched by name and then by the characters they cover (DocumentDrawOptions.Fonts)", DocumentCommands),
+        new("IDRAK_DOCUMENT_FONTS", Documents, "none (text whose font is not embedded is left out and counted)", "A folder of fonts for document text whose font the file does not embed, or whose embedded program cannot be read: the font of its name, else of its family, else one made to its widths, else the one most like it that has its characters (DocumentDrawOptions.Fonts, FontMatcher)", DocumentCommands),
+        new("IDRAK_DOCUMENT_MACHINE_FONTS", Documents, "off (a page is drawn the same on every machine)", "on: the fonts installed on this machine stand in too, after IDRAK_DOCUMENT_FONTS' (DocumentDrawOptions.MachineFonts)", DocumentCommands),
+        new("IDRAK_DOCUMENT_ANNOTATIONS", Documents, "screen", "How a drawn document page shows its annotations (stamps, notes, form fields): screen (all but those hidden or not for view), print (those that print) or off (left out; DocumentDrawOptions.Parts and Printed)", DocumentCommands),
         new("IDRAK_DOCUMENT_SIGNATURE_ONLINE", Documents, "off", "on: a signature check may fetch revocation data the document lacks online; off, nothing is fetched (SignatureCheckOptions.Online)", DocumentCommands),
         new("IDRAK_DOCUMENT_SIGNATURE_RSA_BITS", Documents, "2048", "The fewest bits an RSA key of a signer's path may have, 0 (any size) to 16384: a path with a shorter key fails a signature check's chain step, naming its size (SignatureCheckOptions.MinimumRsaKeyBits)", DocumentCommands),
         new("IDRAK_DOCUMENT_SIGNATURE_CHAIN", Documents, "12", "The most certificates a signer's path may hold, its own and the trusted one's included, 1 to 64: a longer path fails a signature check's chain step (SignatureCheckOptions.MaxChainLength)", DocumentCommands),

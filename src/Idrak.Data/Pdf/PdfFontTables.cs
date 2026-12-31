@@ -62,6 +62,20 @@ internal static partial class PdfFontTables
         return EncodingNames[(index == 0 ? 0 : ends[index - 1])..ends[index]];
     }
 
+    /// <summary>The code of the glyph <paramref name="name"/> in the Macintosh's standard encoding (what a (1,0) character map is by), or -1 when it has none.</summary>
+    public static int MacintoshCode(ReadOnlySpan<byte> name)
+    {
+        for (int code = 0; code < 256; code++)
+        {
+            if (EncodingName(MacRomanEncoding, code).SequenceEqual(name))
+            {
+                return code;
+            }
+        }
+
+        return -1;
+    }
+
     /// <summary>
     /// The text of the glyph <paramref name="name"/> by the Adobe Glyph List's rules, written into
     /// <paramref name="destination"/> (at least <see cref="MaxGlyphText"/> characters); the count written, 0 when the
@@ -262,11 +276,14 @@ internal static partial class PdfFontTables
             "Times" or "TimesNewRoman" or "TimesRoman" => bold ? italic ? "Times-BoldItalic" : "Times-Bold" : italic ? "Times-Italic" : "Times-Roman",
             "Courier" or "CourierNew" => bold ? italic ? "Courier-BoldOblique" : "Courier-Bold" : italic ? "Courier-Oblique" : "Courier",
             "Symbol" => "Symbol",
-            "ZapfDingbats" or "Dingbats" => "ZapfDingbats",
+            "ZapfDingbats" or "ITCZapfDingbats" or "Dingbats" => "ZapfDingbats",
             _ => null,
         };
         return standard is null ? -1 : Array.IndexOf(StandardFonts, standard);
     }
+
+    /// <summary>The name of the standard font <paramref name="font"/> (what <see cref="StandardFontIndex"/> gives).</summary>
+    public static string StandardFontName(int font) => StandardFonts[font];
 
     private static readonly System.Buffers.SearchValues<char> UpperLetters = System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
 

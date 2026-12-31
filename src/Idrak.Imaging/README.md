@@ -75,19 +75,29 @@ FontWriters.Save(face, "out/sans-subset.ttf", new FontWriteOptions { Glyphs = [0
 **Pages drawn to pixels.** The page drawer "coverage" (registered in `DocumentPageDrawers`, used by
 `IDocument.DrawPage` and `DocumentPageDrawers.DrawPages`) draws any `DocumentPage`, a scan's image or a vector page,
 whatever format read it: fills by their rule, strokes through `Pens` with their caps, joins and dashes, glyph runs
-through their faces' outlines (a font the document does not embed taken from `DocumentDrawOptions.Fonts`,
-`IDRAK_DOCUMENT_FONTS`, by name and then by the characters it covers, stretched to the document's widths, slanted and
-emboldened as its name asks; none found: left out and counted as `missing-font`), images placed by their matrix with
-their masks, clips, shadings, tiling patterns, transparency groups, soft masks and the sixteen blend modes, and, when
-`DocumentParts.Annotations` is asked, each annotation's appearance. A page is drawn band by band, the bands spread over
-the cores, so a large page at a high resolution holds one band of working memory a core. Its numbers are
-`DocumentDrawOptions` settings, each refused out of its range naming itself:
+through their faces' outlines, images placed by their matrix with their masks, clips, shadings, tiling patterns,
+transparency groups, soft masks and the sixteen blend modes, and each annotation's appearance as a viewer shows it (its
+flags honoured). A page is drawn band by band, the bands spread over the cores, so a large page at a high resolution
+holds one band of working memory a core.
+
+A font the document does not embed, or whose program cannot be read, is stood in for by what a font matcher
+(`DocumentFontMatchers`, "likeness" built in, `DocumentDrawOptions.FontMatcher`) finds in `DocumentDrawOptions.Fonts`
+(`IDRAK_DOCUMENT_FONTS`) and, when asked, among the machine's own (`MachineFonts`): the font of its name, else of its
+family, else one made to its widths, else the one most like it (fixed pitch, serifs, weight, slant) that has its
+characters; a character that face lacks comes from the next one that has it. The very font the document names draws its
+glyph ids as they are; any other draws its characters, letters that join shaped across the glyphs and runs they were
+stored in, each glyph fitted to the document's width (a dot or a dash never widened), slanted and emboldened as the name
+asks. Each stand-in is counted as `substituted-font`, and what nothing can draw is left out and counted as
+`missing-font`. The drawer's settings are `DocumentDrawOptions`, each refused out of its range naming itself:
 
 | Setting | Variable | Default | What it sets |
 |---|---|---|---|
 | `Dpi` (or `PixelsPerPoint`) | `IDRAK_DOCUMENT_DPI` | 150 | The resolution |
-| `Colour`, `Background`, `Parts`, `Hidden` | | RGB, white, text, images and paths, false | Grey or RGB pixels, the paper, what is drawn, whether a scan's hidden text is drawn |
-| `Fonts` | `IDRAK_DOCUMENT_FONTS` | none | A folder of fonts for text whose font is not embedded |
+| `Colour`, `Background`, `Hidden` | | RGB, white, false | Grey or RGB pixels, the paper, whether a scan's hidden text is drawn |
+| `Parts`, `Printed` | `IDRAK_DOCUMENT_ANNOTATIONS` (screen, print, off) | text, images, paths and annotations; false | What is drawn, and whether annotations are drawn as printed |
+| `Fonts` | `IDRAK_DOCUMENT_FONTS` | none | A folder of fonts for text whose font is not embedded or cannot be read |
+| `MachineFonts` | `IDRAK_DOCUMENT_MACHINE_FONTS` | off | Whether this machine's fonts stand in too, after `Fonts` (off: a page is drawn the same everywhere) |
+| `FontMatcher` | | "likeness" | What finds the stand-in, by name |
 | `BandPixels` | `IDRAK_DOCUMENT_BAND_PIXELS` | 131,072 | About how many pixels a band holds (1 to 67,108,864); `MinBandRows` 8 and `MaxBandRows` 1,024 bound its rows |
 | `ShadingSteps` | `IDRAK_DOCUMENT_SHADING_STEPS` | 1,024 | The table axial and radial shadings are drawn through (2 to 1,048,576) |
 | `MaxTilePixels` | `IDRAK_DOCUMENT_MAX_TILE_PIXELS` | 1,048,576 | The largest tile a tiling pattern is drawn into (1 to 67,108,864) |
@@ -97,8 +107,8 @@ the cores, so a large page at a high resolution holds one band of working memory
 | `Drawer`, `Rasterizer`, `Pen` | | "coverage", "coverage", "ideal" | The pieces it draws with, by name, each replaceable |
 
 The drawer's rasterizer fills outlines by the nonzero or even-odd rule (`IOutlineRasterizer.Fill` with an `OutlineFill`;
-glyphs keep their own rule, unchanged) and draws the same pixels whatever the bands. The drawing's `Issues` say what was
-left out (`missing-font`, `not-drawn`), never thrown.
+glyphs keep their own rule, unchanged) and draws the same pixels whatever the bands. The drawing's `Issues` say what
+stood in (`substituted-font`) and what was left out (`missing-font`, `not-drawn`), never thrown.
 
 **Text set for a document.** The text setter "shaped" (`DocumentTextSetters`) sets text into lines of placed glyphs:
 each paragraph through the Unicode bidirectional algorithm, cut into runs of one script and direction, each shaped by

@@ -1266,6 +1266,7 @@ public static class Idrak.Abstraction.Data.DocumentAnnotationKinds
   public const string StrikeOut = "strike-out"
   public const string Underline = "underline"
   public const string Widget = "widget"
+  public static bool Known(string kind)
 
 public static class Idrak.Abstraction.Data.DocumentAnnotationLooks
   public static Idrak.Abstraction.Data.DocumentPage? Look(Idrak.Abstraction.Data.DocumentAnnotation annotation, float width, float height)
@@ -1362,11 +1363,16 @@ public sealed record Idrak.Abstraction.Data.DocumentDrawOptions : System.IEquata
   public Idrak.Abstraction.Data.DocumentColour Background { get; init; }
   public Idrak.Abstraction.Data.DocumentDrawColour Colour { get; init; }
   public Idrak.Abstraction.Data.DocumentParts Parts { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> FontFolders { get; }
   public bool Hidden { get; init; }
+  public bool MachineFonts { get; init; }
+  public bool Printed { get; init; }
+  public const string AnnotationsVariable = "IDRAK_DOCUMENT_ANNOTATIONS"
   public const string BandPixelsVariable = "IDRAK_DOCUMENT_BAND_PIXELS"
   public const string DpiVariable = "IDRAK_DOCUMENT_DPI"
   public const string FillFlatnessVariable = "IDRAK_DOCUMENT_FILL_FLATNESS"
   public const string FontsVariable = "IDRAK_DOCUMENT_FONTS"
+  public const string MachineFontsVariable = "IDRAK_DOCUMENT_MACHINE_FONTS"
   public const string MaxTilePixelsVariable = "IDRAK_DOCUMENT_MAX_TILE_PIXELS"
   public const string ShadingStepsVariable = "IDRAK_DOCUMENT_SHADING_STEPS"
   public const string StrokeFlatnessVariable = "IDRAK_DOCUMENT_STROKE_FLATNESS"
@@ -1384,6 +1390,7 @@ public sealed record Idrak.Abstraction.Data.DocumentDrawOptions : System.IEquata
   public int MinBandRows { get; init; }
   public int ShadingSteps { get; init; }
   public string Drawer { get; init; }
+  public string FontMatcher { get; init; }
   public string Pen { get; init; }
   public string Rasterizer { get; init; }
   public string? Fonts { get; init; }
@@ -1491,9 +1498,50 @@ public enum Idrak.Abstraction.Data.DocumentFill : byte
   NonZero = 1
   None = 0
 
+public sealed class Idrak.Abstraction.Data.DocumentFont
+  public DocumentFont(string? name, System.Func<(Idrak.Abstraction.Data.IFontFace?, string?)>? face = null, System.Func<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentFontGlyph>>? glyphs = null)
+  public Idrak.Abstraction.Data.DocumentGlyphNumbers Numbers { get; init; }
+  public Idrak.Abstraction.Data.IFontFace? Face { get; }
+  public Idrak.Abstraction.Data.IFontFace? MappedFace()
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentFontGlyph> Glyphs { get; }
+  public bool Embedded { get; init; }
+  public bool Italic { get; init; }
+  public bool Symbolic { get; init; }
+  public bool? FixedPitch { get; init; }
+  public bool? Script { get; init; }
+  public bool? Serif { get; init; }
+  public int Weight { get; init; }
+  public int? EmbeddingRights { get; }
+  public override string ToString()
+  public static string Bare(string? name)
+  public string BareName { get; }
+  public string Kind { get; init; }
+  public string? Family { get; init; }
+  public string? Name { get; }
+  public string? Problem { get; }
+
 public enum Idrak.Abstraction.Data.DocumentFontEmbedding : byte
   Subset = 0
   Whole = 1
+
+public readonly record struct Idrak.Abstraction.Data.DocumentFontGlyph : System.IEquatable<Idrak.Abstraction.Data.DocumentFontGlyph>
+  public DocumentFontGlyph(int Glyph, string Text, float Advance)
+  public float Advance { get; init; }
+  public int Glyph { get; init; }
+  public string Text { get; init; }
+
+public static class Idrak.Abstraction.Data.DocumentFontMatchers
+  public const string Likeness = "likeness"
+  public static Idrak.Abstraction.Data.IDocumentFontMatcher Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.IDocumentFontMatcher? Default(string name)
+  public static Idrak.Abstraction.Data.IDocumentFontMatcher? Find(System.ReadOnlySpan<char> name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static System.Collections.Generic.IReadOnlyList<string> MachineFolders { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Data.IDocumentFontMatcher matcher)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
 public sealed record Idrak.Abstraction.Data.DocumentFormOptions : System.IEquatable<Idrak.Abstraction.Data.DocumentFormOptions>
   public DocumentFormOptions()
@@ -1549,6 +1597,10 @@ public sealed class Idrak.Abstraction.Data.DocumentGlyphDrawing
   public DocumentGlyphDrawing(Idrak.Abstraction.Data.DocumentPage parts, bool coloured)
   public Idrak.Abstraction.Data.DocumentPage Parts { get; }
   public bool Coloured { get; }
+
+public enum Idrak.Abstraction.Data.DocumentGlyphNumbers : byte
+  Codes = 0
+  Glyphs = 1
 
 public sealed class Idrak.Abstraction.Data.DocumentGroup
   public DocumentGroup()
@@ -1612,6 +1664,7 @@ public readonly record struct Idrak.Abstraction.Data.DocumentIssue : System.IEqu
   public const string MissingFont = "missing-font"
   public const string NotDrawn = "not-drawn"
   public const string NotSupported = "not-supported"
+  public const string SubstitutedFont = "substituted-font"
   public const string UnmappedGlyphs = "unmapped-glyphs"
   public const string WrongPassword = "wrong-password"
   public int Count { get; init; }
@@ -1922,6 +1975,17 @@ public sealed class Idrak.Abstraction.Data.DocumentSoftMask
   public Idrak.Abstraction.Data.DocumentPage Content { get; }
   public bool Luminosity { get; }
 
+public sealed record Idrak.Abstraction.Data.DocumentStandIn : System.IEquatable<Idrak.Abstraction.Data.DocumentStandIn>
+  public DocumentStandIn(Idrak.Abstraction.Data.IFontFace Face, bool SameFont)
+  public Idrak.Abstraction.Data.IFontFace Face { get; init; }
+  public bool SameFont { get; init; }
+
+public sealed record Idrak.Abstraction.Data.DocumentStandInRequest : System.IEquatable<Idrak.Abstraction.Data.DocumentStandInRequest>
+  public DocumentStandInRequest(Idrak.Abstraction.Data.DocumentFont Font, string Text, System.Collections.Generic.IReadOnlyList<string> Folders)
+  public Idrak.Abstraction.Data.DocumentFont Font { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Folders { get; init; }
+  public string Text { get; init; }
+
 public readonly record struct Idrak.Abstraction.Data.DocumentTag : System.IEquatable<Idrak.Abstraction.Data.DocumentTag>
   public DocumentTag(string Type, int Element, int Order)
   public bool IsArtifact { get; }
@@ -1982,10 +2046,12 @@ public sealed record Idrak.Abstraction.Data.DocumentTextRun : System.IEquatable<
   public Idrak.Abstraction.Data.DocumentBox Box { get; init; }
   public Idrak.Abstraction.Data.DocumentColour Colour { get; init; }
   public Idrak.Abstraction.Data.DocumentColour StrokeColour { get; init; }
+  public Idrak.Abstraction.Data.DocumentFont? FontInfo { get; init; }
   public Idrak.Abstraction.Data.DocumentMatrix? GlyphMatrix { get; init; }
   public Idrak.Abstraction.Data.DocumentTag? Tag { get; init; }
   public Idrak.Abstraction.Data.DocumentTextMode Mode { get; init; }
   public Idrak.Abstraction.Data.IFontFace? Face { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> GlyphTexts { get; init; }
   public System.ReadOnlyMemory<Idrak.Abstraction.Data.DocumentGlyph> Glyphs { get; init; }
   public bool Hidden { get; }
   public bool Logical { get; init; }
@@ -2075,6 +2141,7 @@ public static class Idrak.Abstraction.Data.FontFormats
   public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
   public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Read(System.ReadOnlyMemory<byte> file, string name = "font")
   public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Read(string path)
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> ReadEmbedded(System.ReadOnlyMemory<byte> program, string name, string? declared = null)
   public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> ReadFolder(string folder)
   public static bool Unregister(string name)
   public static string? Origin(string name)
@@ -2422,6 +2489,7 @@ public interface Idrak.Abstraction.Data.IAugmentationKind : Idrak.Abstraction.IK
 public interface Idrak.Abstraction.Data.IDocument : System.IDisposable
   public (default) Idrak.Abstraction.Data.DocumentFormTemplate? FormTemplate { get; }
   public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentDestination> Destinations { get; }
+  public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentFont> ReadFonts(System.IProgress<(int, int)>? progress = null)
   public Idrak.Abstraction.Data.DocumentDrawing DrawPage(int index, Idrak.Abstraction.Data.DocumentDrawOptions options)
   public Idrak.Abstraction.Data.DocumentInfo Info { get; }
   public Idrak.Abstraction.Data.DocumentPage ReadPage(int index, Idrak.Abstraction.Data.DocumentParts parts)
@@ -2467,6 +2535,10 @@ public interface Idrak.Abstraction.Data.IDocumentEditor : System.IDisposable
   public void SetField(string name, scoped params System.ReadOnlySpan<string> values)
   public void SetInfo(Idrak.Abstraction.Data.DocumentInfo info)
   public void Sign(string field, Idrak.Abstraction.Data.SigningOptions options)
+
+public interface Idrak.Abstraction.Data.IDocumentFontMatcher : Idrak.Abstraction.IKind
+  public (default) System.Collections.Generic.IReadOnlyList<string> Unread(System.Collections.Generic.IReadOnlyList<string> folders)
+  public Idrak.Abstraction.Data.DocumentStandIn? Match(Idrak.Abstraction.Data.DocumentStandInRequest request)
 
 public interface Idrak.Abstraction.Data.IDocumentFormat
   public Idrak.Abstraction.Data.IDocument Open(System.IO.Stream stream, string name, Idrak.Abstraction.Data.DocumentOptions options)
@@ -2529,6 +2601,7 @@ public interface Idrak.Abstraction.Data.IFontFace
   public string Style { get; }
 
 public interface Idrak.Abstraction.Data.IFontFormat
+  public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> ReadEmbedded(System.ReadOnlyMemory<byte> program, string name)
   public System.Collections.Generic.IReadOnlyCollection<string> Extensions { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Read(System.ReadOnlyMemory<byte> file, string name)
   public bool Accepts(System.ReadOnlySpan<byte> header)

@@ -21,6 +21,7 @@ internal sealed partial class PdfDocument : IDocument
     private DocumentInfo? _info;
     private IReadOnlyList<DocumentAttachment>? _attachments;
     private IReadOnlyList<DocumentSignature>? _signatures;
+    private IReadOnlyList<DocumentFont>? _fontList;
     private PdfForm? _form;
     private object? _template;                                                 // the form's template, or NoTemplate, once read
     private int _xfa = -1;
@@ -212,6 +213,34 @@ internal sealed partial class PdfDocument : IDocument
     }
 
     public DocumentDrawing DrawPage(int index, DocumentDrawOptions options) => DocumentPageDrawers.DrawPage(this, index, options);
+
+    /// <summary>The fonts the document uses (<see cref="PdfDocumentFonts"/>), found on the first call, each one's program and characters read when asked.</summary>
+    public IReadOnlyList<DocumentFont> ReadFonts(IProgress<(int Pages, int Of)>? progress = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (Volatile.Read(ref _fontList) is { } known)
+        {
+            progress?.Report((_pages.Length, _pages.Length));
+            return known;
+        }
+
+        string name = _file.Name;
+        IReadOnlyList<DocumentFont> found;
+        try
+        {
+            found = PdfDocumentFonts.Read(_file, [.. _pages.Select(p => (p.Node, p.Inherited.Resources))], progress);
+        }
+        catch (InvalidDataException e) when (!e.Message.StartsWith(name, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"{name}: its fonts: {e.Message}", e);
+        }
+        catch (Exception e) when (Unexpected(e))
+        {
+            throw new InvalidDataException($"{name}: its fonts: damaged ({e.GetType().Name}: {e.Message}).", e);
+        }
+
+        return Interlocked.CompareExchange(ref _fontList, found, null) ?? found;
+    }
 
     /// <summary>
     /// Opens the document <paramref name="stream"/> holds (an encrypted one with <see cref="DocumentOptions.Password"/>, as

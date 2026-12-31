@@ -22,6 +22,7 @@ internal static class DataCommands
         new DataTextCommand(),
         new DataFontsCommand(),
         new DataRedactCommand(),
+        new DataFontExtractCommand(),
         new DataSynthCommand(),
         new DataTokenizerCommand(),
         new DataTokensCommand(),

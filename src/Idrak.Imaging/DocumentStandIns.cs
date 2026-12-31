@@ -1,0 +1,758 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Text;
+using Idrak.Imaging.Shaping;
+
+namespace Idrak.Imaging;
+
+/// <summary>
+/// A glyph of a stand-in, placed: the face it is of, its id, its origin on the page (points, y down), how far it is
+/// stretched along the line, and which of the run's glyphs it draws.
+/// </summary>
+internal readonly record struct StandInGlyph(IFontFace Face, int Glyph, float X, float Y, float Stretch, int Of);
+
+/// <summary>What stands in for a run's font: its glyphs placed where the document's stand, and what is left out.</summary>
+/// <param name="Primary">The face most of them are of; null when nothing stands in.</param>
+/// <param name="Glyphs">The glyphs.</param>
+/// <param name="Lost">The characters no font found has (all of them, when nothing stands in for want of a font).</param>
+/// <param name="Unknown">How many of the run's glyphs have no character the document gives.</param>
+internal sealed record StandInRun(IFontFace? Primary, IReadOnlyList<StandInGlyph> Glyphs, IReadOnlyList<int> Lost, int Unknown)
+{
+    /// <summary>Nothing can stand in (a font of signs of its own): the run is left out.</summary>
+    public static StandInRun None { get; } = new(null, [], [], 0);
+
+    /// <summary>Nothing to draw: the run is of spaces alone.</summary>
+    public static StandInRun Blank { get; } = new(null, [], [], 0);
+}
+
+/// <summary>
+/// Draws a page's runs that have no face of their own with others' (<see cref="DocumentDrawOptions.FontMatcher"/>). The
+/// very font the document names, when it is found and its widths are the ones the document gives, draws the document's
+/// glyph ids as they are, and a font of signs its codes; any other face draws each glyph's characters, each character its
+/// face lacks from the next one that has it. Letters written right to left are shaped as they join across the glyphs and
+/// runs they were stored in (many writers store a run a letter), each then placed where the document's glyph stands. A
+/// glyph is fitted to the width the document gives it: stretched within the options' bounds and centred in what is left,
+/// a sign (a dot, a dash, a bullet) never widened, so a line of dots stays one. One thread's: a scene is built by one.
+/// </summary>
+internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
+{
+    // How far apart, in ems, two runs of one line may stand and still join.
+    private const float JoinGap = 0.1f, JoinOverlap = 0.15f;
+
+    private Dictionary<DocumentTextRun, StandInGlyph[]?[]>? _joined;            // the shaped glyphs each of a run's glyphs draws (null: by its character)
+
+    private enum Way : byte
+    {
+        None,          // nothing can stand in
+        Numbers,       // the document's glyph ids, in the font it names
+        Codes,         // its codes, in the font of signs it names
+        Characters,    // its characters, in any face
+    }
+
+    /// <summary>What stands in for <paramref name="run"/>'s font.</summary>
+    public StandInRun Of(DocumentTextRun run)
+    {
+        var font = context.FontOf(run);
+        var glyphs = run.Glyphs.Span;
+        if (glyphs.IsEmpty)
+        {
+            return Written(run, font);
+        }
+
+        var texts = Texts(run);
+        var (way, own) = WayOf(run, font, texts);
+        var placed = new List<StandInGlyph>(glyphs.Length);
+        switch (way)
+        {
+            case Way.None:
+                return StandInRun.None;
+            case Way.Numbers or Way.Codes:
+                for (int i = 0; i < glyphs.Length; i++)
+                {
+                    int glyph = way == Way.Numbers ? glyphs[i].Glyph : SymbolGlyph(own!, glyphs[i].Glyph);
+                    placed.Add(new StandInGlyph(own!, glyph, glyphs[i].X, glyphs[i].Y, 1f, i));
+                }
+
+                return new StandInRun(own, placed, [], 0);
+        }
+
+        string all = string.Concat(texts);
+        if (!Shows(all) && !Array.Exists(texts, t => t.Length == 0))
+        {
+            return StandInRun.Blank;
+        }
+
+        var primary = context.StandIn(font, all)?.Face;
+        if (primary is null)
+        {
+            return new StandInRun(null, [], Shown(all), texts.Count(t => t.Length == 0));
+        }
+
+        var joined = Joined(run, texts);
+        var lost = new List<int>();
+        int unknown = 0;
+        float across = Across(run);
+        for (int i = 0; i < glyphs.Length; i++)
+        {
+            if (joined?[i] is { } shaped)
+            {
+                placed.AddRange(shaped);
+            }
+            else if (texts[i].Length == 0)
+            {
+                unknown++;
+            }
+            else
+            {
+                Characters(run, font, primary, i, texts[i], across, placed, lost);
+            }
+        }
+
+        return new StandInRun(primary, placed, lost, unknown);
+    }
+
+    // How a run is drawn: by the document's numbers when the font itself is there and is the document's, else by characters.
+    private (Way Way, IFontFace? Own) WayOf(DocumentTextRun run, DocumentFont font, string[] texts)
+    {
+        if (context.StandIn(font, "") is { SameFont: true } same)
+        {
+            if (font.Numbers == DocumentGlyphNumbers.Glyphs && context.Agrees(font, same.Face))
+            {
+                return (Way.Numbers, same.Face);
+            }
+
+            if (font.Numbers == DocumentGlyphNumbers.Codes && Signs(run, same.Face, font.Symbolic, texts))
+            {
+                return (Way.Codes, same.Face);
+            }
+        }
+
+        if (font.Symbolic)
+        {
+            return (Way.None, null);                                            // its codes are its own: no other font's letters say what they do
+        }
+
+        return (Way.Characters, null);
+    }
+
+    // Whether a face of signs draws the run's codes: it has a sign for each, and the document's characters are not its own.
+    private static bool Signs(DocumentTextRun run, IFontFace face, bool symbolic, string[] texts)
+    {
+        bool has = false;
+        var glyphs = run.Glyphs.Span;
+        for (int i = 0; i < glyphs.Length; i++)
+        {
+            bool blank = string.IsNullOrWhiteSpace(texts[i]) && texts[i].Length > 0;
+            if (SymbolGlyph(face, glyphs[i].Glyph) > 0)
+            {
+                has |= symbolic || (texts[i].Length > 0 && !blank && Rune.GetRuneAt(texts[i], 0) is var rune && face.Glyph(rune.Value) == 0);
+            }
+            else if (!blank)
+            {
+                return false;
+            }
+        }
+
+        return has;
+    }
+
+    // A code's glyph in a font of signs (its map's code points F000 on), or 0.
+    private static int SymbolGlyph(IFontFace face, int code) => (uint)code < 256 ? face.Glyph(0xF000 + code) : 0;
+
+    // Each glyph's characters: as the document gives them, or the run's characters one by one when they pair up.
+    private static string[] Texts(DocumentTextRun run)
+    {
+        int count = run.Glyphs.Length;
+        if (run.GlyphTexts.Count == count)
+        {
+            return run.GlyphTexts as string[] ?? [.. run.GlyphTexts];
+        }
+
+        var texts = new string[count];
+        int at = 0;
+        foreach (var rune in run.Text.EnumerateRunes())
+        {
+            if (at < count)
+            {
+                texts[at++] = rune.Value == 0xFFFD ? "" : rune.ToString();
+            }
+        }
+
+        Array.Fill(texts, "", at, count - at);
+        return texts;
+    }
+
+    // Text with no glyphs placed (a format that gives text alone): its characters one after another along its baseline.
+    private StandInRun Written(DocumentTextRun run, DocumentFont font)
+    {
+        if (!Shows(run.Text))
+        {
+            return StandInRun.Blank;
+        }
+
+        if (font.Symbolic)
+        {
+            return StandInRun.None;
+        }
+
+        var primary = context.StandIn(font, run.Text)?.Face;
+        if (primary is null)
+        {
+            return new StandInRun(null, [], Shown(run.Text), 0);
+        }
+
+        var placed = new List<StandInGlyph>();
+        var lost = new List<int>();
+        var m = Map(run);
+        float x = run.Box.X, y = run.Baseline ?? run.Box.Bottom;
+        foreach (var rune in run.Text.EnumerateRunes())
+        {
+            var (face, glyph) = Find(font, primary, rune.Value);
+            if (glyph == 0 && Seen(rune))
+            {
+                lost.Add(rune.Value);
+                continue;
+            }
+
+            placed.Add(new StandInGlyph(face, glyph, x, y, 1f, 0));
+            float advance = face.Advance(glyph) / (float)Units(face);
+            x += m.A * advance;
+            y += m.B * advance;
+        }
+
+        return new StandInRun(primary, placed, lost, 0);
+    }
+
+    // The characters of glyph `i` drawn one after another from its origin, fitted to its width.
+    private void Characters(DocumentTextRun run, DocumentFont font, IFontFace primary, int i, string text, float across, List<StandInGlyph> placed, List<int> lost)
+    {
+        var g = run.Glyphs.Span[i];
+        int from = placed.Count;
+        float own = 0f, ink = 0f;
+        bool sign = true;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (!Seen(rune))
+            {
+                continue;
+            }
+
+            var (face, glyph) = Find(font, primary, rune.Value);
+            if (glyph == 0)
+            {
+                lost.Add(rune.Value);
+                continue;
+            }
+
+            sign &= !Rune.IsLetterOrDigit(rune) && !UnicodeText.IsMark(rune.Value);
+            placed.Add(new StandInGlyph(face, glyph, own, 0f, 1f, i));           // where it stands in the glyph's own text, for now
+            float advance = face.Advance(glyph) / (float)Units(face);
+            ink = sign ? Math.Max(ink, Ink(face, glyph)) : 0f;
+            own += advance;
+        }
+
+        if (placed.Count == from)
+        {
+            return;
+        }
+
+        float width = context.Width(font, g.Glyph) is { } given ? given : across > 0f ? g.Advance / across : 0f;
+        var (stretch, left) = Fit(own, width, sign ? ink : null);
+        var m = Map(run);
+        for (int k = from; k < placed.Count; k++)
+        {
+            float dx = left + placed[k].X * stretch;
+            placed[k] = placed[k] with { X = g.X + m.A * dx, Y = g.Y + m.B * dx, Stretch = stretch };
+        }
+    }
+
+    // How far a glyph `own` ems wide is stretched to be `width` ems wide, within the options' bounds, and how far it is
+    // moved to stand in the middle of what is left. A sign (`ink`: how wide what it draws is) keeps its shape, narrowed only
+    // when its ink is wider than its place.
+    private (float Stretch, float Left) Fit(float own, float width, float? ink)
+    {
+        if (!(own > 0f) || !(width > 0f))
+        {
+            return (1f, 0f);
+        }
+
+        float stretch = ink is { } wide ? wide <= width ? 1f : Math.Max(width / wide, context.Options.MinSubstituteStretch)
+            : Math.Clamp(width / own, context.Options.MinSubstituteStretch, context.Options.MaxSubstituteStretch);
+        return (stretch, (width - own * stretch) / 2f);
+    }
+
+    // How wide what a glyph draws is, in ems (0: nothing, or a damaged one).
+    private static float Ink(IFontFace face, int glyph)
+    {
+        float least = float.PositiveInfinity, most = float.NegativeInfinity;
+        try
+        {
+            var points = face.Outline(glyph).Points.Span;
+            for (int i = 0; i < points.Length; i += 2)
+            {
+                (least, most) = (Math.Min(least, points[i]), Math.Max(most, points[i]));
+            }
+        }
+        catch (Exception e) when (e is InvalidDataException or IndexOutOfRangeException or ArgumentException)
+        {
+            return 0f;
+        }
+
+        return most > least ? (most - least) / Units(face) : 0f;
+    }
+
+    // The glyph of a character in the run's face, else in the next one that has it (glyph 0: none has).
+    private (IFontFace Face, int Glyph) Find(DocumentFont font, IFontFace primary, int codePoint)
+    {
+        if (primary.Glyph(codePoint) is > 0 and var glyph)
+        {
+            return (primary, glyph);
+        }
+
+        if (!Seen(new Rune(codePoint)))
+        {
+            return (primary, 0);
+        }
+
+        string text = char.ConvertFromUtf32(codePoint);
+        if (context.StandIn(font, text)?.Face is { } other && other.Glyph(codePoint) is > 0 and var found)
+        {
+            return (other, found);
+        }
+
+        // A form of a character that only its own code point holds (a letter's joined form, a wide digit): the character.
+        string plain = text.Normalize(NormalizationForm.FormKC);
+        if (plain != text && Rune.TryGetRuneAt(plain, 0, out var rune) && rune.Utf16SequenceLength == plain.Length)
+        {
+            if (primary.Glyph(rune.Value) is > 0 and var same)
+            {
+                return (primary, same);
+            }
+
+            if (context.StandIn(font, plain)?.Face is { } last && last.Glyph(rune.Value) is > 0 and var lastGlyph)
+            {
+                return (last, lastGlyph);
+            }
+        }
+
+        return (primary, 0);
+    }
+
+    // Whether a character shows anything: not a space, a control or one with no look of its own.
+    private static bool Seen(Rune rune) => !Rune.IsWhiteSpace(rune) && !Rune.IsControl(rune) && rune.Value != 0xFFFD && !UnicodeText.IsDefaultIgnorable(rune.Value);
+
+    // The characters of a text that show anything.
+    private static int[] Shown(string text) => [.. text.EnumerateRunes().Where(Seen).Select(r => r.Value)];
+
+    private static bool Shows(string text)
+    {
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Seen(rune))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int Units(IFontFace face) => face.Metrics.UnitsPerEm > 0 ? face.Metrics.UnitsPerEm : 1000;
+
+    private static DocumentMatrix Map(DocumentTextRun run) => run.GlyphMatrix ?? new DocumentMatrix(run.FontSize, 0f, 0f, -run.FontSize, 0f, 0f);
+
+    private static float Across(DocumentTextRun run)
+    {
+        var m = Map(run);
+        return MathF.Sqrt(m.A * m.A + m.B * m.B);
+    }
+
+    // ---- letters that join ---------------------------------------------------------------------------------------------
+
+    private static bool RightToLeft(string text) => text.Length > 0 && Rune.TryGetRuneAt(text, 0, out var rune) && UnicodeText.Bidi(rune.Value) is BidiClass.R or BidiClass.AL && Rune.IsLetter(rune);
+
+    private static bool Mark(string text) => text.Length > 0 && Rune.TryGetRuneAt(text, 0, out var rune) && UnicodeText.IsMark(rune.Value);
+
+    // The shaped glyphs of a run with letters written right to left, or null when it has none.
+    private StandInGlyph[]?[]? Joined(DocumentTextRun run, string[] texts)
+    {
+        bool any = false;
+        foreach (string text in texts)
+        {
+            any |= RightToLeft(text);
+        }
+
+        if (!any)
+        {
+            return null;
+        }
+
+        _joined ??= Join();
+        return _joined.TryGetValue(run, out var glyphs) ? glyphs : null;
+    }
+
+    // A run on its line: how far along it starts and ends, how far across it stands (points, turned with its text).
+    private sealed record Piece(DocumentTextRun Run, DocumentFont Font, string[] Texts, StandInGlyph[]?[] Shaped, float Size, float Angle, float Across, float Start, float End, int Index);
+
+    // A glyph of a chain of runs, in the order they stand from left to right.
+    private readonly record struct Cell(Piece Piece, int Glyph, string Text, float Start, float End);
+
+    // Every run of the page drawn by characters that has letters written right to left, shaped with the runs beside it.
+    private Dictionary<DocumentTextRun, StandInGlyph[]?[]> Join()
+    {
+        var joined = new Dictionary<DocumentTextRun, StandInGlyph[]?[]>(ReferenceEqualityComparer.Instance);
+        var pieces = new List<Piece>();
+        for (int r = 0; r < page.Runs.Count; r++)
+        {
+            var run = page.Runs[r];
+            if (run.Face is not null || run.Glyphs.IsEmpty || joined.ContainsKey(run))
+            {
+                continue;
+            }
+
+            var texts = Texts(run);
+            if (!Array.Exists(texts, t => RightToLeft(t) || Mark(t)))
+            {
+                continue;
+            }
+
+            var font = context.FontOf(run);
+            float size = Across(run);
+            if (!(size > 0f) || WayOf(run, font, texts).Way != Way.Characters)
+            {
+                continue;
+            }
+
+            var m = Map(run);
+            var (ux, uy) = (m.A / size, m.B / size);
+            float start = float.PositiveInfinity, end = float.NegativeInfinity;
+            foreach (var g in run.Glyphs.Span)
+            {
+                float along = g.X * ux + g.Y * uy;
+                (start, end) = (Math.Min(start, along), Math.Max(end, along + g.Advance));
+            }
+
+            var first = run.Glyphs.Span[0];
+            var shaped = new StandInGlyph[]?[run.Glyphs.Length];
+            joined.Add(run, shaped);
+            pieces.Add(new Piece(run, font, texts, shaped, size, MathF.Round(MathF.Atan2(uy, ux) * 200f) / 200f, first.Y * ux - first.X * uy, start, end, r));
+        }
+
+        // Line by line: a run goes after the one whose end it stands at (the nearest, when text is drawn over itself).
+        pieces.Sort(static (a, b) => a.Angle != b.Angle ? a.Angle.CompareTo(b.Angle) : a.Across != b.Across ? a.Across.CompareTo(b.Across) : a.Index.CompareTo(b.Index));
+        for (int i = 0; i < pieces.Count;)
+        {
+            int j = i + 1;
+            while (j < pieces.Count && pieces[j].Angle == pieces[i].Angle && pieces[j].Across - pieces[j - 1].Across <= 0.05f * pieces[i].Size)
+            {
+                j++;
+            }
+
+            Line(pieces.GetRange(i, j - i));
+            i = j;
+        }
+
+        return joined;
+    }
+
+    private void Line(List<Piece> line)
+    {
+        line.Sort(static (a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.Index.CompareTo(b.Index));
+        var chains = new List<List<Piece>>();
+        foreach (var piece in line)
+        {
+            List<Piece>? nearest = null;
+            float least = float.PositiveInfinity;
+            for (int c = chains.Count - 1; c >= 0 && c >= chains.Count - 8; c--)
+            {
+                var last = chains[c][^1];
+                float gap = (piece.Start - last.End) / piece.Size;
+                if (gap is >= -JoinOverlap and <= JoinGap && Math.Abs(gap) < least && Math.Abs(last.Size - piece.Size) <= 0.1f * piece.Size)
+                {
+                    (nearest, least) = (chains[c], Math.Abs(gap));
+                }
+            }
+
+            if (nearest is null)
+            {
+                chains.Add([piece]);
+            }
+            else
+            {
+                nearest.Add(piece);
+            }
+        }
+
+        foreach (var chain in chains)
+        {
+            Chain(chain);
+        }
+    }
+
+    // A chain of runs: its glyphs from left to right, each stretch of letters written right to left (their marks with them) shaped.
+    private void Chain(List<Piece> chain)
+    {
+        var cells = new List<Cell>();
+        foreach (var piece in chain)
+        {
+            var m = Map(piece.Run);
+            var (ux, uy) = (m.A / piece.Size, m.B / piece.Size);
+            int from = cells.Count;
+            var glyphs = piece.Run.Glyphs.Span;
+            for (int i = 0; i < glyphs.Length; i++)
+            {
+                float along = glyphs[i].X * ux + glyphs[i].Y * uy;
+                cells.Add(new Cell(piece, i, piece.Texts[i], along, along + glyphs[i].Advance));
+            }
+
+            // Nearly every run's glyphs stand in order already.
+            for (int i = from + 1; i < cells.Count; i++)
+            {
+                if (cells[i].Start < cells[i - 1].Start)
+                {
+                    var sorted = cells.GetRange(from, cells.Count - from).OrderBy(c => c.Start).ToArray();
+                    for (int k = 0; k < sorted.Length; k++)
+                    {
+                        cells[from + k] = sorted[k];
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        for (int i = 0; i < cells.Count;)
+        {
+            if (!RightToLeft(cells[i].Text) && !Mark(cells[i].Text))
+            {
+                i++;
+                continue;
+            }
+
+            int j = i;
+            bool letters = false;
+            while (j < cells.Count && (RightToLeft(cells[j].Text) || Mark(cells[j].Text)) && (j == i || cells[j].Start - cells[j - 1].End <= JoinGap * cells[j].Piece.Size))
+            {
+                letters |= RightToLeft(cells[j].Text);
+                j++;
+            }
+
+            if (letters)
+            {
+                Word(cells.GetRange(i, j - i));
+            }
+
+            i = j;
+        }
+    }
+
+    // A stretch of right-to-left letters standing from left to right: its text in the order it is read, shaped, and each
+    // cluster's glyphs placed over the document's glyphs it stands for.
+    private void Word(List<Cell> cells)
+    {
+        // Letters stored as their joined forms are drawn as they are when the face has those forms.
+        string stored = string.Concat(cells.Select(c => c.Text));
+        bool forms = Array.Exists(stored.ToCharArray(), Form);
+        if (forms && cells.All(c => Mark(c.Text) || c.Text.All(Form))
+            && context.StandIn(cells[0].Piece.Font, stored)?.Face is { } holds && stored.EnumerateRunes().All(r => holds.Glyph(r.Value) > 0))
+        {
+            return;
+        }
+
+        // Each mark goes after the letter it stands over; the letters from right to left.
+        var marks = new List<int>?[cells.Count];
+        for (int i = 0; i < cells.Count; i++)
+        {
+            if (Mark(cells[i].Text) && Base(cells, i) is >= 0 and var over)
+            {
+                (marks[over] ??= []).Add(i);
+            }
+        }
+
+        var text = new StringBuilder();
+        var cellOf = new List<int>();                                          // each character's cell
+        void Append(int cell)
+        {
+            string characters = forms ? cells[cell].Text.Normalize(NormalizationForm.FormKC) : cells[cell].Text;
+            text.Append(characters);
+            for (int k = 0; k < characters.Length; k++)
+            {
+                cellOf.Add(cell);
+            }
+        }
+
+        for (int i = cells.Count - 1; i >= 0; i--)
+        {
+            if (!Mark(cells[i].Text))
+            {
+                Append(i);
+                foreach (int mark in marks[i] ?? [])
+                {
+                    Append(mark);
+                }
+            }
+        }
+
+        // One font at a time, the rest of the word its context.
+        string word = text.ToString();
+        for (int start = 0; start < word.Length;)
+        {
+            var font = cells[cellOf[start]].Piece.Font;
+            int end = start + 1;
+            while (end < word.Length && ReferenceEquals(cells[cellOf[end]].Piece.Font, font))
+            {
+                end++;
+            }
+
+            if (context.StandIn(font, word[start..end])?.Face is { } face)
+            {
+                Shape(cells, cellOf, word, start, end - start, face);
+            }
+
+            start = end;
+        }
+    }
+
+    private static bool Form(char c) => c is >= '\uFB1D' and <= '\uFDFF' or >= '\uFE70' and <= '\uFEFC';
+
+    // The letter a mark stands over: the one whose width its origin is in (the nearest in the order stored), else the next one.
+    private static int Base(List<Cell> cells, int mark)
+    {
+        int best = -1, nearest = int.MaxValue;
+        float at = cells[mark].Start, slack = 0.02f * cells[mark].Piece.Size;
+        for (int i = 0; i < cells.Count; i++)
+        {
+            if (!Mark(cells[i].Text) && at >= cells[i].Start - slack && at <= cells[i].End + slack && Math.Abs(i - mark) < nearest)
+            {
+                (best, nearest) = (i, Math.Abs(i - mark));
+            }
+        }
+
+        for (int step = 1; best < 0 && step < cells.Count; step++)
+        {
+            best = mark + step < cells.Count && !Mark(cells[mark + step].Text) ? mark + step : mark - step >= 0 && !Mark(cells[mark - step].Text) ? mark - step : -1;
+        }
+
+        return best;
+    }
+
+    private void Shape(List<Cell> cells, List<int> cellOf, string word, int start, int length, IFontFace face)
+    {
+        string script = "Arab";
+        foreach (var rune in word.AsSpan(start, length).EnumerateRunes())
+        {
+            if (!UnicodeText.IsMark(rune.Value))
+            {
+                script = UnicodeText.Script(rune.Value);
+                break;
+            }
+        }
+
+        ShapedGlyph[] shaped;
+        try
+        {
+            shaped = TextShapers.Shape(face, word, new TextRun(start, length, script, RightToLeft: true) { Clusters = TextClusters.Characters });
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException or ArgumentException or IndexOutOfRangeException)
+        {
+            context.Issue(DocumentIssue.NotDrawn, $"page {page.Index + 1}: letters of {face.Family} are drawn unjoined: its layout tables could not be read ({e.Message})");
+            return;
+        }
+
+        // Where each glyph stands by the shaper's own advances, and the clusters in the text's order.
+        var pens = new int[shaped.Length];
+        var clusters = new SortedSet<int>();
+        for (int g = 0, pen = 0; g < shaped.Length; g++)
+        {
+            pens[g] = pen;
+            pen += shaped[g].XAdvance;
+            clusters.Add(shaped[g].Cluster);
+        }
+
+        int[] starts = [.. clusters];
+        var placement = new Dictionary<int, (int Cell, float Stretch, float Left, int Origin)>();     // each letter's cluster, as placed
+        var drawn = new Dictionary<int, List<StandInGlyph>>();
+        int units = Units(face);
+        for (int c = 0; c < starts.Length; c++)
+        {
+            int from = starts[c], to = c + 1 < starts.Length ? starts[c + 1] : start + length, leftmost = -1;
+            float left = float.PositiveInfinity, right = float.NegativeInfinity;
+            for (int k = from; k < to; k++)
+            {
+                var cell = cells[cellOf[k]];
+                if (Mark(cell.Text))
+                {
+                    continue;
+                }
+
+                if (cell.Start < left)
+                {
+                    (left, leftmost) = (cell.Start, cellOf[k]);
+                }
+
+                right = Math.Max(right, cell.End);
+            }
+
+            int total = 0, origin = int.MaxValue;
+            bool missing = false;
+            for (int g = 0; g < shaped.Length; g++)
+            {
+                if (shaped[g].Cluster == from)
+                {
+                    total += shaped[g].XAdvance;
+                    origin = Math.Min(origin, pens[g]);
+                    missing |= shaped[g].Glyph == 0;
+                }
+            }
+
+            if (missing)
+            {
+                continue;                                                      // the face lacks it: its characters are looked for elsewhere
+            }
+
+            for (int k = from; k < to; k++)
+            {
+                drawn.TryAdd(cellOf[k], []);                                   // its glyphs are drawn by the cluster's (a ligature's by one)
+            }
+
+            if (leftmost >= 0)
+            {
+                var (stretch, shift) = Fit(total / (float)units, (right - left) / cells[leftmost].Piece.Size, null);
+                placement[from] = (leftmost, stretch, shift, origin);
+            }
+        }
+
+        for (int g = 0; g < shaped.Length; g++)
+        {
+            // A mark on its own is placed with the letter it follows in the text.
+            int at = Array.BinarySearch(starts, shaped[g].Cluster);
+            while (at > 0 && !placement.ContainsKey(starts[at]) && Mark(cells[cellOf[starts[at]]].Text))
+            {
+                at--;
+            }
+
+            if (!drawn.TryGetValue(cellOf[shaped[g].Cluster], out var list))
+            {
+                continue;
+            }
+
+            if (at < 0 || !placement.TryGetValue(starts[at], out var letter))
+            {
+                drawn.Remove(cellOf[shaped[g].Cluster]);                       // over a letter the face lacks: drawn where the document has it
+                continue;
+            }
+
+            var cell = cells[letter.Cell];
+            var m = Map(cell.Piece.Run);
+            var origin = cell.Piece.Run.Glyphs.Span[cell.Glyph];
+            float dx = letter.Left + (pens[g] + shaped[g].XOffset - letter.Origin) * letter.Stretch / units, dy = shaped[g].YOffset / (float)units;
+            list.Add(new StandInGlyph(face, shaped[g].Glyph, origin.X + m.A * dx + m.C * dy, origin.Y + m.B * dx + m.D * dy, letter.Stretch, cells[cellOf[shaped[g].Cluster]].Glyph));
+        }
+
+        foreach (var (cell, glyphs) in drawn)
+        {
+            cells[cell].Piece.Shaped[cells[cell].Glyph] = [.. glyphs];
+        }
+    }
+}

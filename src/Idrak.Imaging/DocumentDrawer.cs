@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Text;
 
 namespace Idrak.Imaging;
@@ -12,8 +11,9 @@ namespace Idrak.Imaging;
 /// drawn part by part in content order onto its pixels at <see cref="DocumentDrawOptions.PixelsPerPoint"/>. Fills by their
 /// rule and strokes (the options' pen gives a stroke's points, <see cref="DocumentStroker"/> its outline: caps, joins,
 /// miter limit, dashes) through the options' outline rasterizer (<see cref="OutlineRasterizers"/>, the nonzero and
-/// even-odd rules); glyph runs through their faces' outlines (a run whose font the document does not embed from
-/// <see cref="DocumentDrawOptions.Fonts"/>, by name and then by the characters it covers, else left out and counted);
+/// even-odd rules); glyph runs through their faces' outlines (a run whose font the document does not embed, or whose
+/// program cannot be read, with a stand-in <see cref="DocumentDrawOptions.FontMatcher"/> finds in
+/// <see cref="DocumentDrawOptions.Fonts"/>, <see cref="DocumentStandIns"/>, else left out; both counted);
 /// images placed by their matrix (the homography of <see cref="PerspectiveWarp"/>: a magnified image's pixels as blocks, a
 /// shrunk one's averaged), stencils in their colour, masks and opacity; shadings (axial, radial, function-based, meshes of
 /// triangles) and tilings; clips (paths, and text); soft masks, transparency groups (isolated, knockout) and the sixteen
@@ -39,9 +39,9 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
         var map = new Affine(options.PixelsPerPoint, 0, 0, options.PixelsPerPoint, 0, 0);
         var scene = DocumentScene.Build(page, map, width, height, context, options.Parts, options.Hidden);
 
-        // Annotations, when asked: each one's appearance (whole: it is the annotation's look), or its look from its
+        // Annotations, unless left out: each one's appearance (whole: it is the annotation's look), or its look from its
         // properties, over the page's content, in the page's order.
-        var annotations = (options.Parts & DocumentParts.Annotations) != 0 ? Annotations(page, map, width, height, context, options.Hidden) : [];
+        var annotations = (options.Parts & DocumentParts.Annotations) != 0 ? Annotations(page, map, width, height, context, options) : [];
         bool grey = options.Colour == DocumentDrawColour.Grey;
         var planes = new byte[grey ? 1 : 3][];
         for (int c = 0; c < planes.Length; c++)
@@ -77,18 +77,19 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
             }
         });
 
+        context.ReportUnread();
         return new DocumentDrawing(new ImageData(planes, height, width, Levels), context.Issues());
     }
 
     // The page's annotations as scenes drawn over its content, in the page's order: each by its appearance, or, with none,
-    // by its look from its properties (DocumentAnnotationLooks); hidden ones, those not shown on screen and popups are not
-    // drawn, and one drawn from its text alone (free text with no appearance) is counted as not drawn.
-    private static List<DocumentScene> Annotations(DocumentPage page, Affine map, int width, int height, DrawContext context, bool hidden)
+    // by its look from its properties (DocumentAnnotationLooks); those its flags or kind keep off the page are not drawn
+    // (Shown), and one drawn from its text alone (free text with no appearance) is counted as not drawn.
+    private static List<DocumentScene> Annotations(DocumentPage page, Affine map, int width, int height, DrawContext context, DocumentDrawOptions options)
     {
         var scenes = new List<DocumentScene>();
         foreach (var annotation in page.Annotations)
         {
-            if ((annotation.Flags & (DocumentAnnotationFlags.Hidden | DocumentAnnotationFlags.NoView)) != 0 || annotation.Kind == DocumentAnnotationKinds.Popup)
+            if (!Shown(annotation, options.Printed))
             {
                 continue;
             }
@@ -104,10 +105,24 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
                 continue;
             }
 
-            scenes.Add(DocumentScene.Build(look, map, width, height, context, DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths, hidden));
+            scenes.Add(DocumentScene.Build(look, map, width, height, context, DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths, options.Hidden));
         }
 
         return scenes;
+    }
+
+    // Whether an annotation is drawn (ISO 32000-2, 12.5.3): never a hidden one, a popup (a viewer's own window) or an
+    // invisible one of a kind of its own with no appearance; on screen, not one with NoView; printed, only one with Print.
+    internal static bool Shown(DocumentAnnotation annotation, bool printed)
+    {
+        var flags = annotation.Flags;
+        if ((flags & DocumentAnnotationFlags.Hidden) != 0 || annotation.Kind == DocumentAnnotationKinds.Popup
+            || ((flags & DocumentAnnotationFlags.Invisible) != 0 && annotation.Appearance is null && !DocumentAnnotationKinds.Known(annotation.Kind)))
+        {
+            return false;
+        }
+
+        return printed ? (flags & DocumentAnnotationFlags.Print) != 0 : (flags & DocumentAnnotationFlags.NoView) == 0;
     }
 
     // A band holds about `pixels` pixels (DocumentDrawOptions.BandPixels, 128 Ki unless set: every buffer a band needs a
@@ -200,7 +215,6 @@ internal sealed class DrawContext(DocumentDrawOptions options)
     private readonly Lock _gate = new();
     private readonly Dictionary<(string Kind, string Detail), int> _issues = [];
     private readonly List<(string Kind, string Detail)> _order = [];
-    private readonly Dictionary<string, IFontFace?> _substitutes = new(StringComparer.Ordinal);
 
     public DocumentDrawOptions Options { get; } = options;
 
@@ -236,100 +250,139 @@ internal sealed class DrawContext(DocumentDrawOptions options)
         }
     }
 
-    /// <summary>A face from the options' folder for a run whose font is not embedded: by its name, then by the characters it covers; null when none.</summary>
-    public IFontFace? Substitute(DocumentTextRun run)
+    private readonly Dictionary<(DocumentFont Font, string Text), DocumentStandIn?> _standIns = [];
+    private readonly Dictionary<string, DocumentFont> _named = new(StringComparer.Ordinal);
+    private readonly Dictionary<DocumentFont, Dictionary<int, float>> _widths = [];
+    private readonly Dictionary<(DocumentFont Font, IFontFace Face), bool> _agree = [];
+
+    /// <summary>A run's font as its document describes it, or, for a format that gives a name alone, the font of that name.</summary>
+    public DocumentFont FontOf(DocumentTextRun run)
     {
-        if (Options.Fonts is not { Length: > 0 } folder)
+        if (run.FontInfo is { } font)
+        {
+            return font;
+        }
+
+        lock (_gate)
+        {
+            string name = run.Font ?? "";
+            return _named.TryGetValue(name, out var known) ? known : _named[name] = new DocumentFont(run.Font);
+        }
+    }
+
+    /// <summary>The face that stands in for <paramref name="font"/> with the characters of <paramref name="text"/> ("": the font itself, when it is there), asked once a drawing; null when none does.</summary>
+    public DocumentStandIn? StandIn(DocumentFont font, string text)
+    {
+        if (_folders.Count == 0)
         {
             return null;
         }
 
-        string key = (run.Font ?? "") + "\u0001" + run.Text;
+        var key = (font, text);
         lock (_gate)
         {
-            if (_substitutes.TryGetValue(key, out var known))
+            if (_standIns.TryGetValue(key, out var known))
             {
                 return known;
             }
         }
 
-        var face = FontFolder.Match(folder, run.Font, run.Text);
+        _matcher ??= DocumentFontMatchers.Get(Options.FontMatcher);
+        var found = _matcher.Match(new DocumentStandInRequest(font, text, _folders));
         lock (_gate)
         {
-            _substitutes[key] = face;
+            _standIns[key] = found;
         }
 
-        return face;
+        return found;
     }
-}
 
-/// <summary>The faces of a folder of fonts, read once a process (rule 75), and a run's match among them.</summary>
-internal static class FontFolder
-{
-    private static readonly ConcurrentDictionary<string, Lazy<IReadOnlyList<IFontFace>>> Folders = new(StringComparer.Ordinal);
+    private readonly IReadOnlyList<string> _folders = options.FontFolders;
+    private IDocumentFontMatcher? _matcher;
 
-    public static IFontFace? Match(string folder, string? font, string text)
+    /// <summary>The width the document gives glyph <paramref name="glyph"/> of a font, in ems, or null.</summary>
+    public float? Width(DocumentFont font, int glyph)
     {
-        IReadOnlyList<IFontFace> faces;
-        try
+        lock (_gate)
         {
-            faces = Folders.GetOrAdd(Path.GetFullPath(folder), f => new Lazy<IReadOnlyList<IFontFace>>(() => Directory.Exists(f) ? FontFormats.ReadFolder(f) : [])).Value;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or ArgumentException)
-        {
-            return null;
-        }
-
-        if (faces.Count == 0)
-        {
-            return null;
-        }
-
-        // By name: the font's name without a subset's tag, letters and digits only, against each face's family and style.
-        if (font is { Length: > 0 })
-        {
-            string name = Key(font.Length > 7 && font[6] == '+' ? font[7..] : font);
-            foreach (var face in faces)
+            if (!_widths.TryGetValue(font, out var widths))
             {
-                if (Key(face.Family + face.Style) == name || Key(face.Family) == name)
+                widths = [];
+                foreach (var known in font.Glyphs)
                 {
-                    return face;
+                    if (known.Advance > 0f)
+                    {
+                        widths[known.Glyph] = known.Advance;
+                    }
                 }
+
+                _widths[font] = widths;
             }
+
+            return widths.TryGetValue(glyph, out float width) ? width : null;
         }
-
-        // By coverage: the face that has the most of the run's characters (the first, in path order, of those that tie).
-        IFontFace? best = null;
-        int bestCount = -1;
-        foreach (var face in faces)
-        {
-            int count = 0;
-            foreach (var rune in text.EnumerateRunes())
-            {
-                count += Rune.IsWhiteSpace(rune) || face.Glyph(rune.Value) > 0 ? 1 : 0;
-            }
-
-            if (count > bestCount)
-            {
-                (best, bestCount) = (face, count);
-            }
-        }
-
-        return bestCount > 0 ? best : null;
     }
 
-    private static string Key(string name)
+    /// <summary>
+    /// Whether a face is the very font the document's glyph ids are of: the widths the document gives its glyphs are the
+    /// face's (to the thousandth they are written in, all but a few), and, for a font whose glyphs are all as wide, which
+    /// widths cannot tell apart, the characters it gives them are.
+    /// </summary>
+    public bool Agrees(DocumentFont font, IFontFace face)
     {
-        Span<char> buffer = stackalloc char[Math.Min(name.Length, 256)];
-        int n = 0;
-        foreach (char c in name.AsSpan(0, Math.Min(name.Length, 256)))
+        var key = (font, face);
+        lock (_gate)
         {
-            if (char.IsLetterOrDigit(c))
+            if (_agree.TryGetValue(key, out bool known))
             {
-                buffer[n++] = char.ToLowerInvariant(c);
+                return known;
             }
         }
 
-        return new string(buffer[..n]);
+        const float Tolerance = 0.003f;
+        float units = face.Metrics.UnitsPerEm > 0 ? face.Metrics.UnitsPerEm : 1000, least = float.PositiveInfinity, most = 0f;
+        int same = 0, compared = 0, letters = 0, named = 0;
+        foreach (var (glyph, text, advance) in font.Glyphs)
+        {
+            if (advance > 0f)
+            {
+                compared++;
+                (least, most) = (Math.Min(least, advance), Math.Max(most, advance));
+                same += glyph < face.GlyphCount && Math.Abs(face.Advance(glyph) / units - advance) <= Tolerance ? 1 : 0;
+            }
+
+            if (Rune.TryGetRuneAt(text.Length > 0 ? text : "\uD800", 0, out var rune) && rune.Utf16SequenceLength == text.Length)
+            {
+                letters++;
+                named += face.Glyph(rune.Value) == glyph ? 1 : 0;
+            }
+        }
+
+        bool agrees = compared > 0 && same * 20 >= compared * 19 && (most - least > Tolerance || (letters > 0 && 2 * named >= letters));
+        lock (_gate)
+        {
+            return _agree[key] = agrees;
+        }
     }
+
+    /// <summary>What a page's issues say to do about a font that is not there: how to give a folder of fonts, or let the machine's be used.</summary>
+    public string FontsAdvice => _folders.Count > 0
+        ? $"give another folder of fonts with DocumentDrawOptions.Fonts ({DocumentDrawOptions.FontsVariable}){(Options.MachineFonts ? "" : $", or let this machine's be used with MachineFonts ({DocumentDrawOptions.MachineFontsVariable}=on)")}"
+        : $"give a folder of fonts with DocumentDrawOptions.Fonts ({DocumentDrawOptions.FontsVariable}), or let this machine's be used with MachineFonts ({DocumentDrawOptions.MachineFontsVariable}=on)";
+
+    /// <summary>Counts the font files of the options' folders that cannot be read, once a drawing that needed a stand-in.</summary>
+    public void ReportUnread()
+    {
+        if (_matcher is null || Interlocked.Exchange(ref _reported, 1) != 0)
+        {
+            return;
+        }
+
+        foreach (string problem in _matcher.Unread(_folders))
+        {
+            Issue(DocumentIssue.NotSupported, $"a font file is passed over: {problem}");
+        }
+    }
+
+    private int _reported;
 }

@@ -545,6 +545,7 @@ subcommands work on local files.
 | `idrak data text` | Random text in a language (pages, lines or words) to draw training pages from |
 | `idrak data fonts` | Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz |
 | `idrak data redact` | Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite |
+| `idrak data font-extract` | List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them |
 | `idrak data audio` | Convert, resample and split sound files into a folder of WAV files with a manifest.jsonl |
 | `idrak data mel` | Log-mel features of sound files as .npy (a model's input features), with the options used |
 | `idrak data synth` (`idrak synth`) | Tuning pages drawn from text: each record's answer set as scanned-looking pages (images, or PDFs with `--format pdf` or `pdf-vector`) |
@@ -560,6 +561,7 @@ idrak data audio rec/ -o clips --rate 16000 --mono --split silence --min-seconds
 idrak data mel talk.wav -o mels --preprocessor ./whisper-small                        # NAME.npy and features.json
 idrak data redact report.pdf --text "Project Falcon" -o report-shared.pdf             # every place the words stand, removed
 idrak data redact newsletter.pdf --boxes areas.json -o newsletter-public.pdf           # [{"page": 1, "box": [x, y, w, h]}]
+idrak data font-extract newsletter.pdf -o newsletter-fonts                             # its embedded fonts as font files
 idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office  # page images, text hidden over them
 idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
 ```

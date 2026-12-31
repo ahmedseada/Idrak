@@ -149,6 +149,19 @@ public interface IFontFormat
     /// <param name="file">The file's bytes (kept by the faces, not copied).</param>
     /// <param name="name">A name for messages and for a face whose font has no family name (the file's name).</param>
     IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name);
+
+    /// <summary>
+    /// The faces of a font program a document embeds. The document itself says which glyph each of its codes shows, so
+    /// such a program is often less than a font file: a subset with no character map, no names, tables missing, short or
+    /// cut off. What is there is read: <see cref="IFontFace.Glyph"/> answers 0 where the program maps no character, and a
+    /// damaged glyph fails alone, when its outline is asked. A format that does not implement this reads the program as a
+    /// file (<see cref="Read"/>).
+    /// </summary>
+    /// <param name="program">The program's bytes (kept by the faces, not copied).</param>
+    /// <param name="name">A name for messages and for a face whose font has no family name (the document's name for it).</param>
+    /// <exception cref="InvalidDataException">Nothing in the program can be drawn (the message says why).</exception>
+    /// <exception cref="NotSupportedException">A program in a variant the format does not read.</exception>
+    IReadOnlyList<IFontFace> ReadEmbedded(ReadOnlyMemory<byte> program, string name) => Read(program, name);
 }
 
 /// <summary>
@@ -227,6 +240,75 @@ public static class FontFormats
         return FontCache.Through(file, name, read, FontMaps.Apply(read));
     }
 
+    /// <summary>
+    /// The faces of a font program a document embeds (<see cref="IFontFormat.ReadEmbedded"/>), no map applied: read by the
+    /// format that accepts its first bytes, or, when none does or that one cannot read it, by the format
+    /// <paramref name="declared"/> names (what the document says the program is: some writers put other bytes before it).
+    /// </summary>
+    /// <param name="program">The program's bytes (kept by the faces, not copied).</param>
+    /// <param name="name">A name for messages and for a face whose font has no family name (the document's name for it).</param>
+    /// <param name="declared">The name of the format the document says the program is in ("opentype", "cff", "type1"), or null.</param>
+    /// <exception cref="InvalidDataException">No registered format reads the program (the message says why the first asked does not).</exception>
+    public static IReadOnlyList<IFontFace> ReadEmbedded(ReadOnlyMemory<byte> program, string name, string? declared = null)
+    {
+        if (program.IsEmpty)
+        {
+            throw new InvalidDataException($"{name}: an empty font program.");
+        }
+
+        var header = program.Span[..Math.Min(program.Length, HeaderBytes)];
+        Exception? first = null;
+        IFontFormat? tried = null;
+        foreach (var format in Registry.Values)
+        {
+            if (format.Accepts(header))
+            {
+                tried = format;
+                if (Embedded(format, program, name, ref first) is { } faces)
+                {
+                    return faces;
+                }
+
+                break;
+            }
+        }
+
+        if (declared is not null && Registry.Find(declared) is { } other && (tried is null || !string.Equals(tried.Name, other.Name, StringComparison.OrdinalIgnoreCase))
+            && Embedded(other, program, name, ref first) is { } read)
+        {
+            return read;
+        }
+
+        throw first is null
+            ? new InvalidDataException($"{name}: its first bytes ({Convert.ToHexString(header[..Math.Min(header.Length, 8)])}) are no font program of the registered formats ({string.Join(", ", Names)}).")
+            : new InvalidDataException(first.Message, first);
+    }
+
+    // The program's faces by one format, or null when it reads none (the first reason kept).
+    private static IReadOnlyList<IFontFace>? Embedded(IFontFormat format, ReadOnlyMemory<byte> program, string name, ref Exception? first)
+    {
+        try
+        {
+            var faces = format.ReadEmbedded(program, name);
+            if (faces.Count > 0)
+            {
+                return faces;
+            }
+
+            first ??= new InvalidDataException($"{name}: a {format.Name} program with no font.");
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException)
+        {
+            first ??= e;
+        }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or OverflowException or InvalidOperationException or KeyNotFoundException)
+        {
+            first ??= new InvalidDataException($"{name}: a damaged {format.Name} program ({e.Message}).", e);
+        }
+
+        return null;
+    }
+
     // The faces as the first format that accepts the file reads them, no map applied.
     internal static IReadOnlyList<IFontFace> ReadFaces(ReadOnlyMemory<byte> file, string name)
     {
@@ -284,18 +366,25 @@ public static class FontFormats
             }
         }
 
-        public IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name)
+        public IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name) => Guarded(file, name, embedded: false);
+
+        public IReadOnlyList<IFontFace> ReadEmbedded(ReadOnlyMemory<byte> program, string name) => Guarded(program, name, embedded: true);
+
+        private static IReadOnlyList<IFontFace> Call(IFontFormat format, ReadOnlyMemory<byte> file, string name, bool embedded) =>
+            embedded ? format.ReadEmbedded(file, name) : format.Read(file, name);
+
+        private IReadOnlyList<IFontFace> Guarded(ReadOnlyMemory<byte> file, string name, bool embedded)
         {
             if (slot.Policy == SlotPolicy.Shadow)
             {
                 var run = slot.Shadow();
-                var answer = library.Read(file, name);
+                var answer = Call(library, file, name, embedded);
                 if (run is not null)
                 {
                     run.Answered();
                     try
                     {
-                        var other = app.Read(file, name);
+                        var other = Call(app, file, name, embedded);
                         run.Done(Comparisons.Exact(Shape(answer), Shape(other)));
                     }
                     catch (Exception e) when (e is not OperationCanceledException)
@@ -309,11 +398,11 @@ public static class FontFormats
 
             try
             {
-                return app.Read(file, name);
+                return Call(app, file, name, embedded);
             }
             catch (Exception e) when (slot.Failed(e))
             {
-                return library.Read(file, name);
+                return Call(library, file, name, embedded);
             }
         }
 

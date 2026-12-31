@@ -289,6 +289,14 @@ public interface IDocument : IDisposable
     /// never run.
     /// </summary>
     DocumentFormTemplate? FormTemplate => null;
+
+    /// <summary>
+    /// The fonts the document's pages, forms and annotations use, each once, in the order they are met: their names, looks,
+    /// embedded programs as faces and the characters their glyphs stand for (<see cref="DocumentFont"/>; its
+    /// <see cref="DocumentFont.MappedFace"/> is what <see cref="FontWriters"/> writes as a font file). Empty for a format
+    /// that has none, or reads none. <paramref name="progress"/> is told how many pages have been looked through, of how many.
+    /// </summary>
+    IReadOnlyList<DocumentFont> ReadFonts(IProgress<(int Pages, int Of)>? progress = null) => [];
 }
 
 /// <summary>
@@ -539,6 +547,8 @@ public static class DocumentFormats
 
         public DocumentFormTemplate? FormTemplate => inner.FormTemplate;
 
+        public IReadOnlyList<DocumentFont> ReadFonts(IProgress<(int Pages, int Of)>? progress = null) => inner.ReadFonts(progress);
+
         public DocumentPage ReadPage(int index, DocumentParts parts) => inner.ReadPage(index, parts);
 
         public DocumentDrawing DrawPage(int index, DocumentDrawOptions options) => inner.DrawPage(index, options);
@@ -658,6 +668,9 @@ public static class DocumentFormats
         public DocumentFormTemplate? FormTemplate =>
             slot.Call(() => App.FormTemplate, () => Library.FormTemplate, (a, b) => Comparisons.Sequences(
                 (a?.Fields ?? []).Select(x => $"{x.Path}={x.Value}").ToArray(), (b?.Fields ?? []).Select(x => $"{x.Path}={x.Value}").ToArray()));
+
+        public IReadOnlyList<DocumentFont> ReadFonts(IProgress<(int Pages, int Of)>? progress = null) =>
+            slot.Call(() => App.ReadFonts(progress), () => Library.ReadFonts(progress), (a, b) => Comparisons.Sequences(a.Select(x => x.ToString()).ToArray(), b.Select(x => x.ToString()).ToArray()));
 
         public DocumentPage ReadPage(int index, DocumentParts parts) => slot.Call(() => App.ReadPage(index, parts), () => Library.ReadPage(index, parts), (a, b) => ComparePages(a, b));
 

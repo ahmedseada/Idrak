@@ -8,7 +8,7 @@ namespace Idrak.Data.Pdf;
 /// content stream's filled paths (<c>m l c v y h re</c> under <c>q Q cm</c>, painted by <c>f F f* B B* b b*</c>) in glyph
 /// space through the font's /FontMatrix, in 1,000 units an em, so a run draws it as any other font's outline in the run's
 /// colour. A glyph that is more than filled shapes (it strokes, clips, shows an image or text, paints a shading, sets a
-/// graphics state, or, as a <c>d0</c> glyph, sets colours of its own) is also a drawing (<see cref="IDocumentGlyphDrawings"/>):
+/// graphics state, fills several contours by the even-odd rule, or, as a <c>d0</c> glyph, sets colours of its own) is also a drawing (<see cref="IDocumentGlyphDrawings"/>):
 /// its procedure read as a page of parts with the font's /Resources, in its own colours (<c>d0</c>) or as a shape for
 /// the run's colour (<c>d1</c>, its colour operators ignored); its outline stays the filled paths (what a text clip takes).
 /// Each glyph is read once, when first drawn; safe from several threads.
@@ -67,11 +67,7 @@ internal sealed class PdfType3Face : IFontFace, IDocumentGlyphDrawings
             procs[i + 1] = file.Resolve(charProcs.ValueAt(i)).AsStream;
         }
 
-        var matrix = PdfShadings.Matrix(file, dictionary["FontMatrix"u8]);
-        if (matrix == PdfMatrix.Identity)
-        {
-            matrix = new PdfMatrix(0.001, 0, 0, 0.001, 0, 0);
-        }
+        var matrix = FontMatrix(file, dictionary);
 
         // Glyph space through the font matrix, times the units an em.
         var toUnits = matrix.Then(new PdfMatrix(UnitsPerEm, 0, 0, UnitsPerEm, 0, 0));
@@ -81,6 +77,14 @@ internal sealed class PdfType3Face : IFontFace, IDocumentGlyphDrawings
         return new PdfType3Face(file, name ?? "Type 3", names, procs, toUnits, file.Dictionary(dictionary["Resources"u8]),
             new FontMetrics(UnitsPerEm, (int)Math.Round(top), (int)Math.Round(bottom), 0));
     }
+
+    /// <summary>
+    /// The font's /FontMatrix, glyph space to text space: whatever six numbers it gives (the identity too: such a font's
+    /// glyphs are drawn at one unit an em), a thousandth when it gives none, or none that maps the plane.
+    /// </summary>
+    public static PdfMatrix FontMatrix(PdfFile file, PdfDictionary dictionary) =>
+        PdfFunction.Numbers(file, dictionary["FontMatrix"u8]) is { Length: 6 } m && m[0] * m[3] - m[1] * m[2] != 0
+            ? new PdfMatrix(m[0], m[1], m[2], m[3], m[4], m[5]) : new PdfMatrix(0.001, 0, 0, 0.001, 0, 0);
 
     public int Glyph(int codePoint) => 0;
 
@@ -204,7 +208,8 @@ internal sealed class PdfType3Face : IFontFace, IDocumentGlyphDrawings
                 break;
             }
 
-            if (Drawn(op, coloured))
+            // An even-odd fill of more than one contour: only a drawing keeps its rule (an outline is filled nonzero).
+            if (Drawn(op, coloured) || (op.SequenceEqual("f*"u8) && pathVerbs.Count(v => v == OutlineVerb.Move) > 1))
             {
                 drawn = true;
             }

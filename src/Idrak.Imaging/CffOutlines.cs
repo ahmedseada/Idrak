@@ -6,8 +6,9 @@ namespace Idrak.Imaging;
 /// <summary>
 /// The outlines of a CFF table (PostScript outlines in OpenType: most .otf fonts and the CJK fonts): its INDEXes and
 /// DICTs, the Private DICT's local subroutines, CID-keyed fonts' FDArray and FDSelect, and a Type 2 charstring interpreter
-/// (every path operator, hints counted for hint masks, flex, subroutine calls). Outlines come out in font units (the
-/// FontMatrix applied), as cubic curves.
+/// (every path operator, hints counted for hint masks, flex, subroutine calls, the arithmetic operators, and an endchar that
+/// composes an accented letter of two glyphs). Outlines come out in font units (the FontMatrix applied, a CID-keyed font's
+/// own font DICT's too), as cubic curves.
 /// </summary>
 internal sealed class CffOutlines
 {
@@ -17,7 +18,7 @@ internal sealed class CffOutlines
     private readonly (int Offset, int Count, int OffSize, int DataStart) _charStrings, _globalSubrs;
     private readonly (int Offset, int Count, int OffSize, int DataStart)[] _localSubrs;   // one per font DICT (one for a plain font)
     private readonly byte[]? _fdSelect;                                                   // the font DICT of each glyph (CID-keyed)
-    private readonly float _scaleX, _scaleY;
+    private readonly (float X, float Skew, float Y)[] _scales;                            // charstring units to font units, one per font DICT: x, y's share of x, y
     private readonly string _name;
     private readonly (int Offset, int Count, int OffSize, int DataStart, int End) _names, _strings;
     private readonly Dictionary<int, double[]> _top;
@@ -59,19 +60,25 @@ internal sealed class CffOutlines
         var cs = Index((int)charStrings[0]);
         _charStrings = (cs.Offset, cs.Count, cs.OffSize, cs.DataStart);
 
-        // FontMatrix (default 0.001 0 0 0.001): charstring units to ems, times units per em to font units.
-        double[] matrix = top.TryGetValue(1207, out var m) && m.Length >= 4 ? m : [0.001, 0, 0, 0.001];
-        _scaleX = (float)(matrix[0] * unitsPerEm);
-        _scaleY = (float)(matrix[3] * unitsPerEm);
-
+        // FontMatrix (default 0.001 0 0 0.001): charstring units to ems, times units per em to font units. A CID-keyed font's
+        // glyphs go through their font DICT's matrix, then the top one when it gives one.
+        double[]? matrix = Matrix(top);
         if (top.ContainsKey(1230))                                                  // ROS: CID-keyed
         {
             var fdArray = Index((int)top[1236][0]);
+            if (fdArray.Count == 0)
+            {
+                throw new InvalidDataException($"{name}: the CID-keyed CFF font has no font DICT.");
+            }
+
             _localSubrs = new (int, int, int, int)[fdArray.Count];
+            _scales = new (float, float, float)[fdArray.Count];
             for (int i = 0; i < fdArray.Count; i++)
             {
                 var (s, e) = Item(fdArray, i);
-                _localSubrs[i] = LocalSubrs(Dict(s, e));
+                var font = Dict(s, e);
+                _localSubrs[i] = LocalSubrs(font);
+                _scales[i] = Scale(Matrix(font), matrix, unitsPerEm);
             }
 
             _fdSelect = FdSelect((int)top[1237][0], Math.Max(glyphCount, _charStrings.Count));
@@ -79,7 +86,36 @@ internal sealed class CffOutlines
         else
         {
             _localSubrs = [LocalSubrs(top)];
+            _scales = [Scale(matrix, null, unitsPerEm)];
         }
+    }
+
+    // A DICT's FontMatrix (its first four numbers), or null when it gives none that maps the plane.
+    private static double[]? Matrix(Dictionary<int, double[]> dict) => dict.TryGetValue(1207, out var m) && m.Length >= 4 && m[0] * m[3] != 0 ? m : null;
+
+    // Charstring units to font units by a font's matrix, then the matrix over it (either may be absent).
+    private static (float X, float Skew, float Y) Scale(double[]? own, double[]? over, int unitsPerEm)
+    {
+        double[] m = own ?? over ?? [0.001, 0, 0, 0.001];
+        if (own is not null && over is not null)
+        {
+            m = [own[0] * over[0], 0, own[2] * over[0] + own[3] * over[2], own[3] * over[3]];
+        }
+
+        return ((float)(m[0] * unitsPerEm), (float)(m[2] * unitsPerEm), (float)(m[3] * unitsPerEm));
+    }
+
+    /// <summary>Each glyph's name: ".notdef", then the charset's strings, or a CID-keyed font's "cid" and five digits.</summary>
+    public string[] GlyphNames()
+    {
+        var charset = Charset();
+        var names = new string[Count];
+        for (int g = 0; g < names.Length; g++)
+        {
+            names[g] = g == 0 ? ".notdef" : CidKeyed ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"cid{charset[g]:D5}") : String(charset[g]);
+        }
+
+        return names;
     }
 
     /// <summary>The number of charstrings.</summary>
@@ -227,9 +263,9 @@ internal sealed class CffOutlines
         int fd = _fdSelect is { } select && glyph < select.Length ? select[glyph] : 0;
         var local = _localSubrs[Math.Min(fd, _localSubrs.Length - 1)];
         var state = new State();
-        Run(start, end, local, new PathBuilder(1f, 1f), ref state, 0);
+        Run(start, end, local, new PathBuilder((1f, 0f, 1f)), ref state, 0);
         var (defaultWidth, nominalWidth) = Widths(fd);
-        return (float)((state.HasWidth ? nominalWidth + state.Width : defaultWidth) * _scaleX);
+        return (float)((state.HasWidth ? nominalWidth + state.Width : defaultWidth) * _scales[Math.Min(fd, _scales.Length - 1)].X);
     }
 
     // The Private DICT's defaultWidthX and nominalWidthX (font DICT `fd` of a CID-keyed font).
@@ -273,7 +309,7 @@ internal sealed class CffOutlines
         var (start, end) = Item((_charStrings.Offset, _charStrings.Count, _charStrings.OffSize, _charStrings.DataStart, 0), glyph);
         int fd = _fdSelect is { } select && glyph < select.Length ? select[glyph] : 0;
         var local = _localSubrs[Math.Min(fd, _localSubrs.Length - 1)];
-        var path = new PathBuilder(_scaleX, _scaleY);
+        var path = new PathBuilder(_scales[Math.Min(fd, _scales.Length - 1)]);
         var state = new State();
         Run(start, end, local, path, ref state, 0);
         path.Close();
@@ -464,6 +500,8 @@ internal sealed class CffOutlines
         public bool Ended;
         public bool HasWidth;
         public float Width;
+        public float[]? Kept;                                                    // what put stored, for get
+        public bool Part;                                                        // a glyph drawn as part of an accented letter
     }
 
     // Runs the charstring [start, end); returns false when it ended (endchar).
@@ -695,14 +733,24 @@ internal sealed class CffOutlines
 
                 case 11:                                                         // return
                     return;
-                case 14:                                                         // endchar (an accented seac is not composed)
+                case 14:                                                         // endchar: ends the glyph, or composes an accented letter
                     TakeWidth(ref s, n is 1 or 5);
+                    if (s.Top >= 4 && !s.Part)
+                    {
+                        Accented(a[0], a[1], (int)a[2], (int)a[3], local, path, depth);
+                    }
+
                     s.Top = 0;
                     s.Ended = true;
                     return;
                 case 12:
                 {
                     int op = t[i++];
+                    if (Arithmetic(op, ref s))
+                    {
+                        break;                                                   // its result stays on the stack
+                    }
+
                     switch (op)
                     {
                         case 35:                                                 // flex
@@ -745,6 +793,133 @@ internal sealed class CffOutlines
         }
     }
 
+    // An endchar with four operands (Technical Note #5177, appendix C): the glyph the standard encoding gives `letter`, and
+    // the one it gives `accent` moved by (dx, dy).
+    private void Accented(float dx, float dy, int letter, int accent, (int Offset, int Count, int OffSize, int DataStart) local, PathBuilder path, int depth)
+    {
+        if (CidKeyed || depth >= MaxCallDepth)
+        {
+            return;
+        }
+
+        var charset = Charset();
+        foreach (var (code, x, y) in (ReadOnlySpan<(int, float, float)>)[(letter, 0f, 0f), (accent, dx, dy)])
+        {
+            string name = (uint)code < 256 ? PostScriptFontTables.StandardEncoding[code] : ".notdef";
+            int glyph = 0;
+            for (int g = 1; g < charset.Length && glyph == 0 && name != ".notdef"; g++)
+            {
+                glyph = string.Equals(String(charset[g]), name, StringComparison.Ordinal) ? g : 0;
+            }
+
+            if (glyph > 0)
+            {
+                var (start, end) = Item((_charStrings.Offset, _charStrings.Count, _charStrings.OffSize, _charStrings.DataStart, 0), glyph);
+                var state = new State { Part = true };
+                path.From(x, y);
+                Run(start, end, local, path, ref state, depth + 1);
+                path.Close();
+            }
+        }
+    }
+
+    // The arithmetic, storage and conditional operators (Technical Note #5177, 4.5 to 4.7) on the top of the stack: true
+    // when `op` is one of them. A program short of operands leaves the stack as it is.
+    private static bool Arithmetic(int op, ref State s)
+    {
+        int needs = op switch
+        {
+            3 or 4 or 10 or 11 or 12 or 15 or 20 or 24 or 28 or 30 => 2,          // and or add sub div eq put mul exch roll
+            5 or 9 or 14 or 18 or 21 or 26 or 27 or 29 => 1,                      // not abs neg drop get sqrt dup index
+            22 => 4,                                                             // ifelse
+            23 => 0,                                                             // random
+            _ => -1,
+        };
+        if (needs < 0)
+        {
+            return false;
+        }
+
+        var a = s.Stack;
+        int n = s.Top;
+        if (n < needs || (op == 23 || op == 27) && n >= MaxStack)
+        {
+            return true;
+        }
+
+        float y = n > 0 ? a[n - 1] : 0, x = n > 1 ? a[n - 2] : 0;
+        switch (op)
+        {
+            case 3 or 4 or 10 or 11 or 12 or 15 or 24:
+                a[n - 2] = op switch
+                {
+                    3 => x != 0 && y != 0 ? 1 : 0,
+                    4 => x != 0 || y != 0 ? 1 : 0,
+                    10 => x + y,
+                    11 => x - y,
+                    12 => y != 0 ? x / y : 0,
+                    15 => x == y ? 1 : 0,
+                    _ => x * y,
+                };
+                s.Top = n - 1;
+                break;
+            case 5 or 9 or 14 or 26:
+                a[n - 1] = op switch { 5 => y == 0 ? 1 : 0, 9 => MathF.Abs(y), 14 => -y, _ => MathF.Sqrt(MathF.Max(0, y)) };
+                break;
+            case 18:
+                s.Top = n - 1;
+                break;
+            case 20:
+                if ((uint)(int)y < 32)
+                {
+                    (s.Kept ??= new float[32])[(int)y] = x;
+                }
+
+                s.Top = n - 2;
+                break;
+            case 21:
+                a[n - 1] = (uint)(int)y < 32 && s.Kept is { } kept ? kept[(int)y] : 0;
+                break;
+            case 22:
+                a[n - 4] = x <= y ? a[n - 4] : a[n - 3];
+                s.Top = n - 3;
+                break;
+            case 23:
+                a[n] = 0.5f;                                                     // any number in (0, 1]: the same every time
+                s.Top = n + 1;
+                break;
+            case 27:
+                a[n] = y;
+                s.Top = n + 1;
+                break;
+            case 28:
+                (a[n - 2], a[n - 1]) = (y, x);
+                break;
+            case 29:
+                a[n - 1] = a[Math.Clamp(n - 2 - Math.Max(0, (int)y), 0, n - 1)];
+                break;
+            case 30:
+            {
+                int count = (int)x, by = (int)y;
+                s.Top = n - 2;
+                if (count > 0 && count <= s.Top)
+                {
+                    var rolled = a.AsSpan(s.Top - count, count);
+                    int shift = (by % count + count) % count;
+                    var copy = rolled.ToArray();
+                    for (int k = 0; k < count; k++)
+                    {
+                        rolled[(k + shift) % count] = copy[k];
+                    }
+                }
+
+                break;
+            }
+        }
+
+        return true;
+    }
+
     // The first stack-clearing operator may carry the advance width first: skip it.
     private static int TakeWidth(ref State s, bool hasWidth)
     {
@@ -766,12 +941,19 @@ internal sealed class CffOutlines
     }
 
     // Relative path commands to an outline in font units.
-    private sealed class PathBuilder(float scaleX, float scaleY)
+    private sealed class PathBuilder((float X, float Skew, float Y) scale)
     {
         private readonly List<OutlineVerb> _verbs = [];
         private readonly List<float> _points = [];
         private float _x, _y;
         private bool _open;
+
+        /// <summary>Starts a part at (<paramref name="x"/>, <paramref name="y"/>), in charstring units.</summary>
+        public void From(float x, float y)
+        {
+            Close();
+            (_x, _y) = (x, y);
+        }
 
         public void MoveBy(float dx, float dy)
         {
@@ -779,8 +961,7 @@ internal sealed class CffOutlines
             _x += dx;
             _y += dy;
             _verbs.Add(OutlineVerb.Move);
-            _points.Add(_x * scaleX);
-            _points.Add(_y * scaleY);
+            Add(_x, _y);
             _open = true;
         }
 
@@ -788,18 +969,38 @@ internal sealed class CffOutlines
         {
             _x += dx;
             _y += dy;
+            Open(dx, dy);
             _verbs.Add(OutlineVerb.Line);
-            _points.Add(_x * scaleX);
-            _points.Add(_y * scaleY);
+            Add(_x, _y);
         }
 
         public void CurveBy(float dx1, float dy1, float dx2, float dy2, float dx3, float dy3)
         {
             float x1 = _x + dx1, y1 = _y + dy1, x2 = x1 + dx2, y2 = y1 + dy2;
+            Open(0, 0);
             _x = x2 + dx3;
             _y = y2 + dy3;
             _verbs.Add(OutlineVerb.Cubic);
-            _points.AddRange([x1 * scaleX, y1 * scaleY, x2 * scaleX, y2 * scaleY, _x * scaleX, _y * scaleY]);
+            Add(x1, y1);
+            Add(x2, y2);
+            Add(_x, _y);
+        }
+
+        // A path drawn with no move before it starts where the pen was: `dx`, `dy` back from where it is now.
+        private void Open(float dx, float dy)
+        {
+            if (!_open)
+            {
+                _verbs.Add(OutlineVerb.Move);
+                Add(_x - dx, _y - dy);
+                _open = true;
+            }
+        }
+
+        private void Add(float x, float y)
+        {
+            _points.Add(scale.Skew == 0f ? x * scale.X : x * scale.X + y * scale.Skew);
+            _points.Add(y * scale.Y);
         }
 
         public void Close()

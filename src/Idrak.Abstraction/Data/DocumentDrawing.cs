@@ -17,8 +17,9 @@ public enum DocumentDrawColour : byte
 
 /// <summary>
 /// How a page is drawn to pixels: the resolution, the colour, the parts drawn and the pieces the drawer draws with (all by
-/// name, so each can be replaced). <see cref="DpiVariable"/> sets the resolution and <see cref="FontsVariable"/> the folder of
-/// fonts for text whose font a document does not embed. The drawer's numbers are settings too (its bands, a shading's
+/// name, so each can be replaced). <see cref="DpiVariable"/> sets the resolution, <see cref="FontsVariable"/> the folder of
+/// fonts for text whose font a document does not embed, <see cref="MachineFontsVariable"/> whether the machine's are used too
+/// and <see cref="AnnotationsVariable"/> how annotations are drawn. The drawer's numbers are settings too (its bands, a shading's
 /// steps, the largest tile, how a face found for a font is fitted, how closely curves are flattened), each with its default.
 /// </summary>
 public sealed partial record DocumentDrawOptions
@@ -28,6 +29,12 @@ public sealed partial record DocumentDrawOptions
 
     /// <summary>The variable that names the folder of fonts (<see cref="Fonts"/>): "IDRAK_DOCUMENT_FONTS".</summary>
     public const string FontsVariable = "IDRAK_DOCUMENT_FONTS";
+
+    /// <summary>The variable that lets this machine's installed fonts stand in for those a document does not embed (<see cref="MachineFonts"/>; "on", off unless set): "IDRAK_DOCUMENT_MACHINE_FONTS".</summary>
+    public const string MachineFontsVariable = "IDRAK_DOCUMENT_MACHINE_FONTS";
+
+    /// <summary>The variable that leaves annotations out ("off") or draws them as on screen ("screen", the default) or as printed ("print"): "IDRAK_DOCUMENT_ANNOTATIONS".</summary>
+    public const string AnnotationsVariable = "IDRAK_DOCUMENT_ANNOTATIONS";
 
     private readonly float _pixelsPerPoint = (DocumentSettings.Float(DpiVariable, 1f, 9600f) ?? 150f) / 72f;
 
@@ -53,13 +60,36 @@ public sealed partial record DocumentDrawOptions
     public DocumentColour Background { get; init; } = DocumentColour.White;
 
     /// <summary>
-    /// A folder of fonts for runs whose font the document does not embed, matched by name and then by the characters they
-    /// cover (<see cref="FontsVariable"/>; null: such runs are left out and counted in the drawing's issues).
+    /// A folder of fonts for runs whose font the document does not embed, or whose embedded program cannot be read:
+    /// <see cref="FontMatcher"/> finds the face most like each (<see cref="FontsVariable"/>; null, and
+    /// <see cref="MachineFonts"/> off: such runs are left out and counted in the drawing's issues).
     /// </summary>
     public string? Fonts { get; init; } = DocumentSettings.Text(FontsVariable);
 
-    /// <summary>The parts drawn: any of text, images, paths and annotations (text, images and paths).</summary>
-    public DocumentParts Parts { get; init; } = DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths;
+    /// <summary>
+    /// Whether the fonts installed on this machine (<see cref="DocumentFontMatchers.MachineFolders"/>) are looked in too,
+    /// after <see cref="Fonts"/> (false unless <see cref="MachineFontsVariable"/> sets it: a page is then drawn the same on
+    /// every machine).
+    /// </summary>
+    public bool MachineFonts { get; init; } = DocumentSettings.Switch(MachineFontsVariable) ?? false;
+
+    /// <summary>What finds the face that stands in for a font: a <see cref="DocumentFontMatchers"/> name (<see cref="DocumentFontMatchers.Likeness"/>).</summary>
+    public string FontMatcher { get; init; } = DocumentFontMatchers.Likeness;
+
+    /// <summary>
+    /// The parts drawn: any of text, images, paths and annotations (all four: a page as a viewer shows it, its stamps, notes
+    /// and form fields with it; annotations are left out when <see cref="AnnotationsVariable"/> is "off").
+    /// </summary>
+    public DocumentParts Parts { get; init; } = AnnotationsSetting() == "off"
+        ? DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths
+        : DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths | DocumentParts.Annotations;
+
+    /// <summary>
+    /// Whether annotations are drawn as the page is printed: those flagged <see cref="DocumentAnnotationFlags.Print"/>,
+    /// one not shown on screen (<see cref="DocumentAnnotationFlags.NoView"/>) among them. False (the default, unless
+    /// <see cref="AnnotationsVariable"/> is "print"): as on screen, all but those not shown there. Hidden ones are never drawn.
+    /// </summary>
+    public bool Printed { get; init; } = AnnotationsSetting() == "print";
 
     /// <summary>Whether invisible text (a scan's text layer) is drawn as if it were painted (false).</summary>
     public bool Hidden { get; init; }
@@ -72,6 +102,28 @@ public sealed partial record DocumentDrawOptions
 
     /// <summary>The pen strokes are turned into outlines with: a <see cref="Pens"/> name (<see cref="Pens.Ideal"/>).</summary>
     public string Pen { get; init; } = Pens.Ideal;
+
+    /// <summary>The folders a stand-in is looked for in: <see cref="Fonts"/>, then this machine's with <see cref="MachineFonts"/>.</summary>
+    public IReadOnlyList<string> FontFolders =>
+        (Fonts, MachineFonts) switch
+        {
+            ({ Length: > 0 } folder, true) => [folder, .. DocumentFontMatchers.MachineFolders],
+            ({ Length: > 0 } folder, false) => [folder],
+            (_, true) => DocumentFontMatchers.MachineFolders,
+            _ => [],
+        };
+
+    private static string AnnotationsSetting()
+    {
+        string setting = DocumentSettings.Text(AnnotationsVariable) ?? "screen";
+        return setting.ToLowerInvariant() switch
+        {
+            "screen" or "on" or "1" or "true" or "yes" => "screen",
+            "print" => "print",
+            "off" or "0" or "false" or "no" => "off",
+            _ => throw new ArgumentException($"{AnnotationsVariable}={setting}: screen (annotations as on screen), print (as printed) or off (left out).", AnnotationsVariable),
+        };
+    }
 }
 
 /// <summary>A page drawn to pixels, and what could not be drawn (counted: a font that is missing, a part the drawer does not draw).</summary>

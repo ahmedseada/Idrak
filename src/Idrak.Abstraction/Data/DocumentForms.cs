@@ -460,6 +460,10 @@ public static class DocumentAnnotationKinds
 
     /// <summary>A form field's place on the page.</summary>
     public const string Widget = "widget";
+
+    /// <summary>Whether <paramref name="kind"/> is one of the kinds named here (not a document's own).</summary>
+    public static bool Known(string kind) => kind is Note or FreeText or Line or Square or Circle or Polygon or Polyline or Highlight or Underline or Squiggly or StrikeOut or Ink or Stamp or Caret
+        or Link or FileAttachment or Popup or Redaction or Widget;
 }
 
 /// <summary>

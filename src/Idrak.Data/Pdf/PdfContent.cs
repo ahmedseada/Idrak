@@ -1327,6 +1327,7 @@ internal sealed partial class PdfContentReader : IDisposable
                 }
             }
 
+            var face = glyphs ? run.Style.Font.Face : null;
             var paint = run.Style.Paint >= 0 ? _paints[run.Style.Paint] : new RunPaint(DocumentColour.Black, DocumentColour.Black, 1f, -1, DocumentBlend.Normal, -1, -1);
             runs[r] = new DocumentTextRun(text, box, run.Style.Size)
             {
@@ -1336,7 +1337,7 @@ internal sealed partial class PdfContentReader : IDisposable
                 Baseline = upright ? (float)first.Y : null,
                 Logical = run.ActualText is not null,
                 Glyphs = glyphs ? Glyphs(run) : default,
-                Face = glyphs ? run.Style.Font.Face : null,
+                Face = face, FontInfo = glyphs ? run.Style.Font.Info : null, GlyphTexts = glyphs && face is null ? GlyphTexts(run) : [],
                 Colour = paint.Fill, StrokeColour = paint.Stroke, StrokeWidth = paint.StrokeWidth, Clip = paint.Clip, Blend = paint.Blend, Group = paint.Group, SoftMask = paint.SoftMask,
                 GlyphMatrix = glyphs ? new DocumentMatrix((float)segment.A, (float)segment.B, (float)segment.C, (float)segment.D, 0f, 0f) : null,
                 Tag = _tags[r],
@@ -1348,6 +1349,23 @@ internal sealed partial class PdfContentReader : IDisposable
         unmappedFonts = fonts is not null ? string.Join(", ", fonts) : font;
         return runs;
     }
+
+    // What each glyph of a run says by itself, for a run with no face to draw it with: another font's face draws the
+    // characters, each where its glyph stands ("": the glyph has none).
+    private string[] GlyphTexts(ReadRun run)
+    {
+        var texts = new string[run.Count];
+        for (int i = 0; i < texts.Length; i++)
+        {
+            var g = _glyphs[run.First + i];
+            texts[i] = g.Unmapped || g.TextLength == 0 ? ""
+                : g.TextLength == 1 && _chars[g.TextStart] < Letters.Length ? Letters[_chars[g.TextStart]] ??= _chars[g.TextStart].ToString() : new string(_chars, g.TextStart, g.TextLength);
+        }
+
+        return texts;
+    }
+
+    private static readonly string?[] Letters = new string?[0x700];         // one string a character, made when first met
 
     // Each glyph's id and origin: a vertical glyph's origin moved by its position vector (its /W2 entry's, else half its
     // width across and the font's vertical origin up) to where its outline is drawn from.

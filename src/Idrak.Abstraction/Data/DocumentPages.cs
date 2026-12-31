@@ -464,6 +464,20 @@ public sealed record DocumentTextRun(string Text, DocumentBox Box, float FontSiz
     /// <summary>The run's font as a face to draw with (read from the program the document embeds), or null when it embeds none or glyphs were not asked for.</summary>
     public IFontFace? Face { get; init; }
 
+    /// <summary>
+    /// The run's font as the document describes it (its name, look, whether it is embedded and why its program could not be
+    /// read), when glyphs were asked for and the format gives it; null otherwise. What a stand-in is matched by when there is
+    /// no <see cref="Face"/>.
+    /// </summary>
+    public DocumentFont? FontInfo { get; init; }
+
+    /// <summary>
+    /// The characters each of <see cref="Glyphs"/> stands for by itself ("" for one the document gives none), one a glyph,
+    /// when there is no <see cref="Face"/> to draw them with; empty otherwise (<see cref="Text"/> may hold several
+    /// characters a glyph, or text the document gives for the whole run).
+    /// </summary>
+    public IReadOnlyList<string> GlyphTexts { get; init; } = [];
+
     /// <summary>The clip the run was drawn under: an index into its page's <see cref="DocumentPage.Clips"/>, or -1 for none.</summary>
     public int Clip { get; init; } = -1;
 
@@ -651,7 +665,7 @@ public sealed record DocumentText(IReadOnlyList<DocumentLine> Lines, string Text
 /// Something on a page that could not be read or drawn as it is, counted, so an app knows what to do with the page (send
 /// it to OCR, supply a font).
 /// </summary>
-/// <param name="Kind">What happened: <see cref="UnmappedGlyphs"/>, <see cref="ImageEncoding"/>, <see cref="DamagedStream"/>, <see cref="MissingFont"/>, <see cref="NotDrawn"/>, <see cref="NotSupported"/>, <see cref="WrongPassword"/> or a format's own.</param>
+/// <param name="Kind">What happened: <see cref="UnmappedGlyphs"/>, <see cref="ImageEncoding"/>, <see cref="DamagedStream"/>, <see cref="MissingFont"/>, <see cref="SubstitutedFont"/>, <see cref="NotDrawn"/>, <see cref="NotSupported"/>, <see cref="WrongPassword"/> or a format's own.</param>
 /// <param name="Detail">What and where, for a person.</param>
 /// <param name="Count">How many times.</param>
 public readonly record struct DocumentIssue(string Kind, string Detail, int Count = 1)
@@ -665,8 +679,14 @@ public readonly record struct DocumentIssue(string Kind, string Detail, int Coun
     /// <summary>A part of the page whose data is damaged (skipped).</summary>
     public const string DamagedStream = "damaged-stream";
 
-    /// <summary>Text whose font is not embedded and not found (left out of a drawing).</summary>
+    /// <summary>Text whose font is not embedded (or could not be read) and none found has its characters (left out of a drawing).</summary>
     public const string MissingFont = "missing-font";
+
+    /// <summary>
+    /// Text drawn with another font, since its own is not embedded or its embedded program could not be read (the detail
+    /// names the font, why, and what stands in; counted once a run).
+    /// </summary>
+    public const string SubstitutedFont = "substituted-font";
 
     /// <summary>A part a drawer does not draw (named in the detail).</summary>
     public const string NotDrawn = "not-drawn";
