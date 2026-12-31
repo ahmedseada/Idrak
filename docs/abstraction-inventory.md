@@ -18,7 +18,7 @@ scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.
 | `Idrak.Text` | 25 | 0 | 13 | 38 | 0 |
 | `Idrak.Data` | 10 | 0 | 8 | 18 | 0 |
 | `Idrak.Vision` | 13 | 0 | 6 | 19 | 0 |
-| `Idrak.Audio` | 52 | 2 | 21 | 75 | 0 |
+| `Idrak.Audio` | 56 | 2 | 23 | 81 | 0 |
 | `Idrak.Cluster` | 2 | 0 | 0 | 2 | 0 |
 | `Idrak.Network` | 3 | 4 | 1 | 8 | 0 |
 | `Idrak.Onnx.Runtime` | 0 | 0 | 0 | 0 | 0 |
@@ -653,9 +653,13 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Audio.Abstractions.IPartFreezingSynthesizer` | interface | public | — | VitsSynthesizer |  | Audio, Audio.Plugins | Audio |
 | `Idrak.Audio.Abstractions.IPretrainedAudio` | interface | public | — | IdrakAudioLanguagePart |  | Audio, Audio.Plugins | Audio |
 | `Idrak.Audio.Abstractions.IRecordingAudioProcessor` | interface | public | — | DenoiseProcessor, LoudnessProcessor, NormalizeProcessor, PeakProcessor, SpectralGateProcessor, TrimProcessor |  | Audio | Audio |
+| `Idrak.Audio.Abstractions.IReferenceVoiceStore` | interface | public | — | FolderVoiceStore |  | Audio | Audio |
 | `Idrak.Audio.Abstractions.ISequenceSpeechModel` | interface | public | Tensor | IdrakAudioSeq2SeqModel, WhisperRecognizer |  | Audio, Audio.Plugins | Audio |
 | `Idrak.Audio.Abstractions.ISoundAugmentation` | interface | public | — | NoiseAugmentation, SpeedAugmentation |  | Audio | Audio |
+| `Idrak.Audio.Abstractions.ISoundCodeDecoder` | interface | public | Device | — |  | Audio | Audio |
+| `Idrak.Audio.Abstractions.ISoundCodeFamily` | interface | public | — | — |  | Audio | Audio |
 | `Idrak.Audio.Abstractions.ISpeakerEncoder` | interface | public | Device | OpenVoiceConverter |  | Audio, Audio.Plugins | Audio |
+| `Idrak.Audio.Abstractions.ISpeakerEncoderFamily` | interface | public | — | — |  | Audio | Audio |
 | `Idrak.Audio.Abstractions.ISpeechFamily` | interface | public | — | IdrakAudioFamily, WhisperFamily |  | Audio, Audio.Plugins | Audio |
 | `Idrak.Audio.Abstractions.ISpeechReader` | interface | public | — | SpeechReader |  | Audio | Audio |
 | `Idrak.Audio.Abstractions.ISpeechRecognizer` | interface | public | Device | IdrakAudioCtcModel, IdrakAudioSeq2SeqModel, WhisperRecognizer |  | Audio, Audio.Plugins | Audio |
@@ -678,6 +682,8 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Audio.Abstractions.IVoiceStore` | interface | public | — | FolderVoiceStore |  | Audio | Audio |
 | `Idrak.Audio.Abstractions.LiveCommitPolicies` | registry | public | — |  | agreement | Audio | Audio |
 | `Idrak.Audio.Abstractions.PretrainedAudio` | abstract class | public | — | IdrakAudioLanguagePart |  | Audio.Plugins | Audio |
+| `Idrak.Audio.Abstractions.SoundCodeDecoders` | registry | public | — |  | — | Audio | Audio |
+| `Idrak.Audio.Abstractions.SpeakerEncoders` | registry | public | — |  | — | — | Audio |
 | `Idrak.Audio.Abstractions.SpeechFamilies` | registry | public | — |  | — | Audio, Audio.Plugins | Audio |
 | `Idrak.Audio.Abstractions.SpeechSources` | registry | public | — |  | audio-folder, transcripts | Audio | Audio |
 | `Idrak.Audio.Abstractions.SpeechSynthesisFamilies` | registry | public | — |  | — | Audio, Audio.Plugins | Audio |

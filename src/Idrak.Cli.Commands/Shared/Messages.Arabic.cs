@@ -306,6 +306,28 @@ internal static partial class Messages
             "تمرير ملف صوت في سلسلة معالجة صوتية (مرشحات وتحكم في المستوى وإزالة ضوضاء) وكتابة الناتج",
         ["The audio processors a pipeline can name: live or whole recording, and their options"] =
             "معالجات الصوت التي تسميها سلسلة المعالجة: حية أو للتسجيل كله، وخياراتها",
+        // idrak voice add --reference, speak --list-voices and transcribe --word-times.
+        ["--reference installs a voice the synthesizer speaks in itself: leave out --converter (--encoder gives a speaker encoder)."] =
+            "الخيار --reference يثبت صوتا ينطق به النموذج نفسه: احذف --converter (والخيار --encoder يعطي مرمز المتحدث).",
+        ["--encoder makes the embedding of a --reference voice: give --reference, or --converter for a voice the speech is converted to."] =
+            "الخيار --encoder يصنع تضمين صوت مرجعي: أضف --reference، أو استخدم --converter لصوت يحول الكلام إليه.",
+        ["A --reference voice is its clips: give --keep-clips to keep them (they are the person's recordings), or --encoder DIR for a model that takes an embedding."] =
+            "الصوت المرجعي هو مقاطعه: أضف --keep-clips لحفظها (وهي تسجيلات الشخص)، أو --encoder DIR لنموذج يأخذ تضمينا.",
+        ["Voice store '{0}' keeps no voices of kind {1}."] = "مخزن الأصوات '{0}' لا يحفظ أصواتا من نوع {1}.",
+        ["Give --transcript or --transcript-files, not both."] = "أعط --transcript أو --transcript-files، لا كليهما.",
+        ["There is no transcript {0} beside its clip."] = "لا يوجد نص {0} بجانب مقطعه.",
+        ["{0} clip(s) and {1} --transcript: give one for each clip, in their order."] = "عدد المقاطع {0} وعدد --transcript {1}: أعط نصا لكل مقطع بترتيبها.",
+        ["handed to the synthesizer while it speaks: its clips are kept"] = "يعطى للنموذج أثناء النطق: مقاطعه محفوظة",
+        ["handed to the synthesizer while it speaks, as an embedding: its clips are not kept"] = "يعطى للنموذج أثناء النطق تضمينا: مقاطعه غير محفوظة",
+        ["takes: {0}"] = "يقبل: {0}",
+        ["speaks in a voice it is given (idrak voice add --reference): {0}"] = "ينطق بصوت يعطى له (idrak voice add --reference): {0}",
+        ["a clip"] = "مقطع",
+        ["a clip with its transcript"] = "مقطع مع نصه",
+        ["an embedding of the encoder {0}"] = "تضمين من المرمز {0}",
+        ["--cue-words, --cue-characters and --cue-seconds cut subtitles: give --format srt or vtt."] =
+            "الخيارات --cue-words و --cue-characters و --cue-seconds تقطع الترجمة المصاحبة: أعط --format srt أو vtt.",
+        ["--live times its segments, not their words: leave out --word-times and the --cue options."] =
+            "الخيار --live يعطي أوقات المقاطع لا الكلمات: احذف --word-times وخيارات --cue.",
         ["Install a voice from a zip idrak voice export wrote, or from a voice folder"] = "تثبيت صوت من ملف zip كتبه idrak voice export، أو من مجلد صوت",
         ["Download a voice folder published on the Hugging Face hub and install it"] = "تنزيل مجلد صوت منشور على Hugging Face وتثبيته",
         ["First rows, columns and their types of a data file (Parquet, JSON Lines, CSV)"] = "أول صفوف ملف بيانات وأعمدته وأنواعها (Parquet و JSON Lines و CSV)",

@@ -25,7 +25,9 @@ transformer encoder blocks (`dim`, `heads`, `ffn_dim`, `activation`, `norm_epsil
 Conformer-style depthwise convolution module (`convolution_module`, `convolution_kernel`) → a linear head to
 `classes` (the tokenizer's vocabulary and the blank, `blank_id`). Every shape is a config.json key; `init_scale` scales
 the initial weights and `max_seconds` bounds one utterance. Read back, it is an `ISpeechRecognizer` decoding through
-`CtcDecoders` ("greedy" or "beam", a setting), batched, chunked and streamed alike.
+`CtcDecoders` ("greedy" or "beam", a setting), batched, chunked and streamed alike, with each word's time from the path of
+its labels when `TranscriptionOptions.WordTimes` asks for it. Its blocks are the library's `ConformerBlock` under this
+model's tensor names.
 
 ## The "seq2seq" model
 

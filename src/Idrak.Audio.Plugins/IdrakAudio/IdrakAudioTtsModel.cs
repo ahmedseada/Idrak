@@ -86,6 +86,9 @@ public sealed class IdrakAudioTtsModel : ITrainableSpeechSynthesizer
     public IReadOnlyList<string> Voices { get; } = [];
 
     /// <inheritdoc />
+    public string Family => IdrakAudioFamily.Architecture;
+
+    /// <inheritdoc />
     public int[] Labels(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -152,6 +155,7 @@ public sealed class IdrakAudioTtsModel : ITrainableSpeechSynthesizer
         ArgumentNullException.ThrowIfNull(text);
         ObjectDisposedException.ThrowIf(_disposed, this);
         options ??= new SpeechSynthesisOptions();
+        options.RequireSupported(this);
         Device.Backend.ResetPeakMemoryUsage();
         long started = Stopwatch.GetTimestamp();
         var vocoder = VocoderFor(options);
@@ -195,6 +199,7 @@ public sealed class IdrakAudioTtsModel : ITrainableSpeechSynthesizer
         ArgumentNullException.ThrowIfNull(text);
         ObjectDisposedException.ThrowIf(_disposed, this);
         options ??= new SpeechSynthesisOptions();
+        options.RequireSupported(this);
         var vocoder = VocoderFor(options);
         foreach (var labels in Pieces(text, options))
         {

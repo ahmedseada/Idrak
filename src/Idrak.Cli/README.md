@@ -176,6 +176,10 @@ idrak transcribe ./whisper-small talk.wav -o talk.srt   # -j: segments and stage
 idrak transcribe ./whisper-small --live -l ar -o live.srt   # the microphone; --live - a pipe; --list-inputs
 idrak transcribe ./whisper-small --live --audio-clean "highpass=80, dehum=50, presence=3, agc"   # cleaned as it comes
 idrak speak ./mms-tts-eng "Hello." -o hello.wav            # -o hello.mp3 writes MP3
+idrak speak ./my-tts --list-voices                          # its speakers, the installed voices and which options it takes
+idrak speak ./my-tts "Good morning." --language en --style "calm and slow" --temperature 0.7 -o morning.wav   # refused by name by a model that does not take them
+idrak transcribe ./my-ctc-model talk.wav --word-times -j    # each word with its time; refused by a model that cannot tell
+idrak transcribe ./my-ctc-model talk.wav --cue-words 6 --cue-seconds 3 -o talk.srt   # subtitles cut between words
 idrak run -P MyAudioFamily.dll ./audio-model --audio clip.wav "What is said?"      # an audio-language model
 ```
 
@@ -372,7 +376,13 @@ idrak voice add ahmed --from clips/ --converter ./openvoice-v2 -l ar --consent "
 idrak voice show ahmed                                   # each clip's agreement; a clip far below the others is flagged
 idrak speak ./mms-tts-eng "Hi" --voice ahmed -o ahmed.wav
 idrak voice export ahmed -o ahmed-voice.zip              # idrak voice import ahmed-voice.zip on another machine
+idrak voice add sara --from sara.wav --transcript "Good morning, the train leaves at nine." --reference --keep-clips --consent "I, Sara, agree."
 ```
+
+A voice added with `--reference` is handed to a model that speaks in a voice it is given, with what is said in its clips
+(`--transcript`, or `--transcript-files` for a .txt beside each), instead of the speech being converted afterwards. It is its
+clips, so they have to be kept (`--keep-clips`), unless `--encoder DIR` makes the embedding the model takes.
+`idrak speak MODEL --list-voices` says whether a model takes such a voice, and what it needs of it.
 
 ### Audio
 

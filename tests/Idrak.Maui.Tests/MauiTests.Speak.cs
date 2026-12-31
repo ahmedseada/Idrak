@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Generation;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins.EspeakNg;
@@ -380,6 +381,8 @@ internal static partial class MauiTests
             ["rate"] = "1,5", ["noise"] = "0", ["duration_noise"] = "0.2", ["seed"] = "7", ["pieces"] = "40", ["decoder_s"] = "2", ["sample_rate"] = "22050",
             ["vocoder"] = Vocoders.DefaultName, ["voice_conversion"] = "off", ["tau"] = "0.1", ["voice_store"] = VoiceStores.FolderName, ["playback"] = AudioPlaybacks.Alsa,
             ["output_device"] = "hw:0,0", ["buffer_s"] = "0.25", ["block_s"] = "0.01", ["performance"] = "LowLatency", ["format"] = "mp3", ["bits"] = "24",
+            ["language"] = "en", ["style"] = "calm and slow", ["temperature"] = "0.7", ["top_k"] = "50", ["top_p"] = "0.9", ["min_p"] = "0.05", ["repeat_penalty"] = "1.1",
+            ["max_s"] = "30", ["weights"] = "int8", ["kv"] = "bfloat16",
         };
         Check(texts.Keys.Order().SequenceEqual(SpeakSettings.Definitions.Select(s => s.Key).Order()), "a value for every setting");
         var set = new SpeakLabOptions { Model = "a/b@c", Voice = "alice" };
@@ -395,6 +398,10 @@ internal static partial class MauiTests
         Check(set.ToPlayback() is { Playback: AudioPlaybacks.Alsa } p && p.Output is { Device: "hw:0,0", BufferSeconds: 0.25, BlockSeconds: 0.01, Performance: AudioPerformance.LowLatency },
             $"playback {set.ToPlayback()}");
         Check(set.SaveFormat == "mp3" && set.ToEncode().BitsPerSample == 24, "saved as");
+        Check(mapped.Language == "en" && mapped.Style == "calm and slow" && mapped.MaxSeconds == 30
+              && mapped.Sampling is { Temperature: 0.7f, TopK: 50, TopP: 0.9f, MinP: 0.05f, RepeatPenalty: 1.1f }, $"what some families take: {mapped}");
+        Check(set.ToLoad(Device.Cpu) is { WeightType: "int8", CacheLayout.Name: "bfloat16" } && empty.ToLoad(Device.Cpu) == new SpeechSynthesisLoadOptions { Device = Device.Cpu }
+              && new SpeakLabOptions { Weights = "bfloat16" }.ToLoad(Device.Cpu).Weights == EncoderWeights.BFloat16, "how the model is loaded");
 
         var store = new MemorySettingsStore();
         SpeakSettings.Save(store, set);
@@ -412,6 +419,7 @@ internal static partial class MauiTests
         foreach (var (key, text, says) in new[]
                  {
                      ("rate", "0", "above 0"), ("noise", "-1", "0 or more"), ("pieces", "-3", "0 or more"), ("vocoder", "nosuch", "registered"),
+                     ("top_p", "1.5", "1 or less"), ("weights", "nosuch", "registered"), ("kv", "nosuch", "registered"), ("max_s", "0", "above 0"),
                      ("voice_conversion", "nosuch", "auto, off"), ("playback", "nosuch", "registered"), ("performance", "fast", "LowLatency"), ("bits", "12", "one of"),
                  })
         {

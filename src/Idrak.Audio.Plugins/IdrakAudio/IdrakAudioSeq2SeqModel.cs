@@ -82,6 +82,9 @@ public sealed class IdrakAudioSeq2SeqModel : ISequenceSpeechModel
     public IReadOnlySet<string> Languages { get; } = new HashSet<string>();
 
     /// <inheritdoc />
+    public string Family => $"{IdrakAudioFamily.Architecture} (seq2seq)";
+
+    /// <inheritdoc />
     public int Vocabulary => Config.Classes;
 
     /// <inheritdoc />
@@ -192,15 +195,22 @@ public sealed class IdrakAudioSeq2SeqModel : ISequenceSpeechModel
         NamedParameters().Select((p, i) => (p.Name, _layout[i].Stored, IdrakAudioWeights.Stored(p.Parameter, p.Transposed)));
 
     /// <inheritdoc />
-    public Transcription Transcribe(AudioData audio, TranscriptionOptions? options = null, IProgress<TranscriptionProgress>? progress = null, CancellationToken cancellationToken = default) =>
-        _transcriber.Transcribe(audio, options, progress, cancellationToken);
+    public Transcription Transcribe(AudioData audio, TranscriptionOptions? options = null, IProgress<TranscriptionProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        options?.RequireSupported(this);
+        return _transcriber.Transcribe(audio, options, progress, cancellationToken);
+    }
 
     /// <inheritdoc />
-    public IAsyncEnumerable<TranscriptSegment> TranscribeStream(IAsyncEnumerable<AudioData> chunks, TranscriptionOptions? options = null, CancellationToken cancellationToken = default) =>
-        _transcriber.TranscribeStream(chunks, options, cancellationToken);
+    public IAsyncEnumerable<TranscriptSegment> TranscribeStream(IAsyncEnumerable<AudioData> chunks, TranscriptionOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options?.RequireSupported(this);
+        return _transcriber.TranscribeStream(chunks, options, cancellationToken);
+    }
 
     // One stretch's features read: the encoder, then the decoder from the start token (greedy, or a beam search above one beam).
-    private (int[] Labels, float Score) Read(Tensor features, TranscriptionOptions options, ref TimeSpan encoder, ref TimeSpan decoder)
+    private (int[] Labels, float Score, IReadOnlyList<TranscriptWord>? Words) Read(Tensor features, double start, double end, TranscriptionOptions options, ref TimeSpan encoder,
+        ref TimeSpan decoder)
     {
         var clock = Stopwatch.StartNew();
         var memory = Encoder.Run(features, null, checkpointing: false);
@@ -216,7 +226,7 @@ public sealed class IdrakAudioSeq2SeqModel : ISequenceSpeechModel
         }, default);
         decoder += clock.Elapsed;
         int[] labels = [.. best.Tokens];
-        return (labels, best.LogProb / (labels.Length + 1));
+        return (labels, best.LogProb / (labels.Length + 1), null);
     }
 
     /// <inheritdoc />

@@ -10,6 +10,8 @@ using Idrak.Cli.Commands.Data;
 using Idrak.Cli.Commands.Run;
 using Idrak.Cli.Shared;
 using Idrak.Models;
+using Idrak.Abstraction.Generation;
+using Idrak.Audio.Plugins.IdrakAudio;
 using Idrak.Audio.Plugins.OpenVoice;
 using Idrak.Audio.Plugins.Vits;
 using Idrak.Audio.Plugins.Whisper;
@@ -28,6 +30,9 @@ internal abstract partial class DesktopTests : Tests
         ("audio cli: data mel writes the fixture's log-mel features within 1e-4 ([frames, mels], and [mels, frames] with --transpose) and features.json from tiny-whisper's preprocessor_config.json", AudioCliDataMel),
         ("audio cli: run --audio on an audio-language model (an audio_config and a family registered from the test) answers with the sound in the message; on a text model it is a usage error naming audio; input_audio parts of the OpenAI-style API become audio parts", AudioCliRunAudio),
         ("audio cli: every audio command's help has its examples and options, idrak help audio lists the registries, 'idrak voice' names its subcommands, and --format srt is transcribe's own", d => { CpuOnly(d); AudioCliHelp(); }),
+        ("audio cli: speak hands --language, --style, the sampling options, --max-seconds, --weights and --kv to a family that takes them (registered from the test), --list-voices says what a model takes; tiny-vits refuses each by its option's name", AudioCliSpeakSettings),
+        ("audio cli: voice add --reference keeps the clips with their transcripts (--transcript, --transcript-files) or an embedding (--encoder), shows them, and refuses what is missing; speak --voice hands the voice to a family that takes one, tiny-vits refuses it", AudioCliReferenceVoice),
+        ("audio cli: transcribe --word-times on a CTC model gives the words' times as text, JSON and a cue a word, --cue-words, --cue-characters and --cue-seconds cut subtitles; tiny-whisper refuses them by name, text output and --live too", AudioCliWordTimes),
     ];
 
     private static string WhisperPluginPath => typeof(WhisperPlugin).Assembly.Location;
@@ -259,6 +264,147 @@ internal abstract partial class DesktopTests : Tests
         {
             OpenVoicePlugin.Unregister();
             VitsPlugin.Unregister();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void AudioCliSpeakSettings(Device device)
+    {
+        string root = TempFolder("cli-speak-settings"), d = device.ToString(), wav = Path.Combine(root, "said.wav");
+        var family = new StepSpeechFamily();
+        SpeechSynthesisFamilies.Register(family);
+        try
+        {
+            string model = StepModel(Path.Combine(root, "step"));
+            var spoken = AudioCliJson("speak", model, "Hello there", "--language", "en", "--style", "calm and slow", "--temperature", "0.7", "--top-k", "40", "--top-p", "0.9", "--min-p", "0.05",
+                "--repeat-penalty", "1.1", "--max-seconds", "12", "-w", "int8", "-k", "int8", "-o", wav, "-d", d);
+            var asked = family.Last!.Asked[^1];
+            Check(asked is { Language: "en", Style: "calm and slow", MaxSeconds: 12 } && asked.Sampling == new SamplingSettings { Temperature = 0.7f, TopK = 40, TopP = 0.9f, MinP = 0.05f, RepeatPenalty = 1.1f },
+                $"the options as the family got them: {asked}");
+            Check(family.Last.Loaded is { WeightType: "int8" } loaded && loaded.Layout == KeyValueLayouts.For(KeyValueFormat.Int8), $"the load options: {family.Last.Loaded}");
+            Check((string?)spoken["language"] == "en" && (string?)spoken["style"] == "calm and slow" && File.Exists(wav), $"speak -j: {spoken}");
+            Check(AudioCli("speak", model, "Hello", "-o", wav, "-d", d).Code == 0 && family.Last.Asked[^1].Asked == SpeakingSettings.None && family.Last.Loaded.Asked == SynthesisLoadSettings.None, "nothing given, nothing asked");
+            var french = AudioCli("speak", model, "Hello", "-l", "fr", "-o", wav, "-d", d);
+            Check(french.Code == 1 && french.Err.Contains("'fr'", StringComparison.Ordinal) && french.Err.Contains("en, ar", StringComparison.Ordinal), $"a language it does not speak: {french.Err}");
+            var hot = AudioCli("speak", model, "Hello", "--top-p", "1.5", "-o", wav, "-d", d);
+            Check(hot.Code == 2 && hot.Err.Contains("--top-p", StringComparison.Ordinal), $"--top-p 1.5: {hot.Err}");
+
+            string store = Path.Combine(root, "voices");
+            var listed = AudioCliJson("speak", model, "--list-voices", "--voices", store);
+            Check(listed["settings"]!.AsArray().Any(s => (string?)s == "--style") && listed["languages"]!.AsArray().Select(l => (string?)l).SequenceEqual(["en", "ar"])
+                && ((string?)listed["references"])!.Contains("step-encoder", StringComparison.Ordinal), $"--list-voices -j: {listed}");
+            var text = AudioCli("speak", model, "--list-voices", "--voices", store);
+            Check(text.Out.Contains("--language (en, ar)", StringComparison.Ordinal) && text.Out.Contains("--max-seconds", StringComparison.Ordinal) && text.Out.Contains("a clip with its transcript", StringComparison.Ordinal), $"--list-voices: {text.Out}");
+
+            foreach (var (option, value) in new[] { ("--language", "en"), ("--style", "calm"), ("--temperature", "0.7"), ("--max-seconds", "4"), ("--weights", "int8"), ("--kv", "int8") })
+            {
+                var refused = AudioCli("speak", "-P", VitsPluginPath, AudioData("tiny-vits"), "abc", option, value, "-o", wav, "-d", d);
+                Check(refused.Code == 1 && refused.Err.Contains(option, StringComparison.Ordinal) && refused.Err.Contains("'VitsModel'", StringComparison.Ordinal) && !refused.Err.Contains("Options.", StringComparison.Ordinal),
+                    $"tiny-vits {option}: {refused.Code} {refused.Err}");
+            }
+        }
+        finally
+        {
+            SpeechSynthesisFamilies.Unregister(family.Name);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void AudioCliReferenceVoice(Device device)
+    {
+        string root = TempFolder("cli-reference"), d = device.ToString(), store = Path.Combine(root, "voices"), wav = Path.Combine(root, "said.wav");
+        string clip = Path.Combine(root, "omar.wav"), pcm = AudioData("wav/pcm16.wav");
+        File.Copy(pcm, clip);
+        File.WriteAllText(Path.ChangeExtension(clip, ".txt"), "Good morning, the train leaves at nine.\n");
+        string[] add = ["voice", "add", "omar", "--from", clip, "--reference", "--consent", "I agree that this test voice is installed.", "--voices", store, "-d", d];
+        var family = new StepSpeechFamily();
+        SpeechSynthesisFamilies.Register(family);
+        try
+        {
+            foreach (var (arguments, names) in new (string[], string)[]
+                     {
+                         (add, "--keep-clips"), ([.. add, "--keep-clips", "--converter", TinyOpenVoice], "--converter"), ([.. add, "--keep-clips", "--transcript", "One.", "--transcript", "Two."], "--transcript"),
+                         ([.. add, "--keep-clips", "--transcript", "One.", "--transcript-files"], "--transcript-files"),
+                         (["voice", "add", "omar", "--from", pcm, "--reference", "--keep-clips", "--transcript-files", "--consent", "I agree.", "--voices", store], "pcm16.txt"),
+                         (["voice", "add", "omar", "--from", pcm, "--converter", TinyOpenVoice, "--encoder", TinyOpenVoice, "--consent", "I agree.", "--voices", store], "--reference"),
+                         (["voice", "add", "omar", "--from", clip, "--reference", "--keep-clips", "--voices", store], "--consent"),
+                     })
+            {
+                var refused = AudioCli(arguments);
+                Check(refused.Code == 2 && refused.Err.Contains(names, StringComparison.Ordinal) && !Directory.Exists(Path.Combine(store, "omar")), $"{string.Join(' ', arguments)}: {refused.Code} {refused.Err}");
+            }
+
+            var installed = AudioCliJson([.. add, "--keep-clips", "--transcript-files"]);
+            Check((string?)installed["kind"] == VoiceKinds.Reference && (bool)installed["clips_kept"]! && (string?)installed["clips"]![0]!["transcript"] == "Good morning, the train leaves at nine.", $"voice add --reference -j: {installed}");
+            var shown = AudioCli("voice", "show", "omar", "--voices", store);
+            Check(shown.Out.Contains("Good morning, the train leaves at nine.", StringComparison.Ordinal) && shown.Out.Contains("its clips are kept", StringComparison.Ordinal), $"voice show: {shown.Out}");
+
+            var embedded = AudioCliJson("voice", "add", "mona", "--from", clip, "--reference", "--encoder", TinyOpenVoice, "-P", OpenVoicePluginPath, "--consent", "I agree.", "--voices", store, "-d", d);
+            Check((string?)embedded["encoder"] == OpenVoiceFamily.FamilyName && !(bool)embedded["clips_kept"]! && !Directory.Exists(Path.Combine(store, "mona", "clips")), $"voice add --encoder: {embedded}");
+
+            string model = StepModel(Path.Combine(root, "step"));
+            Check(AudioCli("speak", model, "Hello", "--voice", "omar", "--voices", store, "-o", wav, "-d", d).Code == 0 && family.Last!.Asked[^1].Reference is { Name: "omar", Clips.Count: 1 }, "speak --voice hands the voice over");
+            var foreign = AudioCli("speak", model, "Hello", "--voice", "mona", "--voices", store, "-o", wav, "-d", d);
+            Check(foreign.Code == 1 && foreign.Err.Contains("step-encoder", StringComparison.Ordinal), $"another encoder's embedding: {foreign.Err}");
+            var vits = AudioCli("speak", "-P", VitsPluginPath, AudioData("tiny-vits"), "abc", "--voice", "omar", "--voices", store, "-o", wav, "-d", d);
+            Check(vits.Code == 1 && vits.Err.Contains("'omar'", StringComparison.Ordinal) && vits.Err.Contains("'VitsModel'", StringComparison.Ordinal), $"tiny-vits with a reference voice: {vits.Err}");
+        }
+        finally
+        {
+            SpeechSynthesisFamilies.Unregister(family.Name);
+            OpenVoicePlugin.Unregister();
+            VitsPlugin.Unregister();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void AudioCliWordTimes(Device device)
+    {
+        string root = TempFolder("cli-words"), d = device.ToString();
+        IdrakAudioPlugin.Register();
+        WhisperPlugin.Register();
+        try
+        {
+            var (_, texts) = ToneSpeech(Path.Combine(root, "data"), 2, 11);
+            string model = Path.Combine(root, "model"), wav = Path.Combine(root, "data", "u000.wav");
+            Transcription timed;
+            using (var ctc = CreateTone(model, ToneTokenizer(root, texts), device))
+            {
+                timed = ctc.Transcribe(AudioCodecs.Decode(wav), TranscribeCommand.Defaults with { WordTimes = true });
+            }
+
+            var words = timed.Segments.SelectMany(s => s.Words!).ToArray();
+            var document = AudioCliJson("transcribe", model, wav, "--word-times", "-d", d);
+            var listed = document["files"]![0]!["segments"]!.AsArray().SelectMany(s => s!["words"]!.AsArray()).ToArray();
+            Check(listed.Select(w => (string?)w!["text"]).SequenceEqual(words.Select(w => w.Text)) && listed.Zip(words).All(p => Math.Abs((double)p.First!["start"]! - p.Second.Start) < 1e-3), $"--word-times -j: {document}");
+            var plain = AudioCliJson("transcribe", model, wav, "-d", d);
+            Check(plain["files"]![0]!["segments"]!.AsArray().All(s => !s!.AsObject().ContainsKey("words")) && (string?)plain["text"] == (string?)document["text"], $"without it, no words: {plain}");
+            var text = AudioCli("transcribe", model, wav, "--word-times", "-d", d);
+            Check(text.Code == 0 && text.Out.Split('\n').Count(l => l.Contains(" --> ", StringComparison.Ordinal)) == words.Length, $"a line a word: {text.Out}");
+            foreach (var (arguments, cues) in new (string[], SubtitleOptions)[]
+                     {
+                         (["--word-times"], new() { MaxWords = 1 }), (["--cue-words", "2"], new() { MaxWords = 2 }), (["--cue-characters", "3", "--cue-seconds", "0.5"], new() { MaxCharacters = 3, MaxSeconds = 0.5 }),
+                     })
+            {
+                string srt = Path.Combine(root, "talk.srt");
+                var run = AudioCli(["transcribe", model, wav, .. arguments, "-o", srt, "-d", d]);
+                Check(run.Code == 0 && File.ReadAllText(srt) == Subtitles.Render(timed, false, cues), $"{string.Join(' ', arguments)}: {run.Err} {(File.Exists(srt) ? File.ReadAllText(srt) : "")}");
+            }
+
+            var whisper = AudioCli("transcribe", AudioData("tiny-whisper"), wav, "--word-times", "-d", d);
+            Check(whisper.Code == 1 && whisper.Err.Contains("--word-times", StringComparison.Ordinal) && whisper.Err.Contains("'WhisperForConditionalGeneration'", StringComparison.Ordinal), $"tiny-whisper --word-times: {whisper.Err}");
+            var cut = AudioCli("transcribe", AudioData("tiny-whisper"), wav, "--cue-words", "3", "--format", "srt", "-d", d);
+            Check(cut.Code == 1 && cut.Err.Contains("--cue-words", StringComparison.Ordinal), $"tiny-whisper --cue-words: {cut.Err}");
+            var asText = AudioCli("transcribe", model, wav, "--cue-words", "3", "-d", d);
+            Check(asText.Code == 2 && asText.Err.Contains("--format srt", StringComparison.Ordinal), $"--cue-words as text: {asText.Err}");
+            var none = AudioCli("transcribe", model, wav, "--cue-words", "0", "--format", "srt", "-d", d);
+            Check(none.Code == 2 && none.Err.Contains("--cue-words", StringComparison.Ordinal), $"--cue-words 0: {none.Err}");
+            var live = AudioCli("transcribe", model, "--live", "--word-times", "-d", d);
+            Check(live.Code == 2 && live.Err.Contains("--word-times", StringComparison.Ordinal), $"--live --word-times: {live.Err}");
+        }
+        finally
+        {
+            WhisperPlugin.Unregister();
             Directory.Delete(root, recursive: true);
         }
     }

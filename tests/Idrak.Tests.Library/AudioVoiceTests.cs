@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("audio voices: a long clip is embedded in windows of EmbedSeconds averaged; the VITS flow forward then reverse with one embedding gives the latents back within 1e-4; a seeded tau gives the same samples twice and others for another seed; speech converted in pieces (MaxSeconds) keeps its length and stays finite; another rate is resampled; the kit's VoiceConverterSuite passes", AudioVoiceConversion),
         ("audio voices: the folder store installs a voice from WAV clips with its consent, clips' hashes, seconds and agreements in voice.json and the encoder's embedding of the trimmed clips, finds it ignoring case, refuses no consent, a bad name, a second voice of the name, a clip too short and a disagreeing clip, keeps clips only when asked, exports, removes and imports it equal, refuses a folder without consent; the kit's VoiceStoreSuite passes", AudioVoiceStore),
         ("audio voices: VoicedSynthesizer speaks an installed embedding voice as the synthesizer's speech converted to it (the converter loaded from voice.json's folder or given), \"off\" unconverted, another family refused, a checkpoint voice with its own model, a speaker voice as that checkpoint speaker, an unknown name refused listing the speakers and the installed voices, and SpeakStream as Speak", AudioVoiceResolution),
+        .. SpeechContractGroup,
     ];
 
     internal static string TinyOpenVoice => AudioData("tiny-openvoice");

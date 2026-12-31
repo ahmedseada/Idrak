@@ -11,12 +11,18 @@ namespace Idrak.Audio.Plugins.IdrakAudio;
 /// How an IdrakAudio model transcribes, whatever its task: the sound mixed to one channel at the features' rate, cut in
 /// stretches of the options' chunk length (the config's <see cref="IdrakAudioConfig.MaxSeconds"/> when they give none), each
 /// stretch's features (one shorter than a window padded with silence to one) read by the task (<see cref="ReadPiece"/>:
-/// its labels and their mean log-probability) and timed from its first sample.
+/// its labels and their mean log-probability, and with <see cref="TranscriptionOptions.WordTimes"/> its words) and timed
+/// from its first sample.
 /// </summary>
 internal sealed class IdrakAudioTranscriber(IdrakAudioConfig config, IAudioFeatureExtractor features, Device device, IdrakAudioTranscriber.ReadPiece read, Func<int[], string> text)
 {
-    /// <summary>One stretch's features [1, frames, mels] read to labels; the encoder's and the decoder's time added to <paramref name="encoder"/> and <paramref name="decoder"/>.</summary>
-    public delegate (int[] Labels, float Score) ReadPiece(Tensor features, TranscriptionOptions options, ref TimeSpan encoder, ref TimeSpan decoder);
+    /// <summary>
+    /// One stretch's features [1, frames, mels] read to labels; the encoder's and the decoder's time added to
+    /// <paramref name="encoder"/> and <paramref name="decoder"/>. The words, when asked for, are timed from
+    /// <paramref name="start"/>, the stretch's first second, and end by <paramref name="end"/>.
+    /// </summary>
+    public delegate (int[] Labels, float Score, IReadOnlyList<TranscriptWord>? Words) ReadPiece(Tensor features, double start, double end, TranscriptionOptions options, ref TimeSpan encoder,
+        ref TimeSpan decoder);
 
     public Transcription Transcribe(AudioData audio, TranscriptionOptions? options, IProgress<TranscriptionProgress>? progress, CancellationToken cancellationToken)
     {
@@ -98,7 +104,8 @@ internal sealed class IdrakAudioTranscriber(IdrakAudioConfig config, IAudioFeatu
         var values = features.Extract(new AudioData(padded, 1, rate), device);
         int frames = values.Shape[0];
         featureTime += clock.Elapsed;
-        var (labels, score) = read(values.Reshape(1, frames, config.Mels), options, ref encoder, ref decoder);
-        return new TranscriptSegment(start / (double)rate, (start + samples.Length) / (double)rate, text(labels), score, labels);
+        double from = start / (double)rate, to = (start + samples.Length) / (double)rate;
+        var (labels, score, words) = read(values.Reshape(1, frames, config.Mels), from, to, options, ref encoder, ref decoder);
+        return new TranscriptSegment(from, to, text(labels), score, labels) { Words = words };
     }
 }

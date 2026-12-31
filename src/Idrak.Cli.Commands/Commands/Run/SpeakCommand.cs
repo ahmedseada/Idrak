@@ -61,6 +61,19 @@ internal sealed class SpeakCommand : Command
               --no-warm          with -v, report the cold call only (no second, warm call)
               --seed N           the seed of the noise (the same text and seed give the same sound)
 
+        What only some families can do (--list-voices says what this one does; the others refuse it by name):
+          -l, --language CODE    the language to speak in (default: the model's own choice)
+              --style TEXT       how to speak, in words ("calm and slow, as to a friend")
+              --temperature T    for a model that writes its sound step by step: the sampling temperature (0 picks the
+                                 most likely step); values not given are the ones the model recommends
+              --top-k N          sample among the N most likely (0: all)
+              --top-p P          nucleus sampling (1: off)
+              --min-p P          leave out what is less than P times as likely as the best (0: off)
+              --repeat-penalty F divides the scores of recent steps' choices (1: off)
+              --max-seconds S    the longest sound made of one piece of text (default: the model's own limit)
+          -w, --weights FORMAT   the projection weights: as-stored (default), f32, bf16, f16, or a packed format (int8)
+          -k, --kv FORMAT        the key/value cache of a model that writes step by step: float32 (default), int8 or bf16
+
         Examples:
           idrak speak facebook/mms-tts-eng "Hello, world." -o hello.wav
           idrak speak ./mms-tts-ara "مرحبا" -o hello.mp3 -d cuda
@@ -68,17 +81,20 @@ internal sealed class SpeakCommand : Command
           cat chapter.txt | idrak speak ./mms-tts-eng - --split 400 -o chapter.wav
           idrak speak ./vits-vctk --list-voices
           idrak speak ./mms-tts-eng "Hello." -o hello.wav --audio-clean "highpass=60, loudness=-16"
+          idrak speak ./my-tts "Good morning." --voice sara --language en --style "calm and slow" --temperature 0.7 -o morning.wav
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
     [
         "--input", "--out", "--voice", "--voice-conversion", "--tau", "--rate", "--noise", "--duration-noise", "--vocoder", "--sample-rate", "--split",
-        "--decoder-seconds", "--bits", "--voices", "--audio-clean",
+        "--decoder-seconds", "--bits", "--voices", "--audio-clean", "--language", "--style", "--temperature", "--top-k", "--top-p", "--min-p", "--repeat-penalty",
+        "--max-seconds", "--weights", "--kv",
     ];
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--list-voices", "--no-warm"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } =
+        new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out", ["-l"] = "--language", ["-w"] = "--weights", ["-k"] = "--kv" };
 
     public override int Run(CommandContext context)
     {
@@ -100,16 +116,22 @@ internal sealed class SpeakCommand : Command
         var choice = ModelChoices.Choose(context, name);
         string folder = ModelChoices.Resolve(context, choice.Model);
         var device = context.Device;
+        var (weights, weightType) = TranscribeCommand.Weights(context.Option("--weights"));
+        var loadOptions = new SpeechSynthesisLoadOptions
+        {
+            Device = device, Weights = weights, WeightType = weightType,
+            CacheLayout = context.Option("--kv") is { } cache ? ModelChoices.CacheLayout(cache, "--kv") : null,
+        };
         try
         {
             ISpeechSynthesizer synthesizer;
             using (var loading = new ProgressLine(context, $"loading {choice.Model} on {device}", unit: ProgressUnit.Elapsed))
             {
-                synthesizer = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = device });
+                synthesizer = SpeechSynthesisModels.Load(folder, loadOptions);
                 loading.Clear();
             }
 
-            using var voiced = new VoicedSynthesizer(synthesizer, store);
+            using var voiced = new VoicedSynthesizer(synthesizer, store) { CheckpointOptions = loadOptions };
             if (list)
             {
                 return ListVoices(context, choice.Model, synthesizer, store);
@@ -163,6 +185,16 @@ internal sealed class SpeakCommand : Command
                 ["characters"] = text!.Length,
                 ["cold"] = StatsJson(cold),
             };
+            if (speech.Language is not null)
+            {
+                json["language"] = speech.Language;
+            }
+
+            if (speech.Style is not null)
+            {
+                json["style"] = speech.Style;
+            }
+
             if (!clean.IsEmpty)
             {
                 json["audio_clean"] = clean.ToString();
@@ -185,7 +217,22 @@ internal sealed class SpeakCommand : Command
             context.Error(e.Message.Split(" (Parameter", 2)[0]);                 // an unknown voice: its speakers and the installed voices
             return ExitCodes.Failed;
         }
+        catch (NotSupportedException e)
+        {
+            context.Error(Options(e.Message));                                   // what this family does not do, by its option's name
+            return ExitCodes.Failed;
+        }
     }
+
+    // A family's refusal with the command line's option names in place of the library's.
+    private static string Options(string message) => message
+        .Replace("SpeechSynthesisOptions.Language", "--language", StringComparison.Ordinal)
+        .Replace("SpeechSynthesisOptions.Style", "--style", StringComparison.Ordinal)
+        .Replace("SpeechSynthesisOptions.Sampling", "--temperature, --top-k, --top-p, --min-p and --repeat-penalty", StringComparison.Ordinal)
+        .Replace("SpeechSynthesisOptions.MaxSeconds", "--max-seconds", StringComparison.Ordinal)
+        .Replace("SpeechSynthesisLoadOptions.WeightType", "--weights", StringComparison.Ordinal)
+        .Replace("SpeechSynthesisLoadOptions.Weights", "--weights", StringComparison.Ordinal)
+        .Replace("SpeechSynthesisLoadOptions.CacheLayout", "--kv", StringComparison.Ordinal);
 
     // The text: the words after MODEL, - for standard input, or --input files; one of them.
     private static string Text(CommandContext context)
@@ -235,7 +282,25 @@ internal sealed class SpeakCommand : Command
             SampleRate = context.Option("--sample-rate") is null ? null : Positive(context, "--sample-rate"),
             MaxCharacters = context.Option("--split") is null ? 0 : Math.Max(0, context.IntOption("--split", 0)),
             DecoderSeconds = AudioFiles.OptionalNumber(context, "--decoder-seconds", 0),
+            Language = context.Option("--language"),
+            Style = context.Option("--style"),
+            Sampling = Sampling(context),
+            MaxSeconds = AudioFiles.OptionalNumber(context, "--max-seconds", 0.001),
         };
+    }
+
+    // The sampling values given, or null when none is.
+    private static Idrak.Abstraction.Generation.SamplingSettings? Sampling(CommandContext context)
+    {
+        var given = new Idrak.Abstraction.Generation.SamplingSettings
+        {
+            Temperature = (float?)AudioFiles.OptionalNumber(context, "--temperature", 0),
+            TopK = context.Option("--top-k") is null ? null : context.IntOption("--top-k", 0) is >= 0 and var k ? k : throw new UsageException("--top-k needs a whole number, 0 or more."),
+            TopP = (float?)AudioFiles.OptionalNumber(context, "--top-p", 0, 1),
+            MinP = (float?)AudioFiles.OptionalNumber(context, "--min-p", 0, 1),
+            RepeatPenalty = (float?)AudioFiles.OptionalNumber(context, "--repeat-penalty", 0.001),
+        };
+        return given.IsEmpty ? null : given;
     }
 
     private static int Positive(CommandContext context, string option) =>
@@ -272,6 +337,16 @@ internal sealed class SpeakCommand : Command
         context.Write(synthesizer.Voices.Count == 0
             ? $"{model}: one voice (no speakers to choose)"
             : $"{model}: {synthesizer.Voices.Count} speaker(s): {string.Join(", ", synthesizer.Voices)}");
+        if (synthesizer.Settings != SpeakingSettings.None)
+        {
+            context.Write(Messages.T("takes: {0}", string.Join(", ", Taken(synthesizer))));
+        }
+
+        if (synthesizer.References != VoiceReferences.None)
+        {
+            context.Write(Messages.T("speaks in a voice it is given (idrak voice add --reference): {0}", References(synthesizer)));
+        }
+
         context.Write(installed.Count == 0 ? $"installed voices: none ({store.Location})" : $"installed voices ({store.Location}):");
         if (installed.Count > 0)
         {
@@ -285,7 +360,60 @@ internal sealed class SpeakCommand : Command
             ["speakers"] = new JsonArray([.. synthesizer.Voices.Select(v => (JsonNode)v)]),
             ["voices"] = new JsonArray([.. installed.Select(v => (JsonNode)new JsonObject { ["name"] = v.Name, ["kind"] = v.Kind, ["encoder"] = v.Encoder })]),
             ["store"] = store.Location,
+            ["settings"] = new JsonArray([.. Taken(synthesizer).Select(s => (JsonNode)s)]),
+            ["languages"] = new JsonArray([.. synthesizer.Languages.Select(l => (JsonNode)l)]),
+            ["references"] = synthesizer.References == VoiceReferences.None ? null : References(synthesizer),
         });
         return ExitCodes.Ok;
+    }
+
+    // The options only some families follow that this one does.
+    private static IEnumerable<string> Taken(ISpeechSynthesizer synthesizer)
+    {
+        if ((synthesizer.Settings & SpeakingSettings.Language) != 0)
+        {
+            yield return synthesizer.Languages.Count == 0 ? "--language" : $"--language ({string.Join(", ", synthesizer.Languages)})";
+        }
+
+        if ((synthesizer.Settings & SpeakingSettings.Style) != 0)
+        {
+            yield return "--style";
+        }
+
+        if ((synthesizer.Settings & SpeakingSettings.Sampling) != 0)
+        {
+            yield return "--temperature";
+            yield return "--top-k";
+            yield return "--top-p";
+            yield return "--min-p";
+            yield return "--repeat-penalty";
+        }
+
+        if ((synthesizer.Settings & SpeakingSettings.Length) != 0)
+        {
+            yield return "--max-seconds";
+        }
+    }
+
+    // The kinds of voice it takes while it speaks.
+    private static string References(ISpeechSynthesizer synthesizer)
+    {
+        var kinds = new List<string>(3);
+        if ((synthesizer.References & VoiceReferences.Clip) != 0)
+        {
+            kinds.Add(Messages.T("a clip"));
+        }
+
+        if ((synthesizer.References & VoiceReferences.ClipWithTranscript) != 0)
+        {
+            kinds.Add(Messages.T("a clip with its transcript"));
+        }
+
+        if ((synthesizer.References & VoiceReferences.Embedding) != 0)
+        {
+            kinds.Add(Messages.T("an embedding of the encoder {0}", synthesizer.ReferenceEncoder ?? "?"));
+        }
+
+        return string.Join(", ", kinds);
     }
 }

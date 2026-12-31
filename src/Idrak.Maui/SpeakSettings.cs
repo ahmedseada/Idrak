@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Generation;
 using Idrak.Audio.Abstractions;
 using Idrak.Maui.Abstractions;
 
@@ -58,6 +59,36 @@ public sealed class SpeakLabOptions
     /// <summary><see cref="SpeechSynthesisOptions.VoiceStore"/> (a <see cref="VoiceStores"/> name); null: the library's ("folder").</summary>
     public string? VoiceStore { get; set; }
 
+    /// <summary><see cref="SpeechSynthesisOptions.Language"/>, for a model that speaks several; null: the model's own choice.</summary>
+    public string? Language { get; set; }
+
+    /// <summary><see cref="SpeechSynthesisOptions.Style"/>: how to speak, in words; null: the model's own way.</summary>
+    public string? Style { get; set; }
+
+    /// <summary>The sampling temperature of a model that writes its sound step by step (<see cref="SpeechSynthesisOptions.Sampling"/>); null: the model's.</summary>
+    public double? Temperature { get; set; }
+
+    /// <summary><see cref="SamplingSettings.TopK"/> of the sampling; null: the model's.</summary>
+    public int? TopK { get; set; }
+
+    /// <summary><see cref="SamplingSettings.TopP"/> of the sampling; null: the model's.</summary>
+    public double? TopP { get; set; }
+
+    /// <summary><see cref="SamplingSettings.MinP"/> of the sampling; null: the model's.</summary>
+    public double? MinP { get; set; }
+
+    /// <summary><see cref="SamplingSettings.RepeatPenalty"/> of the sampling; null: the model's.</summary>
+    public double? RepeatPenalty { get; set; }
+
+    /// <summary><see cref="SpeechSynthesisOptions.MaxSeconds"/>: the longest sound of one piece; null: the model's own limit.</summary>
+    public double? MaxSeconds { get; set; }
+
+    /// <summary>How the weights are held ("float32", "bfloat16", "float16" or a <see cref="PackedWeightFormats"/> name); null: as the model stores them. Taken at the next load.</summary>
+    public string? Weights { get; set; }
+
+    /// <summary>The key/value cache's format (a <see cref="KeyValueLayouts"/> name) of a model that writes its sound step by step; null: the library's (float32). Taken at the next load.</summary>
+    public string? Cache { get; set; }
+
     /// <summary>The playback (an <see cref="AudioPlaybacks"/> name); null: <see cref="AudioPlaybacks.ForThisMachine"/> (aaudio on Android).</summary>
     public string? Playback { get; set; }
 
@@ -101,6 +132,35 @@ public sealed class SpeakLabOptions
             SampleRate = SampleRate ?? library.SampleRate,
             MaxCharacters = MaxCharacters ?? SpeakSettings.DefaultMaxCharacters,
             DecoderSeconds = DecoderSeconds ?? library.DecoderSeconds,
+            Language = string.IsNullOrWhiteSpace(Language) ? library.Language : Language,
+            Style = string.IsNullOrWhiteSpace(Style) ? library.Style : Style,
+            Sampling = Sampling() ?? library.Sampling,
+            MaxSeconds = MaxSeconds ?? library.MaxSeconds,
+        };
+    }
+
+    // The sampling values set, or null when none is.
+    private SamplingSettings? Sampling()
+    {
+        var set = new SamplingSettings
+        {
+            Temperature = (float?)Temperature, TopK = TopK, TopP = (float?)TopP, MinP = (float?)MinP, RepeatPenalty = (float?)RepeatPenalty,
+        };
+        return set.IsEmpty ? null : set;
+    }
+
+    /// <summary>How the model is loaded on <paramref name="device"/>: the weights' and the cache's formats over the library's defaults.</summary>
+    /// <exception cref="NotSupportedException">The cache's format is not registered.</exception>
+    public SpeechSynthesisLoadOptions ToLoad(Device device)
+    {
+        var library = new SpeechSynthesisLoadOptions { Device = device, CacheLayout = string.IsNullOrWhiteSpace(Cache) ? null : KeyValueLayouts.Get(Cache) };
+        return Weights switch
+        {
+            null or "" => library,
+            "float32" => library with { Weights = EncoderWeights.Float32 },
+            "bfloat16" => library with { Weights = EncoderWeights.BFloat16 },
+            "float16" => library with { Weights = EncoderWeights.Float16 },
+            var packed => library with { WeightType = packed },
         };
     }
 
@@ -194,6 +254,28 @@ public static class SpeakSettings
                 LabSettingKind.Number, LabSettings.Show(conversion.Tau), o => LabSettings.Show(o.Tau), (o, t) => o.Tau = LabSettings.Real(t, atLeast: 0)),
             new("voice_store", "Voice store", "Where installed voices are looked up (VoiceStores).", LabSettingKind.Choice, $"default ({VoiceStores.FolderName})",
                 o => o.VoiceStore ?? "", (o, t) => o.VoiceStore = LabSettings.Registered(t, VoiceStores.Names, "a voice store"), () => ["default", .. VoiceStores.Names]),
+            new("language", "Language", "The language to speak in, for a model that speaks several (SpeechSynthesisOptions.Language); another refuses it. Empty: the model's own choice.",
+                LabSettingKind.Text, "the model's", o => o.Language ?? "", (o, t) => o.Language = LabSettings.Empty(t)),
+            new("style", "Style", "How to speak, in words, for a model that follows them (SpeechSynthesisOptions.Style): calm and slow, as to a friend. Empty: the model's own way.",
+                LabSettingKind.Text, "the model's", o => o.Style ?? "", (o, t) => o.Style = LabSettings.Empty(t)),
+            new("temperature", "Temperature", "For a model that writes its sound step by step: 0 picks the likeliest step, higher varies more (SpeechSynthesisOptions.Sampling). Empty: the model's own.",
+                LabSettingKind.Number, "the model's", o => LabSettings.Show(o.Temperature), (o, t) => o.Temperature = LabSettings.Real(t, atLeast: 0)),
+            new("top_k", "Top K", "Each step is drawn among this many of the likeliest; 0: all. Empty: the model's own.",
+                LabSettingKind.Number, "the model's", o => LabSettings.Show(o.TopK), (o, t) => o.TopK = LabSettings.Whole(t, 0)),
+            new("top_p", "Top P", "Each step is drawn among the likeliest that hold this much of the probability; 1: all. Empty: the model's own.",
+                LabSettingKind.Number, "the model's", o => LabSettings.Show(o.TopP), (o, t) => o.TopP = LabSettings.Real(t, atLeast: 0, atMost: 1)),
+            new("min_p", "Min P", "A step less than this many times as likely as the best is left out; 0: none is. Empty: the model's own.",
+                LabSettingKind.Number, "the model's", o => LabSettings.Show(o.MinP), (o, t) => o.MinP = LabSettings.Real(t, atLeast: 0, atMost: 1)),
+            new("repeat_penalty", "Repeat penalty", "The scores of recent steps' choices are divided by this; 1: unchanged. Empty: the model's own.",
+                LabSettingKind.Number, "the model's", o => LabSettings.Show(o.RepeatPenalty), (o, t) => o.RepeatPenalty = LabSettings.Real(t, above: 0)),
+            new("max_s", "Longest piece (s)", "The most sound a model that writes step by step makes of one piece of text (SpeechSynthesisOptions.MaxSeconds). Empty: the model's own limit.",
+                LabSettingKind.Number, "the model's", o => LabSettings.Show(o.MaxSeconds), (o, t) => o.MaxSeconds = LabSettings.Real(t, above: 0)),
+            new("weights", "Weights", "The format the projection weights are held in, for a model that can (SpeechSynthesisLoadOptions.Weights); taken at the next load. Default: as they are stored.",
+                LabSettingKind.Choice, "default", o => o.Weights ?? "", (o, t) => o.Weights = Weights(t),
+                () => ["default", .. HalfWeights, .. PackedWeightFormats.Names.Where(n => !HalfWeights.Contains(n)).Order(StringComparer.Ordinal)]),
+            new("kv", "KV cache", "The format of the key/value cache of a model that writes step by step (SpeechSynthesisLoadOptions.CacheLayout); taken at the next load.",
+                LabSettingKind.Choice, "default", o => o.Cache ?? "", (o, t) => o.Cache = LabSettings.Registered(t, KeyValueLayouts.Names, "a key/value cache format"),
+                () => ["default", .. KeyValueLayouts.Names.Order(StringComparer.Ordinal)]),
             new("playback", "Playback", "The system's sound output (AudioPlaybacks); default: the first that can play here (aaudio on Android).", LabSettingKind.Choice, "default",
                 o => o.Playback ?? "", (o, t) => o.Playback = LabSettings.Registered(t, AudioPlaybacks.Names, "an audio playback"), () => ["default", .. AudioPlaybacks.Names]),
             new("output_device", "Output device", "The output device's id as the playback lists it; empty: the system's default.",
@@ -211,6 +293,13 @@ public static class SpeakSettings
                 o => o.Bits ?? "", (o, t) => o.Bits = LabSettings.OneOf(t, LabSettings.SampleFormats) is { } bits && bits != "16" ? bits : null, () => LabSettings.SampleFormats),
         ];
     }
+
+    // The formats the weights are held in without being packed.
+    private static readonly string[] HalfWeights = ["float32", "bfloat16", "float16"];
+
+    private static string? Weights(string text) =>
+        LabSettings.IsDefault(text) ? null
+        : HalfWeights.FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase)) ?? LabSettings.Registered(text, PackedWeightFormats.Names, "a weights format");
 
     private static string? Conversion(string text) =>
         LabSettings.IsDefault(text) ? null

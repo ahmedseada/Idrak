@@ -134,3 +134,127 @@ The command line (`idrak help audio`): `idrak transcribe` (`--audio-clean PIPELI
 var audio = AudioCodecs.Load("clip.wav", channels: 1);   // mono, as the file's rate
 AudioEncoders.Save("copy.wav", audio, new AudioEncodeOptions { BitsPerSample = 24 });
 ```
+
+## What a voice family brings, and what it finds here
+
+A family (a plug-in) registers itself and says what it can do; what it cannot do the library refuses by its name, so
+nothing asked for is passed over. A family written before a setting existed takes none of them and needs no change.
+
+**Settings while speaking.** `SpeechSynthesisOptions.Language`, `Style` (how to speak, in words), `Sampling` (the
+library's `SamplingSettings`, for a model that writes its sound step by step), `MaxSeconds` and `Reference` reach a
+synthesizer that names them in `Settings`, `Languages` and `References`; `SpeechSynthesisLoadOptions.Weights`,
+`WeightType`, `Cache` and `CacheLayout` reach a family that names them in `LoadSettings`:
+
+```csharp
+sealed class MySpeechFamily : ISpeechSynthesisFamily
+{
+    public string Name => "MySpeechModel";                                    // config.json's architecture
+    public SynthesisLoadSettings LoadSettings => SynthesisLoadSettings.Weights | SynthesisLoadSettings.Cache;
+    public ISpeechSynthesizer Read(SpeechSynthesisCheckpoint checkpoint, SpeechSynthesisLoadOptions options) => new MySpeech(checkpoint, options);
+}
+
+sealed class MySpeech(SpeechSynthesisCheckpoint checkpoint, SpeechSynthesisLoadOptions load) : ISpeechSynthesizer
+{
+    public string Family => "MySpeechModel";
+    public SpeakingSettings Settings => SpeakingSettings.Language | SpeakingSettings.Style | SpeakingSettings.Sampling | SpeakingSettings.Length;
+    public IReadOnlyCollection<string> Languages => ["en", "ar"];
+    public VoiceReferences References => VoiceReferences.ClipWithTranscript;  // it speaks in a voice it is given
+
+    public (AudioData Audio, SynthesisStats Stats) Speak(string text, SpeechSynthesisOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new();
+        options.RequireSupported(this);                                       // refuses what this model does not do, by name
+        var sampling = SamplingSettings.Resolve(null, options.Sampling, SamplingSettings.Read(checkpoint.Folder!));   // what is asked, else what the model recommends
+        // ... options.Language, options.Style, options.Reference?.Clips[0], load.Layout
+    }
+    // Device, SampleRate, Voices, SpeakStream, Dispose
+}
+```
+
+**A model folder that names no architecture** needs no contract of its own: the plug-in registers a checkpoint format
+that knows such a folder and whose `Prepare` gives one that names it. Loading, `SpeechSynthesisModels.Architecture` and
+`TextNeeds` then read it as any other:
+
+```csharp
+sealed class MyFolderFormat : ICheckpointFormat
+{
+    public string Name => "my-speech-folder";
+    public bool CanOpen(string path) => File.Exists(Path.Combine(path, "my-weights.pth"));        // the original, and the prepared folder (a link to it, or its path in a file)
+    public string Prepare(string path)
+    {
+        string folder = Path.Combine(ComputeResources.CacheFolder, "my-speech", Path.GetFileName(path));
+        Directory.CreateDirectory(folder);
+        var config = JsonNode.Parse(File.ReadAllText(Path.Combine(path, "config.json")))!.AsObject();
+        config["architectures"] = new JsonArray("MySpeechModel");
+        File.WriteAllText(Path.Combine(folder, "config.json"), config.ToJsonString());            // the model's own folder stays as it is
+        return folder;
+    }
+    public ITensorStore Open(string folder) => /* the original's weights */;
+    public IEnumerable<string> Notes(string folder) => [];
+}
+
+CheckpointFormats.Register(new MyFolderFormat());                             // asked before the built-in formats
+```
+
+**Voices handed to the synthesizer.** An installed voice of kind "reference" (`VoiceKinds.Reference`) is not converted to
+afterwards: `VoicedSynthesizer` puts it in `SpeechSynthesisOptions.Reference` (its clips with what is said in them, its
+embedding, or both), and refuses it by name for a synthesizer that takes none, or not what the voice holds. Consent is
+required for every kind, and the clips are kept only when asked, so a voice without an embedding is refused until they
+are:
+
+```csharp
+var store = (IReferenceVoiceStore)VoiceStores.Get(VoiceStores.FolderName);
+store.AddReference("sara", ["sara.wav"], encoder: null, new VoiceAddOptions
+{
+    Consent = new VoiceConsent("Sara", "I agree that my voice is installed.", DateTimeOffset.UtcNow),
+    Transcripts = ["Good morning, the train leaves at nine."],
+    KeepClips = true,                                                         // the voice is its clips
+});
+using var speaker = new VoicedSynthesizer(SpeechSynthesisModels.Load("my-speech-model"), store);
+var (audio, _) = speaker.Speak("See you tomorrow.", new() { Voice = "sara" });
+```
+
+**Speaker encoders.** `SpeakerEncoders` holds the families that make a voice's embedding and convert no speech
+(`ISpeakerEncoderFamily`); a voice converter is an encoder too, and `SpeakerEncoders.Load` reads both. A synthesizer names
+the family whose embeddings it takes in `ReferenceEncoder`.
+
+**Sound codes to sound.** `SoundCodeDecoders` stands beside `Vocoders` for the networks that turn rows of code indices,
+one for each code table a frame, into samples. The library has no trained one, so the registry starts empty and says so.
+A decoder tells its rate, tables, samples a frame and how many frames around one its samples are made from; the library
+decodes a long sound in pieces with that context, or as the codes are written, with memory that follows the piece. The
+parts are the library's (`Idrak.Layers`): `ResidualCodebooks` and `SplitResidualCodebooks` (the tables), `Snake`:
+
+```csharp
+sealed class MyCodeDecoder(SplitResidualCodebooks tables, Conv1d first, Snake snake, ConvTranspose1d up, Conv1d last, Device device) : ISoundCodeDecoder
+{
+    public string Name => "my-codes";
+    public Device Device => device;
+    public int SampleRate => 24000;
+    public IReadOnlyList<int> CodebookSizes => tables.Sizes;
+    public int SamplesPerFrame => 1920;
+    public int LeftContextFrames => 25;
+    public int RightContextFrames => 0;                                       // it reads only the past: it speaks as codes come
+    public AudioData Decode(ReadOnlySpan<int> codes, CancellationToken cancellationToken = default)
+    {
+        using var noGrad = Autograd.NoGrad();
+        using var scope = new TensorScope();
+        var x = first.Forward(tables.Decode(codes, batch: 1).Pad(2, 2, 0));   // [1, features, frames]
+        return new AudioData(last.Forward(up.Forward(snake.Forward(x)).Pad(2, 6, 0)).Tanh().ToArray(), 1, SampleRate);
+    }
+    public void Dispose() { /* its layers */ }
+}
+
+SoundCodeDecoders.Register(new MyCodeFamily());                               // an ISoundCodeFamily whose Read builds it from a checkpoint
+var sound = SoundCodeDecoders.Decode(decoder, codes, pieceSeconds: 4);
+var stream = new SoundCodeStream(decoder, pieceFrames: 25, firstPieceFrames: 5);   // stream.Append(frame) gives sound when it is ready
+```
+
+**When each word was said.** `TranscriptionOptions.WordTimes` fills `TranscriptSegment.Words` from a recognizer that can
+tell (`ISpeechRecognizer.GivesWordTimes`) and is refused by name by one that cannot: times are never made up. `WordTimes`
+makes them for any tokenizer, from a CTC model's log-probabilities (`FromCtc`) or from the step a decoder wrote each
+label at (`FromSteps`, a transducer's). `Subtitles.Render` cuts cues between words with `SubtitleOptions`:
+
+```csharp
+var timed = recognizer.Transcribe(audio, new() { WordTimes = true });
+File.WriteAllText("talk.srt", Subtitles.Render(timed, vtt: false, new SubtitleOptions { MaxWords = 6, MaxSeconds = 3 }));
+```

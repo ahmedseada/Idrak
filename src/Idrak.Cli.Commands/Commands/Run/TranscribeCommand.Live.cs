@@ -49,6 +49,11 @@ internal sealed partial class TranscribeCommand
             throw new UsageException("--live reads one source: nothing (the microphone), - (standard input) or one FILE.");
         }
 
+        if (context.Flag("--word-times") || new[] { "--cue-words", "--cue-characters", "--cue-seconds" }.Any(o => context.Option(o) is not null))
+        {
+            throw new UsageException(Messages.T("--live times its segments, not their words: leave out --word-times and the --cue options."));
+        }
+
         string? output = context.Option("--out");
         string format = Format(context, output, toFolder: false);
         var transcription = Options(context, format) with { Timestamps = false, ChunkSeconds = 0 };   // the segments' times are the live ones
@@ -117,7 +122,7 @@ internal sealed partial class TranscribeCommand
 
             if (output is not null)
             {
-                Write(output, Render(format, result, json));
+                Write(output, Render(format, result, json, new SubtitleOptions()));
                 json["out"] = output;
                 context.Write($"wrote {output} ({segments.Count} segment(s), {AudioFiles.Seconds(seconds)})");
             }

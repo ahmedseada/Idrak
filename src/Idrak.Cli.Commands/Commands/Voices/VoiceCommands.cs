@@ -38,6 +38,16 @@ internal static class VoiceText
         {
             yield return string.Create(CultureInfo.InvariantCulture, $"  clip {clip.File}: {clip.Seconds:0.0} s, agreement {clip.Agreement:0.000}")
                          + (clip.Agreement < warn ? "  <- far from the others: another speaker or noise?" : "");
+            if (clip.Transcript is { } said)
+            {
+                yield return $"    \"{said}\"";
+            }
+        }
+
+        if (voice.Kind == VoiceKinds.Reference)
+        {
+            yield return "  " + (voice.ClipsKept ? Messages.T("handed to the synthesizer while it speaks: its clips are kept")
+                : Messages.T("handed to the synthesizer while it speaks, as an embedding: its clips are not kept"));
         }
 
         yield return $"  folder: {voice.Folder}";
@@ -55,8 +65,9 @@ internal static class VoiceText
         ["consent"] = voice.Consent is { } c ? new JsonObject { ["speaker"] = c.Speaker, ["statement"] = c.Statement, ["agreed"] = c.Agreed.ToString("o", CultureInfo.InvariantCulture) } : null,
         ["clips"] = new JsonArray([.. voice.Clips.Select(c => (JsonNode)new JsonObject
         {
-            ["file"] = c.File, ["sha256"] = c.Sha256, ["seconds"] = c.Seconds, ["agreement"] = c.Agreement, ["flagged"] = c.Agreement < warn,
+            ["file"] = c.File, ["sha256"] = c.Sha256, ["seconds"] = c.Seconds, ["agreement"] = c.Agreement, ["flagged"] = c.Agreement < warn, ["transcript"] = c.Transcript,
         })]),
+        ["clips_kept"] = voice.ClipsKept,
         ["folder"] = voice.Folder,
         ["checkpoint"] = voice.CheckpointFolder,
         ["base"] = voice.Base,
@@ -73,10 +84,15 @@ internal static class VoiceText
         .Replace("set VoiceAddOptions.Overwrite to replace it", "give --overwrite to replace it", StringComparison.Ordinal)
         .Replace("VoiceAddOptions.MinClipSeconds", "--min-seconds", StringComparison.Ordinal)
         .Replace("VoiceAddOptions.MinAgreement", "--min-agreement", StringComparison.Ordinal)
-        .Replace("VoiceAddOptions.Consent", "--consent", StringComparison.Ordinal);
+        .Replace("VoiceAddOptions.Consent", "--consent", StringComparison.Ordinal)
+        .Replace("set VoiceAddOptions.KeepClips", "give --keep-clips", StringComparison.Ordinal)
+        .Replace("give a speaker encoder whose", "--encoder with a speaker encoder whose", StringComparison.Ordinal);
 }
 
-/// <summary><c>idrak voice add NAME --from CLIP... --converter DIR --consent TEXT</c>: installs a person's voice from a few clips.</summary>
+/// <summary>
+/// <c>idrak voice add NAME --from CLIP... --converter DIR --consent TEXT</c>: installs a person's voice from a few clips; with
+/// <c>--reference</c>, one handed to a synthesizer that speaks in a voice it is given.
+/// </summary>
 internal sealed class VoiceAddCommand : Command
 {
     public override string Name => "voice add";
@@ -85,6 +101,7 @@ internal sealed class VoiceAddCommand : Command
 
     public override string Usage => """
         NAME --from CLIP|DIR... --converter DIR --consent TEXT|--consent-file F [options]
+        NAME --from CLIP --transcript TEXT --reference --keep-clips --consent TEXT [options]
 
         Decodes the clips (WAV, FLAC; MP3 with its plug-in), cuts the silence at their ends, embeds them with the voice
         converter's own speaker encoder, and installs the voice: voice.json (the consent, the clips' hashes, lengths
@@ -94,6 +111,11 @@ internal sealed class VoiceAddCommand : Command
         it. The converter family is a plug-in (Idrak.Audio.Plugins' OpenVoice is built in; another with -P): its folder
         holds config.json and the weights.
 
+        --reference installs the voice for a model that speaks in a voice it is given (idrak speak MODEL --list-voices
+        says whether it does, and what it takes): nothing is converted afterwards. Such a voice is its clips, with what is
+        said in them (--transcript), so it needs --keep-clips; or an embedding made by --encoder, and then the clips need
+        not be kept.
+
         Arguments:
           NAME                   the voice's name (letters, digits, . - _)
 
@@ -101,6 +123,11 @@ internal sealed class VoiceAddCommand : Command
               --from CLIP|DIR    a clip, a folder of clips or a glob (repeatable; clips after NAME count too); 1 to 3
                                  minutes of one person's normal speech in all
               --converter DIR    the voice converter's folder (or a hub id in the cache), read by its plug-in
+              --reference        a voice handed to the synthesizer while it speaks (no --converter)
+              --encoder DIR      with --reference: the speaker encoder's folder (or a hub id in the cache) whose embedding
+                                 the model takes
+              --transcript TEXT  what is said in a clip (one for each clip, in their order)
+              --transcript-files read what is said in each clip from the .txt file of its name beside it
               --consent TEXT     the speaker's agreement, in their words
               --consent-file F   the agreement read from a UTF-8 file
               --speaker WHO      who is speaking (default: NAME)
@@ -117,12 +144,14 @@ internal sealed class VoiceAddCommand : Command
         Examples:
           idrak voice add ahmed --from clips/ --converter ./openvoice-v2 -l ar -l en --consent "I, Ahmed, agree that this voice is used for speech made with Idrak."
           idrak voice add sara --from a.wav --from b.flac --converter ./openvoice-v2 --consent-file sara-consent.txt -d cuda
+          idrak voice add omar --from omar.wav --transcript "Good morning, the train leaves at nine." --reference --keep-clips --consent-file omar-consent.txt
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
-        ["--from", "--converter", "--consent", "--consent-file", "--speaker", "--language", "--silence-db", "--min-seconds", "--min-agreement", "--warn-agreement", "--voices"];
+        ["--from", "--converter", "--consent", "--consent-file", "--speaker", "--language", "--silence-db", "--min-seconds", "--min-agreement", "--warn-agreement", "--voices",
+         "--encoder", "--transcript"];
 
-    public override IReadOnlyCollection<string> Flags { get; } = ["--keep-clips", "--no-trim", "--overwrite"];
+    public override IReadOnlyCollection<string> Flags { get; } = ["--keep-clips", "--no-trim", "--overwrite", "--reference", "--transcript-files"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-l"] = "--language" };
 
@@ -148,7 +177,24 @@ internal sealed class VoiceAddCommand : Command
             throw new UsageException("The consent is empty: give the speaker's agreement, in their words.");
         }
 
-        string converterArgument = context.Option("--converter") ?? throw new UsageException("Missing --converter DIR (the voice converter's folder; its family a registered plug-in's).");
+        bool reference = context.Flag("--reference");
+        if (reference && context.Option("--converter") is not null)
+        {
+            throw new UsageException(Messages.T("--reference installs a voice the synthesizer speaks in itself: leave out --converter (--encoder gives a speaker encoder)."));
+        }
+
+        if (!reference && context.Option("--encoder") is not null)
+        {
+            throw new UsageException(Messages.T("--encoder makes the embedding of a --reference voice: give --reference, or --converter for a voice the speech is converted to."));
+        }
+
+        string? encoderArgument = reference ? context.Option("--encoder")
+            : context.Option("--converter") ?? throw new UsageException("Missing --converter DIR (the voice converter's folder; its family a registered plug-in's).");
+        if (encoderArgument is null && !context.Flag("--keep-clips"))
+        {
+            throw new UsageException(Messages.T("A --reference voice is its clips: give --keep-clips to keep them (they are the person's recordings), or --encoder DIR for a model that takes an embedding."));
+        }
+
         double warn = AudioFiles.Number(context, "--warn-agreement", VoiceText.WarnAgreement, -1, 1);
         var defaults = new VoiceAddOptions();
         var options = new VoiceAddOptions
@@ -161,25 +207,36 @@ internal sealed class VoiceAddCommand : Command
             MinClipSeconds = AudioFiles.Number(context, "--min-seconds", defaults.MinClipSeconds, 0),
             MinAgreement = (float)AudioFiles.Number(context, "--min-agreement", defaults.MinAgreement, -1, 1),
             Overwrite = context.Flag("--overwrite"),
+            Transcripts = Transcripts(context, clips),
         };
         var store = AudioFiles.VoiceStore(context);
-        string converterFolder = Directory.Exists(converterArgument) ? converterArgument : ModelChoices.Resolve(context, converterArgument);
+        if (reference && store is not IReferenceVoiceStore)
+        {
+            context.Error(Messages.T("Voice store '{0}' keeps no voices of kind {1}.", store.Name, VoiceKinds.Reference));
+            return ExitCodes.Failed;
+        }
+
+        string? encoderFolder = encoderArgument is null || Directory.Exists(encoderArgument) ? encoderArgument : ModelChoices.Resolve(context, encoderArgument);
         var device = context.Device;
         try
         {
-            IVoiceConverter converter;
-            using (var loading = new ProgressLine(context, $"loading the converter {converterArgument} on {device}", unit: ProgressUnit.Elapsed))
+            ISpeakerEncoder? encoder = null;
+            if (encoderFolder is not null)
             {
-                converter = VoiceConverters.Load(converterFolder, new VoiceConverterLoadOptions { Device = device });
+                using var loading = new ProgressLine(context, $"loading the {(reference ? "encoder" : "converter")} {encoderArgument} on {device}", unit: ProgressUnit.Elapsed);
+                encoder = reference ? SpeakerEncoders.Load(encoderFolder, new SpeakerEncoderLoadOptions { Device = device })
+                    : VoiceConverters.Load(encoderFolder, new VoiceConverterLoadOptions { Device = device });
                 loading.Clear();
             }
 
-            using (converter)
+            using (encoder)
             {
                 VoiceProfile voice;
-                using (var embedding = new ProgressLine(context, $"embedding {clips.Count} clip(s) for '{name}' with {converter.Name}", unit: ProgressUnit.Elapsed))
+                using (var embedding = new ProgressLine(context, encoder is null ? $"reading {clips.Count} clip(s) for '{name}'" : $"embedding {clips.Count} clip(s) for '{name}' with {encoder.Name}",
+                    unit: ProgressUnit.Elapsed))
                 {
-                    voice = store.Add(name, clips, converter, options, context.TimeoutToken);
+                    voice = reference ? ((IReferenceVoiceStore)store).AddReference(name, clips, encoder, options, context.TimeoutToken)
+                        : store.Add(name, clips, encoder!, options, context.TimeoutToken);
                     embedding.Clear();
                 }
 
@@ -210,6 +267,32 @@ internal sealed class VoiceAddCommand : Command
             context.Error(VoiceText.Options(e.Message));
             return ExitCodes.Failed;
         }
+    }
+
+    // What is said in each clip: --transcript, one for each in their order, or the .txt beside each; none when neither is given.
+    private static IReadOnlyList<string?> Transcripts(CommandContext context, IReadOnlyList<string> clips)
+    {
+        var given = context.Options("--transcript");
+        if (context.Flag("--transcript-files"))
+        {
+            if (given.Count > 0)
+            {
+                throw new UsageException(Messages.T("Give --transcript or --transcript-files, not both."));
+            }
+
+            var read = new string?[clips.Count];
+            for (int i = 0; i < read.Length; i++)
+            {
+                string file = Path.ChangeExtension(clips[i], ".txt");
+                read[i] = File.Exists(file) ? File.ReadAllText(file).Trim()
+                    : throw new UsageException(Messages.T("There is no transcript {0} beside its clip.", file));
+            }
+
+            return read;
+        }
+
+        return given.Count == 0 || given.Count == clips.Count ? [.. given]
+            : throw new UsageException(Messages.T("{0} clip(s) and {1} --transcript: give one for each clip, in their order.", clips.Count, given.Count));
     }
 }
 

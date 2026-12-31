@@ -12,9 +12,11 @@ namespace Idrak.Audio;
 /// in this order: a speaker of the synthesizer's checkpoint; else a voice of the store, by kind:
 /// <see cref="VoiceKinds.Speaker"/> speaks the checkpoint speaker voice.json names, <see cref="VoiceKinds.Checkpoint"/>
 /// loads the voice's own model folder and speaks with it, <see cref="VoiceKinds.Embedding"/> speaks in the synthesizer's
-/// voice and converts the speech to the voice's embedding (<see cref="SpeechSynthesisOptions.VoiceConversion"/>). An
-/// unknown name is refused, listing the checkpoint's speakers and the installed voices. Converters and checkpoints it
-/// loads are kept for later calls and disposed with it.
+/// voice and converts the speech to the voice's embedding (<see cref="SpeechSynthesisOptions.VoiceConversion"/>),
+/// <see cref="VoiceKinds.Reference"/> hands the voice to a synthesizer that takes one while it speaks
+/// (<see cref="SpeechSynthesisOptions.Reference"/>) and is refused by one that does not. An unknown name is refused,
+/// listing the checkpoint's speakers and the installed voices. Converters and checkpoints it loads are kept for later
+/// calls and disposed with it.
 /// </summary>
 public sealed class VoicedSynthesizer : ISpeechSynthesizer
 {
@@ -25,6 +27,7 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
     private readonly Dictionary<string, IVoiceConverter> _converters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISpeechSynthesizer> _checkpoints = new(StringComparer.Ordinal);
     private readonly Dictionary<string, float[]> _embeddings = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, VoiceReference> _references = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
     private bool _disposed;
 
@@ -44,6 +47,24 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
 
     /// <summary>The synthesizer it speaks with.</summary>
     public ISpeechSynthesizer Synthesizer => _synthesizer;
+
+    /// <summary>How the model of a voice of kind <see cref="VoiceKinds.Checkpoint"/> is loaded (its device is the synthesizer's); null: as a model is without options.</summary>
+    public SpeechSynthesisLoadOptions? CheckpointOptions { get; init; }
+
+    /// <inheritdoc />
+    public string Family => _synthesizer.Family;
+
+    /// <inheritdoc />
+    public SpeakingSettings Settings => _synthesizer.Settings;
+
+    /// <inheritdoc />
+    public IReadOnlyCollection<string> Languages => _synthesizer.Languages;
+
+    /// <inheritdoc />
+    public VoiceReferences References => _synthesizer.References;
+
+    /// <inheritdoc />
+    public string? ReferenceEncoder => _synthesizer.ReferenceEncoder;
 
     /// <inheritdoc />
     public Device Device => _synthesizer.Device;
@@ -65,9 +86,18 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         options ??= new SpeechSynthesisOptions();
         if (options.Voice is not { } name || IsSpeaker(name))
         {
+            options.RequireSupported(_synthesizer);
             return (_synthesizer, options, null, null);
         }
 
+        var resolved = ResolveVoice(name, options);
+        resolved.Options.RequireSupported(resolved.Speaker);                     // a family that knows nothing of a setting would pass over it
+        return resolved;
+    }
+
+    // The voice of the store `name` names.
+    private (ISpeechSynthesizer Speaker, SpeechSynthesisOptions Options, IVoiceConverter? Converter, float[]? Target) ResolveVoice(string name, SpeechSynthesisOptions options)
+    {
         var store = _store ?? VoiceStores.Get(options.VoiceStore);
         var voice = store.Find(name) ?? throw new ArgumentException(
             $"Voice '{name}' is not a speaker of this model (speakers: {(_synthesizer.Voices.Count == 0 ? "none, it has one voice" : string.Join(", ", _synthesizer.Voices))}) "
@@ -100,8 +130,10 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
                 }
 
                 return (_synthesizer, options with { Voice = null, SampleRate = null }, converter, target);
+            case VoiceKinds.Reference:
+                return (_synthesizer, options with { Voice = null, Reference = Reference(store, voice) }, null, null);
             default:
-                throw new NotSupportedException($"Voice '{voice.Name}' is of kind '{voice.Kind}', which this library does not speak ({VoiceKinds.Speaker}, {VoiceKinds.Embedding}, {VoiceKinds.Checkpoint}).");
+                throw new NotSupportedException($"Voice '{voice.Name}' is of kind '{voice.Kind}', which this library does not speak ({VoiceKinds.Speaker}, {VoiceKinds.Embedding}, {VoiceKinds.Checkpoint}, {VoiceKinds.Reference}).");
         }
     }
 
@@ -164,6 +196,7 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
             foreach (var checkpoint in _checkpoints.Values) checkpoint.Dispose();
             _converters.Clear();
             _checkpoints.Clear();
+            _references.Clear();
         }
 
         if (_ownsSynthesizer)
@@ -218,6 +251,27 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         }
     }
 
+    // A reference voice, its clips decoded once.
+    private VoiceReference Reference(IVoiceStore store, VoiceProfile voice)
+    {
+        if (store is not IReferenceVoiceStore references)
+        {
+            throw new NotSupportedException($"Voice '{voice.Name}' is of kind {VoiceKinds.Reference}, and the voice store '{store.Name}' does not read such voices (it is no IReferenceVoiceStore).");
+        }
+
+        lock (_gate)
+        {
+            string key = voice.Folder + "|" + voice.Manifest["created"];          // a voice installed again under the name is read again
+            if (!_references.TryGetValue(key, out var reference))
+            {
+                reference = references.ReadReference(voice);
+                _references[key] = reference;
+            }
+
+            return reference;
+        }
+    }
+
     private ISpeechSynthesizer Checkpoint(VoiceProfile voice)
     {
         string folder = voice.CheckpointFolder!;
@@ -225,7 +279,7 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         {
             if (!_checkpoints.TryGetValue(folder, out var model))
             {
-                model = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = Device });
+                model = SpeechSynthesisModels.Load(folder, (CheckpointOptions ?? new SpeechSynthesisLoadOptions()) with { Device = Device });
                 _checkpoints[folder] = model;
             }
 

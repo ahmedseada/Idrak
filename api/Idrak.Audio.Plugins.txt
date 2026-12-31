@@ -78,12 +78,14 @@ public sealed class Idrak.Audio.Plugins.IdrakAudio.IdrakAudioCtcModel : Idrak.Au
   public Idrak.Audio.Plugins.IdrakAudio.IdrakAudioEncoder Encoder { get; }
   public System.Collections.Generic.IAsyncEnumerable<Idrak.Audio.Abstractions.TranscriptSegment> TranscribeStream(System.Collections.Generic.IAsyncEnumerable<Idrak.Audio.Abstractions.AudioData> chunks, Idrak.Audio.Abstractions.TranscriptionOptions? options = null, System.Threading.CancellationToken cancellationToken = default)
   public System.Collections.Generic.IReadOnlySet<string> Languages { get; }
+  public bool GivesWordTimes { get; }
   public int Blank { get; }
   public int Classes { get; }
   public int StepsFor(int frames)
   public int[] Labels(string text)
   public override string ToString()
   public string Architecture { get; }
+  public string Family { get; }
   public string Text(System.ReadOnlySpan<int> labels)
   public void Dispose()
   public void Save(string folder)
@@ -182,6 +184,7 @@ public sealed class Idrak.Audio.Plugins.IdrakAudio.IdrakAudioSeq2SeqModel : Idra
   public int[] Labels(string text)
   public override string ToString()
   public string Architecture { get; }
+  public string Family { get; }
   public string Text(System.ReadOnlySpan<int> labels)
   public void Dispose()
   public void Save(string folder)
@@ -212,6 +215,7 @@ public sealed class Idrak.Audio.Plugins.IdrakAudio.IdrakAudioTtsModel : Idrak.Au
   public int[] Labels(string text)
   public override string ToString()
   public string Architecture { get; }
+  public string Family { get; }
   public void Dispose()
   public void Save(string folder)
 
@@ -376,6 +380,7 @@ public sealed class Idrak.Audio.Plugins.Vits.VitsSynthesizer : Idrak.Audio.Abstr
   public int[] Labels(string text)
   public static System.Collections.Generic.IReadOnlyList<string> SplitText(string text, int maxCharacters)
   public string Architecture { get; }
+  public string Family { get; }
   public string Refused { get; }
   public string? Folder { get; }
   public void Dispose()
@@ -490,6 +495,7 @@ public sealed class Idrak.Audio.Plugins.Whisper.WhisperRecognizer : Idrak.Audio.
   public int[] Labels(string text)
   public static double CompressionRatio(string text)
   public string Architecture { get; }
+  public string Family { get; }
   public string Task { get; }
   public string Text(System.ReadOnlySpan<int> labels)
   public string? DetectLanguage(Idrak.Abstraction.Tensor encoded)

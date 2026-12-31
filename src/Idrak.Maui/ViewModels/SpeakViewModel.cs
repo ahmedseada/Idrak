@@ -612,7 +612,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
             return Task.FromResult(false);
         }
 
-        string wanted = $"{_app.Device}|{model.Model.Folder}";
+        string wanted = $"{_app.Device}|{_options.Weights}|{_options.Cache}|{model.Model.Folder}";   // another format is another load
         if (_loading is { } running && _loadingKey == wanted && !(running.IsCompleted && !running.Result))
         {
             return running;
@@ -952,14 +952,14 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         foreach (var voice in installed)
         {
             voices.Add(new VoiceEntry(voice.Name, voice.Name, $"installed ({voice.Kind}{(voice.Languages.Count > 0 ? ", " + string.Join(", ", voice.Languages) : "")}) in {location}",
-                WhyVoiceCannot(voice, speakers, speech)));
+                WhyVoiceCannot(voice, speakers, speech, ((VoicedSynthesizer)model).Synthesizer)));
         }
 
         return voices;
     }
 
     // Why an installed voice cannot speak here with this model, or null.
-    private static string? WhyVoiceCannot(VoiceProfile voice, IReadOnlyList<string> speakers, SpeechSynthesisOptions speech)
+    private static string? WhyVoiceCannot(VoiceProfile voice, IReadOnlyList<string> speakers, SpeechSynthesisOptions speech, ISpeechSynthesizer model)
     {
         switch (voice.Kind)
         {
@@ -977,6 +977,22 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
                 return voice.Encoder is not { } family ? "its voice.json names no encoder family"
                     : VoiceConverters.Find(family) is null ? $"it is converted by the '{family}' voice converter, which is not registered here (VoiceConverters)"
                     : null;
+            case VoiceKinds.Reference:
+                if (model.References == VoiceReferences.None)
+                {
+                    return new VoiceReference { Name = voice.Name }.WhyNot(model);   // its clips need not be read to say so
+                }
+
+                try
+                {
+                    return VoiceStores.Get(speech.VoiceStore) is IReferenceVoiceStore store ? store.ReadReference(voice).WhyNot(model)
+                        : $"the voice store '{speech.VoiceStore}' keeps no voices of its kind";
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or JsonException or NotSupportedException or UnauthorizedAccessException)
+                {
+                    return $"it cannot be read here ({e.Message.Split('\n')[0].Trim()})";
+                }
+
             case VoiceKinds.Checkpoint:
                 if (voice.CheckpointFolder is not { } folder)
                 {
@@ -997,23 +1013,19 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         }
     }
 
-    // config.json's first "architectures" entry (else "model_type"), as SpeechSynthesisModels reads it; null when there is none.
+    // The architecture config.json names, or a registered checkpoint format supplies, as SpeechSynthesisModels finds it; null when there is none.
     private static string? Architecture(string folder)
     {
-        string path = Path.Combine(folder, "config.json");
-        if (!File.Exists(path))
+        if (!File.Exists(Path.Combine(folder, "config.json")))
         {
             return null;
         }
 
         try
         {
-            var config = JsonNode.Parse(File.ReadAllBytes(path)) as JsonObject;
-            return config?["architectures"] is JsonArray { Count: > 0 } names && names[0] is JsonValue first && first.TryGetValue(out string? name) ? name
-                : config?["model_type"] is JsonValue single && single.TryGetValue(out string? one) ? one
-                : null;
+            return SpeechSynthesisModels.Architecture(folder);
         }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is JsonException or IOException or InvalidDataException or InvalidOperationException or NotSupportedException or UnauthorizedAccessException)
         {
             return null;
         }
@@ -1027,15 +1039,19 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         _ => "audio/*",
     };
 
-    // The synthesis host: a model is loaded once by its device and folder ("cpu|/path"), wrapped so installed voices speak.
+    // The synthesis host: a model is loaded once by its device, its weights' and cache's formats and its folder ("cpu|||/path"),
+    // wrapped so installed voices speak.
     private ModelHost<ISpeechSynthesizer> Host => _models.Host<ISpeechSynthesizer>(ModelHostName, LoadSynthesizer);
 
     private static ISpeechSynthesizer LoadSynthesizer(string key)
     {
-        int bar = key.IndexOf('|', StringComparison.Ordinal);
-        var synthesizer = SpeechSynthesisModels.Load(key[(bar + 1)..], new SpeechSynthesisLoadOptions { Device = Device.Parse(key[..bar]) });
-        return new VoicedSynthesizer(synthesizer);
+        string[] parts = key.Split('|', 4);
+        var load = new SpeakLabOptions { Weights = LabSettings.Empty(parts[1]), Cache = LabSettings.Empty(parts[2]) }.ToLoad(Device.Parse(parts[0]));
+        return new VoicedSynthesizer(SpeechSynthesisModels.Load(parts[3], load)) { CheckpointOptions = load };
     }
+
+    // What a model is loaded as with the settings in effect: the host's key.
+    private string Key(SynthesisModelEntry model) => $"{ChosenDevice()}|{_options.Weights}|{_options.Cache}|{model.Model.Folder}";
 
     private Device ChosenDevice()
     {
@@ -1069,7 +1085,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         {
             var (key, voices, device, rate, took) = await Task.Run(() =>
             {
-                string key = $"{ChosenDevice()}|{model.Model.Folder}";
+                string key = Key(model);
                 using var lease = Host.Acquire(key);
                 return (key, ListVoices(lease.Model, speech), lease.Model.Device.ToString(), lease.Model.SampleRate, lease.LoadDuration);
             }).ConfigureAwait(true);

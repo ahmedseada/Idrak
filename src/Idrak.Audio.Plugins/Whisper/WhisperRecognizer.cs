@@ -102,6 +102,9 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
     /// <inheritdoc />
     public IReadOnlySet<string> Languages { get; }
 
+    /// <inheritdoc />
+    public string Family => WhisperFamily.Architecture;
+
     /// <summary>
     /// The encoder's output for <paramref name="features"/> ([mels, frames] or [batch, mels, frames], the frames of one
     /// segment): [batch, frames / 2, dim]. The caller owns the result.
@@ -436,6 +439,7 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
         ArgumentNullException.ThrowIfNull(audio);
         ThrowIfDisposed();
         options ??= new TranscriptionOptions();
+        options.RequireSupported(this);
         var total = Stopwatch.StartNew();
         ComputeResources.ResetPeakMemoryUsage(Device);
         int rate = Features.Options.SampleRate;
@@ -568,6 +572,7 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
         ArgumentNullException.ThrowIfNull(chunks);
         ThrowIfDisposed();
         options ??= new TranscriptionOptions();
+        options.RequireSupported(this);
         int rate = Features.Options.SampleRate;
         double chunkSeconds = options.ChunkSeconds > 0 ? options.ChunkSeconds : Features.Options.PadSeconds ?? 30;
         int chunkSamples = Math.Max(1, (int)Math.Round(chunkSeconds * rate));

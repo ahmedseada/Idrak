@@ -1613,6 +1613,7 @@ public sealed record Idrak.Maui.SourceInfo : System.IEquatable<Idrak.Maui.Source
 public sealed class Idrak.Maui.SpeakLabOptions
   public Idrak.Audio.Abstractions.AudioEncodeOptions ToEncode()
   public Idrak.Audio.Abstractions.AudioPerformance? Performance { get; set; }
+  public Idrak.Audio.Abstractions.SpeechSynthesisLoadOptions ToLoad(Idrak.Abstraction.Device device)
   public Idrak.Audio.Abstractions.SpeechSynthesisOptions ToSynthesis()
   public Idrak.Maui.Abstractions.SoundPlayRequest ToPlayback(string label = "speech")
   public Idrak.Maui.SpeakLabOptions Clone()
@@ -1621,21 +1622,31 @@ public sealed class Idrak.Maui.SpeakLabOptions
   public double? BufferSeconds { get; set; }
   public double? DecoderSeconds { get; set; }
   public double? DurationNoiseScale { get; set; }
+  public double? MaxSeconds { get; set; }
+  public double? MinP { get; set; }
   public double? NoiseScale { get; set; }
   public double? Rate { get; set; }
+  public double? RepeatPenalty { get; set; }
   public double? Tau { get; set; }
+  public double? Temperature { get; set; }
+  public double? TopP { get; set; }
   public int? MaxCharacters { get; set; }
   public int? SampleRate { get; set; }
   public int? Seed { get; set; }
+  public int? TopK { get; set; }
   public string? Bits { get; set; }
+  public string? Cache { get; set; }
+  public string? Language { get; set; }
   public string? Model { get; set; }
   public string? OutputDevice { get; set; }
   public string? Playback { get; set; }
   public string? SaveFormat { get; set; }
+  public string? Style { get; set; }
   public string? Vocoder { get; set; }
   public string? Voice { get; set; }
   public string? VoiceConversion { get; set; }
   public string? VoiceStore { get; set; }
+  public string? Weights { get; set; }
 
 public static class Idrak.Maui.SpeakSettings
   public const int DefaultMaxCharacters = 160

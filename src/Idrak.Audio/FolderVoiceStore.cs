@@ -13,17 +13,20 @@ namespace Idrak.Audio;
 
 /// <summary>
 /// The built-in voice store: one folder per voice under <see cref="Root"/>, named as the voice, holding
-/// voice.json, embedding.safetensors (an embedding voice), model/ (a checkpoint voice: the fine-tuned synthesizer) and
-/// clips/ (only when the clips were kept). A voice is
+/// voice.json, embedding.safetensors (an embedding voice, or a reference voice made with an encoder), model/ (a checkpoint
+/// voice: the fine-tuned synthesizer) and clips/ (only when the clips were kept). A voice is
 /// written to a hidden folder first and moved into place, so a half-written voice is never listed.
 /// </summary>
-public sealed class FolderVoiceStore : ICheckpointVoiceStore
+public sealed class FolderVoiceStore : ICheckpointVoiceStore, IReferenceVoiceStore
 {
     /// <summary>The manifest's file name.</summary>
     public const string ManifestFile = "voice.json";
 
     /// <summary>An embedding voice's embedding (one F32 tensor "embedding" of the encoder's width).</summary>
     public const string EmbeddingFile = "embedding.safetensors";
+
+    /// <summary>The folder of a voice's kept clips, within the voice's.</summary>
+    public const string ClipsFolder = "clips";
 
     /// <summary>The version of voice.json this store writes.</summary>
     public const int ManifestVersion = 1;
@@ -109,8 +112,18 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
     /// <inheritdoc />
     public VoiceProfile Add(string name, IReadOnlyList<string> clips, ISpeakerEncoder encoder, VoiceAddOptions options, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(clips);
         ArgumentNullException.ThrowIfNull(encoder);
+        return Install(name, clips, VoiceKinds.Embedding, encoder, options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public VoiceProfile AddReference(string name, IReadOnlyList<string> clips, ISpeakerEncoder? encoder, VoiceAddOptions options, CancellationToken cancellationToken = default) =>
+        Install(name, clips, VoiceKinds.Reference, encoder, options, cancellationToken);
+
+    // Installs a voice made from clips, of either kind.
+    private VoiceProfile Install(string name, IReadOnlyList<string> clips, string kind, ISpeakerEncoder? encoder, VoiceAddOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(clips);
         ArgumentNullException.ThrowIfNull(options);
         CheckName(name);
         if (options.Consent is not { } consent || string.IsNullOrWhiteSpace(consent.Speaker) || string.IsNullOrWhiteSpace(consent.Statement))
@@ -121,6 +134,17 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
         if (clips.Count == 0)
         {
             throw new ArgumentException($"Voice '{name}' needs at least one clip.", nameof(clips));
+        }
+
+        if (options.Transcripts.Count != 0 && options.Transcripts.Count != clips.Count)
+        {
+            throw new ArgumentException($"Voice '{name}' has {clips.Count} clip(s) and {options.Transcripts.Count} transcript(s): give one for each clip, in their order (null for one that is not known).", nameof(options));
+        }
+
+        if (encoder is null && !options.KeepClips)
+        {
+            throw new ArgumentException($"Voice '{name}' is spoken from its clips, and they are not kept unless asked: set VoiceAddOptions.KeepClips "
+                + "(they hold the person's recordings), or give a speaker encoder whose embedding the synthesizer takes.", nameof(options));
         }
 
         if (Find(name) is { } existing && !options.Overwrite)
@@ -138,7 +162,8 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
                 hashes[i] = Convert.ToHexStringLower(SHA256.HashData(stream));
             }
 
-            audio[i] = Prepare(AudioCodecs.Decode(clips[i]), encoder.SampleRate, options);
+            var clip = AudioCodecs.Decode(clips[i]);
+            audio[i] = Prepare(clip, encoder?.SampleRate ?? clip.SampleRate, options);
             if (audio[i].Duration.TotalSeconds < options.MinClipSeconds)
             {
                 throw new ArgumentException($"Clip {clips[i]} holds {audio[i].Duration.TotalSeconds:0.##} s of sound{(options.TrimSilence ? " after its silence is cut" : "")}, "
@@ -146,8 +171,8 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
             }
         }
 
-        var embedding = encoder.Embed(audio, cancellationToken);
-        if (embedding.Length != encoder.EmbeddingSize)
+        var embedding = encoder?.Embed(audio, cancellationToken);
+        if (encoder is not null && embedding!.Length != encoder.EmbeddingSize)
         {
             throw new InvalidDataException($"Encoder '{encoder.Name}' gave {embedding.Length} values for an embedding of {encoder.EmbeddingSize}.");
         }
@@ -156,7 +181,7 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
         for (int i = 0; i < clips.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            agreements[i] = clips.Count == 1 ? 1f : Cosine(encoder.Embed([audio[i]], cancellationToken), embedding);
+            agreements[i] = clips.Count == 1 || encoder is null ? 1f : Cosine(encoder.Embed([audio[i]], cancellationToken), embedding);
             if (agreements[i] < options.MinAgreement)
             {
                 throw new ArgumentException($"Clip {clips[i]} agrees with the voice by {agreements[i]:0.###} (the cosine of its embedding with the voice's), under VoiceAddOptions.MinAgreement "
@@ -169,32 +194,42 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
         Directory.CreateDirectory(staging);
         try
         {
-            SafeTensorsWriter.Write(Path.Combine(staging, EmbeddingFile), [("embedding", [embedding.Length], embedding)], SafeTensorType.F32);
+            if (embedding is not null)
+            {
+                SafeTensorsWriter.Write(Path.Combine(staging, EmbeddingFile), [("embedding", [embedding.Length], embedding)], SafeTensorType.F32);
+            }
+
             var clipList = new JsonArray();
             for (int i = 0; i < clips.Count; i++)
             {
                 string file = Path.GetFileName(clips[i]);
                 if (options.KeepClips)
                 {
-                    Directory.CreateDirectory(Path.Combine(staging, "clips"));
-                    file = UniqueName(Path.Combine(staging, "clips"), file);
-                    File.Copy(clips[i], Path.Combine(staging, "clips", file));
+                    Directory.CreateDirectory(Path.Combine(staging, ClipsFolder));
+                    file = UniqueName(Path.Combine(staging, ClipsFolder), file);
+                    File.Copy(clips[i], Path.Combine(staging, ClipsFolder, file));
                 }
 
-                clipList.Add((JsonNode)new JsonObject
+                var entry = new JsonObject
                 {
                     ["file"] = file,
                     ["sha256"] = hashes[i],
                     ["seconds"] = Math.Round(audio[i].Duration.TotalSeconds, 3),
                     ["agreement"] = Math.Round(agreements[i], 4),
-                });
+                };
+                if (i < options.Transcripts.Count && !string.IsNullOrWhiteSpace(options.Transcripts[i]))
+                {
+                    entry["transcript"] = options.Transcripts[i]!.Trim();
+                }
+
+                clipList.Add((JsonNode)entry);
             }
 
             var manifest = new JsonObject
             {
                 ["version"] = ManifestVersion,
                 ["name"] = name,
-                ["kind"] = VoiceKinds.Embedding,
+                ["kind"] = kind,
                 ["languages"] = new JsonArray([.. options.Languages.Select(l => (JsonNode?)JsonValue.Create(l))]),
                 ["created"] = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture),
                 ["consent"] = new JsonObject
@@ -203,16 +238,25 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
                     ["statement"] = consent.Statement,
                     ["agreed"] = (consent.Agreed == default ? DateTimeOffset.UtcNow : consent.Agreed).ToString("o", CultureInfo.InvariantCulture),
                 },
-                ["encoder"] = new JsonObject
+            };
+            if (encoder is not null)
+            {
+                manifest["encoder"] = new JsonObject
                 {
                     ["family"] = encoder.Name,
                     ["folder"] = encoder.Folder,
                     ["sampleRate"] = encoder.SampleRate,
-                },
-                ["embedding"] = new JsonObject { ["file"] = EmbeddingFile, ["size"] = embedding.Length },
-                ["clips"] = clipList,
-                ["clipsKept"] = options.KeepClips,
-            };
+                };
+                manifest["embedding"] = new JsonObject { ["file"] = EmbeddingFile, ["size"] = embedding!.Length };
+            }
+
+            manifest["clips"] = clipList;
+            manifest["clipsKept"] = options.KeepClips;
+            if (kind == VoiceKinds.Reference)
+            {
+                manifest["silenceDecibels"] = options.TrimSilence ? options.SilenceDecibels : null;   // how a kept clip is trimmed when it is read
+            }
+
             File.WriteAllText(Path.Combine(staging, ManifestFile), manifest.ToJsonString(Indented));
             return Place(staging, name, overwrite: true);
         }
@@ -223,6 +267,40 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
                 Directory.Delete(staging, recursive: true);
             }
         }
+    }
+
+    /// <inheritdoc />
+    public VoiceReference ReadReference(VoiceProfile voice)
+    {
+        ArgumentNullException.ThrowIfNull(voice);
+        if (voice.Kind != VoiceKinds.Reference)
+        {
+            throw new InvalidDataException($"Voice '{voice.Name}' is of kind '{voice.Kind}': only a voice of kind {VoiceKinds.Reference} is handed to a synthesizer while it speaks.");
+        }
+
+        var clips = new List<VoiceReferenceClip>();
+        if (voice.ClipsKept)
+        {
+            var trim = voice.Manifest["silenceDecibels"] is JsonValue level
+                ? new VoiceAddOptions { SilenceDecibels = level.GetValue<float>() }
+                : new VoiceAddOptions { TrimSilence = false };
+            foreach (var clip in voice.Clips)
+            {
+                string path = ClipPath(voice, clip);
+                var audio = AudioCodecs.Decode(path);
+                clips.Add(new VoiceReferenceClip(Prepare(audio, audio.SampleRate, trim), clip.Transcript));
+            }
+        }
+
+        return new VoiceReference { Name = voice.Name, Clips = clips, Embedding = voice.EmbeddingSize > 0 ? ReadEmbedding(voice) : null, Encoder = voice.Encoder };
+    }
+
+    // A kept clip's file, which its voice.json names (a plain file name: never a path out of the voice's folder).
+    private static string ClipPath(VoiceProfile voice, VoiceClip clip)
+    {
+        string path = Path.Combine(voice.Folder, ClipsFolder, clip.File);
+        return Path.GetFileName(clip.File) == clip.File && File.Exists(path) ? path
+            : throw new InvalidDataException($"Voice '{voice.Name}' says its clips are kept, and {ClipsFolder}/{clip.File} is not there.");
     }
 
     /// <summary>A checkpoint voice's model folder within the voice's folder.</summary>
@@ -348,6 +426,22 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
             if (profile.Kind == VoiceKinds.Embedding)
             {
                 ReadEmbedding(profile);
+            }
+            else if (profile.Kind == VoiceKinds.Reference)
+            {
+                if (profile.EmbeddingSize > 0)
+                {
+                    ReadEmbedding(profile);
+                }
+                else if (!profile.ClipsKept || profile.Clips.Count == 0)
+                {
+                    throw new InvalidDataException($"{folderOrZip}: voice '{profile.Name}' is of kind {VoiceKinds.Reference} and holds neither clips nor an embedding.");
+                }
+
+                foreach (var clip in profile.ClipsKept ? profile.Clips : [])
+                {
+                    ClipPath(profile, clip);
+                }
             }
             else if (profile.CheckpointFolder is { } model && !File.Exists(Path.Combine(model, "config.json")))
             {
@@ -522,7 +616,7 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
         }
 
         string name = checkName ? Path.GetFileName(folder) : manifest["name"]?.GetValue<string>() ?? throw new InvalidDataException($"{path} names no voice (\"name\").");
-        string kind = manifest["kind"]?.GetValue<string>() ?? throw new InvalidDataException($"{path} gives no \"kind\" ({VoiceKinds.Speaker}, {VoiceKinds.Embedding}, {VoiceKinds.Checkpoint}).");
+        string kind = manifest["kind"]?.GetValue<string>() ?? throw new InvalidDataException($"{path} gives no \"kind\" ({VoiceKinds.Speaker}, {VoiceKinds.Embedding}, {VoiceKinds.Checkpoint}, {VoiceKinds.Reference}).");
         var languages = manifest["languages"] is JsonArray l ? [.. l.Select(v => v!.GetValue<string>())] : Array.Empty<string>();
         return new VoiceProfile(name, kind, languages, Path.GetFullPath(folder), manifest);
     }

@@ -2,15 +2,17 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Formats;
+using Idrak.Abstraction.Generation;
 
 namespace Idrak.Audio.Abstractions;
 
 /// <summary>
 /// How text is spoken. Every value is a setting; a null one means "the family's configured value" (a
-/// VITS checkpoint's <c>noise_scale</c>, say), so a family's defaults are never the only way.
+/// VITS checkpoint's <c>noise_scale</c>, say), so a family's defaults are never the only way. What only some families can
+/// do (<see cref="Language"/>, <see cref="Style"/>, <see cref="Sampling"/>, <see cref="MaxSeconds"/>, <see cref="Reference"/>)
+/// a family that cannot do it refuses with a message naming it (<see cref="RequireSupported"/>); it is never passed over.
 /// </summary>
 public sealed record SpeechSynthesisOptions
 {
@@ -60,6 +62,108 @@ public sealed record SpeechSynthesisOptions
     /// whole pass's): the device's memory follows the piece, not the text's length. 0: one pass; null: the model's own setting.
     /// </summary>
     public double? DecoderSeconds { get; init; }
+
+    /// <summary>
+    /// The language to speak in, by its code ("en", "ar") or as the family names it (<see cref="ISpeechSynthesizer.Languages"/>),
+    /// for a family that is told (<see cref="SpeakingSettings.Language"/>); null: the family's own choice, from the text or the voice.
+    /// </summary>
+    public string? Language { get; init; }
+
+    /// <summary>How to speak, in words ("calm and slow, as to a friend"), for a family that follows an instruction (<see cref="SpeakingSettings.Style"/>); null: none.</summary>
+    public string? Style { get; init; }
+
+    /// <summary>
+    /// How a family that writes sound step by step chooses each step (<see cref="SpeakingSettings.Sampling"/>): values not
+    /// given are the ones the model recommends (<see cref="SamplingSettings.Resolve"/>). Null: all of them. The draws come from
+    /// <see cref="Seed"/>.
+    /// </summary>
+    public SamplingSettings? Sampling { get; init; }
+
+    /// <summary>
+    /// The longest sound, in seconds, a family that writes sound step by step makes of one piece of text before it stops
+    /// (<see cref="SpeakingSettings.Length"/>); null: the family's own limit.
+    /// </summary>
+    public double? MaxSeconds { get; init; }
+
+    /// <summary>
+    /// The voice to speak in, handed to a synthesizer that takes one while it speaks (<see cref="ISpeechSynthesizer.References"/>):
+    /// a clip, with or without what is said in it, or an embedding. A <see cref="VoicedSynthesizer"/> fills it for an
+    /// installed voice of kind <see cref="VoiceKinds.Reference"/>.
+    /// </summary>
+    public VoiceReference? Reference { get; init; }
+
+    /// <summary>The settings given here that not every family can follow.</summary>
+    public SpeakingSettings Asked => (Language is null ? SpeakingSettings.None : SpeakingSettings.Language) | (Style is null ? SpeakingSettings.None : SpeakingSettings.Style)
+        | (Sampling is null || Sampling.IsEmpty ? SpeakingSettings.None : SpeakingSettings.Sampling) | (MaxSeconds is null ? SpeakingSettings.None : SpeakingSettings.Length);
+
+    /// <summary>
+    /// Refuses what <paramref name="synthesizer"/> does not do of what is asked here: a setting outside
+    /// <see cref="ISpeechSynthesizer.Settings"/>, a language outside <see cref="ISpeechSynthesizer.Languages"/>, a
+    /// <see cref="Reference"/> it does not take. A synthesizer calls it before it speaks.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The family does not do what a setting asks; the message names both.</exception>
+    /// <exception cref="ArgumentException">A setting's value is not one (an empty language, no time at all).</exception>
+    public void RequireSupported(ISpeechSynthesizer synthesizer)
+    {
+        ArgumentNullException.ThrowIfNull(synthesizer);
+        if (Asked is not SpeakingSettings.None and var asked)
+        {
+            foreach (var (setting, name, what) in SettingNames)
+            {
+                if ((asked & setting) != 0 && (synthesizer.Settings & setting) == 0)
+                {
+                    throw new NotSupportedException($"Speech synthesis family '{synthesizer.Family}' does not {what}: leave out SpeechSynthesisOptions.{name}, or speak with a family that does.");
+                }
+            }
+
+            if (Language is { } language)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(language, nameof(Language));
+                if (synthesizer.Languages is { Count: > 0 } known && !known.Contains(language, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new NotSupportedException($"Speech synthesis family '{synthesizer.Family}' does not speak '{language}' here (it speaks {string.Join(", ", known)}).");
+                }
+            }
+
+            if (MaxSeconds is { } seconds && !(seconds > 0 && double.IsFinite(seconds)))
+            {
+                throw new ArgumentOutOfRangeException(nameof(MaxSeconds), seconds, "The longest sound is some seconds above 0.");
+            }
+        }
+
+        if (Reference is { } reference && reference.WhyNot(synthesizer) is { } why)
+        {
+            throw new NotSupportedException(why);
+        }
+    }
+
+    private static readonly (SpeakingSettings Setting, string Name, string What)[] SettingNames =
+    [
+        (SpeakingSettings.Language, nameof(Language), "take a language to speak in"),
+        (SpeakingSettings.Style, nameof(Style), "follow an instruction on how to speak"),
+        (SpeakingSettings.Sampling, nameof(Sampling), "choose its sound step by step, so it has nothing to sample"),
+        (SpeakingSettings.Length, nameof(MaxSeconds), "write its sound step by step, so its length has no limit to set"),
+    ];
+}
+
+/// <summary>What of <see cref="SpeechSynthesisOptions"/> only some families can follow; a synthesizer says which it does (<see cref="ISpeechSynthesizer.Settings"/>).</summary>
+[Flags]
+public enum SpeakingSettings
+{
+    /// <summary>None of them.</summary>
+    None = 0,
+
+    /// <summary><see cref="SpeechSynthesisOptions.Language"/>.</summary>
+    Language = 1,
+
+    /// <summary><see cref="SpeechSynthesisOptions.Style"/>.</summary>
+    Style = 2,
+
+    /// <summary><see cref="SpeechSynthesisOptions.Sampling"/>.</summary>
+    Sampling = 4,
+
+    /// <summary><see cref="SpeechSynthesisOptions.MaxSeconds"/>.</summary>
+    Length = 8,
 }
 
 /// <summary>What a synthesis took.</summary>
@@ -83,6 +187,24 @@ public interface ISpeechSynthesizer : IDisposable
     /// <summary>The voices it can speak with (empty for a single-speaker model).</summary>
     IReadOnlyList<string> Voices { get; }
 
+    /// <summary>The family's name, as a refusal gives it; the type's name unless the family says its own.</summary>
+    string Family => GetType().Name;
+
+    /// <summary>
+    /// The settings of <see cref="SpeechSynthesisOptions"/> that only some families follow and this one does. None by
+    /// default: a family that says nothing refuses them (<see cref="SpeechSynthesisOptions.RequireSupported"/>).
+    /// </summary>
+    SpeakingSettings Settings => SpeakingSettings.None;
+
+    /// <summary>The languages it can be told to speak (<see cref="SpeechSynthesisOptions.Language"/>), as it names them; empty when it takes none or does not say.</summary>
+    IReadOnlyCollection<string> Languages => [];
+
+    /// <summary>The kinds of voice it takes while it speaks (<see cref="SpeechSynthesisOptions.Reference"/>); none by default.</summary>
+    VoiceReferences References => VoiceReferences.None;
+
+    /// <summary>The encoder family whose embeddings it takes as a voice (<see cref="SpeakerEncoders"/>), when <see cref="References"/> has <see cref="VoiceReferences.Embedding"/>; else null.</summary>
+    string? ReferenceEncoder => null;
+
     /// <summary>Speaks <paramref name="text"/>: one channel at <see cref="SampleRate"/> (or the options' rate), with what it took.</summary>
     (AudioData Audio, SynthesisStats Stats) Speak(string text, SpeechSynthesisOptions? options = null, CancellationToken cancellationToken = default);
 
@@ -99,7 +221,24 @@ public interface ISpeechSynthesizer : IDisposable
 /// <param name="Notes">Append anything approximated (shown in the loaded model's notes).</param>
 public sealed record SpeechSynthesisCheckpoint(string Architecture, JsonObject Config, ITensorStore Tensors, string? Folder, Func<ITensorStore> Open, List<string> Notes);
 
-/// <summary>How a synthesis model is loaded.</summary>
+/// <summary>What of <see cref="SpeechSynthesisLoadOptions"/> only some families can follow; a family says which it does (<see cref="ISpeechSynthesisFamily.LoadSettings"/>).</summary>
+[Flags]
+public enum SynthesisLoadSettings
+{
+    /// <summary>None of them.</summary>
+    None = 0,
+
+    /// <summary><see cref="SpeechSynthesisLoadOptions.Weights"/> and <see cref="SpeechSynthesisLoadOptions.WeightType"/>.</summary>
+    Weights = 1,
+
+    /// <summary><see cref="SpeechSynthesisLoadOptions.Cache"/> and <see cref="SpeechSynthesisLoadOptions.CacheLayout"/>.</summary>
+    Cache = 2,
+}
+
+/// <summary>
+/// How a synthesis model is loaded. Unset, a family reads its checkpoint as it always does; a way of holding the weights or
+/// the cache that the family does not have is refused, naming both (<see cref="SpeechSynthesisModels.Load"/>).
+/// </summary>
 public sealed record SpeechSynthesisLoadOptions
 {
     /// <summary>The device the model runs on; null: <see cref="Device.Default"/>.</summary>
@@ -113,6 +252,55 @@ public sealed record SpeechSynthesisLoadOptions
     /// does not train refuses it.
     /// </summary>
     public bool Training { get; init; }
+
+    /// <summary>How the projection weights are held (as stored, float32, bfloat16), as <see cref="SpeechModelOptions.Weights"/>; as stored: the family's own way.</summary>
+    public EncoderWeights Weights { get; init; } = EncoderWeights.AsStored;
+
+    /// <summary>
+    /// The registered packed format or element type (<see cref="PackedWeightFormats.Get"/>: int8, fp8, an app's own) the
+    /// projection weights are stored in once read, over <see cref="Weights"/>; null keeps <see cref="Weights"/>. They are
+    /// fixed then: leave it out to train the model.
+    /// </summary>
+    public string? WeightType { get; init; }
+
+    /// <summary>The key/value cache format of a family that writes sound step by step.</summary>
+    public KeyValueFormat Cache { get; init; } = KeyValueFormat.Float32;
+
+    /// <summary>
+    /// The cache stored by a layout, over <see cref="Cache"/>: any registered format or element type
+    /// (<see cref="KeyValueLayouts.Get"/>, <see cref="KeyValueLayouts.For(ElementType)"/>), or one of your own. Null takes <see cref="Cache"/>.
+    /// </summary>
+    public IKeyValueLayout? CacheLayout { get; init; }
+
+    /// <summary>The layout the cache is stored by: <see cref="CacheLayout"/>, else <see cref="Cache"/>'s.</summary>
+    public IKeyValueLayout Layout => CacheLayout ?? KeyValueLayouts.For(Cache);
+
+    /// <summary>The settings given here that not every family can follow.</summary>
+    public SynthesisLoadSettings Asked => (Weights == EncoderWeights.AsStored && WeightType is null ? SynthesisLoadSettings.None : SynthesisLoadSettings.Weights)
+        | (Cache == KeyValueFormat.Float32 && CacheLayout is null ? SynthesisLoadSettings.None : SynthesisLoadSettings.Cache);
+
+    /// <summary>Refuses what <paramref name="family"/> does not do of what is asked here (<see cref="ISpeechSynthesisFamily.LoadSettings"/>).</summary>
+    /// <exception cref="NotSupportedException">The family does not hold its weights or a cache as asked, or the options ask to train weights that are fixed; the message names both.</exception>
+    public void RequireSupported(ISpeechSynthesisFamily family)
+    {
+        ArgumentNullException.ThrowIfNull(family);
+        var missing = Asked & ~family.LoadSettings;
+        if ((missing & SynthesisLoadSettings.Weights) != 0)
+        {
+            throw new NotSupportedException($"Speech synthesis family '{family.Name}' holds its weights in one way only: leave out "
+                + (WeightType is { } type ? $"SpeechSynthesisLoadOptions.WeightType ('{type}')." : $"SpeechSynthesisLoadOptions.Weights ({Weights})."));
+        }
+
+        if ((missing & SynthesisLoadSettings.Cache) != 0)
+        {
+            throw new NotSupportedException($"Speech synthesis family '{family.Name}' has no key/value cache to choose a format for: leave out SpeechSynthesisLoadOptions.{(CacheLayout is null ? nameof(Cache) : nameof(CacheLayout))}.");
+        }
+
+        if (Training && WeightType is { } packed)
+        {
+            throw new NotSupportedException($"Weights stored as '{packed}' are fixed: leave out SpeechSynthesisLoadOptions.WeightType to train.");
+        }
+    }
 }
 
 /// <summary>
@@ -123,6 +311,12 @@ public interface ISpeechSynthesisFamily
 {
     /// <summary>The architecture name it is registered under.</summary>
     string Name { get; }
+
+    /// <summary>
+    /// The settings of <see cref="SpeechSynthesisLoadOptions"/> that only some families follow and this one does. None by
+    /// default: a family that says nothing is not asked for them (<see cref="SpeechSynthesisModels.Load"/> refuses).
+    /// </summary>
+    SynthesisLoadSettings LoadSettings => SynthesisLoadSettings.None;
 
     /// <summary>Reads the checkpoint (configuration, tokenizer, tensors) into a synthesizer on the options' device, to speak.</summary>
     /// <exception cref="InvalidDataException">A tensor or file is missing or disagrees with the configuration.</exception>
@@ -298,16 +492,16 @@ public static class SpeechSynthesisModels
 {
     /// <summary>
     /// Loads the model at <paramref name="path"/> (a folder with config.json and a checkpoint any registered
-    /// <see cref="CheckpointFormats"/> format opens) through the family config.json's "architectures" names.
+    /// <see cref="CheckpointFormats"/> format opens) through the family config.json's "architectures" names. A folder whose
+    /// config.json names none is read when a registered format's <see cref="ICheckpointFormat.Prepare"/> gives a folder that does.
     /// </summary>
     /// <exception cref="FileNotFoundException">There is no config.json.</exception>
     /// <exception cref="InvalidDataException">config.json names no architecture.</exception>
-    /// <exception cref="NotSupportedException">The architecture has no registered family.</exception>
-    /// <exception cref="NotSupportedException">The architecture has no registered family, or the options ask to train and its family does not train.</exception>
+    /// <exception cref="NotSupportedException">The architecture has no registered family, the options ask to train and its family does not train, or they ask to hold the weights or the cache as the family does not.</exception>
     public static ISpeechSynthesizer Load(string path, SpeechSynthesisLoadOptions? options = null)
     {
         options ??= new SpeechSynthesisLoadOptions();
-        return options.Training ? LoadForTraining(path, options) : Read(path, (family, checkpoint) => family.Read(checkpoint, options));
+        return options.Training ? LoadForTraining(path, options) : Read(path, options, (family, checkpoint) => family.Read(checkpoint, options));
     }
 
     /// <summary>
@@ -320,7 +514,7 @@ public static class SpeechSynthesisModels
     public static IAdversarialSpeechSynthesizer LoadForTraining(string path, SpeechSynthesisLoadOptions? options = null)
     {
         var training = (options ?? new SpeechSynthesisLoadOptions()) with { Training = true };
-        return Read(path, (family, checkpoint) => family is ITrainableSpeechSynthesisFamily trainable ? trainable.ReadForTraining(checkpoint, training)
+        return Read(path, training, (family, checkpoint) => family is ITrainableSpeechSynthesisFamily trainable ? trainable.ReadForTraining(checkpoint, training)
             : throw new NotSupportedException($"Speech synthesis family '{family.Name}' does not train against discriminators (it is no ITrainableSpeechSynthesisFamily): "
                 + "its models speak but are not trained here."));
     }
@@ -337,37 +531,49 @@ public static class SpeechSynthesisModels
     public static SpeechTextNeeds TextNeeds(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        string folder = Directory.Exists(path) ? path : CheckpointFormats.For(path).Prepare(path);
+        string folder = Prepared(path);
         var (config, architecture) = Config(folder);
         return SpeechSynthesisFamilies.For(architecture) is ITextFrontEndSynthesisFamily family ? family.TextNeeds(config, folder) : SpeechTextNeeds.None;
     }
 
     // The checkpoint at `path` read by the family its config.json names.
-    private static T Read<T>(string path, Func<ISpeechSynthesisFamily, SpeechSynthesisCheckpoint, T> read)
+    private static T Read<T>(string path, SpeechSynthesisLoadOptions options, Func<ISpeechSynthesisFamily, SpeechSynthesisCheckpoint, T> read)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         var format = CheckpointFormats.For(path);
         string folder = format.Prepare(path);
         var (config, architecture) = Config(folder);
         var family = SpeechSynthesisFamilies.For(architecture);
+        options.RequireSupported(family);
         using var tensors = format.Open(folder);
         return read(family, new SpeechSynthesisCheckpoint(architecture, config, tensors, folder, () => format.Open(folder), []));
     }
 
+    /// <summary>
+    /// The architecture the model at <paramref name="path"/> names, from its files alone: its config.json's ("architectures",
+    /// else "model_type"), or the one a registered <see cref="CheckpointFormats"/> format's <see cref="ICheckpointFormat.Prepare"/>
+    /// supplies when config.json leaves it out; null when neither names one.
+    /// </summary>
+    /// <exception cref="NotSupportedException">config.json names none and no registered format reads the path.</exception>
+    public static string? Architecture(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        string folder = Prepared(path);
+        return File.Exists(Path.Combine(folder, "config.json")) ? ModelFolder.Architecture(ModelFolder.Config(folder)) : null;
+    }
+
+    // The folder whose config.json names the architecture: the path itself when it does, else the one its checkpoint format prepares.
+    private static string Prepared(string path) => Directory.Exists(path) && Named(path) ? path : CheckpointFormats.For(path).Prepare(path);
+
+    // Whether the folder's config.json names an architecture.
+    private static bool Named(string folder) => File.Exists(Path.Combine(folder, "config.json")) && ModelFolder.Architecture(ModelFolder.Config(folder)) is not null;
+
     // config.json of `folder` and the architecture it names ("architectures", else "model_type").
     private static (JsonObject Config, string Architecture) Config(string folder)
     {
-        string configPath = Path.Combine(folder, "config.json");
-        if (!File.Exists(configPath))
-        {
-            throw new FileNotFoundException($"{folder} has no config.json.", configPath);
-        }
-
-        var config = JsonNode.Parse(File.ReadAllText(configPath), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip })?.AsObject()
-            ?? throw new InvalidDataException($"{configPath} is not a JSON object.");
-        string architecture = config["architectures"] is JsonArray { Count: > 0 } a && a[0] is JsonValue v && v.TryGetValue(out string? name) && name.Length > 0 ? name
-            : config["model_type"]?.GetValue<string>() ?? throw new InvalidDataException($"{configPath} names no architecture (\"architectures\" or \"model_type\").");
-        return (config, architecture);
+        var config = ModelFolder.Config(folder);
+        return (config, ModelFolder.Architecture(config) ?? throw new InvalidDataException($"{Path.Combine(folder, "config.json")} names no architecture (\"architectures\" or \"model_type\"): "
+            + "a plug-in whose models leave it out registers a CheckpointFormats format whose Prepare gives a folder that names it."));
     }
 
     /// <summary>

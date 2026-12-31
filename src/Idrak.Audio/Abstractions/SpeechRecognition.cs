@@ -88,7 +88,32 @@ public sealed record TranscriptionOptions
 
     /// <summary>Apply the family's lists of tokens never chosen (its suppress_tokens); off, the model's raw choices.</summary>
     public bool SuppressTokens { get; init; } = true;
+
+    /// <summary>
+    /// Give the time of each word (<see cref="TranscriptSegment.Words"/>), from where the model read it in the sound. A
+    /// family whose reading does not tell refuses (<see cref="ISpeechRecognizer.GivesWordTimes"/>); times are never made up.
+    /// </summary>
+    public bool WordTimes { get; init; }
+
+    /// <summary>Refuses what <paramref name="recognizer"/> does not do of what is asked here (<see cref="WordTimes"/>). A recognizer calls it before it reads.</summary>
+    /// <exception cref="NotSupportedException">The family does not do what a setting asks; the message names both.</exception>
+    public void RequireSupported(ISpeechRecognizer recognizer)
+    {
+        ArgumentNullException.ThrowIfNull(recognizer);
+        if (WordTimes && !recognizer.GivesWordTimes)
+        {
+            throw new NotSupportedException($"Speech family '{recognizer.Family}' does not tell when each word was said: leave out TranscriptionOptions.WordTimes "
+                + "(the segments' times stay), or read with a family that does.");
+        }
+    }
 }
+
+/// <summary>One word of a transcription and when it was said.</summary>
+/// <param name="Start">Where it starts in the sound, seconds.</param>
+/// <param name="End">Where it ends, seconds.</param>
+/// <param name="Text">The word as the segment's text writes it, with the punctuation that touches it, without the space around it.</param>
+/// <param name="AverageLogProb">The mean log-probability of its tokens (how sure the model was).</param>
+public sealed record TranscriptWord(double Start, double End, string Text, float AverageLogProb);
 
 /// <summary>One stretch of a transcription.</summary>
 /// <param name="Start">Where it starts in the sound, seconds.</param>
@@ -96,7 +121,14 @@ public sealed record TranscriptionOptions
 /// <param name="Text">What was said.</param>
 /// <param name="AverageLogProb">The mean log-probability of its tokens (how sure the model was).</param>
 /// <param name="Tokens">Its tokens as the model gave them (timestamp and special tokens included).</param>
-public sealed record TranscriptSegment(double Start, double End, string Text, float AverageLogProb, IReadOnlyList<int> Tokens);
+public sealed record TranscriptSegment(double Start, double End, string Text, float AverageLogProb, IReadOnlyList<int> Tokens)
+{
+    /// <summary>
+    /// Its words with their times, in order, from the sound's start as <see cref="Start"/> is; null unless they were asked for
+    /// (<see cref="TranscriptionOptions.WordTimes"/>).
+    /// </summary>
+    public IReadOnlyList<TranscriptWord>? Words { get; init; }
+}
 
 /// <summary>What <see cref="ISpeechRecognizer.Transcribe"/> gives.</summary>
 /// <param name="Text">The whole text, the segments' joined.</param>
@@ -135,6 +167,12 @@ public interface ISpeechRecognizer : IDisposable
 
     /// <summary>The language codes the model knows (empty when it has no notion of language).</summary>
     IReadOnlySet<string> Languages { get; }
+
+    /// <summary>The family's name, as a refusal gives it; the type's name unless the family says its own.</summary>
+    string Family => GetType().Name;
+
+    /// <summary>Whether it can tell when each word was said (<see cref="TranscriptionOptions.WordTimes"/>); not by default.</summary>
+    bool GivesWordTimes => false;
 
     /// <summary>Transcribes <paramref name="audio"/> (any rate or channels: mixed to one and resampled to the model's).</summary>
     Transcription Transcribe(AudioData audio, TranscriptionOptions? options = null, IProgress<TranscriptionProgress>? progress = null, CancellationToken cancellationToken = default);

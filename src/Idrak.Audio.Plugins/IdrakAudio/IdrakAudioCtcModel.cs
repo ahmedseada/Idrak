@@ -66,6 +66,13 @@ public sealed class IdrakAudioCtcModel : ICtcSpeechModel
     public IReadOnlySet<string> Languages { get; } = new HashSet<string>();
 
     /// <inheritdoc />
+    public string Family => IdrakAudioFamily.Architecture;
+
+    /// <inheritdoc />
+    /// <remarks>From the best path of the labels through the steps' log-probabilities (<see cref="WordTimes.FromCtc"/>).</remarks>
+    public bool GivesWordTimes => true;
+
+    /// <inheritdoc />
     public int StepsFor(int frames) => Config.StepsFor(frames);
 
     /// <inheritdoc />
@@ -136,7 +143,8 @@ public sealed class IdrakAudioCtcModel : ICtcSpeechModel
         _transcriber.TranscribeStream(chunks, options, cancellationToken);
 
     // One stretch's features read: the encoder, a log-softmax and the CTC decoder (greedy, or "beam" above one beam).
-    private (int[] Labels, float Score) Read(Tensor features, TranscriptionOptions options, ref TimeSpan encoder, ref TimeSpan decoder)
+    private (int[] Labels, float Score, IReadOnlyList<TranscriptWord>? Words) Read(Tensor features, double start, double end, TranscriptionOptions options, ref TimeSpan encoder,
+        ref TimeSpan decoder)
     {
         var clock = Stopwatch.StartNew();
         int frames = features.Shape[1];
@@ -147,8 +155,11 @@ public sealed class IdrakAudioCtcModel : ICtcSpeechModel
         clock.Restart();
         var decodeOptions = new CtcDecodeOptions { Blank = Blank, BeamWidth = Math.Max(1, options.Beams) };
         var best = CtcDecoders.Decode(read.AsMemory(0, steps * Classes), steps, Classes, options.Beams > 1 ? CtcDecoders.Beam : CtcDecoders.Greedy, decodeOptions)[0];
+        // A step's frames: each of the subsampling's layers halves them.
+        var words = options.WordTimes ? WordTimes.FromCtc(read.AsSpan(0, steps * Classes), steps, Classes, best.Labels, Blank,
+            (double)(Features.Options.HopSize << Config.SubsampleLayers) / Features.Options.SampleRate, start, end, labels => Text(labels)) : null;
         decoder += clock.Elapsed;
-        return (best.Labels, best.LogProbability / Math.Max(1, steps));
+        return (best.Labels, best.LogProbability / Math.Max(1, steps), words);
     }
 
     /// <inheritdoc />

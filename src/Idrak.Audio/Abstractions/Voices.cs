@@ -19,6 +19,12 @@ public static class VoiceKinds
 
     /// <summary>A synthesizer fine-tuned on a person's recordings: voice.json's "checkpoint" is the model folder, relative to the voice's.</summary>
     public const string Checkpoint = "checkpoint";
+
+    /// <summary>
+    /// A person's clips with what is said in them, an embedding, or both, handed to a synthesizer that speaks in a voice it is
+    /// given (<see cref="VoiceReference"/>): no speech is converted afterwards.
+    /// </summary>
+    public const string Reference = "reference";
 }
 
 /// <summary>Who agreed to their voice being installed, to what, and when: stored in voice.json, shown with the voice. The library records it and cannot verify it.</summary>
@@ -32,7 +38,11 @@ public sealed record VoiceConsent(string Speaker, string Statement, DateTimeOffs
 /// <param name="Sha256">The SHA-256 of the file's bytes (lower-case hex).</param>
 /// <param name="Seconds">Its length after trimming, in seconds.</param>
 /// <param name="Agreement">The cosine of its own embedding with the voice's (1 for a single clip): a clip far below the others is another speaker or noise.</param>
-public sealed record VoiceClip(string File, string Sha256, double Seconds, float Agreement);
+public sealed record VoiceClip(string File, string Sha256, double Seconds, float Agreement)
+{
+    /// <summary>What is said in it (voice.json's "transcript"), or null when it was not given.</summary>
+    public string? Transcript { get; init; }
+}
 
 /// <summary>
 /// An installed voice: its name, kind (<see cref="VoiceKinds"/>), languages, the folder it lives in, and its voice.json
@@ -64,8 +74,11 @@ public sealed record VoiceProfile(string Name, string Kind, IReadOnlyList<string
     /// <summary>The clips the voice was made from (empty for a voice made otherwise).</summary>
     public IReadOnlyList<VoiceClip> Clips => Manifest["clips"] is JsonArray clips
         ? [.. clips.OfType<JsonObject>().Select(c => new VoiceClip(c["file"]?.GetValue<string>() ?? "", c["sha256"]?.GetValue<string>() ?? "",
-            c["seconds"]?.GetValue<double>() ?? 0, (float)(c["agreement"]?.GetValue<double>() ?? 1)))]
+            c["seconds"]?.GetValue<double>() ?? 0, (float)(c["agreement"]?.GetValue<double>() ?? 1)) { Transcript = c["transcript"]?.GetValue<string>() })]
         : [];
+
+    /// <summary>Whether the clips themselves are kept with the voice (voice.json's "clipsKept").</summary>
+    public bool ClipsKept => Manifest["clipsKept"]?.GetValue<bool>() ?? false;
 }
 
 /// <summary>
@@ -74,7 +87,7 @@ public sealed record VoiceProfile(string Name, string Kind, IReadOnlyList<string
 /// </summary>
 public interface ISpeakerEncoder : IDisposable
 {
-    /// <summary>The family name it is registered under in <see cref="VoiceConverters"/> (stored in voice.json, so a voice is used with the encoder that made it).</summary>
+    /// <summary>The family name it is registered under in <see cref="SpeakerEncoders"/> or <see cref="VoiceConverters"/> (stored in voice.json, so a voice is used with the encoder that made it).</summary>
     string Name { get; }
 
     /// <summary>The rate it reads sound at (clips at another rate are resampled).</summary>
@@ -267,6 +280,12 @@ public sealed record VoiceAddOptions
 
     /// <summary>Copy the clips into the voice's clips/ folder (they hold the person's recordings, so off unless asked).</summary>
     public bool KeepClips { get; init; }
+
+    /// <summary>
+    /// What is said in each clip, in the clips' order (null for one that is not known; empty: none given), stored with the
+    /// voice: a synthesizer that speaks in a voice it is given may need it (<see cref="VoiceReferences.ClipWithTranscript"/>).
+    /// </summary>
+    public IReadOnlyList<string?> Transcripts { get; init; } = [];
 
     /// <summary>Cut the silence before and after each clip before embedding it.</summary>
     public bool TrimSilence { get; init; } = true;

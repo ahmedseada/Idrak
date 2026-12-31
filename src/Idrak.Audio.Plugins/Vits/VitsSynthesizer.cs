@@ -153,6 +153,9 @@ public sealed class VitsSynthesizer : IPartFreezingSynthesizer
     /// </summary>
     public IReadOnlyList<string> Voices => _voices;
 
+    /// <inheritdoc />
+    public string Family => VitsSpeechFamily.Architecture;
+
     /// <summary>
     /// The speakers' names beside config.json: a JSON array in index order (<c>["p225", "p226"]</c>) or an object of
     /// names and indices (<c>{"p225": 0}</c>); speakers it leaves out keep their indices.
@@ -212,6 +215,7 @@ public sealed class VitsSynthesizer : IPartFreezingSynthesizer
         ArgumentNullException.ThrowIfNull(text);
         ObjectDisposedException.ThrowIf(_disposed, this);
         options ??= new SpeechSynthesisOptions();
+        options.RequireSupported(this);
         Device.Backend.ResetPeakMemoryUsage();
         long started = Stopwatch.GetTimestamp();
         var pieces = SplitText(text, options.MaxCharacters);
@@ -265,6 +269,7 @@ public sealed class VitsSynthesizer : IPartFreezingSynthesizer
         ArgumentNullException.ThrowIfNull(text);
         ObjectDisposedException.ThrowIf(_disposed, this);
         options ??= new SpeechSynthesisOptions();
+        options.RequireSupported(this);
         var pieces = SplitText(text, options.MaxCharacters);
         int index = 0;
         foreach (var piece in pieces)
@@ -288,6 +293,7 @@ public sealed class VitsSynthesizer : IPartFreezingSynthesizer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         options ??= new SpeechSynthesisOptions();
+        options.RequireSupported(this);
         var (samples, durations, _, _) = SynthesizeCore(ids.ToArray(), options, options.Seed);
         return (new AudioData(samples, 1, SampleRate), durations);
     }

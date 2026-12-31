@@ -59,6 +59,11 @@ internal sealed partial class TranscribeCommand : Command
           -l, --language CODE    the spoken language (en, ar, ...; default: detected by the model when it can)
               --task T           transcribe (default) or translate (into the family's target language)
               --timestamps       segments with the model's times
+              --word-times       each word with its time, for a model that tells (a CTC model does; another is refused):
+                                 a line a word as text, "words" in JSON, a cue a word in subtitles
+              --cue-words N      subtitles cut between words: at most N words a cue (asks for the words' times)
+              --cue-characters N  at most N characters a cue
+              --cue-seconds S    at most S seconds a cue
               --beam N           beams kept while decoding (1, the default: greedy)
               --length-penalty P the beam search's length penalty (default 1)
               --max-tokens N     new tokens at most per segment (default: the model's longest)
@@ -111,6 +116,7 @@ internal sealed partial class TranscribeCommand : Command
           idrak transcribe ./whisper-small lecture.flac -l ar --timestamps -o lecture.srt
           idrak transcribe ./whisper-small recordings/ -o texts/ --format vtt -d cuda
           idrak transcribe ./whisper-small talk.wav --beam 4 -j -v
+          idrak transcribe ./my-ctc-model talk.wav --cue-words 6 --cue-seconds 3 -o talk.srt
           cat talk.wav | idrak transcribe ./whisper-small -
           idrak transcribe ./whisper-small --live -l ar -o live.srt
           ffmpeg -f dshow -i audio="Microphone" -ac 1 -ar 16000 -f s16le - | idrak transcribe ./whisper-small --live -
@@ -124,11 +130,11 @@ internal sealed partial class TranscribeCommand : Command
         "--language", "--task", "--beam", "--length-penalty", "--max-tokens", "--chunk-seconds", "--overlap-seconds", "--prompt", "--temperature", "--batch",
         "--memory-fraction", "--weights", "--kv", "--out", "--fallback", "--best-of", "--compression-ratio-threshold", "--logprob-threshold", "--no-speech-threshold",
         "--capture", "--input", "--input-rate", "--input-channels", "--input-format", "--step", "--window", "--silence", "--silence-db", "--silence-floor-db",
-        "--agreement", "--commit", "--min-speech", "--audio-clean",
+        "--agreement", "--commit", "--min-speech", "--audio-clean", "--cue-words", "--cue-characters", "--cue-seconds",
     ];
 
     public override IReadOnlyCollection<string> Flags { get; } =
-        ["--timestamps", "--no-carry", "--bf16", "--no-bf16", "--no-timestamp-rules", "--no-suppress", "--no-warm", "--no-fallback", "--keep-silence", "--live", "--list-inputs", "--every-step"];
+        ["--timestamps", "--word-times", "--no-carry", "--bf16", "--no-bf16", "--no-timestamp-rules", "--no-suppress", "--no-warm", "--no-fallback", "--keep-silence", "--live", "--list-inputs", "--every-step"];
 
     /// <summary>
     /// The command's defaults: the library's, with OpenAI Whisper's guards on (the temperature fallback and the
@@ -168,7 +174,8 @@ internal sealed partial class TranscribeCommand : Command
         string? output = context.Option("--out");
         bool toFolder = output is not null && (files.Count > 1 || Directory.Exists(output) || Path.EndsInDirectorySeparator(output) || Path.GetExtension(output).Length == 0);
         string format = Format(context, output, toFolder);
-        var options = Options(context, format);
+        var cues = Cues(context, format);
+        var options = Options(context, format) with { WordTimes = context.Flag("--word-times") || cues.ByWords };
         var (clean, cleanSource) = AudioFiles.AudioClean(context, AudioFiles.AudioCleanVariable);
         var modelOptions = LoadOptions(context);
         var choice = ModelChoices.Choose(context, name);
@@ -208,7 +215,7 @@ internal sealed partial class TranscribeCommand : Command
 
                     var json = TranscriptionJson(file, result);
                     results.Add((JsonNode)json);
-                    string content = Render(format, result, json);
+                    string content = Render(format, result, json, cues);
                     if (output is not null)
                     {
                         string path = toFolder ? Path.Combine(output, $"{(file == AudioFiles.StandardInputName ? "stdin" : Path.GetFileNameWithoutExtension(file))}.{Extension(format)}") : output;
@@ -253,7 +260,34 @@ internal sealed partial class TranscribeCommand : Command
         {
             return ImageModelFiles.Refuse(context, e);
         }
+        catch (NotSupportedException e) when (options.WordTimes && e.Message.Contains("TranscriptionOptions.WordTimes", StringComparison.Ordinal))
+        {
+            context.Error(e.Message.Replace("TranscriptionOptions.WordTimes", cues.ByWords && !context.Flag("--word-times") ? "--cue-words, --cue-characters and --cue-seconds" : "--word-times",
+                StringComparison.Ordinal));
+            return ExitCodes.Failed;
+        }
     }
+
+    // How subtitles are cut: by the --cue options; with --word-times alone a cue a word; else a cue a segment.
+    private static SubtitleOptions Cues(CommandContext context, string format)
+    {
+        var cues = new SubtitleOptions
+        {
+            MaxWords = Whole(context, "--cue-words"),
+            MaxCharacters = Whole(context, "--cue-characters"),
+            MaxSeconds = AudioFiles.OptionalNumber(context, "--cue-seconds", 0.001) ?? 0,
+        };
+        bool subtitles = format is "srt" or "vtt";
+        if (cues.ByWords && !subtitles)
+        {
+            throw new UsageException(Messages.T("--cue-words, --cue-characters and --cue-seconds cut subtitles: give --format srt or vtt."));
+        }
+
+        return subtitles && !cues.ByWords && context.Flag("--word-times") ? cues with { MaxWords = 1 } : cues;
+    }
+
+    private static int Whole(CommandContext context, string option) => context.Option(option) is null ? 0
+        : context.IntOption(option, 0) is > 0 and var value ? value : throw new UsageException($"{option} needs a whole number above 0.");
 
     // The format: --format, else -j's json, else -o FILE's extension, else text.
     private static string Format(CommandContext context, string? output, bool toFolder)
@@ -341,7 +375,7 @@ internal sealed partial class TranscribeCommand : Command
 
     // How the weights are held: the checkpoint's own way, one of the three precisions read straight from it, or any other
     // registered packed format or element type, stored in it once read.
-    private static (EncoderWeights Weights, string? Type) Weights(string? text)
+    internal static (EncoderWeights Weights, string? Type) Weights(string? text)
     {
         switch (text?.ToLowerInvariant())
         {
@@ -427,11 +461,7 @@ internal sealed partial class TranscribeCommand : Command
         ["file"] = file,
         ["text"] = t.Text.Trim(),
         ["language"] = t.Language,
-        ["segments"] = new JsonArray([.. t.Segments.Select(s => (JsonNode)new JsonObject
-        {
-            ["start"] = Math.Round(s.Start, 3), ["end"] = Math.Round(s.End, 3), ["text"] = s.Text.Trim(), ["avg_logprob"] = s.AverageLogProb,
-            ["tokens"] = new JsonArray([.. s.Tokens.Select(id => (JsonNode)id)]),
-        })]),
+        ["segments"] = new JsonArray([.. t.Segments.Select(s => (JsonNode)SegmentJson(s))]),
         ["stats"] = new JsonObject
         {
             ["audio_seconds"] = Math.Round(t.Stats.AudioDuration.TotalSeconds, 4),
@@ -445,12 +475,33 @@ internal sealed partial class TranscribeCommand : Command
         },
     };
 
+    // A segment, with its words when they were asked for.
+    private static JsonObject SegmentJson(TranscriptSegment s)
+    {
+        var json = new JsonObject
+        {
+            ["start"] = Math.Round(s.Start, 3), ["end"] = Math.Round(s.End, 3), ["text"] = s.Text.Trim(), ["avg_logprob"] = s.AverageLogProb,
+            ["tokens"] = new JsonArray([.. s.Tokens.Select(id => (JsonNode)id)]),
+        };
+        if (s.Words is { } words)
+        {
+            json["words"] = new JsonArray([.. words.Select(w => (JsonNode)new JsonObject
+            {
+                ["start"] = Math.Round(w.Start, 3), ["end"] = Math.Round(w.End, 3), ["text"] = w.Text, ["avg_logprob"] = w.AverageLogProb,
+            })]);
+        }
+
+        return json;
+    }
+
     // The result in its format.
-    private static string Render(string format, Transcription t, JsonObject json) => format switch
+    private static string Render(string format, Transcription t, JsonObject json, SubtitleOptions cues) => format switch
     {
         "json" => json.ToJsonString(CommandContext.JsonOutput) + "\n",
-        "srt" => Subtitles.Srt(t),
-        "vtt" => Subtitles.Vtt(t),
+        "srt" => Subtitles.Render(t, vtt: false, cues),
+        "vtt" => Subtitles.Render(t, vtt: true, cues),
+        _ when t.Segments.Any(s => s.Words is not null) => string.Concat(t.Segments.SelectMany(s => s.Words ?? [])
+            .Select(w => $"{Subtitles.Timestamp(w.Start, vtt: true)} --> {Subtitles.Timestamp(w.End, vtt: true)}  {w.Text}\n")),
         _ => t.Text.Trim() + "\n",
     };
 

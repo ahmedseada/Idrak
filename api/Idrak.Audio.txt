@@ -596,6 +596,10 @@ public interface Idrak.Audio.Abstractions.IPretrainedAudio
 
 public interface Idrak.Audio.Abstractions.IRecordingAudioProcessor : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind, Idrak.Audio.Abstractions.IAudioProcessor
 
+public interface Idrak.Audio.Abstractions.IReferenceVoiceStore : Idrak.Audio.Abstractions.IVoiceStore
+  public Idrak.Audio.Abstractions.VoiceProfile AddReference(string name, System.Collections.Generic.IReadOnlyList<string> clips, Idrak.Audio.Abstractions.ISpeakerEncoder? encoder, Idrak.Audio.Abstractions.VoiceAddOptions options, System.Threading.CancellationToken cancellationToken = default)
+  public Idrak.Audio.Abstractions.VoiceReference ReadReference(Idrak.Audio.Abstractions.VoiceProfile voice)
+
 public interface Idrak.Audio.Abstractions.ISequenceSpeechModel : Idrak.Audio.Abstractions.ISpeechRecognizer, Idrak.Audio.Abstractions.ITrainableSpeechModel, System.IDisposable
   public Idrak.Abstraction.Tensor Encode(Idrak.Abstraction.Tensor features, System.Collections.Generic.IReadOnlyList<int> frames, Idrak.Audio.Abstractions.SpeechForwardOptions? options = null)
   public Idrak.Abstraction.Tensor Head(Idrak.Abstraction.Tensor hidden)
@@ -610,6 +614,23 @@ public interface Idrak.Audio.Abstractions.ISequenceSpeechModel : Idrak.Audio.Abs
 public interface Idrak.Audio.Abstractions.ISoundAugmentation : Idrak.Abstraction.IKind, Idrak.Audio.Abstractions.IAudioAugmentation
   public Idrak.Audio.Abstractions.AudioData Augment(Idrak.Audio.Abstractions.AudioData audio, System.Random random, Idrak.Audio.Abstractions.AudioAugmentationOptions options)
 
+public interface Idrak.Audio.Abstractions.ISoundCodeDecoder : System.IDisposable
+  public (default) double FrameRate { get; }
+  public (default) int Codebooks { get; }
+  public Idrak.Abstraction.Device Device { get; }
+  public Idrak.Audio.Abstractions.AudioData Decode(System.ReadOnlySpan<int> codes, System.Threading.CancellationToken cancellationToken = default)
+  public System.Collections.Generic.IReadOnlyList<int> CodebookSizes { get; }
+  public int LeftContextFrames { get; }
+  public int RightContextFrames { get; }
+  public int SampleRate { get; }
+  public int SamplesPerFrame { get; }
+  public string Name { get; }
+
+public interface Idrak.Audio.Abstractions.ISoundCodeFamily
+  public Idrak.Audio.Abstractions.ISoundCodeDecoder Read(Idrak.Audio.Abstractions.SoundCodeCheckpoint checkpoint, Idrak.Audio.Abstractions.SoundCodeLoadOptions options)
+  public bool Recognizes(System.Text.Json.Nodes.JsonObject config)
+  public string Name { get; }
+
 public interface Idrak.Audio.Abstractions.ISpeakerEncoder : System.IDisposable
   public Idrak.Abstraction.Device Device { get; }
   public float[] Embed(System.Collections.Generic.IReadOnlyList<Idrak.Audio.Abstractions.AudioData> clips, System.Threading.CancellationToken cancellationToken = default)
@@ -617,6 +638,11 @@ public interface Idrak.Audio.Abstractions.ISpeakerEncoder : System.IDisposable
   public int SampleRate { get; }
   public string Name { get; }
   public string? Folder { get; }
+
+public interface Idrak.Audio.Abstractions.ISpeakerEncoderFamily
+  public Idrak.Audio.Abstractions.ISpeakerEncoder Read(Idrak.Audio.Abstractions.SpeakerEncoderCheckpoint checkpoint, Idrak.Audio.Abstractions.SpeakerEncoderLoadOptions options)
+  public bool Recognizes(System.Text.Json.Nodes.JsonObject config)
+  public string Name { get; }
 
 public interface Idrak.Audio.Abstractions.ISpeechFamily
   public Idrak.Audio.Abstractions.ISpeechRecognizer Read(Idrak.Audio.Abstractions.SpeechCheckpoint checkpoint)
@@ -629,6 +655,8 @@ public interface Idrak.Audio.Abstractions.ISpeechReader : System.IDisposable
   public int Count { get; }
 
 public interface Idrak.Audio.Abstractions.ISpeechRecognizer : System.IDisposable
+  public (default) bool GivesWordTimes { get; }
+  public (default) string Family { get; }
   public Idrak.Abstraction.Device Device { get; }
   public Idrak.Audio.Abstractions.Transcription Transcribe(Idrak.Audio.Abstractions.AudioData audio, Idrak.Audio.Abstractions.TranscriptionOptions? options = null, System.IProgress<Idrak.Audio.Abstractions.TranscriptionProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default)
   public System.Collections.Generic.IAsyncEnumerable<Idrak.Audio.Abstractions.TranscriptSegment> TranscribeStream(System.Collections.Generic.IAsyncEnumerable<Idrak.Audio.Abstractions.AudioData> chunks, Idrak.Audio.Abstractions.TranscriptionOptions? options = null, System.Threading.CancellationToken cancellationToken = default)
@@ -640,6 +668,7 @@ public interface Idrak.Audio.Abstractions.ISpeechSource
   public string Summary { get; }
 
 public interface Idrak.Audio.Abstractions.ISpeechSynthesisFamily
+  public (default) Idrak.Audio.Abstractions.SynthesisLoadSettings LoadSettings { get; }
   public Idrak.Audio.Abstractions.ISpeechSynthesizer Read(Idrak.Audio.Abstractions.SpeechSynthesisCheckpoint checkpoint, Idrak.Audio.Abstractions.SpeechSynthesisLoadOptions options)
   public string Name { get; }
 
@@ -652,6 +681,11 @@ public interface Idrak.Audio.Abstractions.ISpeechSynthesisObjective
 
 public interface Idrak.Audio.Abstractions.ISpeechSynthesizer : System.IDisposable
   public (Idrak.Audio.Abstractions.AudioData, Idrak.Audio.Abstractions.SynthesisStats) Speak(string text, Idrak.Audio.Abstractions.SpeechSynthesisOptions? options = null, System.Threading.CancellationToken cancellationToken = default)
+  public (default) Idrak.Audio.Abstractions.SpeakingSettings Settings { get; }
+  public (default) Idrak.Audio.Abstractions.VoiceReferences References { get; }
+  public (default) System.Collections.Generic.IReadOnlyCollection<string> Languages { get; }
+  public (default) string Family { get; }
+  public (default) string? ReferenceEncoder { get; }
   public Idrak.Abstraction.Device Device { get; }
   public System.Collections.Generic.IAsyncEnumerable<Idrak.Audio.Abstractions.AudioData> SpeakStream(string text, Idrak.Audio.Abstractions.SpeechSynthesisOptions? options = null, System.Threading.CancellationToken cancellationToken = default)
   public System.Collections.Generic.IReadOnlyList<string> Voices { get; }
@@ -785,6 +819,64 @@ public abstract class Idrak.Audio.Abstractions.PretrainedAudio : Idrak.Audio.Abs
   public override string ToString()
   public virtual string Describe()
 
+public sealed record Idrak.Audio.Abstractions.SoundCodeCheckpoint : System.IEquatable<Idrak.Audio.Abstractions.SoundCodeCheckpoint>
+  public Idrak.Abstraction.Formats.ITensorStore Tensors { get; init; }
+  public SoundCodeCheckpoint(System.Text.Json.Nodes.JsonObject Config, Idrak.Abstraction.Formats.ITensorStore Tensors, string Folder, System.Collections.Generic.List<string> Notes)
+  public System.Collections.Generic.List<string> Notes { get; init; }
+  public System.Text.Json.Nodes.JsonObject Config { get; init; }
+  public string Folder { get; init; }
+
+public static class Idrak.Audio.Abstractions.SoundCodeDecoders
+  public static Idrak.Audio.Abstractions.AudioData Decode(Idrak.Audio.Abstractions.ISoundCodeDecoder decoder, System.ReadOnlySpan<int> codes, double pieceSeconds, System.Threading.CancellationToken cancellationToken = default)
+  public static Idrak.Audio.Abstractions.ISoundCodeDecoder Load(string path, Idrak.Audio.Abstractions.SoundCodeLoadOptions? options = null)
+  public static Idrak.Audio.Abstractions.ISoundCodeFamily Get(string name)
+  public static Idrak.Audio.Abstractions.ISoundCodeFamily? Default(string name)
+  public static Idrak.Audio.Abstractions.ISoundCodeFamily? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string? Origin(string name)
+  public static void Register(Idrak.Audio.Abstractions.ISoundCodeFamily family)
+
+public sealed record Idrak.Audio.Abstractions.SoundCodeLoadOptions : System.IEquatable<Idrak.Audio.Abstractions.SoundCodeLoadOptions>
+  public Idrak.Abstraction.Device? Device { get; init; }
+  public SoundCodeLoadOptions()
+  public string? Family { get; init; }
+
+public sealed class Idrak.Audio.Abstractions.SoundCodeStream
+  public Idrak.Audio.Abstractions.AudioData? Append(System.ReadOnlySpan<int> codes, System.Threading.CancellationToken cancellationToken = default)
+  public Idrak.Audio.Abstractions.AudioData? Finish(System.Threading.CancellationToken cancellationToken = default)
+  public SoundCodeStream(Idrak.Audio.Abstractions.ISoundCodeDecoder decoder, int pieceFrames, int? firstPieceFrames = null)
+  public long Frames { get; }
+
+public sealed record Idrak.Audio.Abstractions.SpeakerEncoderCheckpoint : System.IEquatable<Idrak.Audio.Abstractions.SpeakerEncoderCheckpoint>
+  public Idrak.Abstraction.Formats.ITensorStore Tensors { get; init; }
+  public SpeakerEncoderCheckpoint(System.Text.Json.Nodes.JsonObject Config, Idrak.Abstraction.Formats.ITensorStore Tensors, string Folder, System.Collections.Generic.List<string> Notes)
+  public System.Collections.Generic.List<string> Notes { get; init; }
+  public System.Text.Json.Nodes.JsonObject Config { get; init; }
+  public string Folder { get; init; }
+
+public sealed record Idrak.Audio.Abstractions.SpeakerEncoderLoadOptions : System.IEquatable<Idrak.Audio.Abstractions.SpeakerEncoderLoadOptions>
+  public Idrak.Abstraction.Device? Device { get; init; }
+  public SpeakerEncoderLoadOptions()
+  public string? Family { get; init; }
+
+public static class Idrak.Audio.Abstractions.SpeakerEncoders
+  public static Idrak.Audio.Abstractions.ISpeakerEncoder Load(string path, Idrak.Audio.Abstractions.SpeakerEncoderLoadOptions? options = null)
+  public static Idrak.Audio.Abstractions.ISpeakerEncoderFamily Get(string name)
+  public static Idrak.Audio.Abstractions.ISpeakerEncoderFamily? Default(string name)
+  public static Idrak.Audio.Abstractions.ISpeakerEncoderFamily? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string? Origin(string name)
+  public static void Register(Idrak.Audio.Abstractions.ISpeakerEncoderFamily family)
+
+[Flags] public enum Idrak.Audio.Abstractions.SpeakingSettings : int
+  Language = 1
+  Length = 8
+  None = 0
+  Sampling = 4
+  Style = 2
+
 public sealed record Idrak.Audio.Abstractions.SpeechCheckpoint : System.IEquatable<Idrak.Audio.Abstractions.SpeechCheckpoint>
   public Idrak.Abstraction.Formats.ITensorStore Tensors { get; init; }
   public Idrak.Audio.Abstractions.SpeechModelOptions Options { get; init; }
@@ -867,14 +959,22 @@ public static class Idrak.Audio.Abstractions.SpeechSynthesisFamilies
 
 public sealed record Idrak.Audio.Abstractions.SpeechSynthesisLoadOptions : System.IEquatable<Idrak.Audio.Abstractions.SpeechSynthesisLoadOptions>
   public Idrak.Abstraction.Device? Device { get; init; }
+  public Idrak.Abstraction.Generation.EncoderWeights Weights { get; init; }
+  public Idrak.Abstraction.Generation.IKeyValueLayout Layout { get; }
+  public Idrak.Abstraction.Generation.IKeyValueLayout? CacheLayout { get; init; }
+  public Idrak.Abstraction.Generation.KeyValueFormat Cache { get; init; }
+  public Idrak.Audio.Abstractions.SynthesisLoadSettings Asked { get; }
   public SpeechSynthesisLoadOptions()
   public bool Training { get; init; }
+  public string? WeightType { get; init; }
+  public void RequireSupported(Idrak.Audio.Abstractions.ISpeechSynthesisFamily family)
 
 public static class Idrak.Audio.Abstractions.SpeechSynthesisModels
   public static Idrak.Audio.Abstractions.IAdversarialSpeechSynthesizer LoadForTraining(string path, Idrak.Audio.Abstractions.SpeechSynthesisLoadOptions? options = null)
   public static Idrak.Audio.Abstractions.ISpeechSynthesizer Create(string folder, System.Text.Json.Nodes.JsonObject spec, Idrak.Abstraction.Generation.ITokenizer tokenizer, Idrak.Audio.SpeechCreateOptions? options = null)
   public static Idrak.Audio.Abstractions.ISpeechSynthesizer Load(string path, Idrak.Audio.Abstractions.SpeechSynthesisLoadOptions? options = null)
   public static Idrak.Audio.Abstractions.SpeechTextNeeds TextNeeds(string path)
+  public static string? Architecture(string path)
 
 public static class Idrak.Audio.Abstractions.SpeechSynthesisObjectives
   public const string Durations = "durations"
@@ -886,9 +986,13 @@ public static class Idrak.Audio.Abstractions.SpeechSynthesisObjectives
   public static void Register(Idrak.Audio.Abstractions.ISpeechSynthesisObjective objective)
 
 public sealed record Idrak.Audio.Abstractions.SpeechSynthesisOptions : System.IEquatable<Idrak.Audio.Abstractions.SpeechSynthesisOptions>
+  public Idrak.Abstraction.Generation.SamplingSettings? Sampling { get; init; }
+  public Idrak.Audio.Abstractions.SpeakingSettings Asked { get; }
   public Idrak.Audio.Abstractions.VoiceConversionOptions? Conversion { get; init; }
+  public Idrak.Audio.Abstractions.VoiceReference? Reference { get; init; }
   public SpeechSynthesisOptions()
   public double? DecoderSeconds { get; init; }
+  public double? MaxSeconds { get; init; }
   public float Rate { get; init; }
   public float? DurationNoiseScale { get; init; }
   public float? NoiseScale { get; init; }
@@ -896,9 +1000,12 @@ public sealed record Idrak.Audio.Abstractions.SpeechSynthesisOptions : System.IE
   public int Seed { get; init; }
   public int? SampleRate { get; init; }
   public string VoiceConversion { get; init; }
+  public string? Language { get; init; }
+  public string? Style { get; init; }
   public string? Vocoder { get; init; }
   public string? Voice { get; init; }
   public string? VoiceStore { get; init; }
+  public void RequireSupported(Idrak.Audio.Abstractions.ISpeechSynthesizer synthesizer)
 
 public sealed record Idrak.Audio.Abstractions.SpeechTextNeeds : System.IEquatable<Idrak.Audio.Abstractions.SpeechTextNeeds>
   public SpeechTextNeeds()
@@ -925,6 +1032,11 @@ public sealed record Idrak.Audio.Abstractions.SpeechUtterance : System.IEquatabl
   public string Audio { get; init; }
   public string Name { get; init; }
   public string Text { get; init; }
+
+[Flags] public enum Idrak.Audio.Abstractions.SynthesisLoadSettings : int
+  Cache = 2
+  None = 0
+  Weights = 1
 
 public sealed record Idrak.Audio.Abstractions.SynthesisStats : System.IEquatable<Idrak.Audio.Abstractions.SynthesisStats>
   public SynthesisStats(System.TimeSpan Text, System.TimeSpan Model, System.TimeSpan Vocoder, long PeakDeviceBytes, double RealTimeFactor, System.TimeSpan Conversion = default)
@@ -957,8 +1069,16 @@ public static class Idrak.Audio.Abstractions.TextRomanizers
   public static void Register(Idrak.Audio.Abstractions.ITextRomanizer romanizer)
 
 public sealed record Idrak.Audio.Abstractions.TranscriptSegment : System.IEquatable<Idrak.Audio.Abstractions.TranscriptSegment>
+  public System.Collections.Generic.IReadOnlyList<Idrak.Audio.Abstractions.TranscriptWord>? Words { get; init; }
   public System.Collections.Generic.IReadOnlyList<int> Tokens { get; init; }
   public TranscriptSegment(double Start, double End, string Text, float AverageLogProb, System.Collections.Generic.IReadOnlyList<int> Tokens)
+  public double End { get; init; }
+  public double Start { get; init; }
+  public float AverageLogProb { get; init; }
+  public string Text { get; init; }
+
+public sealed record Idrak.Audio.Abstractions.TranscriptWord : System.IEquatable<Idrak.Audio.Abstractions.TranscriptWord>
+  public TranscriptWord(double Start, double End, string Text, float AverageLogProb)
   public double End { get; init; }
   public double Start { get; init; }
   public float AverageLogProb { get; init; }
@@ -979,6 +1099,7 @@ public sealed record Idrak.Audio.Abstractions.TranscriptionOptions : System.IEqu
   public bool SuppressTokens { get; init; }
   public bool TimestampRules { get; init; }
   public bool Timestamps { get; init; }
+  public bool WordTimes { get; init; }
   public double ChunkSeconds { get; init; }
   public double MemoryFraction { get; init; }
   public double OverlapSeconds { get; init; }
@@ -996,6 +1117,7 @@ public sealed record Idrak.Audio.Abstractions.TranscriptionOptions : System.IEqu
   public string Task { get; init; }
   public string? Language { get; init; }
   public string? Prompt { get; init; }
+  public void RequireSupported(Idrak.Audio.Abstractions.ISpeechRecognizer recognizer)
 
 public sealed record Idrak.Audio.Abstractions.TranscriptionProgress : System.IEquatable<Idrak.Audio.Abstractions.TranscriptionProgress>
   public System.TimeSpan Elapsed { get; init; }
@@ -1030,6 +1152,7 @@ public static class Idrak.Audio.Abstractions.Vocoders
 public sealed record Idrak.Audio.Abstractions.VoiceAddOptions : System.IEquatable<Idrak.Audio.Abstractions.VoiceAddOptions>
   public Idrak.Audio.Abstractions.VoiceConsent? Consent { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Languages { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string?> Transcripts { get; init; }
   public VoiceAddOptions()
   public bool KeepClips { get; init; }
   public bool Overwrite { get; init; }
@@ -1054,6 +1177,7 @@ public sealed record Idrak.Audio.Abstractions.VoiceClip : System.IEquatable<Idra
   public float Agreement { get; init; }
   public string File { get; init; }
   public string Sha256 { get; init; }
+  public string? Transcript { get; init; }
 
 public sealed record Idrak.Audio.Abstractions.VoiceConsent : System.IEquatable<Idrak.Audio.Abstractions.VoiceConsent>
   public System.DateTimeOffset Agreed { get; init; }
@@ -1095,6 +1219,7 @@ public static class Idrak.Audio.Abstractions.VoiceConverters
 public static class Idrak.Audio.Abstractions.VoiceKinds
   public const string Checkpoint = "checkpoint"
   public const string Embedding = "embedding"
+  public const string Reference = "reference"
   public const string Speaker = "speaker"
 
 public sealed record Idrak.Audio.Abstractions.VoiceProfile : System.IEquatable<Idrak.Audio.Abstractions.VoiceProfile>
@@ -1103,6 +1228,7 @@ public sealed record Idrak.Audio.Abstractions.VoiceProfile : System.IEquatable<I
   public System.Collections.Generic.IReadOnlyList<string> Languages { get; init; }
   public System.Text.Json.Nodes.JsonObject Manifest { get; init; }
   public VoiceProfile(string Name, string Kind, System.Collections.Generic.IReadOnlyList<string> Languages, string Folder, System.Text.Json.Nodes.JsonObject Manifest)
+  public bool ClipsKept { get; }
   public int EmbeddingSize { get; }
   public string Folder { get; init; }
   public string Kind { get; init; }
@@ -1111,6 +1237,26 @@ public sealed record Idrak.Audio.Abstractions.VoiceProfile : System.IEquatable<I
   public string? CheckpointFolder { get; }
   public string? Encoder { get; }
   public string? EncoderFolder { get; }
+
+public sealed record Idrak.Audio.Abstractions.VoiceReference : System.IEquatable<Idrak.Audio.Abstractions.VoiceReference>
+  public Idrak.Audio.Abstractions.VoiceReferences Usable(Idrak.Audio.Abstractions.ISpeechSynthesizer synthesizer)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Audio.Abstractions.VoiceReferenceClip> Clips { get; init; }
+  public VoiceReference()
+  public float[]? Embedding { get; init; }
+  public string? Encoder { get; init; }
+  public string? Name { get; init; }
+  public string? WhyNot(Idrak.Audio.Abstractions.ISpeechSynthesizer synthesizer)
+
+public sealed record Idrak.Audio.Abstractions.VoiceReferenceClip : System.IEquatable<Idrak.Audio.Abstractions.VoiceReferenceClip>
+  public Idrak.Audio.Abstractions.AudioData Audio { get; init; }
+  public VoiceReferenceClip(Idrak.Audio.Abstractions.AudioData Audio, string? Transcript = null)
+  public string? Transcript { get; init; }
+
+[Flags] public enum Idrak.Audio.Abstractions.VoiceReferences : int
+  Clip = 1
+  ClipWithTranscript = 2
+  Embedding = 4
+  None = 0
 
 public static class Idrak.Audio.Abstractions.VoiceStores
   public const string FolderName = "folder"
@@ -1236,16 +1382,19 @@ public sealed record Idrak.Audio.FlacOptions : System.IEquatable<Idrak.Audio.Fla
   public const string VerifyMd5Variable = "IDRAK_FLAC_VERIFY_MD5"
   public int FramesPerTask { get; init; }
 
-public sealed class Idrak.Audio.FolderVoiceStore : Idrak.Audio.Abstractions.ICheckpointVoiceStore, Idrak.Audio.Abstractions.IVoiceStore
+public sealed class Idrak.Audio.FolderVoiceStore : Idrak.Audio.Abstractions.ICheckpointVoiceStore, Idrak.Audio.Abstractions.IReferenceVoiceStore, Idrak.Audio.Abstractions.IVoiceStore
   public FolderVoiceStore(string root, string name = "folder")
   public Idrak.Audio.Abstractions.VoiceProfile Add(string name, System.Collections.Generic.IReadOnlyList<string> clips, Idrak.Audio.Abstractions.ISpeakerEncoder encoder, Idrak.Audio.Abstractions.VoiceAddOptions options, System.Threading.CancellationToken cancellationToken = default)
   public Idrak.Audio.Abstractions.VoiceProfile AddCheckpoint(string name, string modelFolder, Idrak.Audio.Abstractions.VoiceCheckpointOptions options)
+  public Idrak.Audio.Abstractions.VoiceProfile AddReference(string name, System.Collections.Generic.IReadOnlyList<string> clips, Idrak.Audio.Abstractions.ISpeakerEncoder? encoder, Idrak.Audio.Abstractions.VoiceAddOptions options, System.Threading.CancellationToken cancellationToken = default)
   public Idrak.Audio.Abstractions.VoiceProfile Import(string folderOrZip, bool overwrite = false)
   public Idrak.Audio.Abstractions.VoiceProfile? Find(string name)
+  public Idrak.Audio.Abstractions.VoiceReference ReadReference(Idrak.Audio.Abstractions.VoiceProfile voice)
   public System.Collections.Generic.IReadOnlyList<Idrak.Audio.Abstractions.VoiceProfile> List()
   public bool Remove(string name)
   public const int ManifestVersion = 1
   public const string CheckpointFolder = "model"
+  public const string ClipsFolder = "clips"
   public const string EmbeddingFile = "embedding.safetensors"
   public const string ManifestFile = "voice.json"
   public float[] ReadEmbedding(Idrak.Audio.Abstractions.VoiceProfile voice)
@@ -1683,8 +1832,16 @@ public static class Idrak.Audio.Stft
   public static void ComplexOnHost(System.ReadOnlySpan<float> samples, Idrak.Audio.Abstractions.AudioFeatureOptions options, System.Span<float> real, System.Span<float> imaginary)
   public static void PowerOnHost(System.ReadOnlySpan<float> samples, Idrak.Audio.Abstractions.AudioFeatureOptions options, System.Span<float> power)
 
+public sealed record Idrak.Audio.SubtitleOptions : System.IEquatable<Idrak.Audio.SubtitleOptions>
+  public SubtitleOptions()
+  public bool ByWords { get; }
+  public double MaxSeconds { get; init; }
+  public int MaxCharacters { get; init; }
+  public int MaxWords { get; init; }
+
 public static class Idrak.Audio.Subtitles
   public static string Render(Idrak.Audio.Abstractions.Transcription transcription, bool vtt)
+  public static string Render(Idrak.Audio.Abstractions.Transcription transcription, bool vtt, Idrak.Audio.SubtitleOptions options)
   public static string Srt(Idrak.Audio.Abstractions.Transcription transcription)
   public static string Timestamp(double seconds, bool vtt)
   public static string Vtt(Idrak.Audio.Abstractions.Transcription transcription)
@@ -1694,10 +1851,16 @@ public sealed class Idrak.Audio.VoicedSynthesizer : Idrak.Audio.Abstractions.ISp
   public (Idrak.Audio.Abstractions.ISpeechSynthesizer, Idrak.Audio.Abstractions.SpeechSynthesisOptions, Idrak.Audio.Abstractions.IVoiceConverter?, float[]?) Resolve(Idrak.Audio.Abstractions.SpeechSynthesisOptions? options = null)
   public Idrak.Abstraction.Device Device { get; }
   public Idrak.Audio.Abstractions.ISpeechSynthesizer Synthesizer { get; }
+  public Idrak.Audio.Abstractions.SpeakingSettings Settings { get; }
+  public Idrak.Audio.Abstractions.SpeechSynthesisLoadOptions? CheckpointOptions { get; init; }
+  public Idrak.Audio.Abstractions.VoiceReferences References { get; }
   public System.Collections.Generic.IAsyncEnumerable<Idrak.Audio.Abstractions.AudioData> SpeakStream(string text, Idrak.Audio.Abstractions.SpeechSynthesisOptions? options = null, System.Threading.CancellationToken cancellationToken = default)
+  public System.Collections.Generic.IReadOnlyCollection<string> Languages { get; }
   public System.Collections.Generic.IReadOnlyList<string> Voices { get; }
   public VoicedSynthesizer(Idrak.Audio.Abstractions.ISpeechSynthesizer synthesizer, Idrak.Audio.Abstractions.IVoiceStore? store = null, Idrak.Audio.Abstractions.IVoiceConverter? converter = null, bool ownsSynthesizer = true)
   public int SampleRate { get; }
+  public string Family { get; }
+  public string? ReferenceEncoder { get; }
   public void Dispose()
 
 public sealed class Idrak.Audio.WavCodec : Idrak.Audio.Abstractions.IAudioCodec
@@ -1726,3 +1889,7 @@ public sealed class Idrak.Audio.WinmmPlayback : Idrak.Audio.Abstractions.IAudioP
   public WinmmPlayback()
   public bool IsAvailable(out string reason)
   public string Name { get; }
+
+public static class Idrak.Audio.WordTimes
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Audio.Abstractions.TranscriptWord> FromCtc(System.ReadOnlySpan<float> logProbs, int steps, int classes, System.ReadOnlySpan<int> labels, int blank, double secondsPerStep, double offset, double end, System.Func<int[], string> text)
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Audio.Abstractions.TranscriptWord> FromSteps(System.ReadOnlySpan<int> labels, System.ReadOnlySpan<int> starts, System.ReadOnlySpan<int> lengths, System.ReadOnlySpan<float> logProbs, double secondsPerStep, double offset, double end, System.Func<int[], string> text)

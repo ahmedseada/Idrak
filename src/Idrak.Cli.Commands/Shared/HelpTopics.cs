@@ -119,6 +119,7 @@ internal static class HelpTopics
               idrak transcribe MODEL AUDIO...       speech to text: text, JSON, SRT or WebVTT
               idrak speak MODEL TEXT -o OUT         text to speech, in a speaker or an installed voice (--voice)
               idrak voice add NAME --from CLIPS     install a person's voice, with their consent (voice list, show, ...)
+              idrak voice add NAME --reference ...  one handed to a model that speaks in a voice it is given
               idrak data audio FILES -o DIR         convert, resample and split into a folder with manifest.jsonl
               idrak data mel FILES -o DIR           a model's log-mel input features as .npy
               idrak audio process IN -o OUT --pipeline P   sound through an audio pipeline, to hear what it does
@@ -138,6 +139,8 @@ internal static class HelpTopics
               speech synthesis families: {{{Names(Idrak.Audio.Abstractions.SpeechSynthesisFamilies.Names)}}}
               vocoders: {{{Names(Idrak.Audio.Abstractions.Vocoders.Names)}}}
               voice converter families: {{{Names(Idrak.Audio.Abstractions.VoiceConverters.Names)}}}
+              speaker encoder families: {{{Names(Idrak.Audio.Abstractions.SpeakerEncoders.Names)}}}
+              sound code decoders: {{{Names(Idrak.Audio.Abstractions.SoundCodeDecoders.Names)}}}
               splitters (data audio --split): {{{Names(Idrak.Audio.Abstractions.AudioSplitters.Names)}}}
 
             Installed voices live in {{{Idrak.Audio.FolderVoiceStore.DefaultRoot}}} (IDRAK_VOICES; --voices DIR for one command).
