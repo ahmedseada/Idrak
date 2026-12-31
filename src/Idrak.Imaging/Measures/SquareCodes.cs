@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+
 namespace Idrak.Imaging.Measures;
 
 /// <summary>
@@ -12,6 +14,10 @@ internal static class SquareCodes
     // What is darker than this is a dark module; the least pixels a module has; how far a run may be from its length, in modules
     // and pixels.
     private const byte Dark = 128;
+
+    // (Every grey that is dark, to search a row for: a range search boxes its bounds until it is optimized.)
+    private static readonly SearchValues<byte> Darks = SearchValues.Create([.. Enumerable.Range(0, Dark).Select(grey => (byte)grey)]);
+
     private const float LeastModule = 1.4f, Off = 0.45f, OffPixels = 0.6f;
 
     // Rows a finder is seen in, at least; how unlike the three may be in size, their two sides in length, and how far their
@@ -86,10 +92,10 @@ internal static class SquareCodes
         {
             var row = ground.Grey.Slice(y * ground.Width, ground.Width);
             int count = 0;
-            for (int x = row.IndexOfAnyInRange((byte)0, (byte)(Dark - 1)); x >= 0 && x < row.Length;)
+            for (int x = row.IndexOfAny(Darks); x >= 0 && x < row.Length;)
             {
                 // The dark run from x, then the light one after it.
-                int dark = row[x..].IndexOfAnyExceptInRange((byte)0, (byte)(Dark - 1)), end = dark < 0 ? row.Length : x + dark;
+                int dark = row[x..].IndexOfAnyExcept(Darks), end = dark < 0 ? row.Length : x + dark;
                 if (count == 6)
                 {
                     edges[2..].CopyTo(edges);
@@ -103,7 +109,7 @@ internal static class SquareCodes
                     Down(ground, finders, (edges[2] + edges[3]) / 2, y, module);
                 }
 
-                int light = end >= row.Length ? -1 : row[end..].IndexOfAnyInRange((byte)0, (byte)(Dark - 1));
+                int light = end >= row.Length ? -1 : row[end..].IndexOfAny(Darks);
                 x = light < 0 ? row.Length : end + light;
             }
         }

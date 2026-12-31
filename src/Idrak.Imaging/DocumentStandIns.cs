@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text;
+using Idrak.Abstraction.Text;
 using Idrak.Imaging.Completion;
 using Idrak.Imaging.Shaping;
 
@@ -110,7 +111,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 placed.AddRange(shaped);
                 if (shaped.Length > 0)
                 {
-                    string letters = texts[i].Normalize(NormalizationForm.FormKC);
+                    string letters = UnicodeNormalization.Normalize(texts[i], NormalizationForm.FormKC);
                     foreach (var rune in (letters == texts[i] ? letters : texts[i] + letters).EnumerateRunes())
                     {
                         Count(shaped[0].Face, rune.Value);                     // the form it is stored as, or its letter: what was made
@@ -422,7 +423,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         }
 
         // A form of a character that only its own code point holds (a letter's joined form, a wide digit): the character.
-        string plain = text.Normalize(NormalizationForm.FormKC);
+        string plain = UnicodeNormalization.Normalize(text, NormalizationForm.FormKC);
         if (plain != text && Rune.TryGetRuneAt(plain, 0, out var rune) && rune.Utf16SequenceLength == plain.Length)
         {
             if (primary.Glyph(rune.Value) is > 0 and var same)
@@ -676,7 +677,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         var cellOf = new List<int>();                                          // each character's cell
         void Append(int cell)
         {
-            string characters = forms ? cells[cell].Text.Normalize(NormalizationForm.FormKC) : cells[cell].Text;
+            string characters = forms ? UnicodeNormalization.Normalize(cells[cell].Text, NormalizationForm.FormKC) : cells[cell].Text;
             text.Append(characters);
             for (int k = 0; k < characters.Length; k++)
             {
@@ -861,7 +862,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 continue;
             }
 
-            string letters = cell.Text.Normalize(NormalizationForm.FormKC);
+            string letters = UnicodeNormalization.Normalize(cell.Text, NormalizationForm.FormKC);
             int glyph = face.Glyph(form.Value), last = letters.Length - 1;
             while (last > 0 && UnicodeText.IsMark(letters[last]))
             {

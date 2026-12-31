@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Data;
+using Idrak.Abstraction.Text;
 
 namespace Idrak.Abstraction.Testing;
 
@@ -259,7 +260,7 @@ public sealed class GlyphSourceSuite : ContractSuite<IGlyphSource>
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string text in texts)
         {
-            foreach (var rune in (text ?? "").Normalize(NormalizationForm.FormC).EnumerateRunes())
+            foreach (var rune in UnicodeNormalization.Normalize(text ?? "", NormalizationForm.FormC).EnumerateRunes())
             {
                 if (!Rune.IsWhiteSpace(rune) && Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.Format or UnicodeCategory.Control))
                 {

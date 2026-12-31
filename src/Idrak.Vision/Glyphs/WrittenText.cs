@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text;
+using Idrak.Abstraction.Text;
 using Idrak.Imaging.Shaping;
 
 namespace Idrak.Vision;
@@ -84,7 +85,7 @@ internal sealed class WrittenRow
     private static WrittenRow Row(int number, string line)
     {
         // Each character with the marks after it; the text without the marks, which is what is ordered and shaped.
-        line = line.IsNormalized(NormalizationForm.FormC) ? line : line.Normalize(NormalizationForm.FormC);
+        line = UnicodeNormalization.Normalize(line, NormalizationForm.FormC);
         var text = new StringBuilder();
         var letters = new List<(string Text, List<string> Marks, int Start)>();
         var skipped = new List<string>();
