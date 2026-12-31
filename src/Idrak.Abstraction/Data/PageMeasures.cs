@@ -594,8 +594,30 @@ public sealed class PageLikeness
         static double Share(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 1) : throw new ArgumentException("A shape's place is told in shares of the page.");
         (left, top) = (Share(left), Share(top));
         (width, height) = (Math.Min(Share(width), 1 - left), Math.Min(Share(height), 1 - top));
+        static double Down(double value) => Math.Floor(value * 10_000 + 1e-6) / 10_000;        // place and size together stay on the page
+        (left, top, width, height) = (Down(left), Down(top), Down(width), Down(height));
         double start = RightToLeft ? 1 - left - width : left;
         return string.Create(CultureInfo.InvariantCulture, $"at={Math.Max(0, start):0.####}:{top:0.####},size={width:0.####}:{height:0.####}");
+    }
+
+    /// <summary>The text the page will show (its first lines), for a setting that depends on it; "" when it is not known.</summary>
+    public string Text { get; init; } = "";
+
+    /// <summary>What finds, among the fonts a run has, the one the page's most used font (<see cref="Fonts"/>) is drawn in; null when a run has none.</summary>
+    public Func<PageLikenessFont?, IFontFace?>? Faces { get; init; }
+
+    /// <summary>
+    /// The font the page is set in: the run's own of the name of the first of <see cref="Fonts"/>, or the one most like it;
+    /// null when it is left to chance. For a measure whose setting depends on the font (a spacing in its line heights): one
+    /// that comes after those that name fonts.
+    /// </summary>
+    public IFontFace? Face => Faces?.Invoke(_fonts.Count > 0 ? _fonts[0] : null);
+
+    /// <summary>The number the page setting <paramref name="key"/> has so far, or null.</summary>
+    public double? Setting(string key)
+    {
+        int at = _page.FindIndex(p => p.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        return at >= 0 && double.TryParse(_page[at].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : null;
     }
 
     /// <summary>A page setting, as <c>--page KEY=VALUE</c> gives it.</summary>
@@ -645,7 +667,14 @@ public sealed class PageLikeness
 /// <param name="Weight">Its weight (400 regular, 700 bold), or null when it is not known.</param>
 /// <param name="Slanted">Whether its letters lean, or null when it is not known.</param>
 /// <param name="Share">The share of the page's characters set in it.</param>
-public sealed record PageLikenessFont(string? Family, int? Weight, bool? Slanted, double Share);
+public sealed record PageLikenessFont(string? Family, int? Weight, bool? Slanted, double Share)
+{
+    /// <summary>What it looks like, as measured ("serif", "sans", "fixed", "script"), or null.</summary>
+    public string? Look { get; init; }
+
+    /// <summary>How wide its characters are set on the mean, a share of its size, or null.</summary>
+    public double? Wide { get; init; }
+}
 
 /// <summary>
 /// Measures one thing about pages (their fonts, their size, their shapes, their scan look): register one with
@@ -695,7 +724,9 @@ public interface IPageMeasure : IConfigurableKind
 
 /// <summary>
 /// The page measures, by name (ignoring case). Built in (Idrak.Imaging): "page" (<see cref="Page"/>: what pages are, their
-/// size and turn) and "fonts" (<see cref="Fonts"/>: the fonts, sizes and colours a document's text is set in). A package or
+/// size and turn), "fonts" (<see cref="Fonts"/>: the fonts, sizes and colours a document's text is set in), "characters"
+/// (<see cref="Characters"/>: its scripts, digits and marks), "letters" (<see cref="Letters"/>: what an image's letters look
+/// like) and "layout" (<see cref="Layout"/>: margins, columns, lines and spacing). A package or
 /// an app adds its own with <see cref="Register"/>, and every run measures it (<c>idrak data measure</c>); one registered
 /// under a library name shadows the library's, which <see cref="Unregister"/> brings back, guarded by its
 /// <see cref="SetPolicy">policy</see>.
@@ -711,6 +742,15 @@ public static class PageMeasures
 
     /// <summary>"fonts": the fonts, sizes and colours a document's text is set in.</summary>
     public const string Fonts = "fonts";
+
+    /// <summary>"layout": how a page's text lies on it: margins, columns, lines, spacing, alignment.</summary>
+    public const string Layout = "layout";
+
+    /// <summary>"characters": what a document's text is written with: scripts, digits, marks.</summary>
+    public const string Characters = "characters";
+
+    /// <summary>"letters": what an image's letters look like: height, stroke, contrast, slant, joins, and the font most like them.</summary>
+    public const string Letters = "letters";
 
     /// <summary>"shapes": the shapes on a page, a row each: what they are, their place, size, line and colours.</summary>
     public const string Shapes = "shapes";

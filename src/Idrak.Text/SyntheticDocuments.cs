@@ -53,7 +53,7 @@ internal sealed class SyntheticDocuments : IDisposable
         using var stream = new MemoryStream();
         using (var builder = DocumentWriters.Get(options.Writer).Create(stream, options.WriteOptions))
         {
-            Write(builder, page, options.Output, 72f / options.DocumentDpi);
+            Write(builder, page, options.Output, 72f / (page.Dpi > 0 ? page.Dpi : options.DocumentDpi));
             builder.Finish();
         }
 
@@ -79,7 +79,7 @@ internal sealed class SyntheticDocuments : IDisposable
         }
 
         int index = _pages++;
-        Write(_builder, page, _options.Output, _scale);
+        Write(_builder, page, _options.Output, page.Dpi > 0 ? 72f / page.Dpi : _scale);
         if (_pages == _options.PagesPerDocument)
         {
             Finish();

@@ -1565,6 +1565,14 @@ public sealed class Idrak.Text.SemiGlobalMatcher : Idrak.Text.Abstractions.IText
   public override string ToString()
   public string Name { get; }
 
+public sealed record Idrak.Text.SyntheticLikeness : System.IEquatable<Idrak.Text.SyntheticLikeness>
+  public Idrak.Abstraction.Data.PageStatistics Statistics { get; init; }
+  public SyntheticLikeness(Idrak.Abstraction.Data.PageStatistics Statistics)
+  public System.Collections.Generic.IReadOnlyList<string> Missing { get; }
+  public System.Collections.Generic.IReadOnlyList<string> Unregistered { get; }
+  public System.Collections.Generic.IReadOnlySet<string> Given { get; init; }
+  public float MostDpi { get; init; }
+
 public sealed record Idrak.Text.SyntheticPage : System.IEquatable<Idrak.Text.SyntheticPage>
   public Idrak.Abstraction.Data.ImageData Image { get; init; }
   public SyntheticPage(Idrak.Abstraction.Data.ImageData Image, string Text, string Answer, int Seed, string Layout, string Scan, string Description, string Profile)
@@ -1584,6 +1592,7 @@ public sealed record Idrak.Text.SyntheticPageOptions : System.IEquatable<Idrak.T
   [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public SyntheticPageOptions()
   public Idrak.Abstraction.Data.DocumentWriteOptions WriteOptions { get; init; }
   public Idrak.Abstraction.Data.FontCompletionOptions? Completion { get; init; }
+  public Idrak.Text.SyntheticLikeness? Like { get; init; }
   public Idrak.Text.SyntheticPageOutput Output { get; init; }
   public Idrak.Text.SyntheticPageParts Parts { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Layouts { get; init; }
@@ -1655,14 +1664,30 @@ public sealed record Idrak.Text.SyntheticPagesResult : System.IEquatable<Idrak.T
   public SyntheticPagesResult(int Records, int Pages, System.Collections.Generic.IReadOnlyList<string> Skips, string Data, string Images, string Manifest, System.TimeSpan Elapsed)
   public System.Collections.Generic.IReadOnlyDictionary<int, int> Made { get; init; }
   public System.Collections.Generic.IReadOnlyDictionary<int, int> Unmatched { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Text.SyntheticStandIn> StandIns { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Text.SyntheticUntold> Untold { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Skips { get; init; }
   public System.TimeSpan Elapsed { get; init; }
+  public double Unnamed { get; init; }
   public int Pages { get; init; }
   public int Records { get; init; }
   public string Data { get; init; }
   public string Images { get; init; }
   public string Manifest { get; init; }
+
+public sealed record Idrak.Text.SyntheticStandIn : System.IEquatable<Idrak.Text.SyntheticStandIn>
+  public SyntheticStandIn(string Family, string Drawn, double Share)
+  public double Share { get; init; }
+  public string Drawn { get; init; }
+  public string Family { get; init; }
+
+public sealed record Idrak.Text.SyntheticUntold : System.IEquatable<Idrak.Text.SyntheticUntold>
+  public SyntheticUntold(string Measure, string Column, string Why, double Share)
+  public double Share { get; init; }
+  public string Column { get; init; }
+  public string Measure { get; init; }
+  public string Why { get; init; }
 
 public static class Idrak.Text.TeacherData
   public static System.Collections.Generic.IEnumerable<System.Text.Json.Nodes.JsonObject> Generate(Idrak.Text.Generation.ChatGenerator teacher, System.Collections.Generic.IEnumerable<System.Text.Json.Nodes.JsonObject> rows, Idrak.Text.TeacherDataOptions? options = null, System.Threading.CancellationToken cancellationToken = default)

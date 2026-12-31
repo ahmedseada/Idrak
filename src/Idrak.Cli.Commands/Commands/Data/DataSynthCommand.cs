@@ -50,6 +50,15 @@ internal sealed class DataSynthCommand : Command
               --parts FILE        header, subject, signature and footer parts, with slots such as {digits:6} or {hijri}
                                   (JSON: "headerStart", "headerCenter", "headerEnd", "titles", "subjects", "signatures",
                                   "footers", "chances", "digits", "nativeDigits", "language"); none: the text alone
+              --like STATS.json   draw pages like measured ones (idrak data measure writes the file): each page takes one
+                                  measured page with text, as often as the pages it stands for, and is given its size,
+                                  its text's size, spacing, margins, darkness and font, and whatever else the measures
+                                  of the file say, as they were found together. What is given by hand wins: --page,
+                                  --layout, --scan, --shapes, --grey, --dpi. A font the pages name that is not in --fonts
+                                  is drawn in the one of them most like it; which, and how much of the text that touches,
+                                  is said, and so is what the file does not hold (drawn as without --like). idrak data
+                                  measure OUT --compare STATS.json then says how like the pages came out
+              --like-dpi N        the highest resolution those pages are drawn at, however high their own (300)
           -n, --count N           pages per record (3)
               --layout NAME       a page layout, again for more (letter, plain, and shapes: shapes drawn by a pen, the
                                   text in the regions they make; a name twice is drawn twice as often)
@@ -137,13 +146,14 @@ internal sealed class DataSynthCommand : Command
           idrak data synth rows.txt -o rows.jsonl --fonts fonts --layout shapes --shapes grid --page pen=ballpoint
           idrak data synth letters.txt -o letters.jsonl --fonts fonts --parts parts.json --layout letter
             --page "emblem=1,stamp=0.6,stamp-shapes=stamp-seal|stamp-oval"
+          idrak data synth letters.txt -o like/pages.jsonl --fonts fonts --like letters.json
           idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office
           idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--out", "--fonts", "--parts", "--count", "--layout", "--scan", "--shapes", "--grey", "--page", "--records", "--full-text", "--prompt", "--answer-key",
-         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", .. FontMapSettings.Options];
+         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", "--like", "--like-dpi", .. FontMapSettings.Options];
 
     // The documents --format names, over the common output formats; the option names that apply to them alone.
     private static readonly string[] PdfFormats = ["pdf", "pdf-vector"];
@@ -212,6 +222,7 @@ internal sealed class DataSynthCommand : Command
                 PagesPerDocument = context.IntOption("--pdf-pages", defaults.PagesPerDocument),
                 Dpi = PageDpi(context, defaults.Dpi),
                 WriteOptions = PdfWriteOptions(context, defaults.WriteOptions),
+                Like = Likeness(context),
             };
             if (pageOutput != SyntheticPageOutput.Images)
             {
@@ -225,6 +236,11 @@ internal sealed class DataSynthCommand : Command
         catch (Exception e) when (e is ArgumentException or FormatException or InvalidDataException or NotSupportedException or FileNotFoundException)
         {
             throw new UsageException(e.Message);
+        }
+
+        if (options.Like is { } likeness)
+        {
+            ShowLikeness(context, likeness);
         }
 
         SyntheticPagesResult result;
@@ -253,6 +269,7 @@ internal sealed class DataSynthCommand : Command
                 $"{(g.Key.Length > 24 ? g.Key[..24] + "…" : g.Key)} {100.0 * g.Count() / Math.Max(1, result.Pages):F0}%"))));
         }
 
+        ShowLacking(context, result, fontsFolder);
         if (result.Made.Count > 0)
         {
             context.Write(Messages.T("{0} characters no font has were made to look like the fonts: {1}", result.Made.Count.ToString("N0", CultureInfo.InvariantCulture),
@@ -294,8 +311,93 @@ internal sealed class DataSynthCommand : Command
             ["made"] = new JsonObject(result.Made.Select(m => KeyValuePair.Create<string, JsonNode?>($"U+{m.Key:X4}", m.Value))),
             ["made_unmatched"] = new JsonObject(result.Unmatched.Select(m => KeyValuePair.Create<string, JsonNode?>($"U+{m.Key:X4}", m.Value))),
             ["refused"] = new JsonArray([.. result.Refused.Select(s => (JsonNode)s)]),
+            ["like"] = options.Like is not { } said ? null : new JsonObject
+            {
+                ["missing"] = new JsonArray([.. said.Missing.Select(m => (JsonNode)m)]), ["unregistered"] = new JsonArray([.. said.Unregistered.Select(m => (JsonNode)m)]), ["unnamed"] = Math.Round(result.Unnamed, 4),
+                ["standIns"] = new JsonArray([.. result.StandIns.Select(s => (JsonNode)new JsonObject { ["family"] = s.Family, ["drawn"] = s.Drawn, ["share"] = Math.Round(s.Share, 4) })]),
+                ["untold"] = new JsonArray([.. result.Untold.Select(u => (JsonNode)new JsonObject { ["measure"] = u.Measure, ["column"] = u.Column, ["why"] = u.Why, ["share"] = Math.Round(u.Share, 4) })]),
+            },
         });
         return ExitCodes.Ok;
+    }
+
+    // --like: the measured pages to be like, and what was given by hand, which wins over them.
+    private static SyntheticLikeness? Likeness(CommandContext context)
+    {
+        if (context.Option("--like") is not { } file)
+        {
+            return context.Option("--like-dpi") is null ? null : throw new UsageException("--like-dpi goes with --like STATS.json.");
+        }
+
+        var given = new HashSet<string>(PageOptions.Split(context.Option("--page")).Select(p => p.Key), StringComparer.OrdinalIgnoreCase);
+        given.UnionWith(((string[])["layout", "scan", "shapes", "grey", "dpi"]).Where(o => context.Option("--" + o) is not null));
+        PageStatistics statistics;
+        try
+        {
+            statistics = PageStatistics.Read(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new UsageException($"--like {file}: {e.Message}");
+        }
+
+        var likeness = new SyntheticLikeness(statistics) { Given = given };
+        return context.Option("--like-dpi") is null ? likeness : likeness with { MostDpi = context.IntOption("--like-dpi", 300) };
+    }
+
+    // What drawing like the measured pages takes from them, and what it cannot.
+    private static void ShowLikeness(CommandContext context, SyntheticLikeness likeness)
+    {
+        string file = Path.GetFileName(context.Option("--like")!);
+        context.Write(Messages.T("pages like those of {0}: {1} kept whole, for {2} measured", file, likeness.Statistics.Samples.Count, likeness.Statistics.Pages));
+        if (likeness.Missing.Count > 0)
+        {
+            context.Write(Messages.T("not in {0}: {1}; that part is drawn as without --like", file, string.Join(", ", likeness.Missing)));
+        }
+
+        if (likeness.Unregistered.Count > 0)
+        {
+            context.Write(Messages.T("not registered here, so left aside: {0}", string.Join(", ", likeness.Unregistered)));
+        }
+    }
+
+    // What the pages drawn have not of those to be like: the fonts that were not at hand, with what was drawn in their place,
+    // and the effects that were not told.
+    private static void ShowLacking(CommandContext context, SyntheticPagesResult result, string folder)
+    {
+        const int Most = 8;
+        static string Percent(double share) => share is > 0 and < 0.01 ? "<1%" : string.Create(CultureInfo.InvariantCulture, $"{100 * share:0}%");
+        if (result.StandIns.Count > 0)
+        {
+            context.Write(Messages.T("fonts named that are not in {0}, each drawn in the one most like it ({1} of the text):", folder, Percent(result.StandIns.Sum(s => s.Share))));
+            // A font may be drawn in several: by the script of a page's text, its weight.
+            var families = result.StandIns.GroupBy(s => s.Family, StringComparer.Ordinal).Select(g => (Family: g.Key, Share: g.Sum(s => s.Share), Drawn: string.Join(", ", g.Select(s => s.Drawn)))).OrderByDescending(f => f.Share).ToList();
+            foreach (var (family, share, drawn) in families.Take(Most))
+            {
+                context.Write($"  {family} {Percent(share)}: {drawn}");
+            }
+
+            if (families.Count > Most)
+            {
+                context.Write(Messages.T("  and {0} more", families.Count - Most));
+            }
+        }
+
+        if (result.Unnamed >= 0.005)
+        {
+            context.Write(Messages.T("pages of no known font, {0} of the text: drawn in any of the fonts", Percent(result.Unnamed)));
+        }
+
+        // What was not told of the measured pages is not drawn, and that is no "none": said once, a line a reason.
+        if (result.Untold.Count > 0)
+        {
+            context.Write(Messages.T("not told from the measured pages, so these pages do not have it (the measured ones may), and on how many of them:"));
+            foreach (var reason in result.Untold.GroupBy(u => (u.Measure, u.Why)).OrderByDescending(g => g.Max(u => u.Share)).ThenBy(g => g.Key.Measure, StringComparer.Ordinal).ThenBy(g => g.Key.Why, StringComparer.Ordinal))
+            {
+                string columns = string.Join(", ", reason.Select(u => u.Column).Where(c => c.Length > 0));
+                context.Write($"  {Percent(reason.Max(u => u.Share)),4}  {reason.Key.Measure}{(columns.Length > 0 ? $" ({columns})" : "")}: {reason.Key.Why}");
+            }
+        }
     }
 
     // What the pages are written as: --format pdf or pdf-vector (documents), else images; the document options given with

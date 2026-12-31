@@ -35,6 +35,14 @@ public static class Idrak.Imaging.DocumentShapes
   public static void Write(Idrak.Abstraction.Data.IDocumentPageBuilder page, Idrak.Abstraction.Data.ShapePlan plan, Idrak.Imaging.DocumentShapeStyle style, Idrak.Imaging.TextStyle lettering, string? pageText = null, bool rightToLeft = false)
   public static void Write(Idrak.Abstraction.Data.IDocumentPageBuilder page, Idrak.Imaging.TextBlock block, string text, float x, float y, Idrak.Imaging.DocumentShapeStyle style, Idrak.Abstraction.Data.DocumentTextMode mode = (Idrak.Abstraction.Data.DocumentTextMode)0)
 
+public sealed record Idrak.Imaging.FontChoice : System.IEquatable<Idrak.Imaging.FontChoice>
+  public FontChoice(Idrak.Abstraction.Data.IFontFace Face, bool Named)
+  public Idrak.Abstraction.Data.IFontFace Face { get; init; }
+  public bool Named { get; init; }
+
+public static class Idrak.Imaging.FontLikeness
+  public static Idrak.Imaging.FontChoice? Choose(Idrak.Abstraction.Data.PageLikenessFont wanted, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> faces, string text = "")
+
 public static class Idrak.Imaging.FontProof
   public static Idrak.Abstraction.Data.ImageData Draw(Idrak.Abstraction.Data.FontCompletion completion, Idrak.Imaging.FontProofOptions? options = null)
   public static Idrak.Abstraction.Data.ImageData Draw(Idrak.Abstraction.Data.MadeFont font, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.LabelledGlyph> glyphs, Idrak.Imaging.FontProofOptions? options = null)
@@ -264,6 +272,7 @@ public sealed record Idrak.Imaging.PageMeasurerOptions : System.IEquatable<Idrak
   public bool NameFiles { get; init; }
   public double ImageCover { get; init; }
   public double ImageShare { get; init; }
+  public double ImageWriting { get; init; }
   public float Dpi { get; init; }
   public float MostDpi { get; init; }
   public int Pages { get; init; }
@@ -422,6 +431,7 @@ public sealed class Idrak.Imaging.TextBlock
 
 public static class Idrak.Imaging.TextLayout
   public static Idrak.Imaging.TextBlock Layout(string text, Idrak.Imaging.TextStyle style, float maxWidth = Infinityf, Idrak.Imaging.TextAlignment alignment = (Idrak.Imaging.TextAlignment)0, bool? rightToLeft = null)
+  public static bool IsRightToLeft(string text)
   public static float Measure(string text, Idrak.Imaging.TextStyle style)
 
 public sealed class Idrak.Imaging.TextLine

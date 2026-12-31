@@ -15,6 +15,10 @@ internal static class DocumentPagePixels
     // A colour from this light on is the paper's.
     private const float White = 0.98f;
 
+    // How an image is looked at for writing: at this resolution, no more pixels than this a side; fewer letters are none.
+    private const float LookedAtDpi = 100, LookedAtSide = 2000;
+    private const int FewestLetters = 15;
+
     // How far an image's edges may lie inside the page's and the page still be that image: a share of the page's side.
     private const float Margin = 0.02f;
 
@@ -27,7 +31,7 @@ internal static class DocumentPagePixels
             return new MeasuredPage(MeasuredPageSource.Blank, content) { Document = document };
         }
 
-        var (source, over, covers) = Source(content, options);
+        var (source, over, covers) = Source(content, options, memory);
         if (source == MeasuredPageSource.Scan && content.Images.Where(i => !i.Box.IsEmpty).ToList() is [var image] && IsPage(image, content))
         {
             if (memory is not null)
@@ -57,7 +61,7 @@ internal static class DocumentPagePixels
     // The page is an image where images cover enough of it and hide what is painted under them; with nothing painted at all
     // they are the page however they are stored (in strips, layers, behind a mask, as a stencil). A pale picture over a drawn
     // page (a watermark) hides nothing of it.
-    private static (MeasuredPageSource Source, int From, IReadOnlyList<(DocumentBox Box, int Order)> Covers) Source(DocumentPage page, PageMeasurerOptions options)
+    private static (MeasuredPageSource Source, int From, IReadOnlyList<(DocumentBox Box, int Order)> Covers) Source(DocumentPage page, PageMeasurerOptions options, PixelMemory.Page? memory)
     {
         var images = page.Images.Where(i => Opacity(i, page) > 0).ToList();
         var marks = page.Runs.Where(r => IsPainted(r, page)).Select(r => (r.Box, r.Order)).Concat(page.Paths.Where(Marks).Select(p => (Box: p.Bounds(), p.Order))).Concat(page.Shadings.Select(s => (page.Box, s.Order))).ToList();
@@ -77,7 +81,36 @@ internal static class DocumentPagePixels
         List<(DocumentBox Box, int Order)> covers = [.. images.Select(i => (i.Box, i.Order))];
         var seen = new MeasuredPage(MeasuredPageSource.Mixed, page) { Covers = covers };
         int from = marks.Where(m => seen.Shows(m.Box, m.Order)).Select(m => m.Order).DefaultIfEmpty(-1).Min();
-        return (from >= 0 || annotated ? MeasuredPageSource.Mixed : MeasuredPageSource.Scan, from >= 0 ? from : images.Max(i => i.Order) + 1, covers);
+        bool Holds() => HoldsWriting(images, seen, options.ImageWriting);
+        var source = from < 0 && !annotated ? MeasuredPageSource.Scan
+            : (memory is null ? Holds() : memory.Meanwhile(images.Sum(i => (long)i.PixelWidth * i.PixelHeight), Holds)) ? MeasuredPageSource.Mixed : MeasuredPageSource.Drawn;
+        return (source, from >= 0 ? from : images.Max(i => i.Order) + 1, covers);
+    }
+
+    // Whether the page's writing is in the images over it, and not painted on them: a scan with a stamp's text over it, or
+    // under a layer of its own text, against a page set on a letterhead or a picture. The images are looked at alone.
+    private static bool HoldsWriting(IReadOnlyList<DocumentImage> images, MeasuredPage page, double share)
+    {
+        var content = page.Content!;
+        float scale = Math.Min(LookedAtDpi / 72f, LookedAtSide / Math.Max(content.Width, content.Height));
+        var alone = new DocumentPage(content.Index, content.Width, content.Height) { Images = images, Clips = content.Clips, Groups = content.Groups, SoftMasks = content.SoftMasks };
+        var picture = new MeasuredPage(MeasuredPageSource.Image, null, () => DocumentPageDrawers.Draw(alone, new DocumentDrawOptions { PixelsPerPoint = scale, Colour = DocumentDrawColour.Grey }).Image);
+        var letters = PageLines.LettersIn(picture);
+        double painted = 0, over = 0;
+        foreach (var run in Shown(page))
+        {
+            int count = run.Text.Count(c => !char.IsWhiteSpace(c));
+            painted += count;
+            if (count > 0 && !run.Box.IsEmpty)
+            {
+                // Its place holds writing of the picture's too: letters standing in it, about as many as it is letters wide.
+                float x0 = run.Box.X * scale, y0 = run.Box.Y * scale, x1 = run.Box.Right * scale, y1 = run.Box.Bottom * scale;
+                double wide = letters.Where(l => (l.Top + l.Bottom) / 2 >= y0 && (l.Top + l.Bottom) / 2 <= y1).Sum(l => Math.Max(0, Math.Min(l.End, x1) - Math.Max(l.Left, x0)));
+                over += wide >= 0.4 * (x1 - x0) ? count : 0;
+            }
+        }
+
+        return letters.Count >= FewestLetters && (letters.Count >= share * painted || over >= 0.5 * painted);
     }
 
     // Whether images cover a share of the page together.
@@ -172,8 +205,11 @@ internal static class DocumentPagePixels
 
     // Whether an annotation (a stamp, a note, a field) leaves a mark on the page as it is shown.
     private static bool Shows(DocumentAnnotation annotation, DocumentPage page) =>
-        CoverageDocumentDrawer.Shown(annotation, printed: false) && (annotation.Appearance ?? DocumentAnnotationLooks.Look(annotation, page.Width, page.Height)) is { } look
-        && (look.Images.Count > 0 || look.Shadings.Count > 0 || look.Paths.Any(IsPainted) || look.Runs.Any(r => IsPainted(r, look)));
+        LookOf(annotation, page) is { } look && (look.Images.Count > 0 || look.Shadings.Count > 0 || look.Paths.Any(IsPainted) || look.Runs.Any(r => IsPainted(r, look)));
+
+    // What an annotation shows, placed on the page: its appearance, or its look from its properties; null when it is not shown.
+    private static DocumentPage? LookOf(DocumentAnnotation annotation, DocumentPage page) =>
+        CoverageDocumentDrawer.Shown(annotation, printed: false) ? annotation.Appearance ?? DocumentAnnotationLooks.Look(annotation, page.Width, page.Height) : null;
 
     // The cells of the page before a coordinate: those whose middle lies before it.
     private static int Cell(float at, float side) => Math.Clamp((int)MathF.Round(at / side * Cells), 0, Cells);
@@ -182,6 +218,14 @@ internal static class DocumentPagePixels
     public static bool IsPainted(DocumentTextRun run, DocumentPage page) =>
         !run.Hidden && (run.Mode == DocumentTextMode.Stroke ? run.StrokeColour : run.Colour).Alpha > 0 && run.FontSize > 0 && !string.IsNullOrWhiteSpace(run.Text)
         && (run.Box.IsEmpty || (run.Box.Right > 0 && run.Box.X < page.Width && run.Box.Bottom > 0 && run.Box.Y < page.Height));
+
+    /// <summary>The runs of text a document's page shows, and those of its form fields and annotations as they are shown on it.</summary>
+    public static IEnumerable<DocumentTextRun> Shown(MeasuredPage page)
+    {
+        var content = page.Content!;
+        return content.Runs.Where(r => IsPainted(r, content) && page.Shows(r.Box, r.Order))
+            .Concat(content.Annotations.Select(a => LookOf(a, content)).OfType<DocumentPage>().SelectMany(l => l.Runs.Where(r => IsPainted(r, content))));
+    }
 
     private static bool IsPainted(DocumentPath path) =>
         !path.IsEmpty && ((path.Fill != DocumentFill.None && (path.FillPattern is not null || path.FillColour.Alpha > 0)) || (path.Stroke is not null && (path.StrokePattern is not null || path.StrokeColour.Alpha > 0)));

@@ -222,6 +222,13 @@ public static class TextLayout
     /// <summary>The width of <paramref name="text"/> set on one line (pixels).</summary>
     public static float Measure(string text, TextStyle style) => Layout(text, style).Lines.Sum(l => l.Width);
 
+    /// <summary>Whether <paramref name="text"/> runs right to left: the way of its first character that has one (left to right when none has).</summary>
+    public static bool IsRightToLeft(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return text.Length > 0 && Bidi.Resolve(text.Replace('\n', ' ')).RightToLeft;
+    }
+
     // The shaped runs of [start, end) of a paragraph with its levels, in text order, each with the font that shapes it and
     // the paragraph's seed.
     private static List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> Shape(string p, byte[] levels, int start, int end, TextStyle style, int seed, Lacking made)

@@ -586,7 +586,7 @@ subcommands work on local files.
 | `idrak data font-extract` | List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them |
 | `idrak data audio` | Convert, resample and split sound files into a folder of WAV files with a manifest.jsonl |
 | `idrak data mel` | Log-mel features of sound files as .npy (a model's input features), with the options used |
-| `idrak data measure` | What real pages are like (PDFs, images, folders of them): fonts, sizes, colours, page sizes, as a summary and a statistics file |
+| `idrak data measure` | What real pages are like (PDFs, images, folders of them): fonts, sizes, colours, margins, lines, letters, shapes, scan looks, as a summary and a statistics file; `--compare` says how unlike two sets are |
 | `idrak data synth` (`idrak synth`) | Tuning pages drawn from text: each record's answer set as scanned-looking pages (images, or PDFs with `--format pdf` or `pdf-vector`) |
 
 ```bash
@@ -604,6 +604,8 @@ idrak data redact report.pdf --text "Project Falcon" -o report-shared.pdf       
 idrak data redact newsletter.pdf --boxes areas.json -o newsletter-public.pdf           # [{"page": 1, "box": [x, y, w, h]}]
 idrak data font-extract newsletter.pdf -o newsletter-fonts                             # its embedded fonts as font files
 idrak data measure letters/ scans/report.pdf -o letters.json                          # what those pages are like, as a statistics file
+idrak data synth letters.txt -o like/pages.jsonl --fonts fonts --format pdf --like letters.json  # pages like those measured
+idrak data measure like/pages --compare letters.json                                  # how much of them is not alike, the worst first
 idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office  # page images, text hidden over them
 idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
 idrak data fonts fonts --sets latin,arabic,punctuation                                 # what each font lacks of each set
@@ -613,15 +615,37 @@ idrak data synth letters.txt -o pages.jsonl --fonts fonts --complete latin-digit
 
 `idrak data measure` reads every page of the PDFs, images and folders given and says what they are like, so that pages
 can be drawn like them. Each measure is a table (`--list` shows them and their columns): `page` says what a page is (an
-image, a scan, drawn by software, a mixed page), its size, way and resolution; `fonts` the families, weights, sizes and
-colours a document's text is set in, by the characters set in each. What cannot be measured is said to be unknown, with
+image, a scan, drawn by software, a mixed page), its size, way and resolution; `fonts` the families, weights, sizes,
+colours and widths a document's text is set in, by the characters set in each (its annotations' and form fields' too);
+`layout` the margins, columns, lines, the distances between lines and paragraphs, the alignment and which way the text
+runs; `characters` the scripts, digits and marks; `letters` how tall, heavy, wide and slanted the letters of an image are,
+and with `--fonts DIR` which of those fonts they look most like and how sure that is (an image names no font). What cannot
+be measured is said to be unknown, with
 why and on how many pages; nothing is guessed. The JSON file holds each column's distribution and a number of pages kept
 whole (`--keep`), each with how many pages it stands for: what belongs together on a page stays together, and every kind
 of page keeps at least one, so a rare kind stays. The file holds numbers and font names only: no text, no picture, and no
 file's name unless `--name-files` asks. `--sample 2000` measures that many pages of a large set, chosen by `--seed`; a
 damaged file is left out, counted and named on the screen. What could not be measured is said first (fonts, on scans). A pale
 picture laid over a page (a watermark) does not make it a scan: only an image that hides what is under it does
-(`--image-cover`).
+(`--image-cover`). A page painted on a picture (a letterhead, a coloured ground) is drawn; one whose writing is in the
+picture is a scan with something over it (`--image-writing`). A document may draw its writing as shapes and give no text of
+it: its lines and letters are then measured from the page as it looks. A font whose document gives it no name, or one a
+program made up for the copy ("F2", "ABCDEF+12"), is named by the program it embeds, else its family is unknown.
+
+`idrak data synth --like letters.json` draws pages like the measured ones: each page takes one of the pages kept whole that hold text, as
+often as the pages it stands for, and every measure of it writes the settings that draw one like it, so a page gets its
+size with its text's size, its spacing with its font, as they were found together. What is given by hand wins (`--page
+size=30`, `--scan`, `--shapes`). A font the pages name that is not in `--fonts` is drawn in the one of them most like it by
+weight, slant, look and width, and which, and how much of the text that touches, is said; so is what the file does not
+hold, and what was not told from the measured pages (an effect no pixel tells for sure): it is not drawn, which is not to
+say that they have none. The text is that of the input, so how full a page is follows from it.
+
+`idrak data measure drawn/ --compare letters.json` (or two statistics files) says how unlike two sets of pages are: one
+number a measure with what differs most in it, the worst columns one by one, and one number over all. A column's number is
+the share of its weight (its characters, its pages) with no counterpart on the other side: a number has one within the
+column's tolerance (`--tolerance` times it), a word only in the same word; 0% is the same, 100% nothing alike. A measure's
+number is the mean of its columns', the one over all the mean of the measures' and of the kinds of pages. What one side does
+not know is named and not counted.
 
 `idrak data font-complete` gives any font (modern, a hand's, an old one with its own encoding, regular or bold) the
 characters asked for that it lacks: `--chars` names character sets (`--list`), characters and ranges, with `-` before

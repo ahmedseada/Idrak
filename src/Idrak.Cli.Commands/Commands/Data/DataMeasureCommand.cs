@@ -17,10 +17,10 @@ internal sealed class DataMeasureCommand : Command
 {
     public override string Name => "data measure";
 
-    public override string Summary => "Statistics of real pages (PDFs, images, folders of them): fonts, sizes, colours, page sizes";
+    public override string Summary => "Statistics of real pages: fonts, layout, shapes, scan looks; to draw pages like them and compare";
 
     public override string Usage => $$"""
-        INPUT... [-o STATS.json] [options]
+        INPUT... [-o STATS.json] [--compare STATS.json] [options]
 
         Measures every page of the inputs: documents ({{string.Join(", ", DocumentFormats.Extensions)}}), images ({{string.Join(", ", ImageCodecs.Extensions)}})
         and folders of them with all their folders. Shows what the pages are like and writes it as one JSON file: for each
@@ -32,24 +32,43 @@ internal sealed class DataMeasureCommand : Command
         guessed or filled in. A file or page that cannot be read is left out, counted and named here.
 
         The file holds numbers and font names only: no text, no picture, and no file's name or path unless --name-files asks.
+        idrak data synth --like STATS.json draws pages like those measured.
+
+        --compare holds the pages measured (or a statistics file given as the one INPUT) against another statistics file, such
+        as drawn pages against the real ones: one number a measure, the worst first, what differs and by how much, and one
+        number over all. A column's number is the share of its weight (its characters, its pages) that has no counterpart on
+        the other side: a number has one within the column's tolerance, a word only in the same word. 0% is the same, 100%
+        nothing alike. A measure's number is the mean of its columns', the one over all the mean of the measures' and of the
+        kinds of pages (what goes together on a page). What one side does not know is named and not counted.
 
         Options:
           -o, --out FILE       write the statistics here (JSON)
-              --measures M,..  the measures to run (every registered one); --list shows them
+              --measures M,..  the measures to run (every registered one); --list shows them. Those that look at the
+                               pixels of scans (layout, letters, look) take most of the time: page,fonts,characters
+                               alone are much faster on many scans
               --set SETTINGS   the measures' own settings, MEASURE.KEY=VALUE,... ({{PageMeasures.SettingsVariable}}),
                                such as fonts.grey=0.2: a colour weaker than this counts as none (0.12)
-              --sample N       measure N pages, chosen from all of them by --seed (every page)
+              --compare FILE   hold what was measured against these statistics
+              --worst N        how many of the most different columns are told one by one (8)
+              --tolerance X    each column's tolerance taken times X in a comparison (1)
+              --fonts DIR      fonts to compare the letters of images with: which one they look most like, and how sure that
+                               is (letters.fonts; an image names no font)
+              --sample N       measure N pages, chosen from all of them by --seed (every page): a few thousand of a large
+                               set say nearly the same in a fraction of the time
               --keep N         pages kept whole in the file (1000; 0: none)
               --image-share S  the share of a document's page an image covers for the page to be a scan (0.5)
               --image-cover S  how much of an image shows from which on it hides what is painted under it (0.5): a paler one
                                over a page (a watermark) leaves the page drawn, its fonts counted
+              --image-writing S  how much writing the pictures over a page hold, over the text painted on them, from which on
+                               it is a scan with something over it and not a page drawn on a letterhead or a picture (1)
               --detector M     a trained detector's model, for the measure areas: what it names on each page (a package that
                                registers that measure has to be there: refused where there is none)
               --dpi N          the resolution a page drawn by software is drawn at, for measures that read pixels
                                (IDRAK_DOCUMENT_DPI; 150)
               --most-dpi N     the highest resolution a scan of several images is drawn at (600)
               --workers N      pages measured at once (one per processor)
-              --memory MB      the memory the pages' pixels may take together (half of what is free)
+              --memory MB      the memory the pages' pixels may take together (256 MB a worker, at most half of what is
+                               free); the image decoders keep buffers of their own beside it, more on more cores
               --password PW    the password of encrypted documents
               --name-files     name the files measured in the statistics file
               --list           the measures: what each says, in which columns, and what of drawn pages it sets
@@ -60,11 +79,14 @@ internal sealed class DataMeasureCommand : Command
           idrak data measure letters/ -o letters.json
           idrak data measure report.pdf
           idrak data measure scans/ newsletters/ photo.jpg -o all.json --sample 2000
+          idrak data measure scans/ --fonts fonts -o scans.json
+          idrak data measure drawn/ --compare letters.json
+          idrak data measure drawn.json --compare letters.json --worst 15
           idrak data measure --list
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
-        ["--out", "--measures", "--set", "--sample", "--keep", "--image-share", "--image-cover", "--detector", "--dpi", "--most-dpi", "--workers", "--memory", "--password"];
+        ["--out", "--compare", "--worst", "--tolerance", "--fonts", "--measures", "--set", "--sample", "--keep", "--image-share", "--image-cover", "--image-writing", "--detector", "--dpi", "--most-dpi", "--workers", "--memory", "--password"];
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--name-files", "--list"];
 
@@ -94,6 +116,13 @@ internal sealed class DataMeasureCommand : Command
             throw new UsageException(Messages.T("{0} is not there.", missing));
         }
 
+        var other = context.Option("--compare") is { } file ? Statistics(file) : null;
+        if (other is not null && context.Positional is [{ } made] && made.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            Compare(context, Statistics(made), other, null, null);             // two files, nothing to measure
+            return ExitCodes.Ok;
+        }
+
         PageMeasurerResult result;
         try
         {
@@ -118,15 +147,63 @@ internal sealed class DataMeasureCommand : Command
             result.Statistics.Write(output);
         }
 
-        Show(context, result, output);
+        if (other is not null)
+        {
+            Compare(context, result.Statistics, other, result, output);
+        }
+        else
+        {
+            Show(context, result, output);
+        }
+
         return ExitCodes.Ok;
     }
+
+    private static PageStatistics Statistics(string file)
+    {
+        try
+        {
+            return PageStatistics.Read(file);
+        }
+        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            throw new UsageException(e.Message);
+        }
+    }
+
+    private static void Compare(CommandContext context, PageStatistics made, PageStatistics other, PageMeasurerResult? result, string? output)
+    {
+        int worst = context.IntOption("--worst", 8);
+        double tolerance = Number(context, "--tolerance", 1);
+        if (worst < 0 || !(tolerance >= 0))
+        {
+            throw new UsageException("--worst and --tolerance take a number of 0 or more.");
+        }
+
+        var comparison = PageStatisticsComparison.Of(made, other, tolerance);
+        if (result is not null)
+        {
+            ShowRun(context, result, output);
+            context.Write("");
+        }
+
+        PageComparisonReport.Write(context, comparison, Path.GetFileName(context.Option("--compare")!), worst);
+        var json = PageComparisonReport.Json(comparison);
+        if (result is not null)
+        {
+            (json["pages"], json["found"], json["output"]) = (made.Pages, made.Found, output);
+            (json["skipped"], json["skips"]) = (new JsonObject(made.Skipped.Select(s => KeyValuePair.Create(s.Word, (JsonNode?)s.Weight))), Texts(result.Skips));
+        }
+
+        context.WriteJson(json);
+    }
+
+    private static double Number(CommandContext context, string option, double fallback) => context.Option(option) is not { } text ? fallback
+        : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : throw new UsageException($"{option} takes a number, not '{text}'.");
 
     private static PageMeasurerOptions Options(CommandContext context)
     {
         var defaults = new PageMeasurerOptions();
-        double Number(string option, double fallback) => context.Option(option) is not { } text ? fallback
-            : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : throw new UsageException($"{option} takes a number, not '{text}'.");
         var settings = context.Options("--set") is { Count: > 0 } set ? PageMeasures.ParseSettings(string.Join(',', set)) : defaults.Settings;
         if (context.Option("--detector") is { } model)
         {
@@ -139,6 +216,11 @@ internal sealed class DataMeasureCommand : Command
             settings = With(settings, Areas, "model", model);
         }
 
+        if (context.Option("--fonts") is { } fonts)
+        {
+            settings = With(settings, PageMeasures.Letters, "fonts", fonts);
+        }
+
         return defaults with
         {
             Measures = [.. context.Options("--measures").SelectMany(m => m.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))],
@@ -146,10 +228,11 @@ internal sealed class DataMeasureCommand : Command
             Pages = context.IntOption("--sample", 0),
             Workers = context.IntOption("--workers", 0),
             Password = context.Option("--password"),
-            Dpi = (float)Number("--dpi", defaults.Dpi),
-            MostDpi = (float)Number("--most-dpi", defaults.MostDpi),
-            ImageShare = Number("--image-share", defaults.ImageShare),
-            ImageCover = Number("--image-cover", defaults.ImageCover),
+            Dpi = (float)Number(context, "--dpi", defaults.Dpi),
+            MostDpi = (float)Number(context, "--most-dpi", defaults.MostDpi),
+            ImageShare = Number(context, "--image-share", defaults.ImageShare),
+            ImageCover = Number(context, "--image-cover", defaults.ImageCover),
+            ImageWriting = Number(context, "--image-writing", defaults.ImageWriting),
             MemoryBytes = context.IntOption("--memory", 0) * (1L << 20),
             NameFiles = context.Flag("--name-files"),
             Statistics = defaults.Statistics with { Samples = context.IntOption("--keep", defaults.Statistics.Samples), Seed = context.Seed ?? 0 },
@@ -259,6 +342,24 @@ internal sealed class DataMeasureCommand : Command
             context.Write("");
         }
 
+        ShowRun(context, result, output);
+        context.WriteJson(new JsonObject
+        {
+            ["pages"] = statistics.Pages, ["found"] = statistics.Found, ["files"] = statistics.Files, ["kinds"] = statistics.Groups, ["kept"] = statistics.Samples.Count, ["output"] = output,
+            ["seconds"] = Math.Round(result.Elapsed.TotalSeconds, 2),
+            ["skipped"] = new JsonObject(statistics.Skipped.Select(s => KeyValuePair.Create(s.Word, (JsonNode?)s.Weight))), ["skips"] = Texts(result.Skips),
+            ["measures"] = new JsonObject(statistics.Measures.Select(m => KeyValuePair.Create(m.Name, (JsonNode?)new JsonObject
+            {
+                ["pages"] = m.Pages, ["of"] = m.Of, ["weight"] = m.Weight, ["unknown"] = new JsonObject(m.Unknown.Select(u => KeyValuePair.Create(u.Word, (JsonNode?)u.Weight))),
+                ["columns"] = new JsonObject(m.Columns.Select(c => KeyValuePair.Create(c.Column.Name, (JsonNode?)Json(c)))),
+            }))),
+        });
+    }
+
+    // What was left out and why, how many pages were measured in what time, and where the statistics were written.
+    private static void ShowRun(CommandContext context, PageMeasurerResult result, string? output)
+    {
+        var statistics = result.Statistics;
         foreach (var why in statistics.Skipped)
         {
             context.Write(Messages.T("left out: {0} ({1})", why.Word, Count(why.Weight)));
@@ -275,18 +376,6 @@ internal sealed class DataMeasureCommand : Command
         {
             context.Write(Messages.T("written to {0}", output));
         }
-
-        context.WriteJson(new JsonObject
-        {
-            ["pages"] = statistics.Pages, ["found"] = statistics.Found, ["files"] = statistics.Files, ["kinds"] = statistics.Groups, ["kept"] = statistics.Samples.Count, ["output"] = output,
-            ["seconds"] = Math.Round(result.Elapsed.TotalSeconds, 2),
-            ["skipped"] = new JsonObject(statistics.Skipped.Select(s => KeyValuePair.Create(s.Word, (JsonNode?)s.Weight))), ["skips"] = Texts(result.Skips),
-            ["measures"] = new JsonObject(statistics.Measures.Select(m => KeyValuePair.Create(m.Name, (JsonNode?)new JsonObject
-            {
-                ["pages"] = m.Pages, ["of"] = m.Of, ["weight"] = m.Weight, ["unknown"] = new JsonObject(m.Unknown.Select(u => KeyValuePair.Create(u.Word, (JsonNode?)u.Weight))),
-                ["columns"] = new JsonObject(m.Columns.Select(c => KeyValuePair.Create(c.Column.Name, (JsonNode?)Json(c)))),
-            }))),
-        });
     }
 
     private static JsonObject Json(ColumnStatistics column)

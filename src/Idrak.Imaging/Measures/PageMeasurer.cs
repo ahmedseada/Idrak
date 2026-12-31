@@ -10,7 +10,7 @@ namespace Idrak.Imaging;
 /// <summary>How pages are measured (<see cref="PageMeasurer"/>).</summary>
 public sealed record PageMeasurerOptions
 {
-    private readonly double _imageShare = 0.5, _imageCover = 0.5;
+    private readonly double _imageShare = 0.5, _imageCover = 0.5, _imageWriting = 1;
     private readonly float _dpi = new DocumentDrawOptions().Dpi, _mostDpi = 600;
     private readonly long _memory;
     private readonly int _workers, _pages;
@@ -79,12 +79,29 @@ public sealed record PageMeasurerOptions
         init => _imageCover = value is > 0 and <= 1 ? value : throw new ArgumentOutOfRangeException(nameof(ImageCover), value, "How much of an image shows is above 0 and at most 1.");
     }
 
-    /// <summary>The bytes the pixels of the pages being measured may take together; 0, the default: half of the memory free when the run starts (a page alone is always measured).</summary>
+    /// <summary>
+    /// How much writing the images over a page hold, over that painted on them, from which on the page is an image with
+    /// something painted over it (1: as many letters): with less, the page is drawn, on a letterhead or a picture. An image
+    /// that has writing where text is painted over it (a scan under a layer of its own text) holds the page's writing too.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Negative or not finite.</exception>
+    public double ImageWriting
+    {
+        get => _imageWriting;
+        init => _imageWriting = value >= 0 && double.IsFinite(value) ? value : throw new ArgumentOutOfRangeException(nameof(ImageWriting), value, "How much writing is 0 or more.");
+    }
+
+    /// <summary>
+    /// The bytes the pixels of the pages being measured may take together, with those of the pages before them not yet
+    /// collected; 0, the default: 256 MB for each worker (a large colour scan while it is worked on), at most half of the
+    /// memory free when the run starts. A page alone is always measured. The image decoders keep pooled buffers of their own
+    /// beside it, more on more cores.
+    /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Negative.</exception>
     public long MemoryBytes
     {
         get => _memory;
-        init => _memory = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(MemoryBytes), value, "A number of bytes is 0 (half of the free memory) or more.");
+        init => _memory = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(MemoryBytes), value, "A number of bytes is 0 (by the workers and the free memory) or more.");
     }
 
     /// <summary>Whether the statistics name the files measured (<see cref="PageStatistics.Sources"/>); false, the default: they hold no name.</summary>
@@ -217,6 +234,9 @@ public static class PageMeasurer
     // One run: the files and their pages, the workers that measure them, and the statistics they are added to in order.
     private sealed class Run
     {
+        // The memory for each worker's pixels when none is asked: a large colour scan while it is worked on, and as much again.
+        private const long AWorker = 256L << 20;
+
         private readonly IReadOnlyList<string> _files;
         private readonly (IPageMeasure Measure, PageMeasureSettings Settings)[] _measures;
         private readonly PageMeasurerOptions _options;
@@ -248,7 +268,7 @@ public static class PageMeasurer
             _pixels = Array.Exists(_measures, m => (m.Measure.Reads & PageMeasureReads.Images) != 0);
             _workers = options.Workers > 0 ? options.Workers : ComputeResources.MaxCpuThreads;
             _statistics = new PageStatisticsBuilder([.. _measures.Select(m => m.Measure)], options.Statistics);
-            long memory = options.MemoryBytes > 0 ? options.MemoryBytes : (Device.Cpu.Backend.AvailableMemory() ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes) / 2;
+            long memory = options.MemoryBytes > 0 ? options.MemoryBytes : Math.Min(_workers * AWorker, (Device.Cpu.Backend.AvailableMemory() ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes) / 2);
             _memory = new PixelMemory(options.MemoryBytes == 0 && ComputeResources.CpuMemoryLimit is { } limit ? Math.Min(memory, limit) : memory);
         }
 

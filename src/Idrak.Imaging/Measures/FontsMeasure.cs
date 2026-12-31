@@ -10,14 +10,15 @@ namespace Idrak.Imaging.Measures;
 
 /// <summary>
 /// "fonts": what a document's text is set in, exactly as the document says it: a row for each font, size, turn and colour a
-/// page uses, weighted by the characters set in it. Text that is not painted (a scan's text layer) and text under an image
-/// over the page do not count. What the document does not say of a font is unknown. An image names no fonts.
+/// page uses, weighted by the characters set in it, the text of its form fields and annotations as shown among them. Text
+/// that is not painted (a scan's text layer) and text under an image over the page do not count. What the document does not
+/// say of a font is unknown. An image names no fonts.
 /// </summary>
 internal sealed class FontsMeasure : IPageMeasure
 {
     /// <summary>The columns' names.</summary>
     public const string Family = "family", Weight = "weight", Slant = "slant", Look = "look", Embedded = "embedded", Size = "size", Scale = "scale", Turn = "turn", Ink = "ink",
-        Colour = "colour", Saturation = "saturation";
+        Colour = "colour", Saturation = "saturation", Wide = "wide";
 
     /// <summary>The key of the least saturation a colour has a name from (else it is "none": black, grey or white).</summary>
     public const string GreyKey = "grey";
@@ -62,6 +63,7 @@ internal sealed class FontsMeasure : IPageMeasure
         MeasuredColumn.Number(Ink, "", 0.02, "how dark the text is (0 white, 1 black)") with { Tolerance = 0.05 },
         MeasuredColumn.Word(Colour, "the colour's hue by name, none for black, grey and white"),
         MeasuredColumn.Number(Saturation, "", 0.05, "how strong the colour is (0 grey, 1 pure)") with { Tolerance = 0.1 },
+        MeasuredColumn.Number(Wide, "", 0.01, "how wide its characters are set on the mean, a share of the size") with { Tolerance = 0.04 },
     ];
 
     private sealed class Settings(IReadOnlyDictionary<string, string> options) : PageMeasureSettings(options)
@@ -92,7 +94,7 @@ internal sealed class FontsMeasure : IPageMeasure
     {
         ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(rows);
-        if (page.Content is not { } content || page.Source is MeasuredPageSource.Image or MeasuredPageSource.Scan)
+        if (page.Content is null || page.Source is MeasuredPageSource.Image or MeasuredPageSource.Scan)
         {
             rows.Unknown(page.Source == MeasuredPageSource.Scan ? "a scan names no fonts" : "an image names no fonts");
             return;
@@ -100,15 +102,10 @@ internal sealed class FontsMeasure : IPageMeasure
 
         float grey = settings is Settings own ? own.Grey : ((Settings)Read(settings.Options)).Grey;
         var fonts = new Dictionary<(DocumentFont? Font, string? Name), Described>();
-        var counts = new Dictionary<FontRow, double>();
+        var counts = new Dictionary<FontRow, (double Shown, double Advance, double Characters)>();
         var sizes = new Dictionary<double, double>();
-        foreach (var run in content.Runs)
+        foreach (var run in DocumentPagePixels.Shown(page))
         {
-            if (!page.Shows(run.Box, run.Order) || !DocumentPagePixels.IsPainted(run, content))
-            {
-                continue;
-            }
-
             int characters = Characters(run.Text);
             if (characters == 0)
             {
@@ -125,15 +122,68 @@ internal sealed class FontsMeasure : IPageMeasure
             var colour = run.Mode == DocumentTextMode.Stroke ? run.StrokeColour : run.Colour;
             var (hue, saturation) = ColourOf(colour, grey);
             size = Math.Round(size, 2);
-            CollectionsMarshal.GetValueRefOrAddDefault(counts, new FontRow(font, leant, size, turn, Math.Round(1 - colour.Luma, 2), hue, saturation), out _) += characters;
+            ref var count = ref CollectionsMarshal.GetValueRefOrAddDefault(counts, new FontRow(font, leant, size, turn, Math.Round(1 - colour.Luma, 2), hue, saturation), out _);
+            count.Shown += characters;
+            if (!run.Glyphs.IsEmpty && size > 0)
+            {
+                double advance = 0;
+                foreach (var glyph in run.Glyphs.Span)
+                {
+                    advance += glyph.Advance;
+                }
+
+                (count.Advance, count.Characters) = (count.Advance + advance / size, count.Characters + run.Text.EnumerateRunes().Count(r => !UnicodeText.IsMark(r.Value)));
+            }
+
             CollectionsMarshal.GetValueRefOrAddDefault(sizes, size, out _) += characters;
         }
 
         double body = Body(sizes);
-        foreach (var (set, characters) in counts)
+        foreach (var (set, count) in counts)
         {
             var (family, weight, slant, look, embedded) = set.Font;
-            rows.Add(characters, family, weight, set.Leant ? "slanted" : slant, look, embedded, set.Size, Math.Round(set.Size / body, 3), set.Turn, set.Ink, set.Colour, set.Saturation);
+            rows.Add(count.Shown, family, weight, set.Leant ? "slanted" : slant, look, embedded, set.Size, Math.Round(set.Size / body, 3), set.Turn, set.Ink, set.Colour, set.Saturation,
+                count.Characters > 0 && count.Advance > 0 ? Math.Round(count.Advance / count.Characters, 3) : MeasuredValue.Unknown("the document does not say how wide the text is set"));
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Set(MeasuredRows rows, PageLikeness page)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        ArgumentNullException.ThrowIfNull(page);
+        if (rows.Count == 0 || page.Sample.Of(PageMeasures.Page) is { Count: > 0 } said && said.Value(0, PageSizeMeasure.Source) == "mixed")
+        {
+            return;                                                            // text over a scan is not the page's own
+        }
+
+        // The body: the row most characters are set in, of those near the body's size.
+        int body = 0;
+        bool OfBody(int row) => Math.Abs(rows.Value(row, Scale).Or(1) - 1) <= 0.1 && Math.Abs(rows.Value(row, Turn).Or(0)) <= 5;
+        for (int r = 1; r < rows.Count; r++)
+        {
+            body = OfBody(r) && (!OfBody(body) || rows.Weight(r) > rows.Weight(body)) ? r : body;
+        }
+
+        if (rows.Value(body, Size) is { IsNumber: true } size)
+        {
+            page.Page("size", Math.Clamp(size.Number * page.PixelsPerPoint, 4, 400));
+        }
+
+        if (rows.Value(body, Ink) is { IsNumber: true } ink && ink.Number > 0.2)
+        {
+            page.Page("ink", Math.Clamp(ink.Number, 0, 1));
+        }
+
+        double all = rows.TotalWeight;
+        foreach (var family in Enumerable.Range(0, rows.Count).GroupBy(r => (Name: rows.Value(r, Family).Or(""), Bold: rows.Value(r, Weight).Or(400) >= 600, Slanted: rows.Value(r, Slant) == "slanted")))
+        {
+            int most = family.MaxBy(rows.Weight);
+            page.Font(new PageLikenessFont(family.Key.Name.Length > 0 ? family.Key.Name : null, rows.Value(most, Weight) is { IsNumber: true } weight ? (int)weight.Number : null,
+                rows.Value(most, Slant) is { IsWord: true } slant ? slant.Word == "slanted" : null, family.Sum(rows.Weight) / all)
+            {
+                Look = rows.Value(most, Look) is { IsWord: true } look ? look.Word : null, Wide = rows.Value(most, Wide) is { IsNumber: true } wide ? wide.Number : null,
+            });
         }
     }
 
@@ -175,30 +225,32 @@ internal sealed class FontsMeasure : IPageMeasure
 
     private static Described Describe(DocumentFont? font, string? name)
     {
-        var parts = FontNameParts.Of(name);
+        var (own, why) = FontNames.Of(font, name);
+        var parts = FontNameParts.Of(own ?? name);
         const string Silent = "the document says nothing of the font's look";
         return new Described(
-            FamilyOf(font, name), WeightOf(font, DocumentFont.Bare(name), parts),
+            own is null ? MeasuredValue.Unknown(why) : FamilyOf(own), WeightOf(font, own, DocumentFont.Bare(name)),
             font is { Italic: true } || parts.Italic ? "slanted" : font is null ? MeasuredValue.Unknown(Silent) : "upright",
             font is { FixedPitch: true } ? "fixed" : font is { Script: true } ? "script" : font?.Serif is { } serif ? serif ? "serif" : "sans" : MeasuredValue.Unknown(Silent),
             font is null ? MeasuredValue.Unknown("the document does not say whether it holds the font") : font.Embedded ? "embedded" : "named");
     }
 
-    // The family, as the name writes it, without the words of its style at the end: "TimesNewRomanPS-BoldItalicMT",
-    // "Times New Roman,Bold" and "TimesNewRomanPSMT" are all TimesNewRoman, "HelveticaNeue-Light" is HelveticaNeue.
-    private static MeasuredValue FamilyOf(DocumentFont? font, string? name)
+    /// <summary>
+    /// The family of a font's name, as the name writes it, without the words of its style at the end:
+    /// "TimesNewRomanPS-BoldItalicMT", "Times New Roman,Bold" and "TimesNewRomanPSMT" are all TimesNewRoman, "HelveticaNeue-Light"
+    /// is HelveticaNeue.
+    /// </summary>
+    internal static MeasuredValue FamilyOf(string? name)
     {
-        string bare = DocumentFont.Bare(name), family = FontNameParts.Of(name).Family;
+        string bare = FontNames.Read(name) ?? "", family = FontNameParts.Of(bare).Family;
         if (family.Length == 0)
         {
-            (bare, family) = (font?.Family ?? "", FontNameParts.Of(font?.Family).Family);
+            return MeasuredValue.Unknown(FontNames.NoName);
         }
 
-        if (family.Length == 0)
-        {
-            return MeasuredValue.Unknown("the document gives the font no name");
-        }
-
+        // Where the style begins, among the letters and digits, when a sign says so.
+        string key = FontNameParts.KeyOf(bare);
+        int sign = bare.LastIndexOfAny(['-', ',']), before = sign > 0 ? FontNameParts.KeyOf(bare[..sign]).Length : 0;
         for (bool cut = true; cut;)
         {
             cut = false;
@@ -209,6 +261,29 @@ internal sealed class FontsMeasure : IPageMeasure
                     (family, cut) = (FontNameParts.Of(family[..^word.Length]).Family, true);
                     break;
                 }
+            }
+
+            // What is left of a word ("SemiBold" without its "Bold"), and what only a style's place makes one: "Times-Roman",
+            // "Somefont-55Roman", against "Times New Roman".
+            foreach (string half in (ReadOnlySpan<string>)["semi", "demi", "extra", "ultra"])
+            {
+                if (!cut && family.Length > half.Length + 2 && family.EndsWith(half, StringComparison.Ordinal) && (key.AsSpan(family.Length).StartsWith("bold") || key.AsSpan(family.Length).StartsWith("light")))
+                {
+                    (family, cut) = (family[..^half.Length], true);
+                }
+            }
+
+            foreach (string plain in (ReadOnlySpan<string>)["roman", "plain"])
+            {
+                if (!cut && family.Length - plain.Length >= before && before > 0 && family.EndsWith(plain, StringComparison.Ordinal))
+                {
+                    (family, cut) = (family[..^plain.Length], true);
+                }
+            }
+
+            if (!cut && before > 0 && family.Length > before && !family.AsSpan(before).ContainsAnyExcept(FontNames.Digits))
+            {
+                (family, cut) = (family[..before], true);
             }
         }
 
@@ -224,16 +299,39 @@ internal sealed class FontsMeasure : IPageMeasure
         return written.ToString();
     }
 
-    private static MeasuredValue WeightOf(DocumentFont? font, string name, FontNameParts parts)
+    private static MeasuredValue WeightOf(DocumentFont? font, string? own, string given)
     {
         if (font is { Weight: > 0 })
         {
             return font.Weight;
         }
 
-        // The words of the style: after the family, or at the name's end ("SomethingLight", "SomethingLightItalic").
+        // The words of its name, and of the one the document gives it where that is no name ("..._SUB_12,Bold").
+        if ((own is null ? null : WeightIn(own)) is { } named)
+        {
+            return named;
+        }
+
+        if (WeightIn(given) is { } written)
+        {
+            return written;
+        }
+
+        // The font's own file, when the document holds it whole enough.
+        if (font is { Embedded: true, Face: { } face } && face.Table("OS/2").Span is { Length: >= 6 } os2 && BinaryPrimitives.ReadUInt16BigEndian(os2[4..]) is >= 1 and <= 1000 and var heavy)
+        {
+            return heavy;
+        }
+
+        return MeasuredValue.Unknown("neither the document nor the font's name says how heavy it is");
+    }
+
+    // The weight a name's words of style say: those after the family, or at the name's end ("SomethingLight",
+    // "SomethingLightItalic"); null when it has none.
+    private static int? WeightIn(string name)
+    {
         int split = name.IndexOfAny(Separators);
-        string style = split > 0 ? FontNameParts.KeyOf(name[split..]) : "", end = parts.Key;
+        string style = split > 0 ? FontNameParts.KeyOf(name[split..]) : "", end = FontNameParts.KeyOf(name);
         foreach (string slant in (ReadOnlySpan<string>)["mt", "ps", "italic", "oblique"])
         {
             end = end.EndsWith(slant, StringComparison.Ordinal) ? end[..^slant.Length] : end;
@@ -247,13 +345,7 @@ internal sealed class FontsMeasure : IPageMeasure
             }
         }
 
-        // The font's own file, when the document holds it whole enough.
-        if (font is { Embedded: true, Face: { } face } && face.Table("OS/2").Span is { Length: >= 6 } os2 && BinaryPrimitives.ReadUInt16BigEndian(os2[4..]) is >= 1 and <= 1000 and var own)
-        {
-            return own;
-        }
-
-        return MeasuredValue.Unknown("neither the document nor the font's name says how heavy it is");
+        return null;
     }
 
     // The hue's name and the saturation (the spread of red, green and blue: a dark blue is as blue as it is bright).

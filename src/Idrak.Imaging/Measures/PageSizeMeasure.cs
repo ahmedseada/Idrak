@@ -16,6 +16,9 @@ internal sealed class PageSizeMeasure : IPageMeasure
 
     private const string NoPaper = "an image does not say how large its paper is";
 
+    // The longer side of the paper an image is taken for when it does not say, in points: the common sheet's.
+    private const double Longest = 842;
+
     // How far the sides of a page nearly as wide as high may differ: one part in this many.
     private const float Square = 50;
 
@@ -84,6 +87,33 @@ internal sealed class PageSizeMeasure : IPageMeasure
         }
 
         rows.Add(1, source, WayOf(width, height), MeasuredValue.None, MeasuredValue.Unknown(NoPaper), MeasuredValue.Unknown(NoPaper), (double)width / height, width, height, MeasuredValue.Unknown(NoPaper));
+    }
+
+    /// <inheritdoc/>
+    public void Set(MeasuredRows rows, PageLikeness page)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        ArgumentNullException.ThrowIfNull(page);
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        // A page whose paper is known is as large as that at the resolution it is drawn at; an image is as many pixels, no more
+        // than a page of paper takes at that resolution.
+        var (wide, high) = (rows.Value(0, Width).Or(0) * page.PixelsPerPoint, rows.Value(0, Height).Or(0) * page.PixelsPerPoint);
+        if (!(wide > 0) || !(high > 0))
+        {
+            (wide, high) = (rows.Value(0, PixelsWide).Or(0), rows.Value(0, PixelsHigh).Or(0));
+            double most = Longest * page.PixelsPerPoint, fit = Math.Min(1, most / Math.Max(1, Math.Max(wide, high)));
+            (wide, high) = (wide * fit, high * fit);
+        }
+
+        if (wide > 0 && high > 0)
+        {
+            page.Page("width", Math.Clamp(Math.Round(wide), 64, 20000));
+            page.Page("height", Math.Clamp(Math.Round(high), 64, 20000));
+        }
     }
 
     private static string WayOf(float width, float height) => MathF.Abs(width - height) <= Math.Max(width, height) / Square ? "square" : width > height ? "landscape" : "portrait";

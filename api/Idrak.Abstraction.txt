@@ -1275,6 +1275,13 @@ public static class Idrak.Abstraction.Data.ColourProfiles
   public static void Register(Idrak.Abstraction.Data.IColourProfileReader reader)
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
+public sealed record Idrak.Abstraction.Data.ColumnComparison : System.IEquatable<Idrak.Abstraction.Data.ColumnComparison>
+  public ColumnComparison(string Measure, Idrak.Abstraction.Data.ColumnStatistics This, Idrak.Abstraction.Data.ColumnStatistics Other, double? Difference)
+  public Idrak.Abstraction.Data.ColumnStatistics Other { get; init; }
+  public Idrak.Abstraction.Data.ColumnStatistics This { get; init; }
+  public double? Difference { get; init; }
+  public string Measure { get; init; }
+
 public sealed class Idrak.Abstraction.Data.ColumnStatistics
   public Idrak.Abstraction.Data.MeasuredColumn Column { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredBin> Bins { get; }
@@ -3239,6 +3246,12 @@ public readonly record struct Idrak.Abstraction.Data.MadeGlyph : System.IEquatab
   public string Text { get; init; }
   public string? Form { get; init; }
 
+public sealed record Idrak.Abstraction.Data.MeasureComparison : System.IEquatable<Idrak.Abstraction.Data.MeasureComparison>
+  public MeasureComparison(string Name, double? Difference, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ColumnComparison> Columns)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ColumnComparison> Columns { get; init; }
+  public double? Difference { get; init; }
+  public string Name { get; init; }
+
 public sealed class Idrak.Abstraction.Data.MeasureStatistics
   public Idrak.Abstraction.Data.ColumnStatistics Rows { get; }
   public Idrak.Abstraction.Data.ColumnStatistics? Column(string name)
@@ -3445,17 +3458,21 @@ public static class Idrak.Abstraction.Data.PageLayouts
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
 public sealed class Idrak.Abstraction.Data.PageLikeness
+  public Idrak.Abstraction.Data.IFontFace? Face { get; }
   public Idrak.Abstraction.Data.PageSample Sample { get; }
   public PageLikeness(Idrak.Abstraction.Data.PageSample sample, System.Random random, float pixelsPerPoint)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageLikenessFont> Fonts { get; }
   public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> PageSettings { get; }
   public System.Collections.Generic.IReadOnlyList<string> ScanSteps { get; }
   public System.Collections.Generic.IReadOnlyList<string> ShapeSteps { get; }
+  public System.Func<Idrak.Abstraction.Data.PageLikenessFont?, Idrak.Abstraction.Data.IFontFace?>? Faces { get; init; }
   public System.Random Random { get; }
   public bool RightToLeft { get; init; }
   public bool? Grey { get; set; }
+  public double? Setting(string key)
   public float PixelsPerPoint { get; }
   public string Place(double left, double top, double width, double height)
+  public string Text { get; init; }
   public string? Layout { get; set; }
   public void Font(Idrak.Abstraction.Data.PageLikenessFont font)
   public void Page(string key, double value)
@@ -3467,8 +3484,10 @@ public sealed record Idrak.Abstraction.Data.PageLikenessFont : System.IEquatable
   public PageLikenessFont(string? Family, int? Weight, bool? Slanted, double Share)
   public bool? Slanted { get; init; }
   public double Share { get; init; }
+  public double? Wide { get; init; }
   public int? Weight { get; init; }
   public string? Family { get; init; }
+  public string? Look { get; init; }
 
 [Flags] public enum Idrak.Abstraction.Data.PageMeasureReads : int
   Content = 1
@@ -3481,8 +3500,11 @@ public class Idrak.Abstraction.Data.PageMeasureSettings
 
 public static class Idrak.Abstraction.Data.PageMeasures
   public const string Areas = "areas"
+  public const string Characters = "characters"
   public const string Fonts = "fonts"
   public const string Look = "look"
+  public const string Layout = "layout"
+  public const string Letters = "letters"
   public const string Page = "page"
   public const string SettingsVariable = "IDRAK_PAGE_MEASURES"
   public const string ShapeCounts = "shape-counts"
@@ -3544,6 +3566,16 @@ public sealed class Idrak.Abstraction.Data.PageStatisticsBuilder
   public static ulong Order(int seed, long page)
   public void Add(long page, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredRows> rows)
   public void Skip(string why, long count = 1)
+
+public sealed record Idrak.Abstraction.Data.PageStatisticsComparison : System.IEquatable<Idrak.Abstraction.Data.PageStatisticsComparison>
+  public PageStatisticsComparison(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasureComparison> Measures, double? Kinds, double? Overall, System.Collections.Generic.IReadOnlyList<string> OnlyThis, System.Collections.Generic.IReadOnlyList<string> OnlyOther)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ColumnComparison> Worst { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasureComparison> Measures { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> OnlyOther { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> OnlyThis { get; init; }
+  public double? Kinds { get; init; }
+  public double? Overall { get; init; }
+  public static Idrak.Abstraction.Data.PageStatisticsComparison Of(Idrak.Abstraction.Data.PageStatistics one, Idrak.Abstraction.Data.PageStatistics other, double tolerance = 1)
 
 public sealed record Idrak.Abstraction.Data.PageStatisticsOptions : System.IEquatable<Idrak.Abstraction.Data.PageStatisticsOptions>
   public PageStatisticsOptions()

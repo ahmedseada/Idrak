@@ -242,6 +242,9 @@ public sealed record SyntheticPageOptions
     /// </summary>
     public FontCompletionOptions? Completion { get; init; }
 
+    /// <summary>The measured pages these are drawn like: each page's size, text, spacing, font and look those of one of them; null, the default: as the other options say.</summary>
+    public SyntheticLikeness? Like { get; init; }
+
     /// <summary>What the pages are written as: an image each (<see cref="SyntheticPageOutput.Images"/>, the default, as <see cref="ImageFormat"/> says) or documents.</summary>
     public SyntheticPageOutput Output { get; init; }
 
@@ -403,10 +406,16 @@ public sealed record SyntheticPage(ImageData Image, string Text, string Answer, 
     /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
 
+    // How it was drawn like a measured page (SyntheticPageOptions.Like).
+    internal SyntheticLikeness.Drawing Likeness { get; init; }
+
     // The page as drawn, as vectors (documents only), and the box of it the image shows (the cut's, or the whole page).
     internal IPageVectors? Vectors { get; init; }
 
     internal (int X, int Y, int Width, int Height) Drawn { get; init; }
+
+    // The resolution the page was drawn at, when it is its own (a page drawn like a measured one), or 0: the options'.
+    internal float Dpi { get; init; }
 }
 
 /// <summary>What synthetic pages are written as (<see cref="SyntheticPageOptions.Output"/>).</summary>
@@ -461,6 +470,18 @@ public sealed record SyntheticPagesResult(int Records, int Pages, IReadOnlyList<
 
     /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
+
+    /// <summary>The fonts the pages to be like (<see cref="SyntheticPageOptions.Like"/>) name that were not at hand, the most used first, and what was drawn in their place.</summary>
+    public IReadOnlyList<SyntheticStandIn> StandIns { get; init; } = [];
+
+    /// <summary>The share of the text drawn like pages of no known font (scans): in any of the fonts.</summary>
+    public double Unnamed { get; init; }
+
+    /// <summary>
+    /// The effects and shapes the pages to be like may have and that were not told from them, those of the most pages first:
+    /// the pages drawn do not have them, which is not to say that the measured ones have none.
+    /// </summary>
+    public IReadOnlyList<SyntheticUntold> Untold { get; init; } = [];
 }
 
 /// <summary>
@@ -769,6 +790,7 @@ public static class SyntheticPages
         var madeOn = new SortedDictionary<int, int>();                         // the characters made for want of a font, with their pages
         var aloneOn = new SortedDictionary<int, int>();                        // those made with no font to match
         var refused = new SortedSet<string>(StringComparer.Ordinal);
+        var like = new SyntheticLikeness.Count();
         // "\n" between records on every machine, so the same inputs give the same bytes everywhere (rule 70).
         using var dataWriter = new StreamWriter(data, append: false, new UTF8Encoding(false)) { NewLine = "\n" };
         using var manifestWriter = new StreamWriter(manifest, append: false, new UTF8Encoding(false)) { NewLine = "\n" };
@@ -807,6 +829,14 @@ public static class SyntheticPages
                         try
                         {
                             var page = Draw(SyntheticAnswer.Parse(record.Answer, options.FullTextKey, record.Where), options, index, variant, record.Where);
+                            if (options.Like is not null)
+                            {
+                                lock (madeOn)
+                                {
+                                    like.Add(page.Likeness, page.Text.Count(c => !char.IsWhiteSpace(c)));
+                                }
+                            }
+
                             if (page.Made.Count + page.Refused.Count > 0)
                             {
                                 lock (madeOn)
@@ -894,7 +924,7 @@ public static class SyntheticPages
             throw new InvalidDataException($"No page could be made from {input}: every record was left out ({skipped}); the first: {firstSkip}");
         }
 
-        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed) { Made = madeOn, Unmatched = aloneOn, Refused = [.. refused] };
+        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed) { Made = madeOn, Unmatched = aloneOn, Refused = [.. refused], StandIns = like.StandIns, Unnamed = options.Like is null ? 0 : like.Unnamed, Untold = like.Untold };
 
         // A chunk's pages written in order: each image (or document page) with its record and manifest line; a record whose
         // page could not be made left out once, with why.
@@ -1044,6 +1074,8 @@ public static class SyntheticPages
     private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, int record, int variant, string where)
     {
         int seed = PageSeed(options.Seed, record, variant);
+        SyntheticLikeness.Drawing likeness = default;
+        options = options.Like is { } like ? like.For(options, answer.PageText, seed, out likeness) : options;
         var random = new Random(seed);
         string layoutName = options.Layouts[random.Next(options.Layouts.Count)];
         string scanName = options.Scans[random.Next(options.Scans.Count)];
@@ -1132,7 +1164,7 @@ public static class SyntheticPages
         string label = options.Style.Label == PageLabel.Source ? Unvaried(rendered.Text, body, source) : rendered.Text;
         return new SyntheticPage(image, label, answer.With(label), seed, layoutName, steps.ToString(), description, look ? scanName : "none")
         {
-            Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Made = rendered.Made, Unmatched = rendered.Unmatched, Refused = rendered.Refused,
+            Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Dpi = likeness.Dpi, Likeness = likeness, Made = rendered.Made, Unmatched = rendered.Unmatched, Refused = rendered.Refused,
         };
     }
 

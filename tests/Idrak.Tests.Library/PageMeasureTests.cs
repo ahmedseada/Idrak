@@ -15,6 +15,7 @@ internal abstract partial class Tests
     [
         ("page measures: page and fonts are the library's; a name nobody registered is refused, and so are a measure with no column, a bad name, a setting a measure does not take and settings of a measure that is not run", PageMeasureRegistry),
         ("page measures: a document's fonts, weights, slants, sizes, turns and colours are those it was written with, by characters; hidden text and text under a scan do not count; what is not said is unknown", PageMeasureFonts),
+        ("page measures: a font's name: without its tags and a printer's numbers; a resource's name, a number or one a program made up is none, and the embedded program's own is taken; else unknown, with why", PageMeasureNames),
         ("page measures: what a page is (a scan as stored, drawn, an image with text over it, blank, an image file), its size, way, resolution and pixels; the pixels are the scan's own", PageMeasurePages),
         ("page measures: a picture over a page's text: pale (its own opacity, its group's, a mask, a soft mask, a stencil) or multiplied it leaves the page drawn and its fonts counted; a scan stays one with hidden text under or over it, in strips, in layers, behind a mask", PageMeasurePictures),
         ("page measures: a page knows its document while it is measured (its other pages read from several threads), and holds it no longer", PageMeasureDocument),
@@ -106,7 +107,7 @@ internal abstract partial class Tests
         {
             var page = builder.AddPage(612, 792);
             Line(page, body, MeasuredTitle, 60, 80, 30, DocumentColour.Black);          // under the scan: it does not show
-            page.Image(PdfNoise(6, 1, 425, 550), new DocumentBox(0, 0, 612, 792), DocumentImageEncoding.Flate);
+            page.Image(WrittenPicture(850, 1100, 20), new DocumentBox(0, 0, 612, 792), DocumentImageEncoding.Flate);
             Line(page, body, MeasuredNote, 60, 80, 14, MeasuredRed);
         }
 
@@ -118,6 +119,16 @@ internal abstract partial class Tests
             Line(page, body, MeasuredBody, 60, 400, 9, DocumentColour.Black);
         }
     });
+
+    // A picture of a page of writing: `lines` lines of text drawn on white, from the top.
+    private static ImageData WrittenPicture(int width, int height, int lines, float from = 0.1f)
+    {
+        var ink = new float[width * height];
+        float size = width / 54f;                                              // 11 points on a page of 612
+        var block = TextLayout.Layout(string.Join("\n", Enumerable.Repeat(MeasuredBody + " by the team", lines)), new TextStyle(MeasuredBodyFont(), size) { LineSpacing = 1.2f });
+        TextRenderer.Draw(block, 0.1f * width, from * height, ink, width, height);
+        return new ImageData([.. ink.Select(v => 1 - Math.Clamp(v, 0, 1))], 1, height, width);
+    }
 
     private static int Shown(string text) => text.Count(c => !char.IsWhiteSpace(c));
 
@@ -156,14 +167,47 @@ internal abstract partial class Tests
             ("ABCDEF+TimesNewRomanPS-BoldItalicMT", null, "TimesNewRoman", 700, "slanted"), ("Times New Roman,Bold", null, "TimesNewRoman", 700, "upright"), ("TimesNewRomanPSMT", null, "TimesNewRoman", null, "upright"),
             ("HelveticaNeue-Light", null, "HelveticaNeue", 300, "upright"), ("Open Sans SemiBold Italic", null, null, 600, "slanted"), ("Inter-ExtraLight", null, null, 200, "upright"), ("Arial-Black", null, null, 900, "upright"),
             ("Plain", _ => new DocumentFont("Plain") { Weight = 650, Italic = true }, "Plain", 650, "slanted"), (null, null, null, null, "upright"),
+
+            // Behind tags, starred and numbered by a printer; no name of its own, so the embedded program's, or none.
+            ("ABCDEF+GHIJKL+Serif-Bold", null, "Serif", 700, "upright"), ("*Plain Sans-Bold-10855", null, "PlainSans", 700, "upright"), ("ABCDEF+", _ => EmbeddedAs("ABCDEF+"), "SourceSans3", 400, "upright"),
+            ("CIDFont+F2", _ => EmbeddedAs("CIDFont+F2"), "SourceSans3", 400, "upright"), ("ABCDEF+___WRD_EMBED_SUB_12,Bold", _ => EmbeddedAs("ABCDEF+___WRD_EMBED_SUB_12,Bold"), "SourceSans3", 700, "upright"),
         })
         {
             var font = info?.Invoke(null!) ?? new DocumentFont(name);
             var page = new DocumentPage(0, 595, 842) { Runs = [new DocumentTextRun("Words", new DocumentBox(10, 10, 50, 12), 12) { Font = name, FontInfo = font }] };
             var said = PageMeasurer.Measure(new MeasuredPage(MeasuredPageSource.Drawn, page), "fonts");
             var found = said.Value(0, "family");
-            Check((family is null || found == family) && (name is not null || found.IsUnknown) && (weight is { } w ? said.Value(0, "weight") == w : said.Value(0, "weight").IsUnknown) && said.Value(0, "slant") == slant,
+            Check((family is null || found == family || (family == "SourceSans3" && found.Or("").StartsWith("SourceSans", StringComparison.Ordinal))) && (name is not null || found.IsUnknown) && (weight is { } w ? said.Value(0, "weight") == w : said.Value(0, "weight").IsUnknown) && said.Value(0, "slant") == slant,
                 $"{name ?? "a font with no name"}: {said}");
+        }
+    }
+
+    private static DocumentFont EmbeddedAs(string name) => new(name, () => (MeasuredBodyFont(), null)) { Embedded = true };
+
+    private static void PageMeasureNames(Device device)
+    {
+        CpuOnly(device);
+        MeasuredValue Family(string? name) => PageMeasurer.Measure(new MeasuredPage(MeasuredPageSource.Drawn, new DocumentPage(0, 595, 842)
+        {
+            Runs = [new DocumentTextRun("Words", new DocumentBox(10, 10, 50, 12), 12) { Font = name, FontInfo = new DocumentFont(name) { Kind = name is null ? "Type 3" : "" } }],
+        }), "fonts").Value(0, "family");
+        foreach (string? none in new[] { null, "", "ABCDEF+", "ABCDEF+GHIJKL+" })
+        {
+            Check(Family(none).Why?.Contains("no name", StringComparison.Ordinal) == true, $"'{none}' is no name: {Family(none)}");
+        }
+
+        // A Type 3 font has no name but the one the document gives it.
+        var drawings = new DocumentFont(null, () => (MeasuredBodyFont(), null)) { Embedded = true, Kind = "Type 3" };
+        var named = PageMeasurer.Measure(new MeasuredPage(MeasuredPageSource.Drawn, new DocumentPage(0, 595, 842) { Runs = [new DocumentTextRun("Words", new DocumentBox(10, 10, 50, 12), 12) { FontInfo = drawings }] }), "fonts");
+        Check(named is { Count: 1, TotalWeight: 5 } && named.Value(0, "family").Why?.Contains("no name", StringComparison.Ordinal) == true, $"a Type 3 font without a name is counted, and unknown: {named}");
+        foreach (string made in new[] { "F2", "TT5", "T1_0", "C2_1", "12", "12,Bold", "ABCDEF+7-Bold", "ABCDEF+143", "CIDFont+F2", "___WRD_EMBED_SUB_647", "TTE1A2B3C4t00", "X1AB23C45", "font00000000a1b2c3d4", "Z@R12AB.tmp", "f1ab2c3-4de5-f6a-7b8c9d", "\u2022\u2022\u2022\u2022", "Sa\uFFFD\uFFFDs", "MSTT31c5a6" })
+        {
+            Check(Family(made).Why?.Contains("made up", StringComparison.Ordinal) == true, $"'{made}' is a made-up name: {Family(made)}");
+        }
+
+        foreach (var (name, family) in new[] { ("DINNextLTW23-Regular", "DINNextLTW23"), ("Univers45Light", "Univers45"), ("Letter+Two-Bold", "LetterTwo"), ("Letters-SemiBold", "Letters"), ("Letters-ExtraBoldItalic", "Letters"), ("Letters-DemiLight", "Letters"), ("Times-Roman", "Times"), ("Times New Roman,Bold", "TimesNewRoman"), ("Letters-55Roman", "Letters"), ("Letters-Plain", "Letters"), ("Two#20Words", "TwoWords"), ("A-Letters", "ALetters"), ("TAHOMA", "TAHOMA"), ("\u0627\u0644\u0646\u0642\u0627\u0621", "\u0627\u0644\u0646\u0642\u0627\u0621"), ("Comic Sans MS", "ComicSansMS") })
+        {
+            Check(Family(name) == family, $"'{name}' is a name: {Family(name)}");
         }
     }
 
@@ -175,7 +219,7 @@ internal abstract partial class Tests
         var expected = new[]
         {
             (Source: MeasuredPageSource.Drawn, Way: "portrait", Width: 595.0, Height: 842.0, Wide: 0, Dpi: 0.0), (MeasuredPageSource.Drawn, "landscape", 842, 595, 0, 0), (MeasuredPageSource.Scan, "portrait", 612, 792, 850, 100),
-            (MeasuredPageSource.Mixed, "portrait", 612, 792, 425, 50), (MeasuredPageSource.Blank, "portrait", 595, 842, 0, 0), (MeasuredPageSource.Drawn, "portrait", 595, 842, 0, 0),
+            (MeasuredPageSource.Mixed, "portrait", 612, 792, 850, 100), (MeasuredPageSource.Blank, "portrait", 595, 842, 0, 0), (MeasuredPageSource.Drawn, "portrait", 595, 842, 0, 0),
         };
         for (int i = 0; i < pages.Length; i++)
         {
@@ -264,11 +308,11 @@ internal abstract partial class Tests
             ("a stencil of a tenth", Page([Text(1)], Picture(5, whole, () => Level(0.1f)).With(stencil: DocumentColour.Grey(0.8f))), MeasuredPageSource.Drawn, true),
             ("whose mask is damaged", Page([Text(1)], Picture(5, whole, () => throw new InvalidDataException("a damaged mask"))), MeasuredPageSource.Drawn, true),
             ("pale and under the text", Page([Text(5)], Picture(1, whole).With(alpha: 0.1f)), MeasuredPageSource.Drawn, true),
-            ("opaque, the text over it, a pale one over both", Page([Text(5)], Picture(1, whole), Picture(9, whole).With(alpha: 0.1f)), MeasuredPageSource.Mixed, true),
+            ("opaque, the text over it, a pale one over both", Page([Text(5)], Picture(1, whole), Picture(9, whole).With(alpha: 0.1f)), MeasuredPageSource.Drawn, true),
             ("opaque", Page([Text(1)], Picture(5, whole)), MeasuredPageSource.Scan, false),
             ("opaque behind a soft mask of 0.9", new DocumentPage(0, Wide, High) { Runs = [Text(1)], Images = [Picture(5, whole).With(soft: 0)], SoftMasks = [new DocumentSoftMask(Softened(0.9f), luminosity: true)] }, MeasuredPageSource.Scan, false),
-            ("opaque, the text over it", Page([Text(5)], Picture(1, whole)), MeasuredPageSource.Mixed, true),
-            ("photographs over most of the page, painted after the text beside them", Page([Text(1)], Picture(5, new DocumentBox(0, 150, Wide, 300)), Picture(6, new DocumentBox(0, 460, Wide, 370))), MeasuredPageSource.Mixed, true),
+            ("opaque, the text over it", Page([Text(5)], Picture(1, whole)), MeasuredPageSource.Drawn, true),
+            ("photographs over most of the page, painted after the text beside them", Page([Text(1)], Picture(5, new DocumentBox(0, 150, Wide, 300)), Picture(6, new DocumentBox(0, 460, Wide, 370))), MeasuredPageSource.Drawn, true),
             ("a strip over the text, others before it", Page([Text(4)], Picture(1, new DocumentBox(0, 150, Wide, High - 150)), Picture(9, new DocumentBox(0, 0, Wide, 150))), MeasuredPageSource.Scan, false),
 
             // Scans, however they are stored: nothing of the page is painted.
@@ -285,6 +329,26 @@ internal abstract partial class Tests
             var fonts = PageMeasurer.Measure(seen, "fonts");
             Check(seen.Source == source && (counted ? fonts.Count == 1 && fonts.Weight(0) == 14 : fonts.Why is not null), $"a picture {what}: {seen.Source}, {fonts}");
         }
+
+        // A page whose text is painted over a picture: a scan where the page's writing is in the picture (a stamp's text over it,
+        // a layer of its own text over all of it), drawn where it is painted on a ground (a letterhead, a photograph).
+        DocumentImage Written(int lines, float at = 0.1f) => new(DocumentImage.Raw, 850, 1202, () => default, () => WrittenPicture(850, 1202, lines, at)) { Box = whole, Order = 1 };
+        List<DocumentTextRun> Painted(int lines) => [.. Enumerable.Range(0, lines).Select(i => new DocumentTextRun(MeasuredBody + " by the team", new DocumentBox(60, 84.2f + 13.6f * i, 262, 14), 11)
+        {
+            Order = 5 + i, Font = "Plain", FontInfo = new DocumentFont("Plain"),
+        })];
+        foreach (var (what, page, source) in new (string, DocumentPage, MeasuredPageSource)[]
+        {
+            ("a scan with a stamp's text over it", Page([Text(5)], Written(30)), MeasuredPageSource.Mixed), ("a scan under a visible layer of its own text", Page(Painted(30), Written(30)), MeasuredPageSource.Mixed),
+            ("a page set on a letterhead", Page(Painted(30), Written(2, 0.85f)), MeasuredPageSource.Drawn), ("a page set on a photograph", Page(Painted(12), new DocumentImage(DocumentImage.Raw, 400, 560, () => default, () => new ImageData(PdfNoise(4, 3, 10, 14).Resize(3, 560, 400), 3, 560, 400)) { Box = whole, Order = 1 }), MeasuredPageSource.Drawn),
+        })
+        {
+            var seen = PageMeasurer.Page(new OnePage(page), 0);
+            Check(seen.Source == source && PageMeasurer.Measure(seen, "fonts").TotalWeight == page.Runs.Sum(r => Shown(r.Text)), $"{what}: {seen.Source}, {PageMeasurer.Measure(seen, "fonts")}");
+        }
+
+        var little = new OnePage(Page(Painted(30), Written(2, 0.85f)));
+        Check(PageMeasurer.Page(little, 0, new PageMeasurerOptions { ImageWriting = 0.01 }).Source == MeasuredPageSource.Mixed, "how much writing makes a picture the page is a setting");
 
         // How much of a picture hides what is under it is a setting.
         var pale = new OnePage(Page([Text(1)], Picture(5, whole).With(alpha: 0.3f)));
@@ -354,13 +418,13 @@ internal abstract partial class Tests
     }
 
     // A measure of one word column (or none), made of a function.
-    private sealed class ToyMeasure(string name, Action<MeasuredPage, PageMeasureSettings, MeasuredRows>? measure = null, IReadOnlyList<MeasuredColumn>? columns = null) : IPageMeasure
+    private sealed class ToyMeasure(string name, Action<MeasuredPage, PageMeasureSettings, MeasuredRows>? measure = null, IReadOnlyList<MeasuredColumn>? columns = null, string of = "pages") : IPageMeasure
     {
         public string Name => name;
 
         public string Summary => "a toy";
 
-        public string Of => "pages";
+        public string Of => of;
 
         public PageMeasureReads Reads => PageMeasureReads.Content;
 

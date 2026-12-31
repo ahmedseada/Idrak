@@ -166,6 +166,12 @@ double scans = letters.Measure("page")!.Column("source")!.Share("scan");    // t
 PageSample page = letters.Pick(new Random(1));                              // one page as it was measured, every measure's rows
 ```
 
+This package registers `page` (what a page is, its size), `fonts`, `characters`, `layout` (margins, columns, lines, spacing,
+alignment, direction) and `letters` (an image's letters: height, stroke, slant, width, and the nearest of the fonts in
+`letters.fonts`). `PageStatisticsComparison.Of(one, other)` holds two statistics against each other, a number from 0 (the
+same) to 1 a column, a measure and over all; `SyntheticPageOptions.Like` (Idrak.Text) draws pages like the measured ones, in
+the font `FontLikeness.Choose` finds nearest to the one they name.
+
 A measure is a table: `IPageMeasure.Columns` (numbers with a unit and a step, or words) and the weighted rows it adds for
 each page (`fonts`: a row for each font, size and colour, weighted by its characters). What it cannot measure it says is
 unknown, and why; a page is never given a default. Pages kept whole (`PageStatistics.Samples`) hold every measure's rows of

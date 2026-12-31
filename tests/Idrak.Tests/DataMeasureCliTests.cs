@@ -13,6 +13,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("data measure: pages drawn with known fonts, sizes, ink and page size, as vector documents and as scans, measure as those settings: every size, ink and page within them, each font at its share", MeasuredRoundTrip),
         ("data measure: the command writes the statistics file and the summary (text, JSON, Arabic), lists the measures, samples, names files only when asked, and refuses what it does not take", DataMeasureCommandRuns),
+        ("data measure: --compare says how much is not alike, the worst first, and what was left out; data synth --like draws pages like the measured ones, says which fonts it has not, and what is given by hand wins (text, JSON, Arabic)", DataLikeCommandRuns),
     ];
 
     private static string MeasuredLetters(string folder, int count)
@@ -90,6 +91,146 @@ internal abstract partial class DesktopTests : Tests
 
         public void Measure(MeasuredPage page, PageMeasureSettings settings, MeasuredRows rows)
         {
+        }
+    }
+
+    // A measure of effects of which it knows one on every other page, and another never.
+    private sealed class LookToy : IPageMeasure
+    {
+        private int _pages;
+
+        public string Name => "toy-look";
+
+        public string Summary => "a toy";
+
+        public string Of => "pages";
+
+        public PageMeasureReads Reads => PageMeasureReads.Content;
+
+        public IReadOnlySet<string> Keys { get; } = new OptionKeys();
+
+        public IReadOnlyList<string> Sets { get; } = ["--scan noise"];
+
+        public IReadOnlyList<MeasuredColumn> Columns { get; } = [MeasuredColumn.Number("noise", "levels", 1, "grain"), MeasuredColumn.Word("others", "effects never told")];
+
+        public PageMeasureSettings Read(IReadOnlyDictionary<string, string> options) => new(options);
+
+        public void Measure(MeasuredPage page, PageMeasureSettings settings, MeasuredRows rows) =>
+            rows.Add(1, Interlocked.Increment(ref _pages) % 2 == 0 ? 7 : MeasuredValue.Unknown("too little blank paper"), MeasuredValue.Unknown("no pixel tells tape or stains"));
+
+        public void Set(MeasuredRows rows, PageLikeness page)
+        {
+            if (rows.Value(0, "noise") is { IsNumber: true } noise)
+            {
+                page.Scan($"noise={noise.Number}");
+            }
+        }
+    }
+
+    private static void DataLikeCommandRuns(Device device)
+    {
+        CpuOnly(device);
+        string folder = SyntheticFolder("measure-like");
+        try
+        {
+            string input = MeasuredLetters(folder, 12), both = Path.Combine(folder, "both"), one = Path.Combine(folder, "one"), stats = Path.Combine(folder, "real.json");
+            Directory.CreateDirectory(both);
+            Directory.CreateDirectory(one);
+            File.Copy(FontData("dejavu-sans-subset.ttf"), Path.Combine(one, "dejavu.ttf"));
+            File.Copy(FontData("dejavu-sans-subset.ttf"), Path.Combine(both, "dejavu.ttf"));
+            File.Copy(FontData("extension/source-sans-3.ttf"), Path.Combine(both, "source.ttf"));
+            (int Code, string Out, string Err) Synth(string name, string fonts, params string[] more) =>
+                SynthCli(["data", "synth", input, "-o", Path.Combine(folder, name + ".jsonl"), "--fonts", fonts, "-n", "3", "--seed", "4", .. more]);
+
+            // The pages to be like: a narrow page, small text, wide margins, wide lines.
+            string[] vector = ["--format", "pdf-vector", "--layout", "plain"];
+            Check(Synth("real", both, [.. vector, "--page", "width=800,height=1200,size=19..21,margin=0.18,spacing=1.6"]).Code == 0 && SynthCli("data", "measure", Path.Combine(folder, "real"), "-o", stats).Code == 0, "the pages to be like");
+            double Differs(string name) => (double)JsonNode.Parse(SynthCli("data", "measure", Path.Combine(folder, name), "--compare", stats, "-j").Out)!["overall"]!;
+            var like = Synth("like", both, [.. vector, "--like", stats]);
+            Check(like.Code == 0 && like.Out.Contains("pages like those of real.json: 36 kept whole, for 36 measured", StringComparison.Ordinal) && !like.Out.Contains("fonts named that are not in", StringComparison.Ordinal), $"--like: exit {like.Code}: {like.Out} {like.Err}");
+            Check(Synth("plain", both, vector).Code == 0, "pages as without --like");
+            double alike = Differs("like"), unlike = Differs("plain");
+            Check(alike < 0.12 && unlike > 2 * alike, $"drawn like them {alike:F3} is not alike, drawn without {unlike:F3}");
+
+            // A font the pages name that is not at hand: said, with how much of the text it touches; a setting given by hand wins.
+            var fewer = Synth("fewer", one, [.. vector, "--like", stats, "--page", "size=30", "-j"]);
+            var said = JsonNode.Parse(fewer.Out)!["like"]!;
+            Check(fewer.Code == 0 && said["standIns"]!.AsArray() is [{ } only] && ((string)only!["family"]!).StartsWith("SourceSans", StringComparison.Ordinal) && (double)only["share"]! is > 0.2 and < 0.8 && said["missing"]!.AsArray().Count == 0, $"a font that is not at hand: {fewer.Out} {fewer.Err}");
+            var told = Synth("told", one, [.. vector, "--like", stats]);
+            Check(told.Out.Contains("each drawn in the one most like it", StringComparison.Ordinal) && told.Out.Contains(": DejaVu Sans", StringComparison.Ordinal), $"said in words: {told.Out}");
+            var sizes = JsonNode.Parse(SynthCli("data", "measure", Path.Combine(folder, "fewer"), "--measures", "fonts,layout", "-j").Out)!["measures"]!;
+            Check(Math.Abs((double)sizes["fonts"]!["columns"]!["size"]!["least"]! - 14.4) < 0.1 && Math.Abs((double)sizes["fonts"]!["columns"]!["size"]!["most"]! - 14.4) < 0.1 && Math.Abs((double)sizes["layout"]!["columns"]!["left"]!["median"]! - 0.18) < 0.02,
+                $"the size given by hand, the margin of the pages: {sizes["fonts"]!["columns"]!["size"]!.ToJsonString()} {sizes["layout"]!["columns"]!["left"]!.ToJsonString()}");
+
+            // What was not told of the measured pages is not drawn, and said once: how many pages, and why.
+            PageMeasures.Register(new LookToy());
+            try
+            {
+                string looks = Path.Combine(folder, "looks.json");
+                Check(SynthCli("data", "measure", Path.Combine(folder, "real"), "-o", looks).Code == 0, "looks measured");
+                var scans = Synth("looked", both, "--format", "pdf", "--layout", "plain", "--like", looks, "-j");
+                var untold = JsonNode.Parse(scans.Out)!["like"]!["untold"]!.AsArray().ToDictionary(u => (string)u!["column"]!, u => (Why: (string)u!["why"]!, Share: (double)u["share"]!));
+                var drawnLooks = File.ReadLines(Path.Combine(folder, "looked.manifest.jsonl")).Select(l => (string?)JsonNode.Parse(l)!["scan"] ?? "").ToList();
+                Check(untold.Count == 2 && untold["others"] == ("no pixel tells tape or stains", 1.0) && untold["noise"] is { Why: "too little blank paper", Share: > 0.2 and < 0.8 } noise
+                      && drawnLooks.Count(l => l.Length == 0) == (int)Math.Round(noise.Share * drawnLooks.Count) && drawnLooks.Where(l => l.Length > 0).All(l => l.Contains("noise=7", StringComparison.Ordinal)), $"what is not told: {scans.Out} {scans.Err}; {string.Join(" | ", drawnLooks.Distinct())}");
+                var words = Synth("looked", both, "--format", "pdf", "--layout", "plain", "--like", looks).Out;
+                Check(words.Split("not told from the measured pages").Length == 2 && words.Contains("100%  toy-look (others): no pixel tells tape or stains", StringComparison.Ordinal) && words.Contains("toy-look (noise): too little blank paper", StringComparison.Ordinal), $"said once: {words}");
+                Check(!Synth("looked", both, "--format", "pdf", "--layout", "plain", "--like", looks, "--scan", "none").Out.Contains("not told", StringComparison.Ordinal), "a look given by hand");
+            }
+            finally
+            {
+                PageMeasures.Unregister("toy-look");
+            }
+
+            // The comparison in words: a table with one number a measure, the worst columns, one number over all; what was left out.
+            File.WriteAllText(Path.Combine(folder, "plain", "damaged.pdf"), "%PDF-1.4\nnothing");
+            string plain = Path.Combine(folder, "plain.json");
+            var (code, output, error) = SynthCli("data", "measure", Path.Combine(folder, "plain"), "--compare", stats, "--worst", "3", "-o", plain);
+            var lines = output.Split('\n').Select(l => l.TrimEnd()).ToList();
+            int worst = lines.IndexOf("The most different:");
+            Check(code == 0 && File.Exists(plain) && output.Contains("How much of these pages is not like those of real.json:", StringComparison.Ordinal) && lines.Any(l => l.StartsWith("over all: ", StringComparison.Ordinal) && l.Contains("% not alike", StringComparison.Ordinal))
+                  && worst > 0 && lines.Skip(worst + 1).TakeWhile(l => l.Length > 0).Count() == 3 && output.Contains("left out: a damaged file (1)", StringComparison.Ordinal) && output.Contains("damaged.pdf", StringComparison.Ordinal)
+                  && PageMeasures.Names.Where(n => n != "letters").All(n => lines.Any(l => l.StartsWith(n, StringComparison.Ordinal))), $"--compare: exit {code}: {output} {error}");
+            var numbers = lines.Skip(worst + 1).Take(3).Select(l => int.Parse(l.Trim().Split('%')[0], System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            Check(numbers.SequenceEqual(numbers.OrderDescending()), $"the worst first: {string.Join(", ", numbers)}");
+
+            // Two files, nothing measured again: the same number; the same file differs by nothing; a wide tolerance forgives.
+            double Between(params string[] args) => (double)JsonNode.Parse(SynthCli(["data", "measure", .. args, "-j"]).Out)!["overall"]!;
+            Check(Between(plain, "--compare", stats) == unlike && Between(stats, "--compare", stats) == 0 && Between(plain, "--compare", stats, "--tolerance", "20") < unlike, "two files");
+            var arabic = SynthCli("data", "measure", plain, "--compare", stats, "--lang", "ar");
+            Check(arabic.Code == 0 && !arabic.Out.Contains("over all", StringComparison.Ordinal) && !arabic.Out.Contains("not alike", StringComparison.Ordinal) && !arabic.Out.Contains(" here, ", StringComparison.Ordinal), $"in Arabic: {arabic.Out}");
+            var likeArabic = Synth("ar", one, [.. vector, "--like", stats, "--lang", "ar"]);
+            Check(likeArabic.Code == 0 && !likeArabic.Out.Contains("pages like those", StringComparison.Ordinal) && !likeArabic.Out.Contains("fonts named", StringComparison.Ordinal), $"--like in Arabic: {likeArabic.Out}");
+
+            // The fonts scans look most like, among those given.
+            Check(Synth("scans", both, "--format", "pdf", "--layout", "plain", "--scan", "none", "--page", "size=38..40").Code == 0, "scans written");
+            var named = JsonNode.Parse(SynthCli("data", "measure", Path.Combine(folder, "scans"), "--fonts", both, "--measures", "letters", "-j").Out)!["measures"]!["letters"]!["columns"]!;
+            Check(named["font"]!["words"]!.AsObject().Select(w => w.Key).Order(StringComparer.Ordinal).ToList() is ["DejaVuSans", { } sans] && sans.StartsWith("SourceSans", StringComparison.Ordinal) && (double)named["sure"]!["median"]! > 0.5, $"--fonts: {named["font"]!.ToJsonString()} {named["sure"]!.ToJsonString()}");
+
+            // The resolution of the pages, up to the most asked.
+            Check(Synth("coarse", both, [.. vector[2..], "--format", "pdf", "--scan", "none", "--like", Statistics("scans"), "--like-dpi", "100"]).Code == 0
+                  && (double)JsonNode.Parse(SynthCli("data", "measure", Path.Combine(folder, "coarse"), "--measures", "page", "-j").Out)!["measures"]!["page"]!["columns"]!["dpi"]!["most"]! is > 99 and < 101, "--like-dpi");
+            string Statistics(string name)
+            {
+                Check(SynthCli("data", "measure", Path.Combine(folder, name), "-o", Path.Combine(folder, name + ".stats.json")).Code == 0, $"{name} measured");
+                return Path.Combine(folder, name + ".stats.json");
+            }
+
+            foreach (var (args, why) in new (string[], string)[]
+            {
+                (["data", "measure", plain, "--compare", Path.Combine(folder, "gone.json")], "gone.json"), (["data", "measure", plain, "--compare", input], "letters.txt"), (["data", "measure", plain, "--compare", stats, "--worst", "-1"], "0 or more"),
+                (["data", "measure", plain, "--compare", stats, "--tolerance", "x"], "--tolerance"), (["data", "measure", Path.Combine(folder, "real"), "--fonts", Path.Combine(folder, "gone")], "gone"),
+                (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", Path.Combine(folder, "gone.json")], "gone.json"), (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", input], "letters.txt"),
+                (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like-dpi", "200"], "--like"),
+            })
+            {
+                var refused = SynthCli(args);
+                Check(refused.Code == 2 && refused.Err.Contains(why, StringComparison.Ordinal), $"{string.Join(' ', args)}: exit {refused.Code}: {refused.Out} {refused.Err}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
         }
     }
 
