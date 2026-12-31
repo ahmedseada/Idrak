@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Numerics;
+
 namespace Idrak.Vision;
 
 // Moving pixels for the augmentations, in continuous coordinates where pixel (i, j) covers [i, i + 1) x [j, j + 1), the
@@ -65,85 +68,128 @@ internal static class ImageWarp
             }
         }
 
+        // An image held as bytes is read as bytes, a row of values at a time: its whole float array is never made.
+        bool bytes = image.TryGetPlanes(out var planes, out var levels);
+        float[] pixels = bytes ? [] : image.Pixels;
         var result = GC.AllocateUninitializedArray<float>(channels * outWidth * outHeight);
-        var line = new float[h * outWidth];
-        float[]? grey = null;
-        for (int oc = 0; oc < channels; oc++)
+        bool same = c != channels || c == 1;                        // every output channel reads the grey one, or the mean of the colour ones
+        float[] line = ArrayPool<float>.Shared.Rent(h * outWidth), values = ArrayPool<float>.Shared.Rent(w), mean = ArrayPool<float>.Shared.Rent(w);
+        try
         {
-            // The source plane this output channel reads: its own, the grey one, or the mean of the colour ones.
-            ReadOnlySpan<float> source;
-            if (c == channels || c == 1)
+            for (int oc = 0; oc < channels; oc++)
             {
-                source = image.Pixels.AsSpan((c == 1 ? 0 : oc) * plane, plane);
-            }
-            else
-            {
-                if (grey is null)
+                if (same && oc > 0)
                 {
-                    grey = new float[plane];
-                    for (int k = 0; k < c; k++)
-                    {
-                        var channel = image.Pixels.AsSpan(k * plane, plane);
-                        for (int i = 0; i < plane; i++)
-                        {
-                            grey[i] += channel[i] / c;
-                        }
-                    }
-                }
-
-                source = grey;
-            }
-
-            for (int y = 0; y < h; y++)
-            {
-                if (!used[y])
-                {
+                    result.AsSpan(0, outWidth * outHeight).CopyTo(result.AsSpan(oc * outWidth * outHeight));
                     continue;
                 }
 
-                var row = source.Slice(y * w, w);
-                var output = line.AsSpan(y * outWidth, outWidth);
-                for (int x = 0; x < outWidth; x++)
+                for (int y = 0; y < h; y++)
                 {
-                    float sum = 0;
-                    for (int t = columnStart[x]; t < columnStart[x + 1]; t++)
+                    if (!used[y])
                     {
-                        int index = columnIndex[t];
-                        sum += columnWeight[t] * (index < 0 ? fill : row[index]);
-                    }
-
-                    output[x] = sum;
-                }
-            }
-
-            for (int y = 0; y < outHeight; y++)
-            {
-                var output = result.AsSpan((oc * outHeight + y) * outWidth, outWidth);
-                output.Clear();
-                for (int t = rowStart[y]; t < rowStart[y + 1]; t++)
-                {
-                    float weight = rowWeight[t];
-                    int index = rowIndex[t];
-                    if (index < 0)
-                    {
-                        for (int x = 0; x < outWidth; x++)
-                        {
-                            output[x] += weight * fill;
-                        }
-
                         continue;
                     }
 
-                    var from = line.AsSpan(index * outWidth, outWidth);
-                    for (int x = 0; x < outWidth; x++)
+                    ReadOnlySpan<float> row;
+                    if (c == channels || c == 1)
                     {
-                        output[x] += weight * from[x];
+                        row = Row(c == 1 ? 0 : oc, y);
+                    }
+                    else
+                    {
+                        var sums = mean.AsSpan(0, w);
+                        sums.Clear();
+                        for (int k = 0; k < c; k++)
+                        {
+                            var channel = Row(k, y);
+                            for (int i = 0; i < sums.Length; i++)
+                            {
+                                sums[i] += channel[i] / c;
+                            }
+                        }
+
+                        row = sums;
+                    }
+
+                    var output = line.AsSpan(y * outWidth, outWidth);
+                    for (int x = 0; x < output.Length; x++)
+                    {
+                        float sum = 0;
+                        for (int t = columnStart[x]; t < columnStart[x + 1]; t++)
+                        {
+                            int index = columnIndex[t];
+                            sum += columnWeight[t] * (index < 0 ? fill : row[index]);
+                        }
+
+                        output[x] = sum;
+                    }
+                }
+
+                for (int y = 0; y < outHeight; y++)
+                {
+                    var output = result.AsSpan((oc * outHeight + y) * outWidth, outWidth);
+                    output.Clear();
+                    for (int t = rowStart[y]; t < rowStart[y + 1]; t++)
+                    {
+                        float weight = rowWeight[t];
+                        int index = rowIndex[t];
+                        if (index < 0)
+                        {
+                            for (int x = 0; x < output.Length; x++)
+                            {
+                                output[x] += weight * fill;
+                            }
+
+                            continue;
+                        }
+
+                        Add(output, weight, line.AsSpan(index * outWidth, outWidth));
                     }
                 }
             }
         }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(line);
+            ArrayPool<float>.Shared.Return(values);
+            ArrayPool<float>.Shared.Return(mean);
+        }
 
         return result;
+
+        // Row y of source channel k as values.
+        ReadOnlySpan<float> Row(int k, int y)
+        {
+            if (!bytes)
+            {
+                return pixels.AsSpan(k * plane + y * w, w);
+            }
+
+            var source = planes[k].Span.Slice(y * w, w);
+            var table = levels.Span;
+            for (int i = 0; i < source.Length; i++)
+            {
+                values[i] = table[source[i]];
+            }
+
+            return values.AsSpan(0, w);
+        }
+    }
+
+    // output += weight · from, each product rounded before its sum (as the scalar tail), whatever the vector's width.
+    private static void Add(Span<float> output, float weight, ReadOnlySpan<float> from)
+    {
+        int x = 0, wide = Vector<float>.Count;
+        for (var w = new Vector<float>(weight); x <= output.Length - wide; x += wide)
+        {
+            (new Vector<float>(output[x..]) + w * new Vector<float>(from[x..])).CopyTo(output[x..]);
+        }
+
+        for (; x < output.Length; x++)
+        {
+            output[x] += weight * from[x];
+        }
     }
 
     // Taps as flat arrays: output i reads index[start[i] .. start[i + 1]) with those weights.

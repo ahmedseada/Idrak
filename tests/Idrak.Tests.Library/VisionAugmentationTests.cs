@@ -152,6 +152,22 @@ internal abstract partial class Tests
         var single = new AnnotatedImage(new ImageData(new float[3 * 20 * 40], 3, 20, 40), [box], [1]);
         var letterboxed = new SampleResize(80, 80, keepRatio: true).Apply(single, new AugmentationContext(new Random(0)));
         Check(letterboxed.Boxes[0] == new BoundingBox(6, 4 + 20, 12, 8), $"letterboxed {letterboxed.Boxes[0]}");
+        // An image held as bytes is resized from its bytes, to the bit as the same image of floats, and stays held as bytes.
+        float[] levels = [.. Enumerable.Range(0, 256).Select(k => k * (1f / 255f))];
+        foreach (int channels in new[] { 1, 3 })
+        {
+            var draw = new Random(5);
+            byte[][] planes = [.. Enumerable.Range(0, channels).Select(_ => { var plane = new byte[61 * 47]; draw.NextBytes(plane); return plane; })];
+            var floats = new ImageData([.. planes.SelectMany(plane => plane.Select(b => levels[b]))], channels, 61, 47);
+            foreach (var (width, height, keep) in new[] { (23, 19, false), (23, 40, true), (90, 100, true), (47, 61, false), (200, 30, false) })
+            {
+                var bytes = new ImageData(planes, 61, 47, levels);
+                ImageData Resized(ImageData image) => new SampleResize(width, height, keepRatio: keep).Apply(new AnnotatedImage(image), new AugmentationContext(new Random(0))).Image;
+                Check(Resized(bytes).Pixels.AsSpan().SequenceEqual(Resized(floats).Pixels), $"{channels} channels to {width} x {height}: bytes and floats resize alike");
+                Check(bytes.TryGetPlanes(out _, out _) || (width, height) == (47, 61), $"{channels} channels to {width} x {height}: resized from the bytes");
+            }
+        }
+
         var stretched = new SampleResize(20, 40).Apply(single, new AugmentationContext(new Random(0)));
         Check(stretched.Boxes[0] == new BoundingBox(1.5f, 4, 3, 8), $"stretched {stretched.Boxes[0]}");
 
