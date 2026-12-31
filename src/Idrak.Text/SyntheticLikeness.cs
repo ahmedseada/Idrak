@@ -64,8 +64,8 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
     internal bool Composes(SyntheticPageOptions options) => !Given.Contains("layout") && !Given.Contains("shapes") && ReferenceEquals(options.Parts, SyntheticPageParts.Empty);
 
     // The options one page is drawn with: those of the run, changed as a measured page says, and the page composed from as
-    // much of `text` as it holds. `drawn` says what was made of it.
-    internal SyntheticPageOptions For(SyntheticPageOptions options, TextFlow text, int seed, out Drawing drawn)
+    // much of `text` as it holds, `number` where the measured page has its own. `drawn` says what was made of it.
+    internal SyntheticPageOptions For(SyntheticPageOptions options, TextFlow text, int seed, int number, out Drawing drawn)
     {
         var random = new Random(SyntheticPages.PageSeed(seed, LikeDraw, 0));
         var sample = Pick(random);
@@ -177,7 +177,7 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
                 Edge = edge, Ground = ground,
                 Margin = Given.Contains("margin") || sample.Of(PageMeasures.Layout) is null ? Between(style.Margin) : null,
                 Alignment = Given.Contains("justify") ? random.NextDouble() < style.Justify ? PageAlignment.Justify : PageAlignment.Start : null,
-                InPlaces = !Given.Overlaps(["size", "spacing", "margin", "justify"]), OwnColours = !Given.Contains("ink"),
+                InPlaces = !Given.Overlaps(["size", "spacing", "margin", "justify"]), OwnColours = !Given.Contains("ink"), PageNumber = number,
                 LeastSize = style.Options.TryGetValue("least-size", out string? least) ? PageOptions.Number("Page setting least-size", least, 0, 1) : SyntheticComposer.Readable,
             }.Compose();
             (layout, shapes) = (ShapesLayout, composed.Shapes);

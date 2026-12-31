@@ -51,6 +51,7 @@ internal static class InkTransforms
                                                                  + "stroke as ink-weight; seed=N",
                 ["seed", "stroke"], s => { Check(s, 0, 6); Stroke(s); }, (i, s) => InkImageOps.Jitter(i, s.Number(), Stroke(s), Seed(s)))
             {
+                MovesAll = (p, i, s) => InkImageOps.Jittered(p, i, s.Number(), Stroke(s), Seed(s)),
                 Label = "Letters off their line", Parameters = [Number("Pixels", 0, 6, 0.5, "1 to 2 for a typewriter"), StrokeInput, SeedInput],
             },
             new LibraryImageTransforms.Transform("dot-loss", "dot-loss=P: each dot or mark (a small part over, under or beside a letter, in any script) lost with chance P (0 to 1), as a fax or a bad copy loses them; seed=N",
@@ -432,6 +433,61 @@ internal static class InkImageOps
         }
     }
 
+    // How far each part of the page's ink is moved, up to `most` pixels up or down and half of that sideways: a letter by itself, its marks with it.
+    private static (int X, int Y)[] Shifts(Page page, int most, int seed)
+    {
+        var owner = page.Ink.Owner;
+        var random = new Random(seed);
+        var shift = new (int X, int Y)[owner.Length];
+        for (int i = 0; i < shift.Length; i++)
+        {
+            (int, int) drawn = (random.Next(-(most / 2), most / 2 + 1), random.Next(-most, most + 1));
+            shift[i] = page.Ink.IsText(i) ? drawn : default;
+        }
+
+        for (int i = 0; i < shift.Length; i++)
+        {
+            shift[i] = owner[i] >= 0 ? shift[owner[i]] : shift[i];
+        }
+
+        return shift;
+    }
+
+    /// <summary>Moves <paramref name="points"/> to where <see cref="Jitter"/> puts what they show: each with the smallest part of the ink it is on, or at the edge of.</summary>
+    public static void Jittered(Span<(float X, float Y)> points, ImageData image, double pixels, double stroke, int seed)
+    {
+        const float Beside = 1.5f;                                               // pixels: a soft edge
+        if (pixels == 0 || points.Length == 0)
+        {
+            return;
+        }
+
+        var page = Page.Read(image);
+        int most = (int)Math.Round(Fit(pixels, page.Ink.Stroke, stroke));
+        if (most == 0)
+        {
+            return;
+        }
+
+        var shift = Shifts(page, most, seed);
+        var parts = page.Ink.Parts;
+        foreach (ref var point in points)
+        {
+            int on = -1;
+            long least = long.MaxValue;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                ref readonly var part = ref parts[i];
+                if (point.X >= part.Left - Beside && point.X <= part.End + Beside && point.Y >= part.Top - Beside && point.Y <= part.Bottom + Beside && (long)(part.End - part.Left) * (part.Bottom - part.Top) is var size && size < least)
+                {
+                    (on, least) = (i, size);
+                }
+            }
+
+            point = on < 0 ? point : (point.X + shift[on].X, point.Y + shift[on].Y);
+        }
+    }
+
     /// <summary>Each letter, its marks with it, moved up to <paramref name="pixels"/> up or down and half of that sideways; see <c>glyph-jitter</c>.</summary>
     public static ImageData Jitter(ImageData image, double pixels, double stroke, int seed)
     {
@@ -447,19 +503,7 @@ internal static class InkImageOps
             return image;
         }
 
-        var owner = page.Ink.Owner;
-        var random = new Random(seed);
-        var shift = new (int X, int Y)[owner.Length];
-        for (int i = 0; i < shift.Length; i++)
-        {
-            (int, int) drawn = (random.Next(-(most / 2), most / 2 + 1), random.Next(-most, most + 1));
-            shift[i] = page.Ink.IsText(i) ? drawn : default;
-        }
-
-        for (int i = 0; i < shift.Length; i++)
-        {
-            shift[i] = owner[i] >= 0 ? shift[owner[i]] : shift[i];
-        }
+        var shift = Shifts(page, most, seed);
 
         // Paper where a letter stood, then every letter with its soft edge where it goes: the darker where two meet. The
         // ones that stay are drawn too: a neighbour that left may have taken some of their edge.

@@ -62,7 +62,9 @@ internal sealed class DataSynthCommand : Command
                                   page, each as full as the measured one, its lines joined to paragraphs as long as
                                   that page's; empty lines part them), lines (the same, every line a paragraph) or off
                                   (each record whole on a page of its own); auto: joined for plain text, off for records
-                                  whose answers stay whole. Where it runs on, -n is how often the text is gone through
+                                  whose answers stay whole. Where it runs on, -n is how often the text is gone through.
+                                  Without --like, on --layout letter and plain: a plain text longer than a page (--page
+                                  most-height, one and a half pages) goes on to next pages; off: one page, as high as it needs
               --like-dpi N        the highest resolution those pages are drawn at, however high their own (300)
           -n, --count N           pages per record (3)
               --layout NAME       a page layout, again for more (letter, plain, and shapes: shapes drawn by a pen, the
@@ -105,7 +107,7 @@ internal sealed class DataSynthCommand : Command
               --complete-set S    completion settings, KEY=VALUE,..., with or without --complete (idrak data
                                   font-complete --set; IDRAK_FONT_COMPLETION)
               --grey P            the share of pages in grey (0.3)
-              --page SETTINGS     page settings, KEY=VALUE,...: width, height, size, spacing, margin, ink, justify,
+              --page SETTINGS     page settings, KEY=VALUE,...: width, height, most-height, size, spacing, margin, ink, justify,
                                   color, rule, emblem, stamp, blue-signature, header-font, paper (RRGGBB), watermark (the
                                   chance of a pale mark behind the text or over it, on every layout; 0), watermark-shapes
                                   (watermark-picture, watermark-words and watermark-tiles unless given), watermark-words,
@@ -392,11 +394,6 @@ internal sealed class DataSynthCommand : Command
         if (context.Option("--flow") is not { } how)
         {
             return SyntheticFlow.Auto;
-        }
-
-        if (context.Option("--like") is null)
-        {
-            throw new UsageException("--flow goes with --like STATS.json.");
         }
 
         return how switch

@@ -1568,11 +1568,15 @@ public sealed class Idrak.Text.SemiGlobalMatcher : Idrak.Text.Abstractions.IText
 
 public readonly record struct Idrak.Text.SyntheticDrawing : System.IEquatable<Idrak.Text.SyntheticDrawing>
   public SyntheticDrawing(string Kind, float X, float Y, float Width, float Height)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentBox> Lines { get; init; }
+  public bool Equals(Idrak.Text.SyntheticDrawing other)
   public float Height { get; init; }
   public float Width { get; init; }
   public float X { get; init; }
   public float Y { get; init; }
+  public override int GetHashCode()
   public string Kind { get; init; }
+  public string? Name { get; init; }
 
 public enum Idrak.Text.SyntheticFlow : int
   Auto = 0
@@ -1601,7 +1605,9 @@ public sealed record Idrak.Text.SyntheticPage : System.IEquatable<Idrak.Text.Syn
   public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
   public System.Collections.Generic.IReadOnlyList<int> Unmatched { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Unfollowed { get; init; }
   public int Seed { get; init; }
+  public int TextPage { get; init; }
   public string Answer { get; init; }
   public string Description { get; init; }
   public string Layout { get; init; }

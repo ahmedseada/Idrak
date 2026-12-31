@@ -461,14 +461,15 @@ internal abstract partial class DesktopTests : Tests
 
             Check(drawn[0].Zip(drawn[1]).All(pages =>
             {
-                static double[] Box(JsonNode page) => page.AsArray() is [var only] && (string)only!["kind"]! == "watermark" ? [.. only["box"]!.AsArray().Select(n => (double)n!)] : [0, 0, 0, 0];
+                static double[] Box(JsonNode page) => page.AsArray().Where(d => (string)d!["kind"]! == "watermark").ToList() is [var only] ? [.. only!["box"]!.AsArray().Select(n => (double)n!)] : [0, 0, 0, 0];
                 double[] flat = Box(pages.First), turned = Box(pages.Second);
                 // Counterclockwise by 5 degrees about the page's middle, what stands right of it and above goes up and to the left.
                 double cos = Math.Cos(5 * Math.PI / 180), sin = Math.Sin(5 * Math.PI / 180), dx = flat[0] + flat[2] / 2 - 310, dy = flat[1] + flat[3] / 2 - 438.5;
                 double x = 310 + dx * cos + dy * sin, y = 438.5 - dx * sin + dy * cos;
-                return flat[2] > 60 && Math.Abs(turned[0] + turned[2] / 2 - x) < 1.5 && Math.Abs(turned[1] + turned[3] / 2 - y) < 1.5;
+                // (The box round a turned mark is that of its ink: its middle is near where the mark's went.)
+                return flat[2] > 60 && Math.Abs(turned[0] + turned[2] / 2 - x) < 6 && Math.Abs(turned[1] + turned[3] / 2 - y) < 6;
             }), $"the marks' boxes: {string.Join(' ', drawn.SelectMany(d => d.Select(n => n.ToJsonString())))}");
-            Check(manifest.All(m => m["drawn"] is null), "a page without colours or marks says nothing more than before");
+            Check(manifest.All(m => m["drawn"]!.AsArray() is { Count: > 0 } parts && parts.Any(p => p!["lines"] is not null) && !parts.Any(p => (string)p!["kind"]! == "watermark")), "every page says its parts, and one without a mark no mark");
 
             foreach (var (args, why) in new (string[], string)[]
             {

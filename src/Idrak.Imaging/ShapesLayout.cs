@@ -165,7 +165,7 @@ internal sealed class ShapesLayout : IPageLayout
             bottom = Math.Max(bottom, r.Y + r.Height);
         }
 
-        int height = (int)Math.Ceiling(Math.Max(style.Height, bottom + bottomMargin));
+        int height = Height(Math.Max(style.Height, bottom + bottomMargin));
         Bleed(drawn, area, width, height);
         using var canvas = new PageCanvas(width, height);
         var layer = blue ? canvas.Blue : canvas.Ink;
@@ -179,7 +179,8 @@ internal sealed class ShapesLayout : IPageLayout
 
         // Each region's text, fitted inside it, placed as a hand would (aimed at its alignment, a little off).
         var place = new Random(placeSeed);
-        var texts = new List<(ShapeRegion Region, string Text)>();
+        var texts = new List<(ShapeRegion Region, string Text, List<PagePart> Parts)>();
+        var makers = MakersOf(drawn);
         for (int i = 0; i < usable.Count; i++)
         {
             double aim = place.NextDouble(), offX = place.NextDouble(), offY = place.NextDouble();       // drawn for every region
@@ -202,9 +203,11 @@ internal sealed class ShapesLayout : IPageLayout
             x = Math.Clamp(x + (float)(offX - 0.5) * Math.Min(freeX, size) * 0.3f, 0, freeX);
             float y = Math.Clamp(freeY / 2 + (float)(offY - 0.5) * freeY * 0.4f, 0, freeY);
             var light = on.TextAt(region);
+            var maker = Maker(makers, region.Group);
+            var parts = TextInk.Parts(block, TextInk.Lines(block, region.X + x - inkLeft, region.Y + y - inkTop, glyphs), t => KindOf(maker, region, t), maker?.As());
             record?.Text(block, region.X + x - inkLeft, region.Y + y - inkTop, blue, glyphs, glyphs.Line, (region.Group, region.Index, 0), light);
             glyphs.Draw(block, region.X + x - inkLeft, region.Y + y - inkTop, light is { } own ? canvas.Coloured(own) : layer, width, height);
-            texts.Add((region, text));
+            texts.Add((region, text, parts));
         }
 
         // The text as drawn: a line a group, its regions' texts in reading order.
@@ -212,8 +215,8 @@ internal sealed class ShapesLayout : IPageLayout
         var label = new List<string>();
         for (int i = 0; i < texts.Count; i++)
         {
-            var (region, text) = texts[i];
-            blocks.Add(new PageBlock("region", text, region.X, region.Y, region.Width, region.Height));
+            var (region, text, parts) = texts[i];
+            blocks.Add(TextInk.Block("region", text, parts, new DocumentBox(region.X, region.Y, region.Width, region.Height), Maker(makers, region.Group)?.As()));
             if (i > 0 && texts[i - 1].Region.Group == region.Group)
             {
                 label[^1] += " " + text;
@@ -234,6 +237,34 @@ internal sealed class ShapesLayout : IPageLayout
             Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
         };
     }
+
+    // The first group of regions each step made (Add numbers them on from step to step), in the steps' order.
+    private static List<(int Group, ShapeStep Step)> MakersOf(IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn)
+    {
+        var makers = new List<(int, ShapeStep)>();
+        int groups = 0;
+        foreach (var (step, plan) in drawn)
+        {
+            if (plan.Regions.Count > 0)
+            {
+                makers.Add((groups, step));
+                groups += Groups(plan);
+            }
+        }
+
+        return makers;
+    }
+
+    // The step that made a group of regions; null for the rows of a page without any.
+    private static ShapeStep? Maker(List<(int Group, ShapeStep Step)> makers, int group) => makers.FindLast(m => m.Group <= group).Step;
+
+    // What a text is by the shape it stands in: a table's cell, the page's own text, else a shape's label.
+    private static string KindOf(ShapeStep? maker, ShapeRegion region, string text) => maker?.Name switch
+    {
+        "grid" => PageParts.Cell,
+        null or "text" => PageParts.OfParagraph(text),
+        _ => region.Paragraphs ? PageParts.OfParagraph(text) : PageParts.Label,
+    };
 
     // The pictures and areas of the steps that bleed, carried from the edge of `area` on to the page's.
     private static void Bleed(List<(ShapeStep Step, ShapePlan Plan)> drawn, ShapeContext area, int width, int height)
@@ -697,7 +728,7 @@ internal sealed class ShapesLayout : IPageLayout
             bottom = Math.Max(bottom, Math.Max(r.Y + r.Height, columns[i] is { } column ? r.Y + column.Height : 0));
         }
 
-        int width = p.Width, height = (int)Math.Ceiling(Math.Max(p.Style.Height, bottom + p.BottomMargin));
+        int width = p.Width, height = Height(Math.Max(p.Style.Height, bottom + p.BottomMargin));
         Bleed(drawn, p.Area, width, height);
         using var canvas = new PageCanvas(width, height);
         var layer = p.Blue ? canvas.Blue : canvas.Ink;
@@ -711,23 +742,29 @@ internal sealed class ShapesLayout : IPageLayout
 
         // Each region's text: one line fitted as a hand would place it, or paragraphs wrapped inside its edge.
         var place = new Random(p.PlaceSeed);
-        var label = new List<(int Group, int Index, string Text, bool Paragraphs)>();
+        var label = new List<(int Group, int Index, string Text, bool Paragraphs, List<PagePart> Parts)>();
+        var makers = MakersOf(drawn);
         for (int i = 0; i < usable.Count; i++)
         {
             double aim = place.NextDouble(), offX = place.NextDouble(), offY = place.NextDouble();       // drawn for every region
             var region = usable[i].Region;
             var light = on.TextAt(region);
+            var maker = Maker(makers, region.Group);
+            var parts = new List<PagePart>();
+            void Tell(TextBlock block, float x, float y, string? kind) =>
+                parts.AddRange(TextInk.Parts(block, TextInk.Lines(block, x, y, p.Glyphs), t => kind is null or PageParts.Paragraph ? KindOf(maker, region, t) : kind, maker?.As()));
             if (columns[i] is { } column)
             {
                 for (int k = 0; k < column.Blocks.Count; k++)
                 {
                     var (block, paragraph, x, y) = column.Blocks[k];
                     var colour = styles[columnStarts[i] + paragraph].Colour ?? light;
+                    Tell(block, region.X + x, region.Y + y, styles[columnStarts[i] + paragraph].Kind);
                     record?.Text(block, region.X + x, region.Y + y, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, k), colour);
                     p.Glyphs.Draw(block, region.X + x, region.Y + y, colour is { } own ? canvas.Coloured(own) : layer, width, height);
                 }
 
-                label.Add((region.Group, region.Index, string.Join("\n", paragraphs[i]!), true));
+                label.Add((region.Group, region.Index, string.Join("\n", paragraphs[i]!), true, parts));
                 continue;
             }
 
@@ -743,12 +780,13 @@ internal sealed class ShapesLayout : IPageLayout
                 for (int k = 0; k < placed.Count; k++)
                 {
                     var (block, x, y) = placed[k];
+                    Tell(block, x, y, null);
                     record?.Text(block, x, y, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, k), light);
                     p.Glyphs.Draw(block, x, y, light is { } own ? canvas.Coloured(own) : layer, width, height);
                 }
 
                 string text = string.Join("\n", held.Take(kept));
-                label.Add((region.Group, region.Index, text, true));
+                label.Add((region.Group, region.Index, text, true, region.Round ? Whole(parts, placed, held, t => KindOf(maker, region, t)) : parts));
                 continue;
             }
 
@@ -769,9 +807,10 @@ internal sealed class ShapesLayout : IPageLayout
             float ox = at switch { "start" => p.Rtl ? freeX : 0, "end" => p.Rtl ? 0 : freeX, _ => freeX / 2 };
             ox = Math.Clamp(ox + (float)(offX - 0.5) * Math.Min(freeX, p.Size) * 0.3f, 0, freeX);
             float oy = Math.Clamp(freeY / 2 + (float)(offY - 0.5) * freeY * 0.4f, 0, freeY);
+            Tell(one, region.X + ox - inkLeft, region.Y + oy - inkTop, null);
             record?.Text(one, region.X + ox - inkLeft, region.Y + oy - inkTop, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, 0), light);
             p.Glyphs.Draw(one, region.X + ox - inkLeft, region.Y + oy - inkTop, light is { } bright ? canvas.Coloured(bright) : layer, width, height);
-            label.Add((region.Group, region.Index, unit, false));
+            label.Add((region.Group, region.Index, unit, false, parts));
         }
 
         // The text as drawn, part after part: a line region's group one line, a paragraph region's paragraphs one line each.
@@ -780,9 +819,9 @@ internal sealed class ShapesLayout : IPageLayout
         var lines = new List<string>();
         for (int i = 0; i < label.Count; i++)
         {
-            var (group, index, text, held) = label[i];
+            var (group, index, text, held, parts) = label[i];
             var region = regionOf.First(r => r.Group == group && r.Index == index);
-            blocks.Add(new PageBlock("region", text, region.X, region.Y, region.Width, region.Height));
+            blocks.Add(TextInk.Block("region", text, parts, new DocumentBox(region.X, region.Y, region.Width, region.Height), Maker(makers, group)?.As()));
             if (held)
             {
                 lines.AddRange(text.Split('\n'));
@@ -806,6 +845,34 @@ internal sealed class ShapesLayout : IPageLayout
         {
             Vectors = record?.Finish(width, height, p.Paper, p.Darkness, p.BlueInk, p.Style.Color), Made = p.Body.Page?.Made ?? [], Unmatched = p.Body.Page?.Unmatched ?? [], Refused = p.Body.Page?.Refused ?? [],
         };
+    }
+
+    // The paragraphs of a round region, whose lines are blocks of their own: each block's words are the next of its paragraph's.
+    private static List<PagePart> Whole(List<PagePart> lines, List<(TextBlock Block, float X, float Y)> placed, IReadOnlyList<string> paragraphs, Func<string, string> kind)
+    {
+        var parts = new List<PagePart>();
+        if (lines.Count != placed.Count)
+        {
+            return lines;                                                       // a line that draws nothing: each stays a part of its own
+        }
+
+        static int Words(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        for (int k = 0, paragraph = 0; k < lines.Count && paragraph < paragraphs.Count; paragraph++)
+        {
+            var ink = new List<PartInk>();
+            for (int left = Words(paragraphs[paragraph]); left > 0 && k < lines.Count; k++)
+            {
+                left -= Words(placed[k].Block.Text);
+                ink.AddRange(lines[k].Ink);
+            }
+
+            if (ink.Count > 0)
+            {
+                parts.Add(new PagePart(kind(paragraphs[paragraph]), ink) { IsText = true, Name = lines[0].Name });
+            }
+        }
+
+        return parts;
     }
 
     // The lines each step that takes text gets, in order: a section each (sections=blank), or lines=N, lines=rest (what

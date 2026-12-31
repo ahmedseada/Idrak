@@ -111,7 +111,7 @@ internal abstract partial class Tests
 
         // The steps of one name are one drawing; a page all of ink names none.
         var one = ColourPage("fill,at=0:0,size=0.2:0.1,color=c0392b,as=badge-1,circle,at=0.5:0.5,size=0.2:0.2,color=c0392b,box,at=0.1:0.05,size=0.3:0.2,as=badge-1");
-        Check(string.Join(' ', one.Blocks.Where(b => b.Name is not null).Select(b => $"{b.Name}:{b.Width / one.Image.Width:0.0}")) == "badge-1:0.4 circle:0.2", string.Join(' ', one.Blocks));
+        Check(string.Join(' ', one.Blocks.Where(b => b.Name is not null && b.Kind == "shape").Select(b => $"{b.Name}:{b.Width / one.Image.Width:0.0}")) == "badge-1:0.4 circle:0.2", string.Join(' ', one.Blocks));
         Check(ColourPage("fill,at=0:0,size=0.2:0.1,circle,at=0.5:0.5,size=0.2:0.2").Blocks.All(b => b.Name is null), "a page of ink names nothing");
 
         // On a grey page a colour is the grey that is as light.

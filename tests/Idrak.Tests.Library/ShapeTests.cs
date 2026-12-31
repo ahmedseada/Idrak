@@ -108,7 +108,7 @@ internal abstract partial class Tests
             string where = rtl ? "right to left" : "left to right";
             var style = TestPageStyle() with { Options = PageOptionsOf(("shapes", "grid=3x5"), ("cell-align", "center")) };
             var page = layout.Render(content, style, 3);
-            var regions = page.Blocks.Where(b => b.Kind == "region").ToList();
+            var regions = RegionsOf(page);
             Check(regions.Count == 15 && page.Blocks.Count(b => b.Kind == "shape") == 1, $"{where}: 15 regions of a 3 x 5 grid, one shape: {page.Description}");
             Check(regions.Select(r => MathF.Round(r.Y)).Distinct().Count() == 3 && regions.Select(r => MathF.Round(r.X)).Distinct().Count() == 5, $"{where}: three rows, five columns");
             Check(page.Text == string.Join("\n", content.Body), $"{where}: the text a line a row: {page.Text}");
@@ -125,6 +125,10 @@ internal abstract partial class Tests
             Check(inked.All(i => i), $"{where}: every region with text is inked");
         }
     }
+
+    // A page's regions with text, each as large as the place its shape made for it (its own box is its words').
+    internal static List<PageBlock> RegionsOf(RenderedPage page) =>
+        [.. page.Blocks.Where(b => b.Kind == "region").Select(b => b.Place is { } place ? b with { X = place.X, Y = place.Y, Width = place.Width, Height = place.Height } : b)];
 
     // The pixels where `page` differs from `blank` (the same page with no text) outside every region, and whether each region has such a pixel.
     internal static (int Outside, bool[] Inked) TextInk(RenderedPage page, RenderedPage blank, IReadOnlyList<PageBlock> regions)
@@ -179,8 +183,7 @@ internal abstract partial class Tests
         var full = layout.Render(LatinRows, style with { Options = With("0") }, 11);
         var some = layout.Render(LatinRows, style with { Options = With("0.4") }, 11);
         var none = layout.Render(LatinRows, style with { Options = With("1") }, 11);
-        var all = full.Blocks.Where(b => b.Kind == "region").ToList();
-        var kept = some.Blocks.Where(b => b.Kind == "region").ToList();
+        var (all, kept) = (RegionsOf(full), RegionsOf(some));
         var blanked = all.Where(r => !kept.Any(k => k.X == r.X && k.Y == r.Y)).ToList();
         Check(all.Count == 15 && blanked.Count > 0 && kept.Count > 0 && kept.All(k => all.Any(r => r.X == k.X && r.Y == k.Y && r.Text == k.Text)),
             $"some regions blanked ({blanked.Count} of {all.Count}), the others hold what they held");

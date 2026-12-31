@@ -15,7 +15,19 @@ internal sealed record ComposedKind(PageLikenessFont? Measured, IFontFace Face, 
 }
 
 /// <summary>What a composed page says and how: its paragraphs with their styles, the shape profile that places them, and the page's height in pixels.</summary>
-internal sealed record ComposedPage(IReadOnlyList<string> Body, IReadOnlyList<PageParagraph> Styles, string Shapes, double Height, IReadOnlyList<ComposedKind> Kinds, FlowRecord? From);
+internal sealed record ComposedPage(IReadOnlyList<string> Body, IReadOnlyList<PageParagraph> Styles, string Shapes, double Height, IReadOnlyList<ComposedKind> Kinds, FlowRecord? From)
+{
+    // Which of the paragraphs is the page's number, and the zero of its digits; -1 on a page without one.
+    public int NumberAt { get; init; } = -1;
+
+    public int Zero { get; init; } = '0';
+
+    /// <summary>A number in the digits whose zero is given.</summary>
+    public static string Digits(int number, int zero) => string.Concat(number.ToString(CultureInfo.InvariantCulture).Select(d => char.ConvertFromUtf32(zero + d - '0')));
+
+    /// <summary>The page with another number, where it has one.</summary>
+    public ComposedPage Numbered(int number) => NumberAt < 0 ? this : this with { Body = [.. Body.Select((text, k) => k == NumberAt ? Digits(number, Zero) : text)] };
+}
 
 /// <summary>
 /// Lays text on a page as a measured page's lies on it: its margins and columns, the line that stands apart at its head and
@@ -244,7 +256,7 @@ internal sealed class SyntheticComposer
             }
         }
 
-        double page = _said.Count > 0 ? _height : Flow();
+        double page = _speaks ? _height : Flow();
 
         // The layout keeps an edge clear, and places its steps inside it. The measured shapes hold no text by themselves: what
         // stands in them has places of its own.
@@ -269,7 +281,7 @@ internal sealed class SyntheticComposer
             Add(string.Create(CultureInfo.InvariantCulture, $"text,{_like.Place(aside, over, Across(x + w) - aside, Math.Max(Down(y + Math.Max(h, 2 * _style.Size)) - over, 0.001))},lines={lines},valign=top"));
         }
 
-        return new ComposedPage(_said, _styles, shapes.ToString(), page, [_body, .. _headings, .. _alike, .. _small is null ? [] : new[] { _small }], _from);
+        return new ComposedPage(_said, _styles, shapes.ToString(), page, [_body, .. _headings, .. _alike, .. _small is null ? [] : new[] { _small }], _from) { NumberAt = _numberAt, Zero = _zero };
     }
 
     // A paragraph where the measured page has one: as many lines as wide, the last one running as far, in the kind of text most
@@ -277,6 +289,15 @@ internal sealed class SyntheticComposer
     private void FillPlace(PageLikenessParagraph place)
     {
         double size = _style.Size * place.Scale, width = place.Width * _width, x = place.X * _width, on = place.Base * _height;
+        if (place.Kind == PageParts.PageNumber && _numberAt < 0)
+        {
+            Count(x + width / 2, on, size, place);
+            return;
+        }
+
+        // (A page has one number: another place that looks like one is a line apart.)
+        place = place.Kind == PageParts.PageNumber ? place with { Kind = on > _height / 2 ? PageParts.FootLine : PageParts.HeadLine } : place;
+
         if (width < 1.5 * size || _text.Take() is not { } piece)
         {
             return;
@@ -332,7 +353,7 @@ internal sealed class SyntheticComposer
         double top = on - 0.7 * size, more = Math.Max(2, Wider * _width);
         x -= style.Alignment == PageAlignment.Center ? more / 2 : _like.RightToLeft != (style.Alignment == PageAlignment.End) ? more : 0;
         width += more;
-        Say(text, kind, style, piece.From);
+        Say(text, kind, style with { Kind = place.Kind ?? KindOf(kind, place, text) }, piece.From);
         foreach (var block in set.Blocks)
         {
             if (block.Block.Lines is [var alone])
@@ -342,6 +363,51 @@ internal sealed class SyntheticComposer
         }
 
         _places.Add((x, top, width, Math.Max(set.Height, size), 1));
+    }
+
+    // What a paragraph in a place of running text is: a heading by its kind of text, where it is larger than the page's or stands
+    // short on a line of its own; small print by its size; else as it begins.
+    private string KindOf(ComposedKind kind, PageLikenessParagraph place, string text) =>
+        _headings.Contains(kind) && (place.Scale >= Larger ? place.Lines <= 2 : place.Lines == 1 && place.Width <= ShortLine * _like.Paragraphs.Max(p => p.Width)) ? PageParts.Heading
+            : place.Scale <= SmallPrint ? PageParts.SmallPrint : PageParts.OfParagraph(text);
+
+    // A line that takes no more than this share of the page's widest is short.
+    private const double ShortLine = 0.75;
+
+    // Text of this size or less, over the body's, is small print.
+    private const double SmallPrint = 0.8;
+
+    /// <summary>The page's number, drawn where the measured page has its own.</summary>
+    public int PageNumber { get; init; } = 1;
+
+    // Whether anything of the text stands on the page; which of what it says is its number (-1: none), and the zero of that one's digits.
+    private bool _speaks;
+    private int _numberAt = -1, _zero = '0';
+
+    // The page's number, its middle at `middle`, in the digits the measured page's text has most of.
+    private void Count(double middle, double on, double size, PageLikenessParagraph? place = null)
+    {
+        if (_like.Sample.Of(PageMeasures.Characters) is { Why: null } rows)
+        {
+            double most = 0;
+            for (int r = 0; r < rows.Count; r++)
+            {
+                if (rows.Value(r, "digits") is { IsWord: true } digits && digits.Word.Length > 0 && rows.Weight(r) > most && Rune.GetRuneAt(digits.Word, 0) is var first && Rune.GetNumericValue(first) == 0)
+                {
+                    (_zero, most) = (first.Value, rows.Weight(r));
+                }
+            }
+        }
+
+        string number = ComposedPage.Digits(PageNumber, _zero);
+        var kind = place is null ? _small ?? _body : KindOf(place);
+        var style = kind.Style with { Size = (float)size, Alignment = PageAlignment.Center, Kind = PageParts.PageNumber };
+        double light = LightAt(middle, on - 0.3 * size);
+        style = Math.Abs(light - Light(style.Colour)) < 0.35 ? style with { Colour = light < 0.5 ? (1, 1, 1) : (0, 0, 0) } : style;
+        double width = (number.Length + 2) * size;
+        _numberAt = _said.Count;
+        Say(number, kind, style, null);
+        _places.Add((middle - width / 2, on - 0.7 * size, width, size, 1));
     }
 
     // Whether a place stands on a picture that covers its box: what is written there is read in the colour it had.
@@ -405,7 +471,7 @@ internal sealed class SyntheticComposer
         var (titleAt, titleWide) = Free(from, wide, start, start + apartSize);
         if (head > 0 && _text.Peek(2) is not null && titleWide > 0 && TakeShort(apart, titleWide) is { } title)
         {
-            Put(titleAt, start, titleWide, apartSize, title, apart);
+            Put(titleAt, start, titleWide, apartSize, title, apart, PageParts.HeadLine);
             start += 0.7 * apartSize + head - 0.7 * _style.Size;
         }
 
@@ -450,7 +516,7 @@ internal sealed class SyntheticComposer
         }
 
         // Where the shapes leave the text no place of its own, it stands where the measured page's does: a page always says some.
-        if (_said.Count == 0)
+        if (!_speaks)
         {
             grown = Math.Max(grown, Fill(from, start, wide, Math.Max(lowest - start, _style.Size), Math.Max(1, target), true, ref bodyLines) - (lowest - start));
         }
@@ -461,14 +527,32 @@ internal sealed class SyntheticComposer
         var (lineAt, lineWide) = Free(from, wide, footTop, footTop + apartSize);
         if (lowest < last && lineWide > 0 && TakeShort(apart, lineWide) is { } line)
         {
-            Put(lineAt, footTop, lineWide, apartSize, line, apart);
+            Put(lineAt, footTop, lineWide, apartSize, line, apart, PageParts.FootLine);
+        }
+
+        // The page's number where the measured page has one, if nothing stands there.
+        for (int k = 0; _numberAt < 0 && ShapeRows is { } marks && k < marks.Count; k++)
+        {
+            if (marks.Value(k, "kind").Or("") == "page-number")
+            {
+                double Of(string column) => marks.Value(k, column).Or(0);
+                double on = (Of("y") + Of("height")) * _height, middle = (Of("x") + Of("width") / 2) * _width;
+                if (!_places.Exists(p => on > p.Top - 0.3 * apartSize && on - apartSize < p.Top + p.Height && middle > p.Left && middle < p.Left + p.Width))
+                {
+                    Count(middle, on, apartSize);
+                }
+            }
         }
 
         return page;
     }
 
     // A place in a shape for text: a table's cell, a box, a dark bar; how many lines it takes, and how light what is under them is.
-    private readonly record struct Cell(double Left, double Top, double Width, double Height, int Lines, double Light);
+    private readonly record struct Cell(double Left, double Top, double Width, double Height, int Lines, double Light)
+    {
+        // Whether it is a table's.
+        public bool Table { get; init; }
+    }
 
     private sealed record HeldShape(double Top, double Bottom, List<Cell> Cells);
 
@@ -512,7 +596,7 @@ internal sealed class SyntheticComposer
                     {
                         double part = widths[c];
                         bool own = some && IsFilled(filled, r, c);
-                        line.Add(new Cell(across, down, part * w, high * h, (int)Math.Max(1, Math.Round(a * (0.4 + 0.7 * _like.Random.NextDouble()))), own ? Ground * (1 - Of(row, "fill")) : LightAt(across + part * w / 2, down + high * h / 2)));
+                        line.Add(new Cell(across, down, part * w, high * h, (int)Math.Max(1, Math.Round(a * (0.4 + 0.7 * _like.Random.NextDouble()))), own ? Ground * (1 - Of(row, "fill")) : LightAt(across + part * w / 2, down + high * h / 2)) { Table = true });
                         across += part * w;
                     }
 
@@ -673,7 +757,7 @@ internal sealed class SyntheticComposer
             column = Set(double.PositiveInfinity);
         }
 
-        Say(text, _body, style, piece.From);
+        Say(text, _body, style with { Kind = cell.Table ? PageParts.Cell : PageParts.OfParagraph(text) }, piece.From);
         _places.Add((cell.Left + side, cell.Top + Math.Max(0, (cell.Height - column.Height) / 2), width, column.Height, 1));
     }
 
@@ -762,14 +846,15 @@ internal sealed class SyntheticComposer
     private const double LeastLine = 5;
 
     // One line in a place of its own.
-    private void Put(double x, double y, double width, double size, TextFlow.Piece piece, ComposedKind kind)
+    private void Put(double x, double y, double width, double size, TextFlow.Piece piece, ComposedKind kind, string name)
     {
-        Say(piece.Text, kind, kind.Style with { Alignment = Alone() }, piece.From);
+        Say(piece.Text, kind, kind.Style with { Alignment = Alone(), Kind = name }, piece.From);
         _places.Add((x, y, width, size, 1));
     }
 
     private void Say(string text, ComposedKind kind, PageParagraph style, FlowRecord? from)
     {
+        _speaks |= style.Kind != PageParts.PageNumber;
         _said.Add(text);
         _styles.Add(style);
         _from ??= from;
@@ -870,7 +955,8 @@ internal sealed class SyntheticComposer
         double[] before = Apart(taken, height - column.Height, flows && _text.Peek() is not null);
         for (int k = 0; k < taken.Count; k++)
         {
-            Say(taken[k].Text, taken[k].Kind, taken[k].Kind.Style with { Alignment = Lies(taken[k]), Before = (float)(Scale(taken[k]) + before[k]) }, taken[k].Pieces[0].From);
+            Say(taken[k].Text, taken[k].Kind, taken[k].Kind.Style with { Alignment = Lies(taken[k]), Before = (float)(Scale(taken[k]) + before[k]),
+                Kind = taken[k].Heading ? PageParts.Heading : ReferenceEquals(taken[k].Kind, _small) ? PageParts.SmallPrint : PageParts.OfParagraph(taken[k].Text) }, taken[k].Pieces[0].From);
         }
 
         done += column.Lines;

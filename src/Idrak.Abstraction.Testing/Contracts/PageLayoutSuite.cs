@@ -69,6 +69,10 @@ public sealed class PageLayoutSuite(PageStyle style, IReadOnlyList<PageContent> 
         checks.Check("the text is the drawn text", words.SequenceEqual(blockWords),
             $"the text has {words.Count} words, its parts {blockWords.Count}: '{page.Text}' against '{string.Join(" / ", drawn.Select(b => b.Text))}'");
 
+        // A block that says what is in it is as large as its parts' ink, and its text's are text.
+        var loose = page.Blocks.Where(b => b.Parts.Count > 0 && (PagePart.Around([.. b.Parts.SelectMany(p => p.Ink)]) != new DocumentBox(b.X, b.Y, b.Width, b.Height) || b.Parts.Any(p => p.IsText) != b.Text.Length > 0)).ToList();
+        checks.Check("every block as large as its parts", loose.Count == 0, loose.Count == 0 ? "" : $"{loose[0].Kind} at {loose[0].X:F0},{loose[0].Y:F0} {loose[0].Width:F0}x{loose[0].Height:F0}");
+
         var pixels = image.Pixels;
         int plane = image.Width * image.Height;
         float paper = 0;

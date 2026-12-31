@@ -183,7 +183,7 @@ internal abstract partial class Tests
 
         var none = new PageStyle { Fonts = [SubsetFace()], Rule = 0, Emblem = 0, Stamp = 0 };
         var plainLetter = letter.Render(ArabicLetter, none, 3);
-        Check(!plainLetter.Blocks.Any(b => b.Kind is "rule" or "emblem" or "stamp"), $"no rule, emblem or stamp when their chances are 0 ({plainLetter.Description})");
+        Check(!plainLetter.Blocks.Any(b => b.Kind is "emblem" or "stamp") && plainLetter.Blocks.Where(b => b.Kind == "rule").All(r => plainLetter.Blocks.Any(f => f.Kind == "footer" && f.Y > r.Y && f.Y - r.Y < 60)), $"no rule, emblem or stamp when their chances are 0, but the line over the footer ({plainLetter.Description})");
         var all = new PageStyle { Fonts = [SubsetFace()], Rule = 1, Emblem = 1, Stamp = 1 };
         var ornate = letter.Render(ArabicLetter, all, 3);
         Check(new[] { "rule", "emblem", "stamp", "scribble" }.All(k => ornate.Blocks.Any(b => b.Kind == k)), $"each when its chance is 1, a signature drawn over the name ({ornate.Description})");

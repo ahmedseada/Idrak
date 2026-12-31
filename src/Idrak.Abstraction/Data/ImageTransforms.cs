@@ -51,6 +51,25 @@ public interface IImageTransform : IConfigurableKind
         return (point.X * after.Width / before.Width, point.Y * after.Height / before.Height);
     }
 
+    /// <summary>
+    /// <see cref="Moved"/> for many points at once, each put where it
+    /// went: for a transform that has something to work out before the first (where a crease runs, which letter a point is on).
+    /// </summary>
+    void MovedAll(Span<(float X, float Y)> points, ImageData before, ImageData after, ImageTransformStep step)
+    {
+        foreach (ref var point in points)
+        {
+            point = Moved(point, before, after, step);
+        }
+    }
+
+    /// <summary>
+    /// Whether <see cref="Moved"/> says where things stand after
+    /// <paramref name="step"/>. A transform that moves what an image shows and cannot say where to answers false: places on the
+    /// image are then unknown (<see cref="ImageTransformPipeline.Unfollowed"/>), and never told wrong.
+    /// </summary>
+    bool Follows(ImageTransformStep step) => true;
+
     /// <summary>A short name for people ("Thicken dark strokes"); <see cref="IKind.Name"/> unless the transform gives one.</summary>
     string Label => Name;
 
@@ -369,16 +388,15 @@ public sealed class ImageTransformPipeline : IEquatable<ImageTransformPipeline>
         {
             var transform = ImageTransforms.Get(step.Name);
             var after = transform.Apply(image, step);
-            foreach (ref var point in points)
-            {
-                point = transform.Moved(point, image, after, step);
-            }
-
+            transform.MovedAll(points, image, after, step);
             image = after;
         }
 
         return image;
     }
+
+    /// <summary>The names of the steps that move what an image shows and cannot say where to (<see cref="IImageTransform.Follows"/>), once each: places are not known after them.</summary>
+    public IReadOnlyList<string> Unfollowed => [.. Steps.Where(s => !ImageTransforms.Get(s.Name).Follows(s)).Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>The pipeline as JSON text (a string; null when empty).</summary>
     public JsonNode? ToJson() => IsEmpty ? null : JsonValue.Create(ToString());
@@ -465,6 +483,21 @@ public static class ImageTransforms
 
         public (float X, float Y) Moved((float X, float Y) point, ImageData before, ImageData after, ImageTransformStep step) =>
             slot.Call(() => app.Moved(point, before, after, step), () => library.Moved(point, before, after, step), (a, b) => Comparisons.Close(a.X, b.X, 1e-3f) && Comparisons.Close(a.Y, b.Y, 1e-3f) ? null : $"{a}, the override's {b}");
+
+        public void MovedAll(Span<(float X, float Y)> points, ImageData before, ImageData after, ImageTransformStep step)
+        {
+            var from = points.ToArray();
+            (float X, float Y)[] By(IImageTransform transform)
+            {
+                var moved = ((float X, float Y)[])from.Clone();
+                transform.MovedAll(moved, before, after, step);
+                return moved;
+            }
+
+            slot.Call(() => By(app), () => By(library), (a, b) => a.Zip(b).All(p => Comparisons.Close(p.First.X, p.Second.X, 1e-3f) && Comparisons.Close(p.First.Y, p.Second.Y, 1e-3f)) ? null : "the points stand elsewhere").CopyTo(points);
+        }
+
+        public bool Follows(ImageTransformStep step) => app.Follows(step);
 
         public ImageData Apply(ImageData image, ImageTransformStep step) => slot.Call(() => app.Apply(image, step), () => library.Apply(image, step),
             (a, b) => Comparisons.Exact((a.Channels, a.Height, a.Width), (b.Channels, b.Height, b.Width)) ?? Comparisons.Difference(a.Pixels, b.Pixels, 1e-6f));

@@ -50,9 +50,15 @@ public sealed record PageContent
     /// <summary>Whether the page reads right to left; null to follow its text.</summary>
     public bool? RightToLeft { get; init; }
 
-    /// <summary>The page's text in reading order, one part a line, as a page drawn from it reads (header start, centre, end; title; subject; body; signature; footer).</summary>
+    /// <summary>Which page of its text this is, from 1: a later one than the first goes on where the one before it ended (<see cref="IPageLayout.Split"/>).</summary>
+    public int Page { get; init; } = 1;
+
+    /// <summary>
+    /// The page's text in reading order, one part a line, as a page drawn from it reads (header start, centre, end; title; subject;
+    /// body; signature; footer); a title and a subject stand on the first page alone (<see cref="Page"/>).
+    /// </summary>
     public string ReadingOrder() => string.Join("\n", HeaderStart.Concat(HeaderCenter).Concat(HeaderEnd)
-        .Concat(Title is null ? [] : [Title]).Concat(Subject is null ? [] : [Subject]).Concat(Body).Concat(Signature).Concat(Footer).Where(s => s.Length > 0));
+        .Concat(Title is null || Page > 1 ? [] : [Title]).Concat(Subject is null || Page > 1 ? [] : [Subject]).Concat(Body).Concat(Signature).Concat(Footer).Where(s => s.Length > 0));
 }
 
 /// <summary>How a paragraph lies between the edges of its column.</summary>
@@ -94,6 +100,9 @@ public sealed record PageParagraph
     /// <summary>How it lies; null: as the page's body.</summary>
     public PageAlignment? Alignment { get; init; }
 
+    /// <summary>What it is on the page (one of <see cref="PageParts"/>' words), for the page to tell of it (<see cref="PagePart.Kind"/>); null: as its place says.</summary>
+    public string? Kind { get; init; }
+
     /// <summary>How far apart its own lines stand, in the distances the page's lines have; null: as far as those, or as much further as its size is larger.</summary>
     /// <exception cref="ArgumentOutOfRangeException">Not above 0.</exception>
     public float? Spacing
@@ -134,6 +143,13 @@ public sealed record PageStyle
 
     /// <summary>The page's least height in pixels (1754: A4 at 150 dots per inch); a longer text makes a taller page.</summary>
     public int Height { get; init; } = 1754;
+
+    /// <summary>
+    /// How high a page may get, in pixels, before a text that runs on goes on to a next page (each then <see cref="Height"/> high);
+    /// null, the default: one and a half times <see cref="Height"/>. For who draws a text's pages (<see cref="IPageLayout.Split"/>);
+    /// a layout asked for one page draws all it is given.
+    /// </summary>
+    public int? MostHeight { get; init; }
 
     /// <summary>The body's text size range, in pixels per em.</summary>
     public (float Min, float Max) BodySize { get; init; } = (26, 36);
@@ -273,17 +289,48 @@ public enum PageLabel
 /// <summary>A drawn part of a page: what it is, its text and its box (pixels).</summary>
 /// <param name="Kind">"header", "title", "subject", "body", "signature", "footer", "emblem", "stamp", "scribble" (a pen-drawn signature, not text) or "rule"; "shape" (a drawn shape's box), "mark" (a pale mark behind the text or over it) or "region" (a region a shape made, with its text).</param>
 /// <param name="Text">Its text in reading order (empty for a drawing).</param>
-/// <param name="X">Its left edge.</param>
-/// <param name="Y">Its top edge.</param>
-/// <param name="Width">Its width.</param>
-/// <param name="Height">Its height.</param>
+/// <param name="X">The left edge of its ink: of its first letter, of a drawing's line.</param>
+/// <param name="Y">The top edge of its ink.</param>
+/// <param name="Width">Its ink's width.</param>
+/// <param name="Height">Its ink's height.</param>
 public readonly record struct PageBlock(string Kind, string Text, float X, float Y, float Width, float Height)
 {
+    private readonly IReadOnlyList<PagePart>? _parts;
+
     /// <summary>
     /// What a drawing is, where the page says it: the name its steps give (<see cref="ShapeStep.As"/>), else its shape's, on a
-    /// page with a colour, a picture or a mark of its own; null on any other, and for text.
+    /// page with a colour, a picture or a mark of its own; null on any other. Of text: the name of the place it stands in, or null.
     /// </summary>
     public string? Name { get; init; }
+
+    /// <summary>
+    /// What is in it, each with its ink: a text's paragraphs, line by line, each called by what it is (<see cref="PageParts"/>), or
+    /// the one drawing it is. Empty when its layout does not say: it is then one part, as large as its box.
+    /// </summary>
+    public IReadOnlyList<PagePart> Parts { get => _parts ?? []; init => _parts = value; }
+
+    /// <summary>The place a text was set in (a column, a shape's region), wider or higher than its words; null when it is not said.</summary>
+    public DocumentBox? Place { get; init; }
+
+    /// <summary>A block of its parts, as large as their ink.</summary>
+    /// <exception cref="ArgumentException">No part.</exception>
+    public static PageBlock Of(string kind, string text, IReadOnlyList<PagePart> parts)
+    {
+        ArgumentNullException.ThrowIfNull(parts);
+        if (parts.Count == 0)
+        {
+            throw new ArgumentException($"A block has parts; the {kind} given has none.", nameof(parts));
+        }
+
+        var box = PagePart.Around([.. parts.SelectMany(p => p.Ink)]);
+        return new PageBlock(kind, text, box.X, box.Y, box.Width, box.Height) { Parts = parts };
+    }
+
+    /// <summary>Whether another block is the same in all it says.</summary>
+    public bool Equals(PageBlock other) => Kind == other.Kind && Text == other.Text && (X, Y, Width, Height) == (other.X, other.Y, other.Width, other.Height) && Name == other.Name && Place == other.Place && Parts.SequenceEqual(other.Parts);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => HashCode.Combine(Kind, Text, X, Y, Width, Height, Name);
 }
 
 /// <summary>A page drawn by a layout: its image, its text in reading order (what an OCR of it should read), and its parts.</summary>
@@ -317,6 +364,13 @@ public interface IPageLayout
 
     /// <summary>Draws <paramref name="content"/> in <paramref name="style"/>, the choices within the style's ranges made from <paramref name="seed"/> (the same seed, the same page).</summary>
     RenderedPage Render(PageContent content, PageStyle style, int seed);
+
+    /// <summary>
+    /// What of <paramref name="content"/> its first page holds when the page may be no higher than <paramref name="height"/> pixels,
+    /// drawn in <paramref name="style"/> from <paramref name="seed"/>, and what is left for the pages after it: null when all of it
+    /// fits, or when the layout does not part a text (the default: the page is as high as its text needs).
+    /// </summary>
+    (PageContent Page, PageContent? Left) Split(PageContent content, PageStyle style, int seed, int height) => (content, null);
 }
 
 /// <summary>
@@ -368,6 +422,10 @@ public static class PageLayouts
         public string Name => app.Name;
 
         public string Summary => app.Summary;
+
+        // As its pages are drawn: by the library's where that one answers.
+        public (PageContent Page, PageContent? Left) Split(PageContent content, PageStyle style, int seed, int height) => slot.Policy == SlotPolicy.Shadow ? library.Split(content, style, seed, height)
+            : slot.Call(() => app.Split(content, style, seed, height), () => library.Split(content, style, seed, height), (a, b) => Comparisons.Exact(a.Page.ReadingOrder(), b.Page.ReadingOrder()));
 
         public RenderedPage Render(PageContent content, PageStyle style, int seed)
         {

@@ -710,6 +710,9 @@ public sealed record PageLikenessParagraph(double X, double Base, double Width, 
 
     /// <summary>Its colour, red, green and blue in [0, 1], or null when it is not known.</summary>
     public (float Red, float Green, float Blue)? Colour { get; init; }
+
+    /// <summary>What stands in this place, where the page tells (one of <see cref="PageParts"/>' words: its page number, a line at its head or foot, a table's cell); null: running text.</summary>
+    public string? Kind { get; init; }
 }
 
 /// <summary>A kind of text a measured page has: its font, with the size and the colour it is set in there.</summary>

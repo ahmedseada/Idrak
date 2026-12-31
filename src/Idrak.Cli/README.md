@@ -647,7 +647,11 @@ were. The words are the input's, in its order.
   stands where the measured page's paragraphs do: as many lines in each, as wide and as large, the short lines at the head and
   the foot, the full paragraphs between, blocks beside each other, a table's cells. A statistics file without `paragraphs` (an
   older one) gives pages as full, their paragraphs as long on the mean. Empty lines part paragraphs that stay as they are. `lines` keeps every line a paragraph; `off` gives each text a page of its own. `-n` is how often the text is
-  gone through. A record's answer (ShareGPT, messages) stays whole on its page, so how full that is follows from it.
+  gone through. A record's answer (ShareGPT, messages) stays whole on its page, so how full that is follows from it. Without
+  `--like`, on `--layout letter` and `plain`, a plain text that needs more than a page goes on to the next pages, each as high as the
+  first (`"text_page"` in the manifest, `NAME-2.jpg` the second); one that is a little longer makes its page taller
+  (`--page most-height`: one and a half pages unless set); `--flow off` keeps it on one page. The title stands on the first, the
+  signature on the last, the header and the footer on each.
 - **What is given by hand wins:** `--page size=30`, `--scan`, `--layout`, `--shapes`.
 - **What the pages do not have is said, with its share of them:** a font the pages name that is not in `--fonts`, and the one
   most like it by weight, slant, look and width that is drawn instead; what no setting draws yet (free curves); an effect no pixel tells for sure, which is not to say that the measured pages have none;
@@ -670,10 +674,23 @@ standards say: a reader gets the digits back. Every closed shape can be filled, 
 
 **A shape's own colour** is `color=RRGGBB` on any step of `--shapes`: `"box,color=2e7d32"`, `"fill,at=0:0,size=1:0.05,color=c0392b"`;
 a grid's filled cells are `filled=head` (or `odd`, `even`, `all`, or rows, columns and cells: `R1:C2:3.4`) with `fill-color` or
-`fill-tone`. Text on a dark filling is light. **What is drawn, and where,** stands in the manifest of a page that has any of this,
-or is drawn with `--like`: `"drawn": [{"kind": "watermark", "box": [left, top, width, height]}, ...]`, in the pixels of the page's
-image, moved with it where its look turns it, so the pages can train a detector of shapes too. A step says what it draws with
-`as=NAME`; the steps of one name are one drawing.
+`fill-tone`. Text on a dark filling is light. A step says what it draws with `as=NAME`; the steps of one name are one drawing.
+
+**What is on a page, and where,** stands in every page's line of the manifest, whatever its layout, so that the pages can train a
+detector of shapes and of text: `"drawn": [{"kind": "emblem", "box": [left, top, width, height]}, {"kind": "paragraph", "box": [...],
+"lines": [[...], ...]}, ...]`, in the pixels of the page's image (of a vector document: of the page `width` by `height`).
+
+- **A box ends where the ink does:** a text's from its first letter to its last, line by line in `lines`, not its column; a
+  drawing's at its lines. (Until now the letter and plain layouts gave no boxes and their blocks were as wide as their columns: in
+  code `PageBlock.Place` keeps that, beside the block's own box, now that of its ink.)
+- **A text is called by what it is:** `heading`, `paragraph`, `list-item` (it begins with a number or a bullet), `cell`, `label` (in a
+  shape that is no table), `head-line`, `foot-line`, `page-number`, `small-print`, `sign-off`; `name` is the `as=NAME` of the shape
+  whose place it stands in.
+- **The boxes go with the page's look:** through every step that moves what is on the page (`rotate`, `perspective`, `curl`, `wrinkle`,
+  `taped`, `desk`, `stretch`, `pad`, `glyph-jitter`; `fold` only shades it). What a step moved off the image is not told. Where a step
+  of your own moves things and cannot say where to (`IImageTransform.Follows`), there are no boxes, and `"drawn_unknown"` names it.
+- **The page's number,** where a measured page has one (`--like`), counts on from page to page: a page's place in its document, or
+  in its run through the text where each page is a file.
 
 `idrak data measure drawn/ --compare letters.json` (or two statistics files) says how unlike two sets of pages are: one
 number a measure with what differs most in it, the worst columns one by one, and one number over all. A column's number is

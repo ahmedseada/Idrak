@@ -78,19 +78,18 @@ internal static class ShapeDrawing
 
     /// <summary>
     /// Draws an ornament in the ink (<paramref name="blue"/>: the second ink), what has a colour of its own in that colour's layer
-    /// (<see cref="PageCanvas.Coloured"/>): over the page's text, as a print is. Returns the box around everything drawn.
+    /// (<see cref="PageCanvas.Coloured"/>): over the page's text, as a print is. Returns what it covers.
     /// </summary>
-    public static (float X0, float Y0, float X1, float Y1) Print(PageCanvas canvas, bool blue, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen, PenSettings settings,
+    public static InkHull Print(PageCanvas canvas, bool blue, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen, PenSettings settings,
         int penSeed, float strokeWidth, ShapeLettering lettering)
     {
-        var box = (X0: float.MaxValue, Y0: float.MaxValue, X1: float.MinValue, Y1: float.MinValue);
+        var covered = new InkHull();
         foreach (var inks in drawn.GroupBy(d => d.Step.Colour()))
         {
-            var (x0, y0, x1, y1) = Draw(canvas, inks.Key is { } own ? canvas.Coloured(own) : blue ? canvas.Blue : canvas.Ink, [.. inks], pen, settings, penSeed, strokeWidth, null, lettering);
-            box = (Math.Min(box.X0, x0), Math.Min(box.Y0, y0), Math.Max(box.X1, x1), Math.Max(box.Y1, y1));
+            Draw(new Surface(canvas, inks.Key is { } own ? canvas.Coloured(own) : blue ? canvas.Blue : canvas.Ink), [.. inks], pen, settings, penSeed, strokeWidth, null, lettering, covered);
         }
 
-        return box;
+        return covered;
     }
 
     // What shapes are drawn on: a layer of a canvas, all in its one ink, or a page's ground, each in its own colour.
@@ -130,24 +129,32 @@ internal static class ShapeDrawing
     // What a drawn shape is called on a page that says it: as its step names it, or by its shape's name on the page's ground.
     private static string? Named(ShapeStep step, bool ground) => step.As() ?? (ground ? step.Name : null);
 
+    // The block of what a step drew, called by its step's name, or its shape's.
+    private static PageBlock Block(ShapeStep step, string? name, PartInk ink) =>
+        PageBlock.Of(step.Name == Watermark ? "mark" : "shape", "", [new PagePart(step.As() ?? step.Name, [ink])]) with { Name = name };
+
     // One drawing's block grown by another of its steps: the steps of one name are one drawing.
-    private static bool Joined(List<PageBlock> blocks, string? name, bool named, PageBlock block)
+    private static bool Joined(List<PageBlock> blocks, ShapeStep step, PartInk ink, int width, int height)
     {
-        int at = named ? blocks.FindIndex(b => b.Name == name) : -1;
+        int at = step.As() is { } name ? blocks.FindIndex(b => b.Name == name) : -1;
         if (at < 0)
         {
             return false;
         }
 
-        var own = blocks[at];
-        float x = Math.Min(own.X, block.X), y = Math.Min(own.Y, block.Y);
-        blocks[at] = own with { X = x, Y = y, Width = Math.Max(own.X + own.Width, block.X + block.Width) - x, Height = Math.Max(own.Y + own.Height, block.Y + block.Height) - y };
+        var both = new InkHull();
+        both.Add(blocks[at].Parts[0].Ink[0].Points.Span);
+        both.Add(ink.Points.Span);
+        var part = new PagePart(blocks[at].Parts[0].Kind, [both.Ink(width, height)!]);
+        blocks[at] = PageBlock.Of(blocks[at].Kind, "", [part]) with { Name = blocks[at].Name };
         return true;
     }
 
+    // (`covered`, when given, gathers what everything drawn covers.)
     private static (float X0, float Y0, float X1, float Y1) Draw(Surface on, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen,
-        PenSettings settings, int penSeed, float strokeWidth, List<PageBlock>? blocks, ShapeLettering? lettering)
+        PenSettings settings, int penSeed, float strokeWidth, List<PageBlock>? blocks, ShapeLettering? lettering, InkHull? covered = null)
     {
+        bool tells = blocks is not null || covered is not null;
         float allX0 = float.MaxValue, allY0 = float.MaxValue, allX1 = float.MinValue, allY1 = float.MinValue;
         using var stroke = new PenStroke(256);
         using var outline = new OutlineBuilder();
@@ -158,12 +165,14 @@ internal static class ShapeDrawing
             foreach (var (step, plan) in drawn)
             {
                 float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+                var hull = tells ? new InkHull() : null;
                 if (on.Ground is { } ground && lettering is not null)
                 {
                     foreach (var picture in plan.Pictures)
                     {
                         if (lettering.Placed(picture) is { } placed)
                         {
+                            hull?.Add(placed, ground);
                             ground.Lay(placed);
                             (x0, y0, x1, y1) = (Math.Min(x0, placed.X), Math.Min(y0, placed.Y), Math.Max(x1, placed.X + placed.Width), Math.Max(y1, placed.Y + placed.Height));
                         }
@@ -175,6 +184,7 @@ internal static class ShapeDrawing
                     outline.Clear();
                     outline.Polygon(area.Points.Span);
                     on.Fill(outline.ToOutline(), area.Tone, area.Colour);
+                    hull?.Add(area.Points.Span);
                     var (ax0, ay0, ax1, ay1) = area.Bounds();
                     (x0, y0, x1, y1) = (Math.Min(x0, ax0), Math.Min(y0, ay0), Math.Max(x1, ax1), Math.Max(y1, ay1));
                 }
@@ -198,7 +208,9 @@ internal static class ShapeDrawing
                     pen.Stroke(path.AsSpan(0, count), shapePath.Closed, settings, PageDrawing.Mix(penSeed, strokes++), stroke);
                     outline.Clear();
                     StrokeOutline.Add(outline, stroke.Points, stroke.Closed, shapePath.Dash.Span, w);
-                    on.Fill(outline.ToOutline(), stroke.MeanInk() * shapePath.Tone, shapePath.Colour);
+                    var filled = outline.ToOutline();
+                    on.Fill(filled, stroke.MeanInk() * shapePath.Tone, shapePath.Colour);
+                    hull?.Add(filled);
                     var (px0, py0, px1, py1) = shapePath.Bounds();
                     float reach = w / 2 + pen.Stray(settings, w);
                     (x0, y0, x1, y1) = (Math.Min(x0, px0 - reach), Math.Min(y0, py0 - reach), Math.Max(x1, px1 + reach), Math.Max(y1, py1 + reach));
@@ -208,7 +220,7 @@ internal static class ShapeDrawing
                 {
                     foreach (var text in plan.Texts)
                     {
-                        if (Text(on, text, lettering) is { } box)
+                        if (Text(on, text, lettering, hull) is { } box)
                         {
                             (x0, y0, x1, y1) = (Math.Min(x0, box.X0), Math.Min(y0, box.Y0), Math.Max(x1, box.X1), Math.Max(y1, box.Y1));
                         }
@@ -217,13 +229,12 @@ internal static class ShapeDrawing
 
                 if (x1 > x0 && y1 > y0)
                 {
-                    if (blocks is not null)
+                    if (hull is not null)
                     {
-                        string? name = Named(step, on.Ground is not null);
-                        var block = new PageBlock(step.Name == Watermark ? "mark" : "shape", "", Math.Max(0, x0), Math.Max(0, y0), Math.Min(on.Width, x1) - Math.Max(0, x0), Math.Min(on.Height, y1) - Math.Max(0, y0)) { Name = name };
-                        if (!Joined(blocks, name, step.As() is not null, block))
+                        covered?.Add(hull);
+                        if (blocks is not null && hull.Ink(on.Width, on.Height) is { } ink && !Joined(blocks, step, ink, on.Width, on.Height))
                         {
-                            blocks.Add(block);
+                            blocks.Add(Block(step, Named(step, on.Ground is not null), ink));
                         }
                     }
 
@@ -250,7 +261,7 @@ internal static class ShapeDrawing
     // The shape whose drawing is a mark behind or over the page's text, not a part of the page's own.
     private const string Watermark = "watermark";
 
-    private static (float X0, float Y0, float X1, float Y1)? Text(Surface on, ShapeText text, ShapeLettering lettering)
+    private static (float X0, float Y0, float X1, float Y1)? Text(Surface on, ShapeText text, ShapeLettering lettering, InkHull? covered = null)
     {
         if (Place(text, lettering, blanks: false) is not { } placed)
         {
@@ -286,7 +297,9 @@ internal static class ShapeDrawing
             return null;
         }
 
-        on.Fill(new GlyphOutline([.. verbs], [.. points]), text.Tone, text.Colour);
+        var outline = new GlyphOutline([.. verbs], [.. points]);
+        on.Fill(outline, text.Tone, text.Colour);
+        covered?.Add(outline);
         return (x0, y0, x1, y1);
     }
 

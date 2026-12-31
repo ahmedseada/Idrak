@@ -233,7 +233,7 @@ internal abstract partial class DesktopTests : Tests
                 (["data", "measure", plain, "--compare", Path.Combine(folder, "gone.json")], "gone.json"), (["data", "measure", plain, "--compare", input], "letters.txt"), (["data", "measure", plain, "--compare", stats, "--worst", "-1"], "0 or more"),
                 (["data", "measure", plain, "--compare", stats, "--tolerance", "x"], "--tolerance"), (["data", "measure", Path.Combine(folder, "real"), "--fonts", Path.Combine(folder, "gone")], "gone"),
                 (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", Path.Combine(folder, "gone.json")], "gone.json"), (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", input], "letters.txt"),
-                (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like-dpi", "200"], "--like"), (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--flow", "lines"], "--like"),
+                (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like-dpi", "200"], "--like"), (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--flow", "wide"], "wide"),
                 (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", stats, "--flow", "wide"], "wide"),
             })
             {

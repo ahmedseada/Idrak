@@ -158,6 +158,8 @@ internal sealed class ParagraphsMeasure : IPageMeasure
             places = WithoutPattern(places);
         }
 
+        Named(places, shapes);
+
         places.Sort((a, b) => string.CompareOrdinal(a.Part, b.Part) is var part && part != 0 ? part : a.Text.Base != b.Text.Base ? a.Text.Base.CompareTo(b.Text.Base) : rtl ? b.Text.X.CompareTo(a.Text.X) : a.Text.X.CompareTo(b.Text.X));
         for (int r = 0; shapes is not null && r < shapes.Count; r++)
         {
@@ -183,6 +185,54 @@ internal sealed class ParagraphsMeasure : IPageMeasure
             if (paragraph is not null)
             {
                 page.Paragraph(paragraph);
+            }
+        }
+    }
+
+    // The strips at a page's head and foot, shares of its height, where a line apart from its text stands; and the widest a number
+    // alone is, a share of its width.
+    private const double HeadStrip = 0.06, FootStrip = 0.94, NumberWide = 0.05;
+
+    // What stands at the page's head and foot: what repeats on its document's pages where that is known, else the lines in the
+    // strips there, a short one alone the page's number.
+    private static void Named(List<Place> places, MeasuredRows? shapes)
+    {
+        bool told = false;
+        for (int r = 0; shapes is not null && r < shapes.Count; r++)
+        {
+            string? kind = shapes.Value(r, ShapesMeasure.Kind).Or("") switch
+            {
+                ShapeKinds.PageNumber => PageParts.PageNumber, ShapeKinds.Header => PageParts.HeadLine, ShapeKinds.Footer => PageParts.FootLine, _ => null,
+            };
+            if (kind is null)
+            {
+                continue;
+            }
+
+            told = true;
+            const double Near = 0.006;
+            double left = shapes.Value(r, ShapesMeasure.X).Or(0) - Near, top = shapes.Value(r, ShapesMeasure.Y).Or(0) - Near;
+            double right = left + shapes.Value(r, ShapesMeasure.Width).Or(0) + 2 * Near, bottom = top + shapes.Value(r, ShapesMeasure.Height).Or(0) + 2 * Near;
+            for (int k = 0; k < places.Count; k++)
+            {
+                // (The number is a part of the line at the foot, or beside it: it keeps its name.)
+                var text = places[k].Text;
+                if (text.Lines == 1 && text.Base >= top && text.Base <= bottom && text.X + text.Width / 2 >= left && text.X + text.Width / 2 <= right && (text.Kind is null || kind == PageParts.PageNumber)
+                    && (kind != PageParts.PageNumber || text.Width <= 3 * (right - left)))
+                {
+                    places[k] = places[k] with { Text = text with { Kind = kind } };
+                }
+            }
+        }
+
+        for (int k = 0; k < places.Count; k++)
+        {
+            var text = places[k].Text;
+            bool head = text.Base <= HeadStrip, foot = text.Base >= FootStrip;
+            if (text.Kind is null && text.Lines == 1 && (head || foot))
+            {
+                bool alone = !places.Exists(p => !ReferenceEquals(p.Text, text) && Math.Abs(p.Text.Base - text.Base) < 0.01);
+                places[k] = places[k] with { Text = text with { Kind = !told && alone && text.Width <= NumberWide && !places.Exists(p => p.Text.Kind == PageParts.PageNumber) ? PageParts.PageNumber : head ? PageParts.HeadLine : PageParts.FootLine } };
             }
         }
     }
@@ -390,7 +440,7 @@ internal sealed class ParagraphsMeasure : IPageMeasure
                     double from = Math.Max(text.X, across[c] + CellSide), to = Math.Min(text.X + text.Width, across[c + 1] - CellSide);
                     if (to - from >= CellReach)
                     {
-                        inside.Add((row, c, new Place("", text with { X = from, Width = to - from, Base = at, End = at + (count - 1) * pitch, Lines = count, Last = last })));
+                        inside.Add((row, c, new Place("", text with { Kind = PageParts.Cell, X = from, Width = to - from, Base = at, End = at + (count - 1) * pitch, Lines = count, Last = last })));
                     }
                 }
 

@@ -185,6 +185,9 @@ internal sealed class GlyphPainter
     /// <summary>The pose's name.</summary>
     public string Name => _pose.Name;
 
+    /// <summary>How far the page's glyphs reach, for where its ink stands.</summary>
+    public TextInk.Reaches Reaches { get; } = new();
+
     /// <summary>The page's next line number: the lines drawn so far (each block's lines take the next numbers).</summary>
     public int Line => _line;
 

@@ -1169,6 +1169,24 @@ internal static partial class PaperImageOps
         return PillowImageOps.FromBytes(planes, h, w);
     }
 
+    // How much smaller a page photographed on a desk is, and where its corner lies.
+    private static (double Scale, double X, double Y) LaidDown(int w, int h, double share, Random random)
+    {
+        double scale = 1 - share * (0.5 + 0.5 * random.NextDouble());
+        double x = (w - w * scale) * random.NextDouble(), y = (h - h * scale) * random.NextDouble();
+        return (scale, x, y);
+    }
+
+    /// <summary>Moves <paramref name="points"/> to where <see cref="Desk"/> puts what they show.</summary>
+    public static void OnDesk(Span<(float X, float Y)> points, int w, int h, double share, int seed)
+    {
+        var (scale, x, y) = share == 0 ? (1, 0, 0) : LaidDown(w, h, share, new Random(seed));
+        foreach (ref var point in points)
+        {
+            point = ((float)(x + scale * point.X), (float)(y + scale * point.Y));
+        }
+    }
+
     /// <summary>A page photographed on a desk: the page <paramref name="share"/> smaller, on wood, a grey table or a dark cloth, with a soft shadow.</summary>
     public static ImageData Desk(ImageData image, double share, int seed)
     {
@@ -1180,8 +1198,8 @@ internal static partial class PaperImageOps
         var planes = PillowImageOps.Bytes(image);
         int w = image.Width, h = image.Height;
         var random = new Random(seed);
-        double scale = 1 - share * (0.5 + 0.5 * random.NextDouble());
-        double pw = w * scale, ph = h * scale, ox = (w - pw) * random.NextDouble(), oy = (h - ph) * random.NextDouble();
+        var (scale, ox, oy) = LaidDown(w, h, share, random);
+        double pw = w * scale, ph = h * scale;
         (float, float, float)[] tables = [(140, 95, 60), (110, 110, 112), (45, 45, 50), (175, 150, 115)];
         var (tr, tg, tb) = tables[random.Next(tables.Length)];
         var table = Tint(planes.Length, tr, tg, tb);

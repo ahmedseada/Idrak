@@ -338,6 +338,54 @@ internal static class PageDrawing
         _ => "",
     }));
 
+    // The most pixels a page is high: what an image file of one holds.
+    private const int Tallest = 65_535;
+
+    // A page's height, where it is one that can be drawn.
+    internal static int Height(double height) => height <= Tallest ? (int)Math.Ceiling(height)
+        : throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture, $"Its text needs a page {height:N0} pixels high, and one holds {Tallest:N0}: give it as plain text, which goes on to next pages, or in shorter records."));
+
+    // A page's content parted where its page is full: the paragraphs before `full` and the first `characters` of that one; the page
+    // before the last has no signature, and the pages after the first go on without its title.
+    internal static (PageContent Page, PageContent? Left) Parted(PageContent content, int full, int characters)
+    {
+        var (held, left) = (content.Body.Take(full).ToList(), content.Body.Skip(full).ToList());
+        if (characters > 0 && left.Count > 0)
+        {
+            held.Add(left[0][..characters].Trim());
+            left[0] = left[0][characters..].Trim();
+        }
+
+        if (left.Count == 0 && content.Signature.Count > 0 && held.Count > 1)
+        {
+            (held, left) = (held[..^1], held[^1..]);                             // a signature does not stand on a page by itself
+        }
+
+        return left.Count == 0 ? (content, null) : (content with { Body = held, Signature = [] }, content with { Body = left, Page = content.Page + 1 });
+    }
+
+    // Kept free under a full page's text, in pixels: its height is a whole number of them, rounded up.
+    internal const float Rounding = 0.5f;
+
+    // How many lines of a block stand whole over `bottom`, its top at `top`.
+    internal static int LinesOver(TextBlock block, float top, float bottom)
+    {
+        float under = -block.Style.Font.Metrics.Descender * block.Style.Scale(block.Style.Font);
+        int count = 0;
+        while (count < block.Lines.Count && top + block.Lines[count].Baseline + under <= bottom)
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    // What a paragraph of a letter's or a plain page's block is.
+    internal static string KindOf(string block, string text) => block switch
+    {
+        "header" => PageParts.HeadLine, "title" or "subject" => PageParts.Heading, "signature" => PageParts.SignOff, "footer" => PageParts.FootLine, _ => PageParts.OfParagraph(text),
+    };
+
     // A block of lines laid out in `width`, each line a paragraph.
     internal static TextBlock Block(IEnumerable<string> lines, TextStyle style, float width, TextAlignment alignment, bool rtl) =>
         TextLayout.Layout(string.Join("\n", lines), style, width, alignment, rtl);
@@ -416,7 +464,18 @@ internal sealed class LetterLayout : IPageLayout
 
     public string Summary => "an official letter: three-place header with an optional emblem, rule, title, subject, body, signature block with a pen-drawn signature, optional stamp, footer";
 
-    public RenderedPage Render(PageContent content, PageStyle style, int seed)
+    public RenderedPage Render(PageContent content, PageStyle style, int seed) => Lay(content, style, seed, 0, out _)!;
+
+    public (PageContent Page, PageContent? Left) Split(PageContent content, PageStyle style, int seed, int height)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        Lay(content, style, seed, height, out var full);
+        return full is var (paragraphs, characters) ? Parted(content, paragraphs, characters) : (content, null);
+    }
+
+    // The page; or, where it may be no higher than `most` pixels, no page, and how much of the body it holds then: whole paragraphs
+    // and characters of the next (null: all of it, with what stands under it).
+    private static RenderedPage? Lay(PageContent content, PageStyle style, int seed, int most, out (int Paragraphs, int Characters)? full)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(style);
@@ -425,6 +484,7 @@ internal sealed class LetterLayout : IPageLayout
             throw new ArgumentException("A page needs at least one font.", nameof(style));
         }
 
+        full = null;
         var glyphs = GlyphPainter.Read(style.Options, Mix(seed, GlyphSeed));
         var ornaments = LetterOrnaments.Read(style.Options);
         var c = new Choices(style, seed);
@@ -489,23 +549,32 @@ internal sealed class LetterLayout : IPageLayout
             y += block.Height + gapAfter;
         }
 
+        // (On the pages after the first they are not drawn, and the page's other choices stay the same.)
         if (content.Title is { } t)
         {
-            Add("title", [t], title, margin, inner, TextAlignment.Center, bodySize * c.Between(0.6f, 1.2f));
+            float after = bodySize * c.Between(0.6f, 1.2f);
+            Add("title", content.Page > 1 ? [] : [t], title, margin, inner, TextAlignment.Center, after);
         }
 
         if (content.Subject is { } subject)
         {
-            Add("subject", [subject], body, margin, inner, TextAlignment.Start, bodySize * c.Between(0.5f, 1.0f));
+            float after = bodySize * c.Between(0.5f, 1.0f);
+            Add("subject", content.Page > 1 ? [] : [subject], body, margin, inner, TextAlignment.Start, after);
         }
 
         float paragraphGap = bodySize * c.Between(0.1f, 0.7f);
+        int bodyFrom = placed.Count;
         foreach (string paragraph in content.Body)
         {
             Add("body", [paragraph], body, margin, inner, justify ? TextAlignment.Justify : TextAlignment.Start, paragraphGap);
+            if (most > 0 && y > most)
+            {
+                break;                                                           // the page is full: what comes after is another page's
+            }
         }
 
-        y += bodySize * c.Between(0.8f, 2.0f);
+        float beforeSignature = bodySize * c.Between(0.8f, 2.0f);
+        y += beforeSignature;
         float signatureWidth = inner * c.Between(0.3f, 0.45f);
         float signatureX = rtl ? margin + inner * c.Between(0f, 0.1f) : width - margin - signatureWidth - inner * c.Between(0f, 0.1f);
         bool blueSignature = style.Color && c.Chance(style.BlueSignature);
@@ -537,15 +606,36 @@ internal sealed class LetterLayout : IPageLayout
             footerHeight = footerBlock.Height + bodySize;
         }
 
-        int height = (int)Math.Ceiling(Math.Max(style.Height, y + footerHeight + margin * 0.6f));
+        if (most > 0)
+        {
+            if (y + footerHeight + margin * 0.6f <= most)
+            {
+                return null;
+            }
+
+            // Down to its foot: whole paragraphs, then the lines of the next that still stand on the page; at least one line.
+            var (held, lines) = (0, 0);
+            var paragraphs = placed.Skip(bodyFrom).TakeWhile(b => b.Kind == "body").ToList();
+            float foot = most - footerHeight - margin * 0.6f - paragraphGap - beforeSignature - Rounding;
+            while (held < paragraphs.Count && (lines = LinesOver(paragraphs[held].Block, paragraphs[held].Y, foot)) == paragraphs[held].Block.Lines.Count)
+            {
+                held++;
+            }
+
+            lines = held == 0 ? Math.Max(1, lines) : lines;
+            full = held == paragraphs.Count ? (held, 0) : lines >= paragraphs[held].Block.Lines.Count ? (held + 1, 0) : (held, lines == 0 ? 0 : paragraphs[held].Block.Lines[lines].Start);
+            return null;
+        }
+
+        int height = Height(Math.Max(style.Height, y + footerHeight + margin * 0.6f));
         using var canvas = new PageCanvas(width, height);
         var record = style.Vectors ? new PageRecord() : null;
         var blocks = new List<PageBlock>();
         foreach (var (kind, text, block, x, top, blue) in placed)
         {
+            blocks.Add(TextInk.Block(kind, text, TextInk.Parts(block, TextInk.Lines(block, x, top, glyphs), t => KindOf(kind, t)), new DocumentBox(x, top, block.Width, block.Height)));
             record?.Text(block, x, top, blue, glyphs, glyphs.Line);
             glyphs.Draw(block, x, top, blue ? canvas.Blue : canvas.Ink, width, height);
-            blocks.Add(new PageBlock(kind, text, x, top, block.Width, block.Height));
         }
 
         // The ornaments' texts: the page's first header line (or its title), in the header's font.
@@ -565,10 +655,17 @@ internal sealed class LetterLayout : IPageLayout
             var (drawn, _) = ShapesLayout.Plan(profile.Sample(Mix(e, 2)), box, Mix(e, 3));
             var lettering = new ShapeLettering(Lettering(header.Size), name, rtl);
             record?.Shapes(drawn, box.StrokeWidth, lettering, blue: false);
-            var ink = (box.X, box.Y, box.Right, box.Bottom);
+            var ink = new InkHull();
             if (drawn.Exists(d => d.Plan.Pictures.Count > 0))
             {
                 ShapeDrawing.Lay(canvas, blue: false, drawn, ornaments.EmblemPen, ornaments.EmblemPenSettings, Mix(e, 4), box.StrokeWidth, [], lettering);
+                foreach (var picture in drawn.SelectMany(d => d.Plan.Pictures))
+                {
+                    if (lettering.Placed(picture) is { } shown)
+                    {
+                        ink.Add(shown, null);
+                    }
+                }
             }
             else
             {
@@ -583,7 +680,7 @@ internal sealed class LetterLayout : IPageLayout
         {
             record?.Rule(margin, ruleY, inner, ruleThickness);
             canvas.Rectangle(canvas.Ink, margin, ruleY, inner, ruleThickness);
-            blocks.Add(new PageBlock("rule", "", margin, ruleY, inner, ruleThickness));
+            blocks.Add(PageBlock.Of("rule", "", [new PagePart("rule", [new PartInk(new DocumentBox(margin, ruleY, inner, ruleThickness))])]));
         }
 
         string? signatureName = null;
@@ -635,7 +732,9 @@ internal sealed class LetterLayout : IPageLayout
                     ShapeDrawing.LayUneven(canvas.Coloured(colour), width, height, own.Coloured(colour), left, top, extent, extent, patches);
                 }
 
-                blocks.Add(Ornament("stamp", box, (ink.X0 + left, ink.Y0 + top, ink.X1 + left, ink.Y1 + top), width, height));
+                var pressed = new InkHull();
+                pressed.Add(ink, left, top);
+                blocks.Add(Ornament("stamp", box, pressed, width, height));
             }
 
             stampName = Named(profile) + (style.Color && black ? " black" : "");
@@ -646,9 +745,10 @@ internal sealed class LetterLayout : IPageLayout
             float footerTop = height - margin * 0.6f - footerBlock.Height;
             record?.Rule(margin, footerTop - bodySize * 0.5f, inner, 1.5f);
             canvas.Rectangle(canvas.Ink, margin, footerTop - bodySize * 0.5f, inner, 1.5f);
+            blocks.Add(PageBlock.Of("rule", "", [new PagePart("rule", [new PartInk(new DocumentBox(margin, footerTop - bodySize * 0.5f, inner, 1.5f))])]));
+            blocks.Add(TextInk.Block("footer", string.Join("\n", content.Footer), TextInk.Parts(footerBlock, TextInk.Lines(footerBlock, margin, footerTop, glyphs), t => KindOf("footer", t)), new DocumentBox(margin, footerTop, inner, footerBlock.Height)));
             record?.Text(footerBlock, margin, footerTop, false, glyphs, glyphs.Line);
             glyphs.Draw(footerBlock, margin, footerTop, canvas.Ink, width, height);
-            blocks.Add(new PageBlock("footer", string.Join("\n", content.Footer), margin, footerTop, inner, footerBlock.Height));
         }
 
         string marked = Mark(canvas, record, style, seed, width, height, rtl, body, out var marks);
@@ -672,12 +772,13 @@ internal sealed class LetterLayout : IPageLayout
 
     private static float Between(Random random, (float Min, float Max) range) => range.Min + (float)random.NextDouble() * (range.Max - range.Min);
 
-    // An ornament's block: its box and what it drew, inside the page.
-    private static PageBlock Ornament(string kind, ShapeContext box, (float X0, float Y0, float X1, float Y1) ink, int width, int height)
+    // An ornament's block: what it drew, inside the page, and the place it had for it; that place when it drew nothing.
+    private static PageBlock Ornament(string kind, ShapeContext box, InkHull drew, int width, int height)
     {
-        float x0 = Math.Max(0, Math.Min(box.X, ink.X0)), y0 = Math.Max(0, Math.Min(box.Y, ink.Y0));
-        float x1 = Math.Min(width, Math.Max(box.Right, ink.X1)), y1 = Math.Min(height, Math.Max(box.Bottom, ink.Y1));
-        return new PageBlock(kind, "", x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+        float x0 = Math.Max(0, box.X), y0 = Math.Max(0, box.Y), x1 = Math.Min(width, box.Right), y1 = Math.Min(height, box.Bottom);
+        var place = new DocumentBox(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+        var block = drew.Ink(width, height) is { } ink ? PageBlock.Of(kind, "", [new PagePart(kind == "scribble" ? "signature" : kind, [ink])]) : new PageBlock(kind, "", place.X, place.Y, place.Width, place.Height);
+        return block with { Place = place };
     }
 }
 
@@ -754,7 +855,46 @@ internal sealed class PlainLayout : IPageLayout
 
     public string Summary => "a plain page: header lines, title, subject, body, footer; no rule or ornament";
 
-    public RenderedPage Render(PageContent content, PageStyle style, int seed)
+    public RenderedPage Render(PageContent content, PageStyle style, int seed) => Lay(content, style, seed, 0, out _)!;
+
+    public (PageContent Page, PageContent? Left) Split(PageContent content, PageStyle style, int seed, int height)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        Lay(content, style, seed, height, out var full);
+        return full is var (paragraphs, characters) ? Parted(content, paragraphs, characters) : (content, null);
+    }
+
+    // The page, or what a page no higher than `most` holds of the body (see LetterLayout.Lay): of a body longer than a page only as
+    // much is set as fills one, twice as much again while it does not.
+    private static RenderedPage? Lay(PageContent content, PageStyle style, int seed, int most, out (int Paragraphs, int Characters)? full)
+    {
+        const double Letter = 0.5, Line = 1.4;                                   // about how wide a letter is and how high a line, shares of its size
+        for (double more = 0.75; most > 0; more *= 2)
+        {
+            double holds = more * most / (Line * style.BodySize.Min) * (style.Width / (Letter * style.BodySize.Min)), taken = 0;
+            int count = 0;
+            for (; count < content.Body.Count && taken <= holds; count++)
+            {
+                taken += content.Body[count].Length;
+            }
+
+            if (count == content.Body.Count)
+            {
+                break;
+            }
+
+            _ = Lay(content with { Body = [.. content.Body.Take(count)] }, style, seed, most, true, out full);
+            if (full is { } filled && filled.Paragraphs < count)
+            {
+                return null;
+            }
+        }
+
+        return Lay(content, style, seed, most, false, out full);
+    }
+
+    // `some`: the body given is a part of one.
+    private static RenderedPage? Lay(PageContent content, PageStyle style, int seed, int most, bool some, out (int Paragraphs, int Characters)? full)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(style);
@@ -763,6 +903,7 @@ internal sealed class PlainLayout : IPageLayout
             throw new ArgumentException("A page needs at least one font.", nameof(style));
         }
 
+        full = null;
         var glyphs = GlyphPainter.Read(style.Options, Mix(seed, GlyphSeed));
         var c = new Choices(style, seed);
         bool rtl = Direction(content);
@@ -773,6 +914,7 @@ internal sealed class PlainLayout : IPageLayout
         var letters = new PageLetters(content.ReadingOrder);
         var body = Style(style, font, size, spacing, content.Language, letters, Hand(seed), seed);
         bool justify = c.Chance(style.Justify);
+
         var parts = new List<(string Kind, IReadOnlyList<string> Lines, TextStyle Style, TextAlignment Alignment)>
         {
             ("header", [.. content.HeaderStart, .. content.HeaderCenter, .. content.HeaderEnd], body with { Size = size * 0.9f }, TextAlignment.Start),
@@ -783,7 +925,7 @@ internal sealed class PlainLayout : IPageLayout
             ("footer", content.Footer, body with { Size = size * 0.75f }, TextAlignment.Center),
         };
 
-        var placed = new List<(string Kind, string Text, TextBlock Block, float Y)>();
+        var placed = new List<(string Kind, string Text, TextBlock Block, float Y, float After)>();
         float y = margin * c.Between(0.5f, 1.0f);
         foreach (var (kind, lines, s, alignment) in parts)
         {
@@ -792,20 +934,51 @@ internal sealed class PlainLayout : IPageLayout
                 continue;
             }
 
+            float after = size * c.Between(0.4f, 1.0f);
+            if (kind is "title" or "subject" && content.Page > 1)
+            {
+                continue;                                                        // the first page's alone: drawn there, and the other choices stay the same
+            }
+
             var block = Block(lines, s, inner, alignment, rtl);
-            placed.Add((kind, string.Join("\n", lines), block, y));
-            y += block.Height + size * c.Between(0.4f, 1.0f);
+            placed.Add((kind, string.Join("\n", lines), block, y, after));
+            y += block.Height + after;
         }
 
-        int height = (int)Math.Ceiling(Math.Max(style.Height, y + margin * 0.6f));
+        if (most > 0)
+        {
+            int at = placed.FindIndex(p => p.Kind == "body");
+            if (at < 0 || (y + margin * 0.6f <= most && !some))
+            {
+                return null;
+            }
+
+            // The lines of the body over the footer, which stands under them; at least one.
+            var (_, all, text, top, afterBody) = placed[at];
+            // (What comes after the footer is drawn anew on a page without a signature: at most the text's size.)
+            float under = afterBody + placed.Skip(at + 1).Where(p => p.Kind == "footer").Sum(p => p.Block.Height + size);
+            int lines = Math.Max(1, LinesOver(text, top, most - margin * 0.6f - under - Rounding));
+            if (lines >= text.Lines.Count)
+            {
+                full = (content.Body.Count, 0);
+                return null;
+            }
+
+            // Its next line's paragraph, and where in that it starts.
+            int start = text.Lines[lines].Start, paragraph = all.AsSpan(0, start).Count('\n');
+            full = (paragraph, start - (all.AsSpan(0, start).LastIndexOf('\n') + 1));
+            return null;
+        }
+
+        int height = Height(Math.Max(style.Height, y + margin * 0.6f));
         using var canvas = new PageCanvas(width, height);
         var record = style.Vectors ? new PageRecord() : null;
         var blocks = new List<PageBlock>();
-        foreach (var (kind, text, block, top) in placed)
+        foreach (var (kind, text, block, top, _) in placed)
         {
+            blocks.Add(TextInk.Block(kind, text, TextInk.Parts(block, TextInk.Lines(block, margin, top, glyphs), t => KindOf(kind, t)), new DocumentBox(margin, top, inner, block.Height)));
             record?.Text(block, margin, top, false, glyphs, glyphs.Line);
             glyphs.Draw(block, margin, top, canvas.Ink, width, height);
-            blocks.Add(new PageBlock(kind, text, margin, top, inner, block.Height));
         }
 
         string marked = Mark(canvas, record, style, seed, width, height, rtl, body, out var marks);

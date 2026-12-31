@@ -353,7 +353,10 @@ paper's. The shape `code` draws a Code 128 or a QR code of digits as its standar
 `tone`, `turn`, `tiles=7x4` and `over=on`; the page settings `watermark` (a chance) and `watermark-shapes` put one on a page
 of any built-in layout. On a page that has any of this, the shapes are drawn on its ground in their order, its text above them,
 and a mark that lies over the text last, showing the text through, so nothing hides a word; a page that has none is drawn
-as it always was. `PageBlock.Name` says what each drawing is (`as=NAME` on its step, else its shape). A vector page writes
+as it always was. `PageBlock.Name` says what each drawing is (`as=NAME` on its step, else its shape). A block's box is that of its
+ink; `Place` is the place a text was set in, and `Parts` what is in it: each paragraph or drawing called by what it is
+(`PageParts`) with its ink line by line (`PartInk`, points round it, which `ImageTransformPipeline.Apply(image, points)` moves as a
+look moves the page). `IPageLayout.Split` says what of a text one page holds. A vector page writes
 the same: pictures as images with their masks (`IDocumentPageBuilder.Image` with a mask), marks over the text as part-clear ink.
 
 **Pages of shapes written.** `DocumentShapes.Write(page, plan, style)` writes a `ShapePlan`'s pictures, areas and strokes, and

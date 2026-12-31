@@ -60,7 +60,7 @@ internal abstract partial class Tests
             var page = layout.Render(content, style, 4);
             Check(page.Text == string.Join("\n", content.Body), $"{where}: the intro, the rows and the closing line, in order: {page.Text}");
             Check(SamePage(page, layout.Render(content, style, 4)), $"{where}: the same seed, the same page");
-            var regions = page.Blocks.Where(b => b.Kind == "region").ToList();
+            var regions = RegionsOf(page);
             var grid = page.Blocks.Single(b => b.Kind == "shape");
             var intro = regions[0];
             var closing = regions[^1];
@@ -101,7 +101,7 @@ internal abstract partial class Tests
             var style = TestPageStyle() with { Options = PageOptionsOf(("shapes", shapes), ("pose", "drift")) };
             var page = layout.Render(Newsletter, style, 3);
             var bare = layout.Render(empty, style, 3);
-            var region = page.Blocks.Single(b => b.Kind == "region");
+            var region = RegionsOf(page).Single();
             Check(page.Text == region.Text && Newsletter.Body.Take(region.Text.Split('\n').Length).SequenceEqual(region.Text.Split('\n')) && page.Text.Length > 0,
                 $"{shapes}: the text is the paragraphs drawn, in order: {page.Text}");
             float cx = region.X + region.Width / 2, cy = region.Y + region.Height / 2, a = region.Width / 2 + 1, b = region.Height / 2 + 1;
@@ -174,7 +174,7 @@ internal abstract partial class Tests
 
                 // The least that holds it: the paragraphs fit the region at the body's size, and not a pixel less of it
                 // (a ring's height and width shrink together, a page-wide ellipse's height alone).
-                var block = page.Blocks.Single(b => b.Kind == "region");
+                var block = RegionsOf(page).Single();
                 var region = new ShapeRegion(0, 0, block.X, block.Y, block.Width, block.Height) { Paragraphs = true, Round = true };
                 var body = PageDrawing.Style(style, face, 20, 1.2f, content.Language);
                 var text = new RoundText(content.Body, body, still, rtl);
@@ -201,7 +201,7 @@ internal abstract partial class Tests
                 string shapes = $"circle,holds=paragraphs,at=0.1:0.05,size=0.8:0.6,pad=0.3,valign={at}";
                 var style = TestPageStyle(color: false) with { Fonts = [face], BodySize = (20, 20), LineSpacing = (1.2f, 1.2f), Options = PageOptionsOf(("shapes", shapes)) };
                 var page = layout.Render(content, style, 5);
-                var block = page.Blocks.Single(b => b.Kind == "region");
+                var block = RegionsOf(page).Single();
                 var (inside, _, my, _, _) = InkInRound(page, layout.Render(empty, style, 5), block);
                 Check(inside == 0 && page.Text == string.Join("\n", content.Body), $"{at}: every paragraph, {inside} pixels of ink outside the edge");
                 middles.Add(my);
@@ -216,7 +216,7 @@ internal abstract partial class Tests
         {
             var style = TestPageStyle(color: false) with { Fonts = [face], BodySize = (20, 20), Options = PageOptionsOf(("shapes", $"box,holds=paragraphs,at=0.1:0.1,size=0.8:0.6,valign={at}")) };
             var page = layout.Render(Newsletter, style, 5);
-            boxes.Add(InkInRound(page, layout.Render(Newsletter with { Body = [] }, style, 5), page.Blocks.Single(b => b.Kind == "region")).MiddleY);
+            boxes.Add(InkInRound(page, layout.Render(Newsletter with { Body = [] }, style, 5), RegionsOf(page).Single()).MiddleY);
         }
 
         Check(boxes[0] < boxes[1] - 5 && boxes[1] < boxes[2] - 5, $"a box's valign top, 0.5, 1 go down: {string.Join(", ", boxes)}");

@@ -23,7 +23,7 @@ internal static class PaperTransforms
         foreach (var transform in (IImageTransform[])
         [
             Make("wrinkle", "wrinkle=A: crumpled paper: soft creases across the page shading it and shifting the ink a little, A from 0 to 1; seed=N",
-                "Wrinkles", "Strength", 0, 1, 0.05, ["seed"], (i, s, v) => PaperImageOps.Wrinkle(i, v, Seed(s))),
+                "Wrinkles", "Strength", 0, 1, 0.05, ["seed"], (i, s, v) => PaperImageOps.Wrinkle(i, v, Seed(s)), moves: (p, i, s) => PaperImageOps.Wrinkled(p, i.Width, i.Height, s.Number(), Seed(s))),
             Make("fold", "fold=N: N fold creases (a letter folded in thirds or halves): a sharp line, a highlight beside it and a soft shade; seed=N",
                 "Folds", "Creases", 0, 6, 1, ["seed"], (i, s, v) => PaperImageOps.Fold(i, (int)v, Seed(s)), whole: true),
             Make("smudge", "smudge=N: N smears of ink dragged over the text by a hand; length=L pixels (30); seed=N",
@@ -48,7 +48,8 @@ internal static class PaperTransforms
                 "Scratches", "Scratches", 0, 40, 1, ["seed"], (i, s, v) => PaperImageOps.Scratch(i, (int)v, Seed(s)), whole: true),
             Make("taped", "taped=N: the page ripped right across N times (1 to 3) and taped back together: a jagged tear through the text, its pieces up to gap=G pixels apart (3) and shifted up to shift=S pixels along it (3), the background showing through, strips of tape over it, tape=clear|yellowed|matte|any (any: clear the most, transparent with a sheen and visible edges); letters on the tear are split but readable; fill=V the background; seed=N",
                 "Ripped and taped", "Tears", 0, 3, 1, ["seed", "fill", "gap", "shift", "tape"],
-                (i, s, v) => PaperImageOps.Taped(i, (int)v, Option(s, "gap"), Option(s, "shift"), TapeKind(s), Fill(s), Seed(s)), whole: true),
+                (i, s, v) => PaperImageOps.Taped(i, (int)v, Option(s, "gap"), Option(s, "shift"), TapeKind(s), Fill(s), Seed(s)), whole: true,
+                moves: (p, i, s) => PaperImageOps.TapedApart(p, i, (int)s.Number(), Option(s, "gap"), Option(s, "shift"), Fill(s), Seed(s))),
             Make("water", "water=N: N water marks: a wavy tide line, the paper inside stained and its ink run a little (still readable); seed=N",
                 "Water marks", "Marks", 0, 4, 1, ["seed"], (i, s, v) => PaperImageOps.Water(i, (int)v, Seed(s)), whole: true),
             Make("burn", "burn=D: scorched edges burnt away up to D of the page's shorter side (0 to 0.05), charred and browned, inside the margins; fill=V the background; seed=N",
@@ -92,7 +93,7 @@ internal static class PaperTransforms
             Make("misregister", "misregister=P: a colour print's red and blue shifted up to P pixels apart (0 to 4; a grey page unchanged); seed=N",
                 "Misregistration", "Pixels", 0, 4, 0.5, ["seed"], (i, s, v) => PaperImageOps.Misregister(i, v, Seed(s))),
             Make("desk", "desk=S: a page photographed on a desk: up to S smaller (0 to 0.2), on wood, a grey table or a dark cloth, with its shadow; seed=N",
-                "On a desk", "Shrink", 0, 0.2, 0.01, ["seed"], (i, s, v) => PaperImageOps.Desk(i, v, Seed(s))),
+                "On a desk", "Shrink", 0, 0.2, 0.01, ["seed"], (i, s, v) => PaperImageOps.Desk(i, v, Seed(s)), moves: (p, i, s) => PaperImageOps.OnDesk(p, i.Width, i.Height, s.Number(), Seed(s))),
             Make("glare", "glare=A: a soft bright reflection washing part of the page toward white by up to A (0 to 0.6); seed=N",
                 "Glare", "Strength", 0, 0.6, 0.05, ["seed"], (i, s, v) => PaperImageOps.Glare(i, v, Seed(s))),
             Make("vignette", "vignette=A: the corners darker than the middle by up to A (0 to 0.6), as a camera lens; seed=N",
@@ -120,7 +121,7 @@ internal static class PaperTransforms
             Make("light", "light=A: uneven lighting, up to A darker in places (0 to 0.6); seed=N",
                 "Uneven light", "Strength", 0, 0.6, 0.05, ["seed"], (i, s, v) => PaperImageOps.Light(i, v, Seed(s))),
             Make("curl", "curl=A: one edge of the page curled up toward the camera or the scanner lid (0 to 1); fill=V; seed=N",
-                "Page curl", "Strength", 0, 1, 0.05, ["seed", "fill"], (i, s, v) => PaperImageOps.Curl(i, v, Fill(s), Seed(s))),
+                "Page curl", "Strength", 0, 1, 0.05, ["seed", "fill"], (i, s, v) => PaperImageOps.Curl(i, v, Fill(s), Seed(s)), moves: (p, i, s) => PaperImageOps.Curled(p, i.Width, i.Height, s.Number(), Seed(s))),
         ])
         {
             ImageTransforms.Register(transform);
@@ -129,7 +130,7 @@ internal static class PaperTransforms
 
     // A transform whose value is a number in [min, max] (a whole one when `whole`), with the options `keys`.
     private static IImageTransform Make(string name, string summary, string label, string valueLabel, double min, double max, double step, string[] keys,
-        Func<ImageData, ImageTransformStep, double, ImageData> apply, bool whole = false)
+        Func<ImageData, ImageTransformStep, double, ImageData> apply, bool whole = false, LibraryImageTransforms.Mover? moves = null)
     {
         var parameters = new List<ImageTransformParameter>
         {
@@ -181,7 +182,7 @@ internal static class PaperTransforms
             },
             (i, s) => apply(i, s, s.Number()))
         {
-            Label = label, Parameters = parameters,
+            Label = label, Parameters = parameters, MovesAll = moves,
         };
     }
 
@@ -622,18 +623,8 @@ internal static partial class PaperImageOps
         }
 
         int w = image.Width, h = image.Height;
-        var random = new Random(seed);
-        int creases = 4 + (int)(strength * 10);
-        var lines = new (double Nx, double Ny, double C, double Width, double Amplitude)[creases];
-        for (int k = 0; k < creases; k++)
-        {
-            double angle = random.NextDouble() * Math.PI;
-            double nx = PortableMath.Cos(angle), ny = PortableMath.Sin(angle);
-            double c = nx * random.NextDouble() * w + ny * random.NextDouble() * h;
-            lines[k] = (nx, ny, c, 15 + random.NextDouble() * 90, (random.NextDouble() < 0.5 ? -1 : 1) * (0.4 + 0.6 * random.NextDouble()));
-        }
-
-        double lightX = PortableMath.Cos(0.8), lightY = PortableMath.Sin(0.8), shift = 2.5 * strength;
+        var lines = Creases(w, h, strength, seed);
+        double lightX = PortableMath.Cos(0.8), lightY = PortableMath.Sin(0.8), shift = WrinkleShift * strength;
         var shade = new float[w * h];
         var warped = PerspectiveWarp.WarpRows(image, (y, sxs, sys) =>
         {
@@ -661,6 +652,63 @@ internal static partial class PaperImageOps
         }, null);
         return Multiply(warped, shade);
     }
+
+    // The most a crease of crumpled paper moves the ink on it, in pixels, at full strength.
+    private const double WrinkleShift = 2.5;
+
+    // The creases of crumpled paper: each a line (its normal and how far it is from the corner), how wide it is and how high.
+    private static (double Nx, double Ny, double C, double Width, double Amplitude)[] Creases(int w, int h, double strength, int seed)
+    {
+        var random = new Random(seed);
+        var lines = new (double Nx, double Ny, double C, double Width, double Amplitude)[4 + (int)(strength * 10)];
+        for (int k = 0; k < lines.Length; k++)
+        {
+            double angle = random.NextDouble() * Math.PI;
+            double nx = PortableMath.Cos(angle), ny = PortableMath.Sin(angle);
+            double c = nx * random.NextDouble() * w + ny * random.NextDouble() * h;
+            lines[k] = (nx, ny, c, 15 + random.NextDouble() * 90, (random.NextDouble() < 0.5 ? -1 : 1) * (0.4 + 0.6 * random.NextDouble()));
+        }
+
+        return lines;
+    }
+
+    /// <summary>Moves <paramref name="points"/> to where <see cref="Wrinkle"/> puts what they show.</summary>
+    public static void Wrinkled(Span<(float X, float Y)> points, int w, int h, double strength, int seed)
+    {
+        if (strength == 0)
+        {
+            return;
+        }
+
+        var lines = Creases(w, h, strength, seed);
+        double shift = WrinkleShift * strength;
+        foreach (ref var point in points)
+        {
+            // A pixel shows what stood `shift` along the creases from it: the pixel that shows the point is found by going back as far, again and again.
+            double px = point.X - 0.5, py = point.Y - 0.5, x = px, y = py;
+            for (int turn = 0; turn < Closer; turn++)
+            {
+                double dx = 0, dy = 0;
+                foreach (var (nx, ny, c, width, amplitude) in lines)
+                {
+                    double d = (nx * x + ny * y - c) / width;
+                    if (d is > -3 and < 3)
+                    {
+                        double e = amplitude * PortableMath.Exp(-d * d);
+                        dx += e * nx;
+                        dy += e * ny;
+                    }
+                }
+
+                (x, y) = (px - shift * dx, py - shift * dy);
+            }
+
+            point = ((float)(x + 0.5), (float)(y + 0.5));
+        }
+    }
+
+    // How often a place is looked for from the last one found: each time several times nearer, since a page bends little from a pixel to the next.
+    private const int Closer = 6;
 
     // Each pixel times its factor (the paper may brighten a little, to white at most).
     private static ImageData Multiply(ImageData image, float[] factor)
@@ -909,6 +957,55 @@ internal static partial class PaperImageOps
         return PillowImageOps.FromBytes(planes, h, w);
     }
 
+    // One tear through a page: across it or down it, where it runs for each pixel along it, and how far the second piece lies from
+    // the first, along the tear and away from it.
+    private static (bool Across, double[] Line, int Along, int Apart) Rip(int w, int h, double gap, double shift, Random random)
+    {
+        int side = Math.Min(w, h);
+        bool across = random.NextDouble() < 0.7;   // most pages are ripped across their height
+        int length = across ? w : h, extent = across ? h : w;
+
+        // A jagged line: a slow bend, a faster wave, a random walk and fibre-sized jitter.
+        double start = extent * (0.2 + 0.6 * random.NextDouble()), drift = extent * (random.NextDouble() - 0.5) * 0.12;
+        double a1 = side * (0.004 + 0.012 * random.NextDouble()), p1 = length * (0.25 + 0.5 * random.NextDouble()), f1 = random.NextDouble() * 6.3;
+        double a2 = side * (0.002 + 0.005 * random.NextDouble()), p2 = length * (0.06 + 0.1 * random.NextDouble()), f2 = random.NextDouble() * 6.3;
+        var line = new double[length];
+        double walk = 0;
+        for (int u = 0; u < length; u++)
+        {
+            walk = Math.Clamp(walk + (random.NextDouble() - 0.5) * 1.2, -3, 3);
+            line[u] = start + drift * u / length + a1 * PortableMath.Sin(f1 + u * 6.283 / p1) + a2 * PortableMath.Sin(f2 + u * 6.283 / p2) + walk + (random.NextDouble() - 0.5) * 0.8;
+        }
+
+        int along = (int)Math.Round((random.NextDouble() * 2 - 1) * shift), apart = (int)Math.Round(gap * (0.35 + 0.65 * random.NextDouble()));
+        return (across, line, along, apart);
+    }
+
+    /// <summary>Moves <paramref name="points"/> to where <see cref="Taped"/> puts what they show: what stands past a tear goes with its piece.</summary>
+    public static void TapedApart(Span<(float X, float Y)> points, ImageData image, int count, double gap, double shift, int? fill, int seed)
+    {
+        // The same draws as the page's own, up to the last tear.
+        var random = new Random(seed);
+        var background = Background(image.Channels, fill, random);
+        if (count > 0 && background[0] > 200)
+        {
+            random.NextDouble();
+        }
+
+        for (int k = 0; k < count; k++)
+        {
+            var (across, line, along, apart) = Rip(image.Width, image.Height, gap, shift, random);
+            foreach (ref var point in points)
+            {
+                var (u, v) = across ? (point.X, point.Y) : (point.Y, point.X);
+                if (v - 0.5f > line[Math.Clamp((int)u, 0, line.Length - 1)])
+                {
+                    point = across ? (point.X + along, point.Y + apart) : (point.X + apart, point.Y + along);
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// A page ripped right across and taped back together: each tear a jagged line through the page (its text too), the
     /// piece beyond it moved up to <paramref name="gap"/> pixels away and <paramref name="shift"/> along it, the
@@ -932,22 +1029,8 @@ internal static partial class PaperImageOps
         var tears = new List<(bool Across, double[] Line, int Apart)>(count);
         for (int k = 0; k < count; k++)
         {
-            bool across = random.NextDouble() < 0.7;   // most pages are ripped across their height
-            int length = across ? w : h, extent = across ? h : w;
-
-            // A jagged line: a slow bend, a faster wave, a random walk and fibre-sized jitter.
-            double start = extent * (0.2 + 0.6 * random.NextDouble()), drift = extent * (random.NextDouble() - 0.5) * 0.12;
-            double a1 = side * (0.004 + 0.012 * random.NextDouble()), p1 = length * (0.25 + 0.5 * random.NextDouble()), f1 = random.NextDouble() * 6.3;
-            double a2 = side * (0.002 + 0.005 * random.NextDouble()), p2 = length * (0.06 + 0.1 * random.NextDouble()), f2 = random.NextDouble() * 6.3;
-            var line = new double[length];
-            double walk = 0;
-            for (int u = 0; u < length; u++)
-            {
-                walk = Math.Clamp(walk + (random.NextDouble() - 0.5) * 1.2, -3, 3);
-                line[u] = start + drift * u / length + a1 * PortableMath.Sin(f1 + u * 6.283 / p1) + a2 * PortableMath.Sin(f2 + u * 6.283 / p2) + walk + (random.NextDouble() - 0.5) * 0.8;
-            }
-
-            int along = (int)Math.Round((random.NextDouble() * 2 - 1) * shift), apart = (int)Math.Round(gap * (0.35 + 0.65 * random.NextDouble()));
+            var (across, line, along, apart) = Rip(w, h, gap, shift, random);
+            int length = line.Length;
             var source = planes.Select(p => (byte[])p.Clone()).ToArray();
             HostParallel.For(h, ScanImageOps.Grain(w), (first, last) =>
             {
@@ -1237,8 +1320,8 @@ internal static partial class PaperImageOps
 
         int w = image.Width, h = image.Height;
         var random = new Random(seed);
-        int edge = random.Next(4);
-        double band = 0.15 + 0.2 * random.NextDouble(), lift = amount * 0.04;
+        var (edge, band) = CurledEdge(random);
+        double lift = amount * CurlLift;
         var shade = new float[w * h];
         var bent = PerspectiveWarp.WarpRows(image, (y, sxs, sys) =>
         {
@@ -1254,5 +1337,41 @@ internal static partial class PaperImageOps
             }
         }, fill ?? (random.NextDouble() < 0.6 ? 30 + random.Next(60) : 240));
         return Multiply(bent, shade);
+    }
+
+    // How far a curled edge is drawn in at full strength, a share of the page's size.
+    private const double CurlLift = 0.04;
+
+    // The edge that curls (0 the top, 1 the right, 2 the foot, 3 the left) and how much of the page does.
+    private static (int Edge, double Band) CurledEdge(Random random)
+    {
+        int edge = random.Next(4);
+        return (edge, 0.15 + 0.2 * random.NextDouble());
+    }
+
+    /// <summary>Moves <paramref name="points"/> to where <see cref="Curl"/> puts what they show.</summary>
+    public static void Curled(Span<(float X, float Y)> points, int w, int h, double amount, int seed)
+    {
+        if (amount == 0)
+        {
+            return;
+        }
+
+        var (edge, band) = CurledEdge(new Random(seed));
+        double lift = amount * CurlLift;
+        int size = edge is 0 or 2 ? h : w;
+        foreach (ref var point in points)
+        {
+            // A pixel shows what stood `pull` nearer to the edge: the pixel that shows the point is as much further in.
+            double at = (edge is 0 or 2 ? point.Y : point.X) - 0.5, to = at;
+            int outward = edge is 1 or 2 ? 1 : -1;
+            for (int turn = 0; turn < 2 * Closer; turn++)
+            {
+                double along = outward > 0 ? to / size : 1 - to / size, t = Math.Max(0, (along - (1 - band)) / band);
+                to = at - outward * lift * t * t * size;
+            }
+
+            point = edge is 0 or 2 ? (point.X, (float)(to + 0.5)) : ((float)(to + 0.5), point.Y);
+        }
     }
 }

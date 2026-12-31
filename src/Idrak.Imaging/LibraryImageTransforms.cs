@@ -291,6 +291,9 @@ internal static class LibraryImageTransforms
         return t is >= 0 and <= 256 ? t : throw new ArgumentException($"binarize's threshold is a grey level from 0 to 256, not {t}.");
     }
 
+    // Moves many points of an image to where the transform puts what they show.
+    internal delegate void Mover(Span<(float X, float Y)> points, ImageData before, ImageTransformStep step);
+
     internal sealed class Transform(string name, string summary, string[] keys, Action<ImageTransformStep> check, Func<ImageData, ImageTransformStep, ImageData> apply)
         : IImageTransform
     {
@@ -311,7 +314,32 @@ internal static class LibraryImageTransforms
         // Where the transform moves a point of an image, where that is not to the same share of its size.
         public Func<(float X, float Y), ImageData, ImageTransformStep, (float X, float Y)>? Moves { get; init; }
 
-        public (float X, float Y) Moved((float X, float Y) point, ImageData before, ImageData after, ImageTransformStep step) =>
-            Moves?.Invoke(point, before, step) ?? (point.X * after.Width / before.Width, point.Y * after.Height / before.Height);
+        // The same for many at once, for one that works something out before the first.
+        public Mover? MovesAll { get; init; }
+
+        public (float X, float Y) Moved((float X, float Y) point, ImageData before, ImageData after, ImageTransformStep step)
+        {
+            if (MovesAll is not null)
+            {
+                MovesAll(new Span<(float X, float Y)>(ref point), before, step);
+                return point;
+            }
+
+            return Moves?.Invoke(point, before, step) ?? (point.X * after.Width / before.Width, point.Y * after.Height / before.Height);
+        }
+
+        public void MovedAll(Span<(float X, float Y)> points, ImageData before, ImageData after, ImageTransformStep step)
+        {
+            if (MovesAll is not null)
+            {
+                MovesAll(points, before, step);
+                return;
+            }
+
+            foreach (ref var point in points)
+            {
+                point = Moved(point, before, after, step);
+            }
+        }
     }
 }

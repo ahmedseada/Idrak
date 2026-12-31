@@ -238,6 +238,8 @@ public sealed record SyntheticPageOptions
     /// How the text comes to pages drawn like measured ones (<see cref="Like"/>): on from page to page, each as full as the
     /// measured one (<see cref="SyntheticFlow.Auto"/>, the default: where the records are plain text), or each record whole
     /// on a page of its own. Every one of the <see cref="Variants"/> then goes through the whole text once, on as many pages as it takes.
+    /// On the layouts of their own that part a text ("letter", "plain") each record starts a page, and a plain text that needs more
+    /// than one (<see cref="PageStyle.MostHeight"/>) goes on to the next; <see cref="SyntheticFlow.Off"/> makes that page as high as it needs.
     /// </summary>
     public SyntheticFlow Flow { get; init; }
 
@@ -414,11 +416,20 @@ public sealed record SyntheticPage(ImageData Image, string Text, string Answer, 
     public IReadOnlyList<string> Refused { get; init; } = [];
 
     /// <summary>
-    /// What is drawn on the page besides its text, on a page that says it (<see cref="PageBlock.Name"/>: one with a colour, a
-    /// picture or a mark of its own, or whose shapes are named), each with its box on <see cref="Image"/>, in pixels: where its
-    /// look moved it (<see cref="IImageTransform.Moved"/>). Empty on any other page.
+    /// What is on the page: its drawings (shapes, an emblem, a rule, a stamp, a signature, a mark) and the parts of its text
+    /// (<see cref="PageParts"/>), each with the box around its ink on <see cref="Image"/>, in pixels: where its look moved it
+    /// (<see cref="IImageTransform.Moved"/>). Empty when a step of the look moved them where nobody can say (<see cref="Unfollowed"/>).
     /// </summary>
     public IReadOnlyList<SyntheticDrawing> Drawings { get; init; } = [];
+
+    /// <summary>The steps of the look that moved what is on the page and cannot say where to (<see cref="ImageTransformPipeline.Unfollowed"/>).</summary>
+    public IReadOnlyList<string> Unfollowed { get; init; } = [];
+
+    /// <summary>Which page of its record's text this is, from 1.</summary>
+    public int TextPage { get; init; } = 1;
+
+    // What of the record's text is left for the next page, and how that is drawn; null on its last.
+    internal Sheet? Next { get; init; }
 
     // How it was drawn like a measured page (SyntheticPageOptions.Like).
     internal SyntheticLikeness.Drawing Likeness { get; init; }
@@ -432,13 +443,31 @@ public sealed record SyntheticPage(ImageData Image, string Text, string Answer, 
     internal float Dpi { get; init; }
 }
 
-/// <summary>Something drawn on a synthetic page besides its text.</summary>
-/// <param name="Kind">What it is: as its shape step names it, or its shape's name; an emblem, a stamp, a signature or a rule of a letter.</param>
-/// <param name="X">The left edge of its box, in pixels of the page's image.</param>
+/// <summary>Something on a synthetic page: a drawing, or a part of its text.</summary>
+/// <param name="Kind">What it is: a drawing as its shape step names it, or its shape's name; an emblem, a stamp, a signature or a rule of a letter; of text one of <see cref="PageParts"/>' words.</param>
+/// <param name="X">The left edge of its ink's box, in pixels of the page's image.</param>
 /// <param name="Y">Its top edge.</param>
 /// <param name="Width">Its width.</param>
 /// <param name="Height">Its height.</param>
-public readonly record struct SyntheticDrawing(string Kind, float X, float Y, float Width, float Height);
+public readonly record struct SyntheticDrawing(string Kind, float X, float Y, float Width, float Height)
+{
+    private readonly IReadOnlyList<DocumentBox>? _lines;
+
+    /// <summary>Of text, the box of each of its lines' ink, from the top down; none of a drawing.</summary>
+    public IReadOnlyList<DocumentBox> Lines { get => _lines ?? []; init => _lines = value; }
+
+    /// <summary>The name given to the shape's place a text stands in (<see cref="ShapeStep.As"/>), or null.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>Whether another is the same in all it says.</summary>
+    public bool Equals(SyntheticDrawing other) => Kind == other.Kind && (X, Y, Width, Height) == (other.X, other.Y, other.Width, other.Height) && Name == other.Name && Lines.SequenceEqual(other.Lines);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => HashCode.Combine(Kind, X, Y, Width, Height, Name);
+}
+
+// A page still to be drawn: its content as it stands on the page, in its style and layout, from its seeds, and the look it gets.
+internal sealed record Sheet(PageContent Content, string[] Source, PageStyle Style, string Layout, int LayoutSeed, string Shapes, string Scan, int ScanSeed, int Seed, Random Random, SyntheticLikeness.Drawing Likeness);
 
 /// <summary>What synthetic pages are written as (<see cref="SyntheticPageOptions.Output"/>).</summary>
 public enum SyntheticPageOutput
@@ -527,7 +556,7 @@ public static class SyntheticPages
 
     /// <summary>The keys <see cref="Style"/> reads besides those of the registered pens and text bindings (<see cref="KindStyleKeys"/>).</summary>
     public static IReadOnlyList<string> StyleKeys { get; } =
-        ["width", "height", "size", "spacing", "margin", "ink", "justify", "color", "rule", "emblem", "stamp", "blue-signature", "header-font", "crop", "crop-padding",
+        ["width", "height", "most-height", "size", "spacing", "margin", "ink", "justify", "color", "rule", "emblem", "stamp", "blue-signature", "header-font", "crop", "crop-padding",
          "pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections",
          "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen",
          "habits", "habit-chance", "habit.NAME", "label", "paper", "watermark", "watermark-shapes", "watermark-words", "watermark-pictures", "pictures", "emblem-pictures"];
@@ -608,6 +637,7 @@ public static class SyntheticPages
             {
                 "width" => style with { Width = Pixels() },
                 "height" => style with { Height = Pixels() },
+                "most-height" => style with { MostHeight = Pixels() },
                 "size" => style with { BodySize = Range(4, 400) },
                 "spacing" => style with { LineSpacing = Range(0.5f, 4) },
                 "margin" => style with { Margin = Range(0, 0.4f) },
@@ -780,7 +810,7 @@ public static class SyntheticPages
         ArgumentNullException.ThrowIfNull(options);
         options.Check();
         options = options.Completed();
-        return Draw(SyntheticAnswer.Parse(answer, options.FullTextKey, where), options, record, variant, where);
+        return Draw(SyntheticAnswer.Parse(answer, options.FullTextKey, where), options, record, variant, where, runsOn: false);
     }
 
     /// <summary>The records <paramref name="input"/> holds (read once to count them, for progress).</summary>
@@ -813,6 +843,7 @@ public static class SyntheticPages
         options = options.Completed();
         var format = options.Format is null ? SyntheticRecordFormats.Detect(input) : SyntheticRecordFormats.Get(options.Format);
         bool flows = options.Like is { } model && model.Composes(options) && (options.Flow is SyntheticFlow.Joined or SyntheticFlow.Lines || (options.Flow == SyntheticFlow.Auto && format.Flows));
+        bool runsOn = !flows && format.Flows && options.Flow != SyntheticFlow.Off;     // a plain text longer than a page goes on to next pages, on the layouts that part one
         int total = Count(input, options) * options.Variants;
         double through = 0;                                                    // how much of the text the pages made so far take, where it runs on
 
@@ -829,7 +860,7 @@ public static class SyntheticPages
 
         var watch = Stopwatch.StartNew();
         var skips = new List<string>();
-        int skipped = 0, pages = 0, records = 0;
+        int skipped = 0, pages = 0, records = 0, ordered = 0;
         string? firstSkip = null;
         var madeOn = new SortedDictionary<int, int>();                         // the characters made for want of a font, with their pages
         var aloneOn = new SortedDictionary<int, int>();                        // those made with no font to match
@@ -867,7 +898,16 @@ public static class SyntheticPages
             foreach (var jobs in chunks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var made = new (byte[]? Bytes, SyntheticPage? Page, string Record, string Manifest)?[jobs.Length];
+                if (documentFiles is not null && flows)
+                {
+                    // In a document a page's number is its place in it, from 1.
+                    for (int j = 0; j < jobs.Length; j++)
+                    {
+                        jobs[j] = jobs[j] with { Likeness = jobs[j].Likeness with { Page = jobs[j].Likeness.Page?.Numbered(ordered++ % options.PagesPerDocument + 1) } };
+                    }
+                }
+
+                var made = new Made?[jobs.Length];
                 var failed = new string?[jobs.Length];
                 try
                 {
@@ -876,54 +916,8 @@ public static class SyntheticPages
                         var (record, answer, settled, likeness, index, variant) = jobs[j];
                         try
                         {
-                            var page = answer is null ? Draw(SyntheticAnswer.Parse(record.Answer, options.FullTextKey, record.Where), options, index, variant, record.Where)
-                                : Draw(answer, settled, likeness, index, variant, record.Where);
-                            if (options.Like is not null)
-                            {
-                                lock (madeOn)
-                                {
-                                    like.Add(page.Likeness, page.Text.Count(c => !char.IsWhiteSpace(c)));
-                                }
-                            }
-
-                            if (page.Made.Count + page.Refused.Count > 0)
-                            {
-                                lock (madeOn)
-                                {
-                                    refused.UnionWith(page.Refused);
-                                    foreach (int c in page.Made)
-                                    {
-                                        madeOn[c] = madeOn.GetValueOrDefault(c) + 1;
-                                    }
-
-                                    foreach (int c in page.Unmatched)
-                                    {
-                                        aloneOn[c] = aloneOn.GetValueOrDefault(c) + 1;
-                                    }
-                                }
-                            }
-
-                            if (documentFiles is not null)
-                            {
-                                // Written in order below, where its document and its place in it are known; held as 8-bit planes till then.
-                                made[j] = (null, page with { Image = EightBit(page.Image) }, "", "");
-                                return;
-                            }
-
-                            string name = $"{stem}/{index:D6}-{variant:D2}{extension}";
-                            if (documents)
-                            {
-                                // A page alone: its whole document, written here as an image is encoded here.
-                                var written = record.Write(page.Answer, name);
-                                written["pages"] = new JsonArray(0);
-                                made[j] = (SyntheticDocuments.One(page, options), null, Json(written), Json(About(page, name, 0, index, variant, record.Where)));
-                                return;
-                            }
-
-                            byte[] bytes = jpeg ? JpegEncoder.Encode(page.Image, options.Quality, optimize: true) : encoder!.Encode(page.Image);
-                            string line = Json(record.Write(page.Answer, name));
-                            string about = Json(About(page, name, null, index, variant, record.Where));
-                            made[j] = (bytes, null, line, about);
+                            made[j] = Finished(jobs[j], answer is null ? Draw(SyntheticAnswer.Parse(record.Answer, options.FullTextKey, record.Where), options, index, variant, record.Where, runsOn)
+                                : Draw(answer, settled, likeness, index, variant, record.Where));
                         }
                         catch (InvalidDataException e)
                         {
@@ -1040,7 +1034,7 @@ public static class SyntheticPages
                 }), options.Flow != SyntheticFlow.Lines);
                 for (int page = 0; text.Peek() is not null; page++)
                 {
-                    var settled = options.Like!.For(options, text, PageSeed(options.Seed, page, variant), out var likeness);
+                    var settled = options.Like!.For(options, text, PageSeed(options.Seed, page, variant), page + 1, out var likeness);
                     var from = likeness.Page!.From!;
                     made.Add((new Job(from.Record, from.Answer, settled, likeness, page, variant), text.Taken, read), stopped);
                 }
@@ -1051,9 +1045,125 @@ public static class SyntheticPages
             }
         }
 
-        // A chunk's pages written in order: each image (or document page) with its record and manifest line; a record whose
-        // page could not be made left out once, with why.
-        void WriteInOrder(Job[] jobs, (byte[]? Bytes, SyntheticPage? Page, string Record, string Manifest)?[] made, string?[] failed)
+        // What a page's file is called: its record and its variant, and, of a text that runs over several, its number after the first's.
+        string NameOf(Job job, SyntheticPage page) => $"{stem}/{job.Index:D6}-{job.Variant:D2}{(page.TextPage > 1 ? $"-{page.TextPage}" : "")}{extension}";
+
+        // A page drawn, as it is written: encoded, with its record and its manifest line; counted for what its fonts lacked.
+        Made Finished(Job job, SyntheticPage page)
+        {
+            if (options.Like is not null)
+            {
+                lock (madeOn)
+                {
+                    like.Add(page.Likeness, page.Text.Count(c => !char.IsWhiteSpace(c)));
+                }
+            }
+
+            if (page.Made.Count + page.Refused.Count > 0)
+            {
+                lock (madeOn)
+                {
+                    refused.UnionWith(page.Refused);
+                    foreach (int c in page.Made)
+                    {
+                        madeOn[c] = madeOn.GetValueOrDefault(c) + 1;
+                    }
+
+                    foreach (int c in page.Unmatched)
+                    {
+                        aloneOn[c] = aloneOn.GetValueOrDefault(c) + 1;
+                    }
+                }
+            }
+
+            string name = NameOf(job, page);
+            if (documentFiles is not null)
+            {
+                // Written in order below, where its document and its place in it are known; held as 8-bit planes till then.
+                return new Made(name, null, page with { Image = EightBit(page.Image) }, "", "", page.Next);
+            }
+
+            if (documents)
+            {
+                // A page alone: its whole document, written here as an image is encoded here.
+                var written = job.Record.Write(page.Answer, name);
+                written["pages"] = new JsonArray(0);
+                return new Made(name, SyntheticDocuments.One(page, options), null, Json(written), Json(About(page, name, 0, job.Index, job.Variant, job.Record.Where)), page.Next);
+            }
+
+            byte[] bytes = jpeg ? JpegEncoder.Encode(page.Image, options.Quality, optimize: true) : encoder!.Encode(page.Image);
+            return new Made(name, bytes, null, Json(job.Record.Write(page.Answer, name)), Json(About(page, name, null, job.Index, job.Variant, job.Record.Where)), page.Next);
+        }
+
+        // One page written: its image (or its page of a document) with its record and manifest line.
+        void WriteOne(Job job, Made page)
+        {
+            if (documentFiles is not null)
+            {
+                var one = page.Page!;
+                var (document, at) = documentFiles.Add(one, page.Name);
+                var written = job.Record.Write(one.Answer, document);
+                written["pages"] = new JsonArray(at);
+                dataWriter.WriteLine(Json(written));
+                manifestWriter.WriteLine(Json(About(one, document, at, job.Index, job.Variant, job.Record.Where)));
+                pages++;
+                return;
+            }
+
+            if (zip is not null)
+            {
+                using var entry = zip.CreateEntry(page.Name, CompressionLevel.NoCompression).Open();
+                entry.Write(page.Bytes!);
+            }
+            else
+            {
+                File.WriteAllBytes(Path.Combine(folder, page.Name), page.Bytes!);
+            }
+
+            dataWriter.WriteLine(page.Record);
+            manifestWriter.WriteLine(page.Manifest);
+            pages++;
+        }
+
+        // The pages a text goes on over after its first: parted one after another, since each starts where the one before it
+        // ended, drawn a few at once, and written in their order.
+        void WriteOn(Job job, Sheet first)
+        {
+            var answer = SyntheticAnswer.Parse(job.Record.Answer, options.FullTextKey, job.Record.Where);
+            for (Sheet? next = first; next is not null;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sheets = new List<Sheet>();
+                while (next is not null && sheets.Count < Math.Max(1, workers * 2))
+                {
+                    var (page, left) = Part(next);
+                    sheets.Add(page);
+                    next = left;
+                }
+
+                var drawn = new Made[sheets.Count];
+                try
+                {
+                    Parallel.For(0, drawn.Length, new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = cancellationToken }, k => drawn[k] = Finished(job, Draw(answer, options, sheets[k], null)));
+                }
+                catch (AggregateException e) when (e.InnerExceptions.Count > 0)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerExceptions[0]).Throw();
+                }
+
+                foreach (var page in drawn)
+                {
+                    WriteOne(job, page);
+                }
+
+                total = Math.Max(total, pages);
+                progress?.Report(new SyntheticPagesProgress(pages, total, skipped, watch.Elapsed, skips.Count > 0 ? skips[^1] : null));
+            }
+        }
+
+        // A chunk's pages written in order, each text's pages one after another; a record whose page could not be made left out
+        // once, with why.
+        void WriteInOrder(Job[] jobs, Made?[] made, string?[] failed)
         {
             for (int j = 0; j < jobs.Length; j++)
             {
@@ -1073,33 +1183,12 @@ public static class SyntheticPages
                     continue;
                 }
 
-                string name = $"{stem}/{jobs[j].Index:D6}-{jobs[j].Variant:D2}{extension}";
-                if (documentFiles is not null)
+                made[j] = null;                                                // the page goes once it is written
+                WriteOne(jobs[j], page);
+                if (page.Next is { } next)
                 {
-                    var one = page.Page!;
-                    made[j] = null;                                            // the page goes once it is written
-                    var (document, at) = documentFiles.Add(one, name);
-                    var written = jobs[j].Record.Write(one.Answer, document);
-                    written["pages"] = new JsonArray(at);
-                    dataWriter.WriteLine(Json(written));
-                    manifestWriter.WriteLine(Json(About(one, document, at, jobs[j].Index, jobs[j].Variant, jobs[j].Record.Where)));
-                    pages++;
-                    continue;
+                    WriteOn(jobs[j], next);
                 }
-
-                if (zip is not null)
-                {
-                    using var entry = zip.CreateEntry(name, CompressionLevel.NoCompression).Open();
-                    entry.Write(page.Bytes!);
-                }
-                else
-                {
-                    File.WriteAllBytes(Path.Combine(folder, name), page.Bytes!);
-                }
-
-                dataWriter.WriteLine(page.Record);
-                manifestWriter.WriteLine(page.Manifest);
-                pages++;
             }
 
             dataWriter.Flush();
@@ -1109,9 +1198,14 @@ public static class SyntheticPages
                 total = Math.Max(pages, (int)Math.Round(pages / Math.Max(1e-3, Math.Min(1, through))));
             }
 
+            total = Math.Max(total, pages);
             progress?.Report(new SyntheticPagesProgress(pages, total, skipped, watch.Elapsed, skips.Count > 0 ? skips[^1] : null));
         }
     }
+
+    // A page as it is written: its file's name, its bytes (or, for a document of several pages, the page itself), its record's and
+    // its manifest's line, and what its text goes on with.
+    private sealed record Made(string Name, byte[]? Bytes, SyntheticPage? Page, string Record, string Manifest, Sheet? Next);
 
     // One page to make: its record, and, where the text runs on over pages, the answer it is written as and its options as they
     // were settled with the text it holds.
@@ -1141,14 +1235,37 @@ public static class SyntheticPages
         about["width"] = page.Image.Width;
         about["height"] = page.Image.Height;
         about["channels"] = page.Image.Channels;
+        if (page.TextPage > 1 || page.Next is not null)
+        {
+            about["text_page"] = page.TextPage;                                // of a text that runs over several
+        }
+
         if (page.Drawings.Count > 0)
         {
-            // What a detector of shapes would be asked for: a kind and a box [left, top, width, height], in the image's pixels.
-            about["drawn"] = new JsonArray([.. page.Drawings.Select(d => (JsonNode)new JsonObject
+            // What a detector would be asked for: a kind and a box [left, top, width, height], in the image's pixels; of text its lines too.
+            about["drawn"] = new JsonArray([.. page.Drawings.Select(d =>
             {
-                ["kind"] = d.Kind, ["box"] = new JsonArray(Pixel(d.X), Pixel(d.Y), Pixel(d.Width), Pixel(d.Height)),
+                var one = new JsonObject { ["kind"] = d.Kind };
+                if (d.Name is not null)
+                {
+                    one["name"] = d.Name;
+                }
+
+                one["box"] = Box(d.X, d.Y, d.Width, d.Height);
+                if (d.Lines.Count > 0)
+                {
+                    one["lines"] = new JsonArray([.. d.Lines.Select(l => (JsonNode)Box(l.X, l.Y, l.Width, l.Height))]);
+                }
+
+                return (JsonNode)one;
             })]);
             static JsonNode Pixel(float at) => Math.Round(at, 1) + 0.0;
+            static JsonArray Box(float x, float y, float width, float height) => new(Pixel(x), Pixel(y), Pixel(width), Pixel(height));
+        }
+
+        if (page.Unfollowed.Count > 0)
+        {
+            about["drawn_unknown"] = new JsonArray([.. page.Unfollowed.Select(n => (JsonNode)n)]);     // why there are no boxes: these steps moved things where nobody can say
         }
 
         if (page.Made.Count > 0)
@@ -1215,15 +1332,21 @@ public static class SyntheticPages
         return (int)((z ^ (z >> 31)) & int.MaxValue);
     }
 
-    private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, int record, int variant, string where)
+    private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, int record, int variant, string where, bool runsOn)
     {
         SyntheticLikeness.Drawing likeness = default;
-        options = options.Like is { } like ? like.For(options, TextFlow.Whole(answer.PageText), PageSeed(options.Seed, record, variant), out likeness) : options;
-        return Draw(answer, options, likeness, record, variant, where);
+        options = options.Like is { } like ? like.For(options, TextFlow.Whole(answer.PageText), PageSeed(options.Seed, record, variant), NumberOf(record * options.Variants + variant, options), out likeness) : options;
+        var sheet = Set(answer, options, likeness, record, variant, where);
+        var (page, next) = runsOn ? Part(sheet) : (sheet, null);
+        return Draw(answer, options, page, next);
     }
 
     // One page with its options settled: a page composed like a measured one says what that holds, any other the answer's text.
-    private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, SyntheticLikeness.Drawing likeness, int record, int variant, string where)
+    private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, SyntheticLikeness.Drawing likeness, int record, int variant, string where) =>
+        Draw(answer, options, Set(answer, options, likeness, record, variant, where), null);
+
+    // What a record's page holds and how it is drawn: every choice but its look's, made from its seed.
+    private static Sheet Set(SyntheticAnswer answer, SyntheticPageOptions options, SyntheticLikeness.Drawing likeness, int record, int variant, string where)
     {
         int seed = PageSeed(options.Seed, record, variant);
         var random = new Random(seed);
@@ -1292,7 +1415,56 @@ public static class SyntheticPages
         {
             Fonts = fonts, Fallbacks = [.. style.Fallbacks, .. style.Fonts], Color = style.Color && !grey, Options = pageOptions, Vectors = style.Vectors || options.Documents,
         };
-        var rendered = PageLayouts.Get(layoutName).Render(content, pageStyle, layoutSeed);
+        return new Sheet(content, source, pageStyle, layoutName, layoutSeed, shapes, scanName, scanSeed, seed, random, likeness);
+    }
+
+    // The most of a page's height a text of so few characters needs, whatever it is set in: not worth finding out.
+    private const int CertainlyOnePage = 400;
+
+    // The number of a run's page: its place in its document, or in the run where each is a file of its own, from 1.
+    private static int NumberOf(int page, SyntheticPageOptions options) => (options.Documents && options.PagesPerDocument > 1 ? page % options.PagesPerDocument : page) + 1;
+
+    // Of a text that runs on, what its next page holds, and the rest; the first is all of it when it needs no more than a page.
+    private static (Sheet Page, Sheet? Left) Part(Sheet sheet)
+    {
+        var (content, style) = (sheet.Content, sheet.Style);
+        long characters = 0;
+        for (int k = 0; k < content.Body.Count && characters <= CertainlyOnePage; k++)
+        {
+            characters += content.Body[k].Length;
+        }
+
+        if (characters <= CertainlyOnePage)
+        {
+            return (sheet, null);
+        }
+
+        // Which way the text reads is one answer for all of its pages, found once.
+        content = content.RightToLeft is null ? content with { RightToLeft = TextLayout.IsRightToLeft(content.ReadingOrder()) } : content;
+
+        // A text a little longer than a page makes that page taller; one that needs more goes on, on pages of the usual height.
+        var layout = PageLayouts.Get(sheet.Layout);
+        var (page, left) = layout.Split(content, style, sheet.LayoutSeed, content.Page > 1 ? style.Height : Math.Max(style.Height, style.MostHeight ?? style.Height * 3 / 2));
+        if (left is not null && content.Page == 1)
+        {
+            (page, left) = layout.Split(content, style, sheet.LayoutSeed, style.Height);
+        }
+
+        if (left is null)
+        {
+            return (sheet with { Content = page }, null);
+        }
+
+        int own = PageSeed(sheet.Seed, left.Page, ScanDraw);
+        return (sheet with { Content = page }, sheet with { Content = left, ScanSeed = own, Random = new Random(own) });
+    }
+
+    // A page drawn, and what its text goes on with.
+    private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, Sheet sheet, Sheet? next)
+    {
+        var (content, source, style, layoutName, layoutSeed, shapes, scanName, scanSeed, seed, random, likeness) = sheet;
+        var layout = PageLayouts.Get(layoutName);
+        var rendered = layout.Render(content, style, layoutSeed);
         if (options.Documents && rendered.Vectors is null)
         {
             throw new NotSupportedException($"The page layout '{layoutName}' keeps no vectors of its pages (RenderedPage.Vectors when PageStyle.Vectors asks): "
@@ -1314,58 +1486,86 @@ public static class SyntheticPages
         // A vector document's page is the page as drawn: no look is put on it.
         bool look = options.Output != SyntheticPageOutput.VectorDocuments;
         var steps = look ? Profile(scanName)?.Sample(scanSeed) ?? ImageTransformPipeline.Empty : ImageTransformPipeline.Empty;
-        var (drawings, corners) = Drawings(rendered, shown);
-        var image = steps.IsEmpty ? drawn : corners.Length == 0 ? steps.Apply(drawn) : steps.Apply(drawn, corners);
-        string label = options.Style.Label == PageLabel.Source ? Unvaried(rendered.Text, body, source) : rendered.Text;
+        var unfollowed = steps.IsEmpty ? [] : steps.Unfollowed;
+        var parts = unfollowed.Count > 0 ? [] : PartsOf(rendered);
+        var points = Points(parts, shown);
+        var image = steps.IsEmpty ? drawn : points.Length == 0 ? steps.Apply(drawn) : steps.Apply(drawn, points);
+        string label = options.Style.Label == PageLabel.Source ? Unvaried(rendered.Text, [.. content.Body], source) : rendered.Text;
         return new SyntheticPage(image, label, answer.With(label), seed, layoutName, steps.ToString(), description, look ? scanName : "none")
         {
-            Drawings = Boxed(drawings, corners, image), Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Dpi = likeness.Dpi, Likeness = likeness, Made = rendered.Made, Unmatched = rendered.Unmatched, Refused = rendered.Refused,
+            Drawings = Boxed(parts, points, image), Unfollowed = unfollowed, TextPage = content.Page, Next = next, Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Dpi = likeness.Dpi, Likeness = likeness, Made = rendered.Made, Unmatched = rendered.Unmatched, Refused = rendered.Refused,
         };
     }
 
-    // What a page has besides its text, on a page that says it: its kinds, and four corners each on the part of the page shown.
-    private static (string[] Kinds, (float X, float Y)[] Corners) Drawings(RenderedPage page, (int X, int Y, int Width, int Height) shown)
+    // The page number a page's look is hashed with (PageSeed) where a text runs on, apart from every variant's.
+    private const int ScanDraw = unchecked((int)0x7F4A_7C15);
+
+    // What is on a page, in the order its layout tells it; a block whose layout does not say what is in it is one part, its box its ink.
+    private static List<PagePart> PartsOf(RenderedPage page)
     {
-        if (!page.Blocks.Any(b => b.Name is not null))
+        var parts = new List<PagePart>();
+        foreach (var block in page.Blocks)
         {
-            return ([], []);
+            if (block.Parts.Count > 0)
+            {
+                parts.AddRange(block.Parts);
+            }
+            else if (block.Width > 0 && block.Height > 0)
+            {
+                parts.Add(new PagePart(block.Name ?? block.Kind, [new PartInk(new DocumentBox(block.X, block.Y, block.Width, block.Height))]) { IsText = block.Text.Length > 0 });
+            }
         }
 
-        var drawn = page.Blocks.Where(b => b.Name is not null || b.Kind is "emblem" or "stamp" or "scribble" or "rule").ToList();
-        var corners = new (float X, float Y)[4 * drawn.Count];
-        for (int k = 0; k < drawn.Count; k++)
-        {
-            float x = drawn[k].X - shown.X, y = drawn[k].Y - shown.Y;
-            (corners[4 * k], corners[4 * k + 1]) = ((x, y), (x + drawn[k].Width, y));
-            (corners[4 * k + 2], corners[4 * k + 3]) = ((x, y + drawn[k].Height), (x + drawn[k].Width, y + drawn[k].Height));
-        }
-
-        // "table-2" is a table, the second of the page's.
-        static string Kind(string name) => name.LastIndexOf('-') is > 0 and var at && at + 1 < name.Length && name.Skip(at + 1).All(char.IsAsciiDigit) ? name[..at] : name;
-        return ([.. drawn.Select(b => b.Name is { } name ? Kind(name) : b.Kind == "scribble" ? "signature" : b.Kind)], corners);
+        return parts;
     }
 
-    // The box around each drawing's corners, inside the page's image; one that is not on it is left out.
-    private static List<SyntheticDrawing> Boxed(string[] kinds, (float X, float Y)[] corners, ImageData image)
+    // The points round every part's ink, one after another, on the part of the page shown.
+    private static (float X, float Y)[] Points(List<PagePart> parts, (int X, int Y, int Width, int Height) shown)
     {
-        var boxes = new List<SyntheticDrawing>(kinds.Length);
-        for (int k = 0; k < kinds.Length; k++)
+        var points = new (float X, float Y)[parts.Sum(p => p.Ink.Sum(i => i.Points.Length / 2))];
+        int next = 0;
+        foreach (var ink in parts.SelectMany(p => p.Ink))
         {
-            var own = corners.AsSpan(4 * k, 4);
-            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
-            foreach (var (x, y) in own)
+            var own = ink.Points.Span;
+            for (int i = 0; i < own.Length; i += 2)
             {
-                (x0, y0, x1, y1) = (Math.Min(x0, x), Math.Min(y0, y), Math.Max(x1, x), Math.Max(y1, y));
+                points[next++] = (own[i] - shown.X, own[i + 1] - shown.Y);
+            }
+        }
+
+        return points;
+    }
+
+    // The boxes around the points of each part, a text's line by line, inside the page's image; what is not on it is left out.
+    private static List<SyntheticDrawing> Boxed(List<PagePart> parts, (float X, float Y)[] points, ImageData image)
+    {
+        var boxes = new List<SyntheticDrawing>(parts.Count);
+        int next = 0;
+        foreach (var part in parts)
+        {
+            var lines = new List<DocumentBox>(part.Ink.Count);
+            foreach (var ink in part.Ink)
+            {
+                int count = ink.Points.Length / 2;
+                if (PartInk.Inside(points.AsSpan(next, count), image.Width, image.Height) is { } box)
+                {
+                    lines.Add(box);
+                }
+
+                next += count;
             }
 
-            (x0, y0, x1, y1) = (Math.Max(0, x0), Math.Max(0, y0), Math.Min(image.Width, x1), Math.Min(image.Height, y1));
-            if (x1 > x0 && y1 > y0)
+            if (lines.Count > 0)
             {
-                boxes.Add(new SyntheticDrawing(kinds[k], x0, y0, x1 - x0, y1 - y0));
+                float left = lines.Min(l => l.X), top = lines.Min(l => l.Y);
+                boxes.Add(new SyntheticDrawing(part.IsText ? part.Kind : Counted(part.Kind), left, top, lines.Max(l => l.Right) - left, lines.Max(l => l.Bottom) - top) { Lines = part.IsText ? lines : [], Name = part.Name });
             }
         }
 
         return boxes;
+
+        // "table-2" is a table, the second of the page's.
+        static string Counted(string name) => name.LastIndexOf('-') is > 0 and var at && at + 1 < name.Length && name.Skip(at + 1).All(char.IsAsciiDigit) ? name[..at] : name;
     }
 
     // The drawn text with each body line habits changed back to its source (the drawn text keeps paragraphs whole, in order).
@@ -1428,6 +1628,12 @@ public static class SyntheticPages
                 (left, top) = (Math.Min(left, block.X), Math.Min(top, block.Y));
                 (right, bottom) = (Math.Max(right, block.X + block.Width), Math.Max(bottom, block.Y + block.Height));
             }
+
+            if (block.Place is { Width: > 0, Height: > 0 } place)
+            {
+                (left, top) = (Math.Min(left, place.X), Math.Min(top, place.Y));
+                (right, bottom) = (Math.Max(right, place.Right), Math.Max(bottom, place.Bottom));
+            }
         }
 
         if (left > right)
@@ -1435,7 +1641,7 @@ public static class SyntheticPages
             return null;
         }
 
-        // A part's box spans its column (a short line's box is as wide as the page's text), so the box is narrowed to the
+        // A part's place spans its column (a short line's is as wide as the page's text), so the box is narrowed to the
         // ink inside it: the pixels that differ from the paper in a channel, rows read in order.
         var image = page.Image;
         int bx0 = Math.Clamp((int)MathF.Floor(left), 0, image.Width - 1), by0 = Math.Clamp((int)MathF.Floor(top), 0, image.Height - 1);

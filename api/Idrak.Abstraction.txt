@@ -2951,7 +2951,9 @@ public interface Idrak.Abstraction.Data.IImageEncoder
 public interface Idrak.Abstraction.Data.IImageTransform : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind
   public (default) (float, float) Moved((float, float) point, Idrak.Abstraction.Data.ImageData before, Idrak.Abstraction.Data.ImageData after, Idrak.Abstraction.Data.ImageTransformStep step)
   public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageTransformParameter> Parameters { get; }
+  public (default) bool Follows(Idrak.Abstraction.Data.ImageTransformStep step)
   public (default) string Label { get; }
+  public (default) void MovedAll(System.Span<(float, float)> points, Idrak.Abstraction.Data.ImageData before, Idrak.Abstraction.Data.ImageData after, Idrak.Abstraction.Data.ImageTransformStep step)
   public Idrak.Abstraction.Data.ImageData Apply(Idrak.Abstraction.Data.ImageData image, Idrak.Abstraction.Data.ImageTransformStep step)
   public void Check(Idrak.Abstraction.Data.ImageTransformStep step)
 
@@ -2967,6 +2969,7 @@ public interface Idrak.Abstraction.Data.IOutlineTracer : Idrak.Abstraction.IConf
   public float Tolerance(Idrak.Abstraction.Data.OutlineTracerSettings settings)
 
 public interface Idrak.Abstraction.Data.IPageLayout
+  public (default) (Idrak.Abstraction.Data.PageContent, Idrak.Abstraction.Data.PageContent?) Split(Idrak.Abstraction.Data.PageContent content, Idrak.Abstraction.Data.PageStyle style, int seed, int height)
   public Idrak.Abstraction.Data.RenderedPage Render(Idrak.Abstraction.Data.PageContent content, Idrak.Abstraction.Data.PageStyle style, int seed)
   public string Name { get; }
   public string Summary { get; }
@@ -3173,6 +3176,7 @@ public sealed class Idrak.Abstraction.Data.ImageTransformPipeline : System.IEqua
   public Idrak.Abstraction.Data.ImageTransformPipeline Then(Idrak.Abstraction.Data.ImageTransformPipeline? next)
   public ImageTransformPipeline(System.Collections.Generic.IEnumerable<Idrak.Abstraction.Data.ImageTransformStep> steps)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageTransformStep> Steps { get; }
+  public System.Collections.Generic.IReadOnlyList<string> Unfollowed { get; }
   public System.Text.Json.Nodes.JsonNode? ToJson()
   public bool Contains(string name)
   public bool Equals(Idrak.Abstraction.Data.ImageTransformPipeline? other)
@@ -3438,11 +3442,16 @@ public enum Idrak.Abstraction.Data.PageAlignment : int
   Start = 0
 
 public readonly record struct Idrak.Abstraction.Data.PageBlock : System.IEquatable<Idrak.Abstraction.Data.PageBlock>
+  public Idrak.Abstraction.Data.DocumentBox? Place { get; init; }
   public PageBlock(string Kind, string Text, float X, float Y, float Width, float Height)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PagePart> Parts { get; init; }
+  public bool Equals(Idrak.Abstraction.Data.PageBlock other)
   public float Height { get; init; }
   public float Width { get; init; }
   public float X { get; init; }
   public float Y { get; init; }
+  public override int GetHashCode()
+  public static Idrak.Abstraction.Data.PageBlock Of(string kind, string text, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PagePart> parts)
   public string Kind { get; init; }
   public string Text { get; init; }
   public string? Name { get; init; }
@@ -3457,6 +3466,7 @@ public sealed record Idrak.Abstraction.Data.PageContent : System.IEquatable<Idra
   public System.Collections.Generic.IReadOnlyList<string> HeaderStart { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Signature { get; init; }
   public bool? RightToLeft { get; init; }
+  public int Page { get; init; }
   public string ReadingOrder()
   public string? Language { get; init; }
   public string? Subject { get; init; }
@@ -3525,6 +3535,7 @@ public sealed record Idrak.Abstraction.Data.PageLikenessParagraph : System.IEqua
   public double X { get; init; }
   public int Lines { get; init; }
   public int? Weight { get; init; }
+  public string? Kind { get; init; }
 
 [Flags] public enum Idrak.Abstraction.Data.PageMeasureReads : int
   Content = 1
@@ -3582,6 +3593,33 @@ public sealed record Idrak.Abstraction.Data.PageParagraph : System.IEquatable<Id
   public float Before { get; init; }
   public float? Size { get; init; }
   public float? Spacing { get; init; }
+  public string? Kind { get; init; }
+
+public sealed class Idrak.Abstraction.Data.PagePart : System.IEquatable<Idrak.Abstraction.Data.PagePart>
+  public Idrak.Abstraction.Data.DocumentBox Box { get; }
+  public PagePart(string kind, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PartInk> ink)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PartInk> Ink { get; }
+  public bool Equals(Idrak.Abstraction.Data.PagePart? other)
+  public bool IsText { get; init; }
+  public override bool Equals(object? obj)
+  public override int GetHashCode()
+  public static Idrak.Abstraction.Data.DocumentBox Around(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PartInk> ink)
+  public string Kind { get; }
+  public string? Name { get; init; }
+
+public static class Idrak.Abstraction.Data.PageParts
+  public const string Cell = "cell"
+  public const string FootLine = "foot-line"
+  public const string HeadLine = "head-line"
+  public const string Heading = "heading"
+  public const string Label = "label"
+  public const string ListItem = "list-item"
+  public const string PageNumber = "page-number"
+  public const string Paragraph = "paragraph"
+  public const string SignOff = "sign-off"
+  public const string SmallPrint = "small-print"
+  public static bool IsListItem(System.ReadOnlySpan<char> text)
+  public static string OfParagraph(System.ReadOnlySpan<char> text)
 
 public sealed record Idrak.Abstraction.Data.PagePictureContext : System.IEquatable<Idrak.Abstraction.Data.PagePictureContext>
   public PagePictureContext(int Width, int Height)
@@ -3685,9 +3723,21 @@ public sealed record Idrak.Abstraction.Data.PageStyle : System.IEquatable<Idrak.
   public float Stamp { get; init; }
   public int Height { get; init; }
   public int Width { get; init; }
+  public int? MostHeight { get; init; }
   public required System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts { get; init; }
   public string? FontCompleter { get; init; }
   public string? FontCompletion { get; init; }
+
+public sealed class Idrak.Abstraction.Data.PartInk : System.IEquatable<Idrak.Abstraction.Data.PartInk>
+  public Idrak.Abstraction.Data.DocumentBox Box { get; }
+  public PartInk(Idrak.Abstraction.Data.DocumentBox box)
+  public PartInk(float[] points)
+  public System.ReadOnlyMemory<float> Points { get; }
+  public bool Equals(Idrak.Abstraction.Data.PartInk? other)
+  public override bool Equals(object? obj)
+  public override int GetHashCode()
+  public static Idrak.Abstraction.Data.DocumentBox? Inside(System.ReadOnlySpan<(float, float)> points, int width, int height)
+  public static System.Collections.Generic.List<(float, float)> Corners(System.ReadOnlySpan<(float, float)> points)
 
 public readonly record struct Idrak.Abstraction.Data.PenPoint : System.IEquatable<Idrak.Abstraction.Data.PenPoint>
   public PenPoint(float X, float Y, float Width, float Ink = 1f)
