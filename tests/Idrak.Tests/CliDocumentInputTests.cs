@@ -2,10 +2,15 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using Idrak;
 using Idrak.Cli.Commands.Run;
 using Idrak.Cli.Shared;
+using Idrak.Inference;
+using Idrak.Layers;
+using Idrak.Onnx;
 using Idrak.PluginTests;
 using Idrak.Text.Generation;
+using Idrak.Vision.Abstractions;
 
 // Documents on the command line: run --document, --input, --image with a PDF; chat --document and /document; predict on a
 // document's pages; the refusals (missing, damaged, encrypted, pages it does not have, a text model and a scan, more
@@ -19,6 +24,8 @@ internal abstract partial class DesktopTests
         ("cli documents: refused before the model is loaded: missing, damaged, encrypted (naming --password), pages it does not have, a wrong option; after: a scan for a text model, more pages than fit (saying which do), given with over_limit=leave-out", CliDocumentRefusals),
         ("cli documents: chat --document, --file and /document FILE PAGES: read with the next message, kept in the history as its pages; a document that does not fit leaves the message unsent; /image with a document needs a model that reads images", CliDocumentChat),
         ("cli documents: predict on a PDF classifies its pages drawn as the same pages drawn to files; --pages; a pattern; the drawn files removed", CliDocumentPredict),
+        ("cli documents: predict names a document's page by the document and its number, never the file it was drawn to: classes, boxes, masks, features, lines and a package, in -j, -o and the tables; masks and features saved under the page's name", CliDocumentPredictNames),
+        ("cli documents: predict's rows of ordinary images are the same alone and beside documents: the path as given, the same columns and values, in -j, -o and the tables", CliDocumentPredictImages),
     ];
 
     private static string DocumentFile(string folder, string name, byte[] bytes)
@@ -229,15 +236,166 @@ internal abstract partial class DesktopTests
             var expected = TrainCliJson(["predict", "-P", plugin, resnet, .. files, "-d", d]);
             var drawn = TrainCliJson("predict", "-P", plugin, resnet, document, "--document-option", "dpi=72", "-d", d);
             Check((int)drawn["images"]! == 3 && Values(drawn) == Values(expected), $"a document's pages: {drawn}, the pages drawn: {expected}");
-            Check(drawn["predictions"]!.AsArray().Select(p => Path.GetFileName((string)p!["file"]!)).SequenceEqual(["pages.pdf.page-1.png", "pages.pdf.page-2.png", "pages.pdf.page-3.png"]), $"each named by its page: {drawn}");
+            Check(drawn["predictions"]!.AsArray().Select(p => (string)p!["file"]!).SequenceEqual([$"{document}, page 1", $"{document}, page 2", $"{document}, page 3"]), $"each named by its page: {drawn}");
             var some = TrainCliJson("predict", "-P", plugin, resnet, Path.Combine(folder, "*.pdf"), files[0], "--pages", "3", "--document-option", "dpi=72", "-d", d);
-            Check((int)some["images"]! == 2 && some["predictions"]!.AsArray().Select(p => Path.GetFileName((string)p!["file"]!)).SequenceEqual(["pages.pdf.page-3.png", "page-1.png"]), $"a pattern, a page and an image: {some}");
+            Check((int)some["images"]! == 2 && some["predictions"]!.AsArray().Select(p => (string)p!["file"]!).SequenceEqual([$"{document}, page 3", files[0]]), $"a pattern, a page and an image: {some}");
             Check(TempPages() <= before, "the pages drawn to files are removed");
             var wrong = TrainCli("predict", "-P", plugin, resnet, document, "--pages", "7", "-d", d);
             Check(wrong.Code == 2 && wrong.Err.Contains("there is no page 7", StringComparison.Ordinal), $"pages it does not have: {wrong.Code} {wrong.Err}");
         }
         finally
         {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    // Every kind of image model predict writes rows for, each with its options and what it saves: tiny ones, made or read here.
+    private static (string What, string[] Model, string[] Options, string? Saves)[] PredictModels(string folder)
+    {
+        string families = TestData("image-families"), plugin = ImagePluginPath;
+        string Exported(string name, string family, NetworkBuilder network)
+        {
+            string model = Directory.CreateDirectory(Path.Combine(folder, name)).FullName;
+            using (var built = network.Build())
+            {
+                built.ExportOnnx(Path.Combine(model, "model.onnx"), 3, 16, 16);
+            }
+
+            File.WriteAllText(Path.Combine(model, "config.json"), new JsonObject
+            {
+                ["architectures"] = new JsonArray(family), ["image_size"] = new JsonArray(16, 16), ["id2label"] = new JsonObject { ["0"] = "background", ["1"] = "ink", ["2"] = "edge" },
+            }.ToJsonString());
+            return model;
+        }
+
+        return
+        [
+            ("classes", ["-P", plugin, Path.Combine(families, "tiny-resnet")], ["--top", "2"], null),
+            ("boxes", ["-P", plugin, Path.Combine(families, "tiny-detector")], ["--threshold", "0", "--max", "2"], null),
+            ("masks", ["-P", plugin, Exported("segmenter", ImageFamilyPlugin.Segmenter, Network.Image(3, 16, 16).OnDevice(Device.Cpu).Seed(5).Conv2d(4, 3, padding: 1).ReLU().Conv2d(3, 1))], [], ".png"),
+            ("features", ["-P", plugin, Exported("backbone", ImageFamilyPlugin.Backbone, Network.Image(3, 16, 16).OnDevice(Device.Cpu).Seed(6).Conv2d(4, 3, stride: 2, padding: 1).ReLU())], [], ".npy"),
+            ("lines", [LineCheckpoint(Path.Combine(folder, "lines"))], [], null),
+        ];
+    }
+
+    private static string[] FilesOf(JsonObject json) => [.. json["predictions"]!.AsArray().Select(p => (string)p!["file"]!)];
+
+    // Two documents of one name in two folders, twelve small pages each, two of them asked for.
+    private static (string First, string Second) TwoReports(string folder)
+    {
+        byte[] bytes = DocumentBytes(b =>
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                DocumentScan(b.AddPage(60, 80));
+            }
+        });
+        return (DocumentFile(Directory.CreateDirectory(Path.Combine(folder, "scans")).FullName, "report.pdf", bytes),
+            DocumentFile(Directory.CreateDirectory(Path.Combine(folder, "letters")).FullName, "report.pdf", bytes));
+    }
+
+    private static void CliDocumentPredictNames(Device device)
+    {
+        string d = device.ToString(), folder = TempFolder("cli-documents-predict-names");
+        ImageFamilyPlugin.Unregister();
+        ImageModelFamilies.Register(new TestLineFamily());
+        try
+        {
+            var (first, second) = TwoReports(folder);
+            string[] pages = [first, second, "--pages", "2,11"], names = [$"{first}, page 2", $"{first}, page 11", $"{second}, page 2", $"{second}, page 11"];
+            string[] shown = ["report.pdf, page 2", "report.pdf, page 11", "report.pdf, page 2", "report.pdf, page 11"];
+            void Untraced(string what, params string[] texts) => Check(!texts.Any(t => t.Contains("idrak-pages-", StringComparison.Ordinal)), $"{what}: the temporary folder is named: {string.Join("\n", texts)}");
+            void Shows(string what, string table)
+            {
+                // A row's first cell, quoted for its comma; a detector writes a row a box.
+                var cells = table.ReplaceLineEndings("\n").Split('\n').Where(l => l.StartsWith("\"report.pdf", StringComparison.Ordinal)).Select(l => l[1..l.IndexOf('"', 1)]).ToList();
+                Check(cells.Where((c, i) => i == 0 || c != cells[i - 1]).SequenceEqual(shown), $"{what}, its table: {table}");
+            }
+
+            foreach (var (what, model, options, saves) in PredictModels(folder))
+            {
+                string saved = Path.Combine(folder, what + (saves is null ? ".csv" : ""));
+                var json = TrainCliJson(["predict", .. model, .. pages, .. options, "-d", d]);
+                Check(FilesOf(json).SequenceEqual(names), $"{what}, -j: {json}");
+                var table = TrainCli(["predict", .. model, .. pages, .. options, "-o", saved, "--format", "csv", "-d", d]);
+                Check(table.Code == 0, $"{what}: {table.Code} {table.Err}");
+                Shows(what, table.Out);
+                Untraced(what, json.ToJsonString(), table.Out, table.Err);
+                if (saves is null)
+                {
+                    string rows = File.ReadAllText(saved);
+                    Untraced($"{what}, -o", rows);
+                    int at = 0;
+                    Check(names.All(n => (at = rows.IndexOf($"\n\"{n}\",", at, StringComparison.Ordinal)) >= 0), $"{what}, -o names each page in order: {rows}");
+                }
+                else
+                {
+                    string[] wanted = [.. new[] { "report.pdf.page-02", "report.pdf.page-11", "report.pdf.page-02-2", "report.pdf.page-11-2" }.Select(n => n + saves)];
+                    Check(Directory.GetFiles(saved).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).SequenceEqual(wanted.Order(StringComparer.Ordinal)), $"{what} saved: {string.Join(", ", Directory.GetFiles(saved))}");
+                }
+            }
+
+            // A model package's own rows.
+            string package = Path.Combine(folder, "halves.ikm");
+            using (var network = Network.Image(1, 8, 8).OnDevice(device).Seed(3).Flatten().Linear(2).Build())
+            using (var predictor = Predictor.For(network).InputShape(1, 8, 8).Softmax().Classes(["left", "right"]).Build())
+            {
+                predictor.Save(package);
+            }
+
+            var packaged = TrainCliJson("predict", package, first, "--pages", "2,11", "-d", d);
+            var printed = TrainCli("predict", package, first, "--pages", "2,11", "-d", d);
+            string written = Path.Combine(folder, "halves.jsonl");
+            Check(TrainCli("predict", package, first, "--pages", "2,11", "-o", written, "-d", d).Code == 0 && FilesOf(packaged).SequenceEqual(names[..2])
+                  && File.ReadAllLines(written).Select(l => (string)JsonNode.Parse(l)!["file"]!).SequenceEqual(names[..2]), $"a package: {packaged}");
+            Check(printed.Code == 0 && printed.Out.Contains("report.pdf, page 2 ", StringComparison.Ordinal) && printed.Out.Contains("report.pdf, page 11 ", StringComparison.Ordinal), $"a package's table: {printed.Out}");
+            Untraced("a package", packaged.ToJsonString(), printed.Out, printed.Err, File.ReadAllText(written));
+        }
+        finally
+        {
+            ImageModelFamilies.Unregister(LineFamily);
+            ImageFamilyPlugin.Unregister();
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private static void CliDocumentPredictImages(Device device)
+    {
+        string d = device.ToString(), folder = TempFolder("cli-documents-predict-images");
+        ImageFamilyPlugin.Unregister();
+        ImageModelFamilies.Register(new TestLineFamily());
+        try
+        {
+            var (report, _) = TwoReports(folder);
+            string[] images = FamilyImages[..2], shown = ["a.png", "b.png"];
+            static string[] Lines(string text) => text.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var (what, model, options, saves) in PredictModels(folder))
+            {
+                string saved = Path.Combine(folder, what + (saves is null ? ".csv" : ""));
+                string[] run = ["predict", .. model, .. options, "--batch", "1", "-d", d];                     // one image at once, so what is beside it changes no bit
+                string[] output = saves is null ? [] : ["-o", saved];
+                var alone = TrainCliJson([.. run, .. images, .. output]);
+                var beside = TrainCliJson([.. run, images[0], report, images[1], "--pages", "3", .. output]);
+                Check(FilesOf(alone).SequenceEqual(images) && FilesOf(beside).SequenceEqual([images[0], $"{report}, page 3", images[1]]), $"{what}: an image is its path as given: {alone} {beside}");
+                Check(JsonNode.DeepEquals(alone["predictions"]![0], beside["predictions"]![0]) && JsonNode.DeepEquals(alone["predictions"]![1], beside["predictions"]![2]), $"{what}: the images' rows: {alone} {beside}");
+
+                var table = Lines(TrainCli([.. run, .. images, "-o", saved, "--format", "csv"]).Out);
+                string[] rows = saves is null ? File.ReadAllLines(saved) : [];
+                var mixed = Lines(TrainCli([.. run, images[0], report, images[1], "--pages", "3", "-o", saved, "--format", "csv"]).Out);
+                bool Page(string line) => line.Contains("report.pdf, page 3", StringComparison.Ordinal);
+                bool Image(string line) => shown.Any(n => line.StartsWith(n + ",", StringComparison.Ordinal));
+                Check(table.Any(Image) && mixed.Any(Page) && table.Where(Image).SequenceEqual(mixed.Where(Image)), $"{what}: the table's rows: {string.Join("\n", table)}\n{string.Join("\n", mixed)}");
+                if (saves is null)
+                {
+                    string[] all = File.ReadAllLines(saved);
+                    Check(rows.Length > 2 && rows[1].StartsWith(images[0] + ",", StringComparison.Ordinal) && all.Any(Page) && all.Where(l => !Page(l)).SequenceEqual(rows), $"{what}: -o has the same columns and rows: {string.Join("\n", rows)}\n{string.Join("\n", all)}");
+                }
+            }
+        }
+        finally
+        {
+            ImageModelFamilies.Unregister(LineFamily);
+            ImageFamilyPlugin.Unregister();
             Directory.Delete(folder, true);
         }
     }

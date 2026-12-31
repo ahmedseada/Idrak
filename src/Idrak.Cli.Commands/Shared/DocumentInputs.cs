@@ -225,22 +225,24 @@ internal static class DocumentInputs
     private static string Worded(string message) => message.Replace("in DocumentOptions.Password", $"with {PasswordOption}", StringComparison.Ordinal);
 
     /// <summary>The pages of the documents among <paramref name="inputs"/> drawn to image files, for a command that reads image files: the other inputs stay as they are, in order.</summary>
-    /// <returns>The inputs with each document's pages in its place (<c>report.pdf.page-3.png</c>, the number as wide as the last page's), and the folder they were drawn to (deleted when disposed).</returns>
-    public static (List<string> Inputs, IDisposable Drawn) DrawPages(CommandContext context, IReadOnlyList<string> inputs)
+    /// <returns>The inputs with each document's pages in its place (<c>report.pdf.page-3.png</c>, the number as wide as the last page's), what results call each, and the folder they were drawn to (deleted when disposed).</returns>
+    public static DrawnPages DrawPages(CommandContext context, IReadOnlyList<string> inputs)
     {
         inputs = Matched(inputs);
         if (!inputs.Any(IsDocument))
         {
-            return ([.. inputs], Nothing.Instance);
+            return new DrawnPages(inputs, [], null);
         }
 
         var options = Options(context, DocumentInputModes.Images);
         var encoder = ImageEncoders.Get(options.ImageFormat);
         string extension = encoder.Extensions.FirstOrDefault() ?? ".png";
-        var folder = new DrawnFolder(Directory.CreateTempSubdirectory("idrak-pages-").FullName);
+        string folder = Directory.CreateTempSubdirectory("idrak-pages-").FullName;
+        var files = new List<string>();
+        var pages = new List<(string File, string Name)>();
+        var result = new DrawnPages(files, pages, folder);
         try
         {
-            var files = new List<string>();
             foreach (string input in inputs)
             {
                 if (!IsDocument(input))
@@ -250,7 +252,7 @@ internal static class DocumentInputs
                 }
 
                 using var document = Open(input, options);
-                string place = Directory.CreateDirectory(Path.Combine(folder.Path, files.Count.ToString(CultureInfo.InvariantCulture))).FullName;   // two documents of one name do not meet
+                string place = Directory.CreateDirectory(Path.Combine(folder, files.Count.ToString(CultureInfo.InvariantCulture))).FullName;   // two documents of one name do not meet
                 using var progress = new Progress(context, document.Name);
                 string digits = "D" + document.PageCount.ToString(CultureInfo.InvariantCulture).Length.ToString(CultureInfo.InvariantCulture);   // so the names sort as the pages do
                 int done = 0, drawn = 0;
@@ -263,6 +265,7 @@ internal static class DocumentInputs
                             string file = Path.Combine(place, $"{document.Name}.page-{page.Number.ToString(digits, CultureInfo.InvariantCulture)}{extension}");
                             File.WriteAllBytes(file, encoder.Encode(picture));
                             files.Add(file);
+                            pages.Add((file, $"{input}, page {page.Number.ToString(CultureInfo.InvariantCulture)}"));
                             drawn++;
                         }
 
@@ -284,11 +287,11 @@ internal static class DocumentInputs
                 }
             }
 
-            return (files, folder);
+            return result;
         }
         catch
         {
-            folder.Dispose();
+            result.Dispose();
             throw;
         }
     }
@@ -337,31 +340,47 @@ internal static class DocumentInputs
             _line.Dispose();
         }
     }
+}
 
-    private sealed class Nothing : IDisposable
+/// <summary>
+/// The inputs of a command that reads image files, each document's pages drawn to files in its place
+/// (<see cref="DocumentInputs.DrawPages"/>). The files are temporary, deleted when this is disposed, so nothing printed or
+/// written names them: a result calls a page by its document and its number (<see cref="NamesOf"/>).
+/// </summary>
+internal sealed class DrawnPages(IReadOnlyList<string> inputs, IReadOnlyList<(string File, string Name)> pages, string? folder) : IDisposable
+{
+    /// <summary>The files, folders and patterns to read, the drawn pages among them, in the order given.</summary>
+    public IReadOnlyList<string> Inputs => inputs;
+
+    /// <summary>
+    /// What the results call each of <paramref name="files"/> (<see cref="Inputs"/> expanded, in its order): a drawn page is
+    /// its document as it was given and its number (<c>scans/report.pdf, page 3</c>), any other file is its own path.
+    /// </summary>
+    public string[] NamesOf(IReadOnlyList<string> files)
     {
-        public static readonly Nothing Instance = new();
-
-        public void Dispose()
+        var names = new string[files.Count];
+        for (int i = 0, next = 0; i < names.Length; i++)
         {
+            names[i] = next < pages.Count && files[i] == pages[next].File ? pages[next++].Name : files[i];
         }
+
+        return names;
     }
 
-    // A temporary folder, deleted with what is in it.
-    private sealed class DrawnFolder(string path) : IDisposable
+    public void Dispose()
     {
-        public string Path { get; } = path;
-
-        public void Dispose()
+        if (folder is null)
         {
-            try
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                // Still open somewhere: the system's own cleaning of its temporary folder takes it.
-            }
+            return;
+        }
+
+        try
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Still open somewhere: the system's own cleaning of its temporary folder takes it.
         }
     }
 }

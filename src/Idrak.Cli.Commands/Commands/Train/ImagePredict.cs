@@ -18,7 +18,8 @@ namespace Idrak.Cli.Commands.Train;
 /// </summary>
 internal static class ImagePredict
 {
-    private sealed record Result(string File, int Width, int Height)
+    // File is what was read; Name what the output calls it (the same, but for a page drawn from a document).
+    private sealed record Result(string File, string Name, int Width, int Height)
     {
         public double[]? Probabilities { get; set; }
 
@@ -33,18 +34,20 @@ internal static class ImagePredict
         public string? Written { get; set; }
     }
 
-    /// <summary>Runs <paramref name="model"/> on the images <paramref name="inputs"/> name and prints or writes the predictions.</summary>
-    public static int Run(CommandContext context, string modelPath, ImageModel model, IReadOnlyList<string> inputs)
+    /// <summary>Runs <paramref name="model"/> on the images <paramref name="pages"/> name, documents' drawn pages among them, and prints or writes the predictions.</summary>
+    public static int Run(CommandContext context, string modelPath, ImageModel model, DrawnPages pages)
     {
+        var inputs = pages.Inputs;
         var files = ImageModelFiles.Expand(inputs);
         if (files.Count == 0)
         {
             throw new UsageException($"No images in {string.Join(", ", inputs)} (the codecs read {string.Join(", ", ImageFiles.DecodedExtensions)}).");
         }
 
+        string[] names = pages.NamesOf(files);
         if (model.Task == ImageTask.LineRecognition)
         {
-            return ReadLines(context, modelPath, model, files, inputs);
+            return ReadLines(context, modelPath, model, files, names, inputs);
         }
 
         string? decoder = context.Option("--decoder");
@@ -81,9 +84,9 @@ internal static class ImagePredict
         var results = new Result[files.Count];
         for (int i = 0; i < files.Count; i++)
         {
-            var info = ImageCodecs.ReadInfo(files[i]) ?? throw new InvalidDataException($"{files[i]}: not an image format of the registered codecs ({string.Join(", ", ImageCodecs.Names)}).");
+            var info = ImageCodecs.ReadInfo(files[i]) ?? throw new InvalidDataException($"{names[i]}: not an image format of the registered codecs ({string.Join(", ", ImageCodecs.Names)}).");
             sizes[i] = model.Preprocessor.OutputSize(info.Height, info.Width);
-            results[i] = new Result(files[i], info.Width, info.Height);
+            results[i] = new Result(files[i], names[i], info.Width, info.Height);
         }
 
         var batches = new MeasuredBatches(device, ceiling);
@@ -171,7 +174,7 @@ internal static class ImagePredict
 
     // A line recognizer: each file one line, read with a CTC decoder (--decoder, greedy by default). The lines' sizes come
     // from their headers, widest first, so a batch pads little; each batch is decoded and prepared when it runs.
-    private static int ReadLines(CommandContext context, string modelPath, ImageModel model, IReadOnlyList<string> files, IReadOnlyList<string> inputs)
+    private static int ReadLines(CommandContext context, string modelPath, ImageModel model, IReadOnlyList<string> files, string[] names, IReadOnlyList<string> inputs)
     {
         string decoder = context.Option("--decoder") ?? CtcDecoders.Greedy;
         if (!CtcDecoders.Names.Contains(decoder))
@@ -191,7 +194,7 @@ internal static class ImagePredict
         var widths = new int[files.Count];
         for (int i = 0; i < files.Count; i++)
         {
-            var info = ImageCodecs.ReadInfo(files[i]) ?? throw new InvalidDataException($"{files[i]}: not an image format of the registered codecs ({string.Join(", ", ImageCodecs.Names)}).");
+            var info = ImageCodecs.ReadInfo(files[i]) ?? throw new InvalidDataException($"{names[i]}: not an image format of the registered codecs ({string.Join(", ", ImageCodecs.Names)}).");
             widths[i] = Math.Max(lines.Stride, (int)Math.Round(info.Width * (double)lines.Height / info.Height));
         }
 
@@ -220,11 +223,11 @@ internal static class ImagePredict
 
         context.Write($"Model     {model.Architecture} · {Task(model.Task)}, {model.Labels!.Count - 1} characters · lines {lines.Height} high"
                       + $"{(lines.RightToLeft ? ", right to left" : "")} · {decoder} · {device}");
-        context.Table(["File", "Text", "Confidence"], files.Select((file, i) => (IReadOnlyList<string>)
-            [Shown(file, inputs), results[i].Text, Percent(results[i].Confidence)]));
-        var rows = files.Select((file, i) => new JsonObject
+        context.Table(["File", "Text", "Confidence"], names.Select((name, i) => (IReadOnlyList<string>)
+            [Shown(name, inputs), results[i].Text, Percent(results[i].Confidence)]));
+        var rows = names.Select((name, i) => new JsonObject
         {
-            ["file"] = file,
+            ["file"] = name,
             ["text"] = results[i].Text,
             ["confidence"] = Math.Round(results[i].Confidence, 6),
             ["log_probability"] = Math.Round(results[i].LogProbability, 6),
@@ -359,7 +362,7 @@ internal static class ImagePredict
 
     private static string Label(ImageModel model, int index) => model.Labels is { } labels && index < labels.Count ? labels[index] : index.ToString(CultureInfo.InvariantCulture);
 
-    // A file as the table shows it: relative to the folder it was found in, shortened from the front.
+    // A file as the table shows it: relative to the folder it was found in, shortened from the front (a document's page keeps its number).
     private static string Shown(string file, IReadOnlyList<string> inputs)
     {
         string? folder = inputs.FirstOrDefault(i => Directory.Exists(i) && Path.GetFullPath(file).StartsWith(Path.GetFullPath(i), StringComparison.Ordinal));
@@ -380,14 +383,14 @@ internal static class ImagePredict
                 context.Table(top > 1 ? ["File", "Class", "Probability", "Top"] : ["File", "Class", "Probability"], results.Select(r =>
                 {
                     var ranked = Ranked(r.Probabilities!).ToList();
-                    IReadOnlyList<string> row = [Shown(r.File, inputs), Label(model, ranked[0].Index), Percent(ranked[0].Probability)];
+                    IReadOnlyList<string> row = [Shown(r.Name, inputs), Label(model, ranked[0].Index), Percent(ranked[0].Probability)];
                     return top > 1 ? [.. row, string.Join(", ", ranked.Take(top).Select(p => $"{Label(model, p.Index)} {Percent(p.Probability)}"))] : row;
                 }));
                 break;
             case ImageTask.Detection:
                 context.Table(["File", "Label", "Score", "X", "Y", "Width", "Height"], results.SelectMany(r => r.Boxes!.Select(d => (IReadOnlyList<string>)
                 [
-                    Shown(r.File, inputs), d.Label ?? Label(model, d.Class), d.Score.ToString("0.000", CultureInfo.InvariantCulture),
+                    Shown(r.Name, inputs), d.Label ?? Label(model, d.Class), d.Score.ToString("0.000", CultureInfo.InvariantCulture),
                     Coordinate(d.Box.X), Coordinate(d.Box.Y), Coordinate(d.Box.Width), Coordinate(d.Box.Height),
                 ])));
                 int boxes = results.Sum(r => r.Boxes!.Count);
@@ -399,13 +402,13 @@ internal static class ImagePredict
                     var counts = r.Mask!.Counts();
                     double all = Math.Max(1, r.Mask.Width * r.Mask.Height);
                     return counts.Select((n, c) => (n, c)).Where(p => p.n > 0).Select(p => (IReadOnlyList<string>)
-                        [Shown(r.File, inputs), Label(model, p.c), p.n.ToString(CultureInfo.InvariantCulture), Percent(p.n / all)]);
+                        [Shown(r.Name, inputs), Label(model, p.c), p.n.ToString(CultureInfo.InvariantCulture), Percent(p.n / all)]);
                 }));
                 break;
             default:
                 context.Table(["File", "Shape", "Size", "Norm"], results.Select(r => (IReadOnlyList<string>)
                 [
-                    Shown(r.File, inputs), $"[{string.Join(", ", r.FeatureShape!)}]", r.Features!.Length.ToString(CultureInfo.InvariantCulture),
+                    Shown(r.Name, inputs), $"[{string.Join(", ", r.FeatureShape!)}]", r.Features!.Length.ToString(CultureInfo.InvariantCulture),
                     Math.Sqrt(r.Features.Sum(v => (double)v * v)).ToString("0.####", CultureInfo.InvariantCulture),
                 ]));
                 break;
@@ -420,7 +423,7 @@ internal static class ImagePredict
     {
         foreach (var r in results)
         {
-            var row = new JsonObject { ["file"] = r.File };
+            var row = new JsonObject { ["file"] = r.Name };
             switch (model.Task)
             {
                 case ImageTask.Classification:
@@ -449,7 +452,7 @@ internal static class ImagePredict
                     {
                         foreach (var box in boxes)
                         {
-                            var flat = new JsonObject { ["file"] = r.File };
+                            var flat = new JsonObject { ["file"] = r.Name };
                             foreach (var (key, value) in box)
                             {
                                 flat[key] = value?.DeepClone();
