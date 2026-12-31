@@ -64,6 +64,13 @@ internal sealed class LoadedChat(PretrainedModel model, ModelChoices.ModelChoice
         }
     }
 
+    /// <summary>Whether the chat reads images: the model and its template both take them.</summary>
+    public bool ReadsImages => Chat.PartKinds.Contains(ChatParts.Image) && Chat.Template.PartKinds.Contains(ChatParts.Image);
+
+    /// <summary><paramref name="documents"/> as the chat reads them: without pictures when it reads none, so a page without text is left out saying so.</summary>
+    public IEnumerable<DocumentInput> Reading(IEnumerable<DocumentInput> documents) =>
+        ReadsImages ? documents : documents.Select(d => d.With(d.Options with { ReadsPictures = false }));
+
     public PretrainedModel Model { get; } = model;
 
     public ModelChoices.ModelChoice Choice { get; } = choice;
@@ -291,7 +298,8 @@ internal static class PromptInput
 {
     /// <summary>
     /// The prompt: the arguments from <paramref name="first"/> on, joined by spaces, followed by the text of the
-    /// <c>--input</c> files and then of piped standard input (each after a blank line). A usage error when all are empty.
+    /// <c>--input</c> files and then of piped standard input (each after a blank line). A document file (a PDF) gives its
+    /// text layer. A usage error when all are empty.
     /// </summary>
     public static string Read(CommandContext context, int first, string what = "a prompt")
     {
@@ -303,7 +311,7 @@ internal static class PromptInput
 
         foreach (string file in context.Options("--input"))
         {
-            parts.Add(File.Exists(file) ? File.ReadAllText(file).TrimEnd() : throw new UsageException($"Input file not found: {file}"));
+            parts.Add(DocumentInputs.IsDocument(file) ? DocumentInputs.Text(context, file) : File.Exists(file) ? File.ReadAllText(file).TrimEnd() : throw new UsageException($"Input file not found: {file}"));
         }
 
         if (StandardInput.IsRedirected && StandardInput.Reader.ReadToEnd().TrimEnd() is { Length: > 0 } piped)

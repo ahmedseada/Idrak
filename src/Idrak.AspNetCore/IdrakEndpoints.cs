@@ -36,6 +36,7 @@ public sealed class ChatApiOptions
     internal IToolRegistry? ServerTools { get; private set; }
     internal string? Served { get; private set; }
     internal ImageInputOptions ImageSettings { get; } = new();
+    internal DocumentRequestOptions DocumentSettings { get; } = new();
     internal string VersionText { get; private set; } =
         typeof(InferenceEngine).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
 
@@ -67,6 +68,14 @@ public sealed class ChatApiOptions
     {
         ArgumentNullException.ThrowIfNull(configure);
         configure(ImageSettings);
+        return this;
+    }
+
+    /// <summary>How /chat takes documents (<see cref="DocumentRequestOptions"/>: the most per request, the largest, and how their pages are read).</summary>
+    public ChatApiOptions Documents(Action<DocumentRequestOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        configure(DocumentSettings);
         return this;
     }
 
@@ -184,7 +193,7 @@ public static class IdrakEndpointExtensions
     /// <summary>
     /// The chat API under <paramref name="route"/>, on the routes common local-model clients call: POST /chat (NDJSON
     /// streaming, think, tools, options, keep_alive; images as a message's <c>images</c> or as image parts of its
-    /// content, see <see cref="ChatApiMessage"/>, <c>"grayscale": true</c> to read them grey, <c>"vision_options"</c> for the vision family, <c>"image_transforms"</c> run on the images first), GET /tags, GET /ps and GET /version, all serving the chat model
+    /// content, see <see cref="ChatApiMessage"/>, <c>"grayscale": true</c> to read them grey, <c>"vision_options"</c> for the vision family, <c>"image_transforms"</c> run on the images first; documents the same two ways, read as <c>"document_options"</c> says), GET /tags, GET /ps and GET /version, all serving the chat model
     /// <paramref name="name"/>. The request body is read as JSON whatever its Content-Type (clients often send none).
     /// <see cref="ChatApiOptions.Tools"/> must be set. The OpenAI-style <c>/v1</c> API is
     /// <see cref="CompletionsApiEndpoints.MapCompletionsApi"/>.
@@ -270,17 +279,25 @@ public static class IdrakEndpointExtensions
     {
         ChatApiRequest? request;
         ChatRequest chat;
+        DocumentInputOptions reading;
         try
         {
             request = await JsonSerializer.DeserializeAsync<ChatApiRequest>(http.Body, Json, token)
                 ?? throw new ArgumentException("empty request body");
+            DocumentRequests.CheckEncoded(request.Messages, settings.DocumentSettings);         // before anything is decoded
+            reading = DocumentRequests.Reading(settings.DocumentSettings, request.DocumentOptions, request.Grayscale == true);
             (chat, var keepAlive, bool given) = ChatApiTranslation.Translate(request, engine.Model<IChatModel>(name).RecommendedSampling);
+            chat = DocumentRequests.Take(chat, settings.DocumentSettings);
             chat = ImageRequests.WithVisionOptions(ImageRequests.Check(chat, settings.ImageSettings, request.Grayscale == true), request.VisionOptions);
             chat = ImageRequests.WithImageTransforms(chat, request.ImageTransforms);
             if (given)
             {
                 engine.KeepAlive(name, keepAlive);
             }
+        }
+        catch (DocumentRefusedException ex)
+        {
+            return Error(ex.Status, ex.Message);
         }
         catch (Exception ex) when (ex is ArgumentException or JsonException or InvalidOperationException)
         {
@@ -306,6 +323,17 @@ public static class IdrakEndpointExtensions
             model = model.WithTools(tools, settings.Rounds!.Value);
         }
 
+        System.Text.Json.Nodes.JsonArray? documents = null;
+        var refused = await Guard(async () =>
+        {
+            (chat, documents) = await DocumentRequests.ReadAsync(chat, model, name, reading, ownWindow: request.Options?.ContainsKey("num_ctx") == true, token);
+            return null;
+        });
+        if (refused is not null)
+        {
+            return refused;
+        }
+
         try
         {
             ChatParts.ThrowIfUnsupported(model, chat, name);            // an image for a text-only model: before anything loads
@@ -315,7 +343,7 @@ public static class IdrakEndpointExtensions
             return Error(400, ex.Message);
         }
 
-        var lines = ChatLines(model.StreamAsync(chat, token), served, stream, clock).GetAsyncEnumerator(token);
+        var lines = ChatLines(model.StreamAsync(chat, token), served, stream, clock, documents).GetAsyncEnumerator(token);
 
         // Read the first line before answering, so a full queue, a timeout or a load failure gets a proper status code.
         var first = await Guard(async () => await lines.MoveNextAsync() ? null : Error(500, "no output"));
@@ -357,7 +385,8 @@ public static class IdrakEndpointExtensions
         }, "application/x-ndjson");
     }
 
-    private static async IAsyncEnumerable<ChatApiResponse> ChatLines(IAsyncEnumerable<ChatChunk> chunks, string served, bool stream, Stopwatch clock)
+    // `documents` (what was given of the request's documents) goes on the first line.
+    private static async IAsyncEnumerable<ChatApiResponse> ChatLines(IAsyncEnumerable<ChatChunk> chunks, string served, bool stream, Stopwatch clock, System.Text.Json.Nodes.JsonArray? documents)
     {
         int toolIndex = 0;
         await foreach (var chunk in chunks)
@@ -366,7 +395,8 @@ public static class IdrakEndpointExtensions
             {
                 if (stream)
                 {
-                    yield return Line(served, chunk.Delta.Content, chunk.Delta.Thinking, ChatApiTranslation.Calls(chunk.Delta.ToolCalls, ref toolIndex));
+                    yield return Line(served, chunk.Delta.Content, chunk.Delta.Thinking, ChatApiTranslation.Calls(chunk.Delta.ToolCalls, ref toolIndex)) with { Documents = documents };
+                    documents = null;
                 }
 
                 continue;
@@ -375,7 +405,7 @@ public static class IdrakEndpointExtensions
             var message = stream
                 ? new ChatApiMessage("assistant", chunk.Delta.Content, NullIfEmpty(chunk.Delta.Thinking), ChatApiTranslation.Calls(chunk.Delta.ToolCalls, ref toolIndex))
                 : new ChatApiMessage("assistant", chunk.Message!.Content, chunk.Message.Thinking, ChatApiTranslation.Calls(chunk.Message.ToolCalls ?? [], ref toolIndex));
-            yield return Final(served, message, chunk.DoneReason, chunk.Stats, clock);
+            yield return Final(served, message, chunk.DoneReason, chunk.Stats, clock) with { Documents = documents };
         }
     }
 
@@ -393,6 +423,10 @@ public static class IdrakEndpointExtensions
         try
         {
             return await action();
+        }
+        catch (DocumentRefusedException ex)
+        {
+            return Error(ex.Status, ex.Message);
         }
         catch (InferenceQueueFullException ex)
         {

@@ -12,7 +12,8 @@ namespace Idrak.AspNetCore;
 /// <summary>
 /// An /api/chat request. Unknown fields are ignored; any model name selects the served model. <c>vision_options</c>
 /// holds a vision model's family options for this request's images (<see cref="ChatRequest.VisionOptions"/>);
-/// <c>image_transforms</c> the image transforms run on them first (<see cref="ChatRequest.ImageTransforms"/>).
+/// <c>image_transforms</c> the image transforms run on them first (<see cref="ChatRequest.ImageTransforms"/>);
+/// <c>document_options</c> how its documents are read (<see cref="DocumentOptions"/>).
 /// </summary>
 public sealed record ChatApiRequest(
     [property: JsonPropertyName("model")] string? Model,
@@ -24,13 +25,19 @@ public sealed record ChatApiRequest(
     [property: JsonPropertyName("tools")] List<ChatApiTool>? Tools = null,
     [property: JsonPropertyName("grayscale")] bool? Grayscale = null,
     [property: JsonPropertyName("vision_options")] JsonNode? VisionOptions = null,
-    [property: JsonPropertyName("image_transforms")] JsonNode? ImageTransforms = null);
+    [property: JsonPropertyName("image_transforms")] JsonNode? ImageTransforms = null)
+{
+    /// <summary>How the request's documents are read: an object of <see cref="DocumentInputSettings"/> keys and values, such as <c>{"pages": "1-3"}</c>.</summary>
+    [JsonPropertyName("document_options")]
+    public JsonNode? DocumentOptions { get; init; }
+}
 
 /// <summary>
 /// A chat message: role (system, user, assistant, tool), content, and optionally reasoning, tool calls or the tool name.
 /// The content is a string, or (in requests) a list of parts as the library's chat JSON writes them
 /// (<see cref="ChatParts.ContentFromJson"/>: <c>{"type": "text", "text"}</c>, <c>{"type": "image", "media_type",
-/// "data": base64}</c>); <c>images</c> adds images as base64 strings (or data URLs) before the content.
+/// "data": base64}</c>, <c>{"type": "document", "name", "data": base64}</c>); <c>images</c> adds images as base64 strings
+/// (or data URLs) before the content, and a document among them (a PDF) is read as one.
 /// </summary>
 public sealed record ChatApiMessage(
     [property: JsonPropertyName("role")] string Role,
@@ -72,7 +79,12 @@ public sealed record ChatApiResponse(
     [property: JsonPropertyName("prompt_eval_count"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PromptEvalCount = null,
     [property: JsonPropertyName("prompt_eval_duration"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PromptEvalDuration = null,
     [property: JsonPropertyName("eval_count"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? EvalCount = null,
-    [property: JsonPropertyName("eval_duration"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EvalDuration = null);
+    [property: JsonPropertyName("eval_duration"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EvalDuration = null)
+{
+    /// <summary>What was given of each of the request's documents (<see cref="DocumentInputReport.ToJson"/>), on the first line; absent when it had none.</summary>
+    [JsonPropertyName("documents"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonNode? Documents { get; init; }
+}
 
 /// <summary>A model entry for /api/tags.</summary>
 public sealed record ChatApiModelTag(
@@ -139,7 +151,8 @@ public static class ChatApiTranslation
         {
             try
             {
-                parts.Add(image.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? ChatImage.FromDataUrl(image)
+                parts.Add(DocumentRequests.IsDocumentUrl(image) ? ChatDocument.FromBase64(image)
+                    : image.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? ChatImage.FromDataUrl(image)
                     : ChatImage.FromBytes(Convert.FromBase64String(image)));
             }
             catch (FormatException ex)

@@ -25,6 +25,7 @@ public sealed class CompletionsApiOptions
     internal Dictionary<string, IChatModel> ChatModels { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, IEmbedder> Embedders { get; } = new(StringComparer.Ordinal);
     internal ImageInputOptions ImageSettings { get; } = new();
+    internal DocumentRequestOptions DocumentSettings { get; } = new();
     internal Dictionary<string, GenerationOptions> TextDefaultOptions { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -35,6 +36,17 @@ public sealed class CompletionsApiOptions
     {
         ArgumentNullException.ThrowIfNull(configure);
         configure(ImageSettings);
+        return this;
+    }
+
+    /// <summary>
+    /// How <c>/chat/completions</c> and <c>/chat/upload</c> take documents (<see cref="DocumentRequestOptions"/>: the most per
+    /// request, the largest, and how their pages are read).
+    /// </summary>
+    public CompletionsApiOptions Documents(Action<DocumentRequestOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        configure(DocumentSettings);
         return this;
     }
 
@@ -70,13 +82,13 @@ public sealed class CompletionsApiOptions
 
 /// <summary>
 /// The OpenAI-style API (named by its wire format): <c>GET /models</c>, <c>POST /chat/completions</c> (streaming as
-/// server-sent events, tool calls, images as <c>image_url</c> content parts), <c>POST /chat/upload</c> (the same answer
-/// for a <c>multipart/form-data</c> form with image files and a prompt), <c>POST /completions</c> (raw text) and
+/// server-sent events, tool calls, images as <c>image_url</c> content parts, documents as <c>file</c> parts), <c>POST /chat/upload</c> (the same answer
+/// for a <c>multipart/form-data</c> form with image or document files and a prompt), <c>POST /completions</c> (raw text) and
 /// <c>POST /embeddings</c>, over the text and chat models of the <see cref="InferenceEngine"/> registered by
 /// <c>AddIdrak()</c> and the models given in <see cref="CompletionsApiOptions"/>. The request's <c>model</c> selects the
 /// model by name; when only one chat model is served, any name selects it. Errors are
 /// <c>{"error": {"message", "type", "code"}}</c> with 400 (bad input, or a part the model does not take: an image for a
-/// text-only model), 404 (unknown model), 413 (a request larger than the host allows), 415 (an upload that is not a
+/// text-only model, a document that is damaged or past a limit), 404 (unknown model), 413 (a request larger than the host allows), 415 (an upload that is not a
 /// form), 503 (queue full) or 504 (timeout).
 /// </summary>
 public static class CompletionsApiEndpoints
@@ -116,13 +128,20 @@ public static class CompletionsApiEndpoints
     {
         JsonObject body;
         ChatRequest request;
+        DocumentInputOptions reading;
         try
         {
             body = await ReadBody(http, token);
+            DocumentRequests.CheckEncoded(body["messages"], settings.DocumentSettings);      // before anything is decoded or downloaded
+            reading = DocumentRequests.Reading(settings.DocumentSettings, body["document_options"], (bool?)body["grayscale"] == true);
             await ImageRequests.ResolveUrls(body, settings.ImageSettings, token);
-            request = CompletionsTranslation.Chat(body);
+            request = DocumentRequests.Take(CompletionsTranslation.Chat(body), settings.DocumentSettings);
             request = ImageRequests.WithVisionOptions(ImageRequests.Check(request, settings.ImageSettings, (bool?)body["grayscale"] == true), body["vision_options"]);
             request = ImageRequests.WithImageTransforms(request, body["image_transforms"]);
+        }
+        catch (DocumentRefusedException ex)
+        {
+            return Error(ex.Status, ex.Message, ex.Code);
         }
         catch (Exception ex) when (ex is ArgumentException or JsonException or InvalidOperationException or FormatException)
         {
@@ -133,29 +152,37 @@ public static class CompletionsApiEndpoints
             return Error(ex.StatusCode, ex.Message, ex.StatusCode == 413 ? "request_too_large" : null);
         }
 
-        return await Answer(http, settings, (string?)body["model"], request, (bool?)body["stream"] == true,
+        return await Answer(http, settings, (string?)body["model"], request, reading, (bool?)body["stream"] == true,
             (bool?)body["stream_options"]?["include_usage"] == true, token, body);
     }
 
-    // POST /chat/upload: a multipart/form-data form (image files, prompt, system, stream, max_tokens, temperature,
-    // grayscale, vision_options (a JSON object), image_transforms (a pipeline), model, and the other options of /chat/completions by the same names) answered as /chat/completions.
+    // POST /chat/upload: a multipart/form-data form (image and document files, prompt, system, stream, max_tokens, temperature,
+    // grayscale, vision_options (a JSON object), image_transforms (a pipeline), document_options (a JSON object), model, and the other options of /chat/completions by the same names) answered as /chat/completions.
     private static async Task<IResult> ChatUpload(HttpContext http, CompletionsApiOptions settings, CancellationToken token)
     {
         if (!http.Request.HasFormContentType)
         {
-            return Error(415, "POST a multipart/form-data form: image (one or more files), prompt (text), and optionally system, stream, "
-                + "max_tokens, temperature, grayscale, vision_options (a JSON object), image_transforms (such as grayscale,max_width=1024,contrast=1.5) and model. JSON requests go to /chat/completions.", "unsupported_media_type");
+            return Error(415, "POST a multipart/form-data form: image or file (one or more images or documents), prompt (text), and optionally system, stream, "
+                + "max_tokens, temperature, grayscale, vision_options (a JSON object), image_transforms (such as grayscale,max_width=1024,contrast=1.5), "
+                + "document_options (a JSON object such as {\"pages\": \"1-3\"}) and model. JSON requests go to /chat/completions.", "unsupported_media_type");
         }
 
         IFormCollection form;
         ChatRequest request;
+        DocumentInputOptions reading;
         bool stream, usage;
         try
         {
             form = await http.Request.ReadFormAsync(token);
+            DocumentRequests.Check(form, settings.DocumentSettings);
+            reading = DocumentRequests.Reading(settings.DocumentSettings, form["document_options"].FirstOrDefault() is { } documentOptions ? JsonValue.Create(documentOptions) : null, Flag(form, "grayscale"));
             (request, stream, usage) = await CompletionsTranslation.Upload(form, token);
             request = ImageRequests.WithVisionOptions(ImageRequests.Check(request, settings.ImageSettings, Flag(form, "grayscale")), form["vision_options"].FirstOrDefault() is { } visionOptions ? JsonValue.Create(visionOptions) : null);
             request = ImageRequests.WithImageTransforms(request, form["image_transforms"].FirstOrDefault() is { } transforms ? JsonValue.Create(transforms) : null);
+        }
+        catch (DocumentRefusedException ex)
+        {
+            return Error(ex.Status, ex.Message, ex.Code);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
         {
@@ -177,7 +204,7 @@ public static class CompletionsApiEndpoints
             return Error(400, $"The form is not valid multipart/form-data: {ex.Message}");
         }
 
-        return await Answer(http, settings, form["model"].FirstOrDefault(), request, stream, usage, token);
+        return await Answer(http, settings, form["model"].FirstOrDefault(), request, reading, stream, usage, token);
     }
 
     // A form field as true or false (absent or empty: false).
@@ -189,8 +216,9 @@ public static class CompletionsApiEndpoints
     };
 
     // A chat request answered by the model named (or the only one): one chat.completion object, or chat.completion.chunk
-    // events then [DONE] when streamed.
-    private static async Task<IResult> Answer(HttpContext http, CompletionsApiOptions settings, string? asked, ChatRequest request, bool stream, bool usage,
+    // events then [DONE] when streamed. Its documents are read as `reading` says before that; what was given of each is in the
+    // answer's "documents" (the first event's when streamed).
+    private static async Task<IResult> Answer(HttpContext http, CompletionsApiOptions settings, string? asked, ChatRequest request, DocumentInputOptions reading, bool stream, bool usage,
         CancellationToken token, JsonObject? body = null)
     {
         var engine = Engine(http);
@@ -208,6 +236,17 @@ public static class CompletionsApiEndpoints
         {
             // The values the body does not give: the model's recommended sampling over the API's defaults (the body's own win).
             request = request with { Options = CompletionsTranslation.Options(body, recommended.ApplyTo(new GenerationOptions { RepeatPenalty = 1f })) };
+        }
+
+        JsonArray? documents = null;
+        var refused = await Guard(async () =>
+        {
+            (request, documents) = await DocumentRequests.ReadAsync(request, model, name, reading, ownWindow: false, token);
+            return null;
+        });
+        if (refused is not null)
+        {
+            return refused;
         }
 
         try
@@ -240,7 +279,7 @@ public static class CompletionsApiEndpoints
             await chunks.DisposeAsync();
             var message = last.Message ?? new ChatMessage("assistant", last.Delta.Content, last.Delta.Thinking, last.Delta.ToolCalls);
             bool calls = message.ToolCalls is { Count: > 0 };
-            return JsonResult(new JsonObject
+            return JsonResult(WithDocuments(new JsonObject
             {
                 ["id"] = id,
                 ["object"] = "chat.completion",
@@ -253,7 +292,7 @@ public static class CompletionsApiEndpoints
                     ["finish_reason"] = calls ? "tool_calls" : last.DoneReason ?? "stop",
                 }),
                 ["usage"] = Usage(last.Stats),
-            });
+            }, ref documents));
         }
 
         return Results.Stream(async output =>
@@ -303,11 +342,11 @@ public static class CompletionsApiEndpoints
                     if (delta.Count > 0 && chunk.Done)
                     {
                         // The last piece's text first, then the finish reason on its own (as the wire format's clients expect).
-                        await Event(output, buffer, writer, ChatChunkJson(id, created, name, delta, null), token);
+                        await Event(output, buffer, writer, WithDocuments(ChatChunkJson(id, created, name, delta, null), ref documents), token);
                         delta = [];
                     }
 
-                    await Event(output, buffer, writer, ChatChunkJson(id, created, name, delta, reason), token);
+                    await Event(output, buffer, writer, WithDocuments(ChatChunkJson(id, created, name, delta, reason), ref documents), token);
                 }
 
                 if (chunk.Done && usage)
@@ -322,6 +361,18 @@ public static class CompletionsApiEndpoints
             await output.WriteAsync(Done, token);
             await output.FlushAsync(token);
         }, "text/event-stream");
+    }
+
+    // An answer with what was given of the request's documents, once (a node has one parent).
+    private static JsonObject WithDocuments(JsonObject answer, ref JsonArray? documents)
+    {
+        if (documents is not null)
+        {
+            answer["documents"] = documents;
+            documents = null;
+        }
+
+        return answer;
     }
 
     private static JsonObject ChatChunkJson(string id, long created, string model, JsonObject? delta, string? reason) => new()
@@ -617,6 +668,10 @@ public static class CompletionsApiEndpoints
         {
             return await action();
         }
+        catch (DocumentRefusedException ex)
+        {
+            return Error(ex.Status, ex.Message, ex.Code);
+        }
         catch (InferenceQueueFullException ex)
         {
             return Error(503, ex.Message, "queue_full");
@@ -879,7 +934,8 @@ public static class CompletionsTranslation
     };
 
     // Content as a string, or an array of parts: {"type": "text", "text"}, {"type": "image_url", "image_url": {"url"}}
-    // with a data URL (http(s) URLs are downloaded by the endpoint first, when its options allow), a binary kind's input
+    // with a data URL (http(s) URLs are downloaded by the endpoint first, when its options allow; one of a document's media
+    // type is a document), {"type": "file", "file": {"filename", "file_data"}} for a document, a binary kind's input
     // part ({"type": "input_audio", "input_audio": {"data", "format"}}, its IBinaryPartKind.RecordKeys.InputPart) and a
     // registered kind's own part ({"type": "audio", ...}). Other parts are refused, never dropped.
     private static List<ChatPart> Parts(JsonNode? content)
@@ -902,6 +958,9 @@ public static class CompletionsTranslation
                         case "image_url":
                             list.Add(Image(p!.AsObject()));
                             break;
+                        case "file":
+                            list.Add(File(p!.AsObject()));
+                            break;
                         case { } type when InputKind(type) is { } binary:
                             list.Add(Input(binary, type, p!.AsObject()));
                             break;
@@ -909,7 +968,7 @@ public static class CompletionsTranslation
                             list.Add(kind.Read(p!.AsObject()));                 // a registered kind's own JSON ("audio": {"media_type", "data"})
                             break;
                         case var type:
-                            throw new ArgumentException($"Content parts of type '{type}' are not supported; send text, image_url and input_audio parts.");
+                            throw new ArgumentException($"Content parts of type '{type}' are not supported; send text, image_url, file and input_audio parts.");
                     }
                 }
 
@@ -961,14 +1020,48 @@ public static class CompletionsTranslation
         return bytes.Length == 0 ? throw new ArgumentException($"{type}: the {kind.Name} is empty.") : kind.FromBytes(bytes, mediaType);
     }
 
-    // An image_url part with a data URL (a 400 for anything else: an address the endpoint did not download, bad base64).
-    private static ChatImage Image(JsonObject part)
+    // A file part, {"file": {"filename": "report.pdf", "file_data": "data:application/pdf;base64,..."}}: a document, read with
+    // the request's document_options and then the part's own ({"document_options": {"pages": "1-3"}} beside "file").
+    private static ChatDocument File(JsonObject part)
+    {
+        const string Shape = "{\"filename\": \"report.pdf\", \"file_data\": \"data:application/pdf;base64,...\"}";
+        var file = part["file"] as JsonObject ?? throw new ArgumentException($"A file part needs \"file\": {Shape}.");
+        if ((string?)file["file_data"] is not { Length: > 0 } data)
+        {
+            throw new ArgumentException(file["file_id"] is not null
+                ? $"file: this server keeps no uploaded files, so a file_id names nothing here; send the file itself: {Shape}."
+                : $"file: give the file as base64 in \"file_data\": {Shape}.");
+        }
+
+        return Document(data, (string?)file["filename"], "file", part["document_options"]);
+    }
+
+    private static ChatDocument Document(string data, string? name, string field, JsonNode? settings)
+    {
+        try
+        {
+            return ChatDocument.FromBase64(data, DocumentRequests.Name(name)) with { Settings = ChatDocuments.Settings(settings) };
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{field}: {ex.Message}");
+        }
+    }
+
+    // An image_url part with a data URL (a 400 for anything else: an address the endpoint did not download, bad base64), or
+    // a document's data URL.
+    private static ChatPart Image(JsonObject part)
     {
         string url = ImageUrl(part) ?? throw new ArgumentException("An image_url part needs \"image_url\": {\"url\": \"data:image/png;base64,...\"}.");
         if (!url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException("image_url: give the image as a data URL (data:image/png;base64,...)"
                 + (url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? "; this server does not download http(s) URLs." : "."));
+        }
+
+        if (DocumentRequests.IsDocumentUrl(url))
+        {
+            return Document(url, null, "image_url", part["document_options"]);
         }
 
         try
@@ -991,7 +1084,8 @@ public static class CompletionsTranslation
 
     /// <summary>
     /// The chat request of a <c>multipart/form-data</c> form (<c>/chat/upload</c>): the files of <c>image</c> (or
-    /// <c>images</c>), then the text of <c>prompt</c>, as one user message after an optional <c>system</c> message; the
+    /// <c>images</c>, <c>file</c>, <c>files</c>, <c>document</c>, <c>documents</c>; each an image or a document by its
+    /// bytes, whatever its field), then the text of <c>prompt</c>, as one user message after an optional <c>system</c> message; the
     /// generation options by the names of <see cref="Options(JsonObject)"/> (<c>max_tokens</c>, <c>temperature</c>, <c>top_p</c>,
     /// <c>top_k</c>, <c>min_p</c>, <c>seed</c>, <c>stop</c>, ...); <c>stream</c> and <c>include_usage</c> as true or
     /// false. Throws <see cref="ArgumentException"/> on bad input.
@@ -999,9 +1093,9 @@ public static class CompletionsTranslation
     public static async Task<(ChatRequest Request, bool Stream, bool Usage)> Upload(IFormCollection form, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(form);
-        if (form.Files.FirstOrDefault(f => !IsImageField(f.Name)) is { } other)
+        if (form.Files.FirstOrDefault(f => !IsFileField(f.Name)) is { } other)
         {
-            throw new ArgumentException($"The file field '{other.Name}' is not one this endpoint reads; send image files as 'image'.");
+            throw new ArgumentException($"The file field '{other.Name}' is not one this endpoint reads; send image files as 'image' and documents as 'file'.");
         }
 
         var parts = new List<ChatPart>();
@@ -1009,7 +1103,14 @@ public static class CompletionsTranslation
         {
             if (file.Length == 0)
             {
-                throw new ArgumentException($"image: the file '{file.FileName}' is empty.");
+                throw new ArgumentException($"{file.Name}: the file '{file.FileName}' is empty.");
+            }
+
+            if (DocumentRequests.IsDocument(file))
+            {
+                await using var content = file.OpenReadStream();
+                parts.Add(ChatDocument.FromStream(content, checked((int)file.Length), DocumentRequests.Name(file.FileName), file.ContentType));
+                continue;
             }
 
             using var data = new MemoryStream((int)Math.Min(file.Length, int.MaxValue));
@@ -1021,7 +1122,7 @@ public static class CompletionsTranslation
         string prompt = form["prompt"].FirstOrDefault() ?? "";
         if (prompt.Length == 0 && parts.Count == 0)
         {
-            throw new ArgumentException("prompt is required (and image: one or more files).");
+            throw new ArgumentException("prompt is required (and image or file: one or more files).");
         }
 
         if (prompt.Length > 0)
@@ -1070,7 +1171,7 @@ public static class CompletionsTranslation
             CompletionsApiEndpoints.Flag(form, "stream"), CompletionsApiEndpoints.Flag(form, "include_usage"));
     }
 
-    private static bool IsImageField(string name) => name is "image" or "images" or "image[]";
+    private static bool IsFileField(string name) => name is "image" or "images" or "image[]" or "file" or "files" or "file[]" or "document" or "documents" or "document[]";
 
     private static readonly string[] UploadNumbers =
         ["temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty", "seed", "max_tokens", "max_completion_tokens"];

@@ -387,16 +387,20 @@ internal abstract partial class DesktopTests : Tests
                     return;
                 }
 
+                // A client that left while its answer was written, or the hub closed under it, ends this answer alone.
                 try
                 {
-                    Answer(context);
+                    try
+                    {
+                        Answer(context);
+                    }
+                    finally
+                    {
+                        context.Response.Close();
+                    }
                 }
-                catch (Exception e) when (e is HttpListenerException or IOException)
+                catch (Exception e) when (e is HttpListenerException or IOException or InvalidOperationException)
                 {
-                }
-                finally
-                {
-                    context.Response.Close();
                 }
             }
         }

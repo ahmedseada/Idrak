@@ -742,6 +742,7 @@ public enum Idrak.Text.Generation.BatchFit : int
 public sealed class Idrak.Text.Generation.ChatGenerator : Idrak.Abstraction.Generation.IChatModel
   public ChatGenerator(Idrak.Generation.TextGenerator generator, Idrak.Abstraction.Generation.IChatTemplate? template = null)
   public Idrak.Abstraction.Generation.ChatChunk Chat(Idrak.Abstraction.Generation.ChatRequest request, System.Threading.CancellationToken cancellationToken = default)
+  public Idrak.Abstraction.Generation.ChatPromptSize PromptSize(Idrak.Abstraction.Generation.ChatRequest request)
   public Idrak.Abstraction.Generation.IChatTemplate Template { get; }
   public Idrak.Abstraction.Generation.SamplingSettings? RecommendedSampling { get; }
   public Idrak.Generation.TextGenerator Generator { get; }
@@ -754,6 +755,7 @@ public sealed class Idrak.Text.Generation.ChatGenerator : Idrak.Abstraction.Gene
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ISoftPartSource> Parts { get; init; }
   public System.Collections.Generic.IReadOnlySet<string> PartKinds { get; }
   public System.Threading.Tasks.Task<Idrak.Abstraction.Generation.ChatChunk> ChatAsync(Idrak.Abstraction.Generation.ChatRequest request, System.Threading.CancellationToken cancellationToken = default)
+  public System.Threading.Tasks.ValueTask<Idrak.Abstraction.Generation.ChatPromptSize?> PromptSizeAsync(Idrak.Abstraction.Generation.ChatRequest request, System.Threading.CancellationToken cancellationToken = default)
   public bool? ToolsInPrompt { get; init; }
   public string RenderPrompt(Idrak.Abstraction.Generation.ChatRequest request)
 

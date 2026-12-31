@@ -38,6 +38,7 @@ public sealed record Idrak.AspNetCore.ChatApiModelTag : System.IEquatable<Idrak.
 
 public sealed class Idrak.AspNetCore.ChatApiOptions
   public ChatApiOptions()
+  public Idrak.AspNetCore.ChatApiOptions Documents(System.Action<Idrak.AspNetCore.DocumentRequestOptions> configure)
   public Idrak.AspNetCore.ChatApiOptions Images(System.Action<Idrak.AspNetCore.ImageInputOptions> configure)
   public Idrak.AspNetCore.ChatApiOptions ModelName(string name)
   public Idrak.AspNetCore.ChatApiOptions Tools(Idrak.AspNetCore.ToolExecution execution, int? maxRounds = null, Idrak.Abstraction.Generation.IToolRegistry? tools = null)
@@ -50,6 +51,7 @@ public sealed record Idrak.AspNetCore.ChatApiRequest : System.IEquatable<Idrak.A
   public System.Collections.Generic.List<Idrak.AspNetCore.ChatApiTool>? Tools { get; init; }
   public System.Text.Json.JsonElement? KeepAlive { get; init; }
   public System.Text.Json.JsonElement? Think { get; init; }
+  public System.Text.Json.Nodes.JsonNode? DocumentOptions { get; init; }
   public System.Text.Json.Nodes.JsonNode? ImageTransforms { get; init; }
   public System.Text.Json.Nodes.JsonNode? VisionOptions { get; init; }
   public bool? Grayscale { get; init; }
@@ -60,6 +62,7 @@ public sealed record Idrak.AspNetCore.ChatApiResponse : System.IEquatable<Idrak.
   public ChatApiResponse(string Model, System.DateTimeOffset CreatedAt, Idrak.AspNetCore.ChatApiMessage Message, bool Done, string? DoneReason = null, long? TotalDuration = null, long? LoadDuration = null, int? PromptEvalCount = null, long? PromptEvalDuration = null, int? EvalCount = null, long? EvalDuration = null)
   public Idrak.AspNetCore.ChatApiMessage Message { get; init; }
   public System.DateTimeOffset CreatedAt { get; init; }
+  public System.Text.Json.Nodes.JsonNode? Documents { get; init; }
   public bool Done { get; init; }
   public int? EvalCount { get; init; }
   public int? PromptEvalCount { get; init; }
@@ -99,6 +102,7 @@ public static class Idrak.AspNetCore.CompletionsApiEndpoints
 public sealed class Idrak.AspNetCore.CompletionsApiOptions
   public CompletionsApiOptions()
   public Idrak.AspNetCore.CompletionsApiOptions ChatModel(string name, Idrak.Abstraction.Generation.IChatModel model)
+  public Idrak.AspNetCore.CompletionsApiOptions Documents(System.Action<Idrak.AspNetCore.DocumentRequestOptions> configure)
   public Idrak.AspNetCore.CompletionsApiOptions Embeddings(string name, Idrak.Abstraction.Retrieval.IEmbedder embedder)
   public Idrak.AspNetCore.CompletionsApiOptions Images(System.Action<Idrak.AspNetCore.ImageInputOptions> configure)
   public Idrak.AspNetCore.CompletionsApiOptions TextDefaults(string name, Idrak.Abstraction.Generation.GenerationOptions defaults)
@@ -110,6 +114,16 @@ public static class Idrak.AspNetCore.CompletionsTranslation
   public static System.Text.Json.Nodes.JsonObject Call(Idrak.Abstraction.Generation.ToolCall call)
   public static System.Text.Json.Nodes.JsonObject Message(Idrak.Abstraction.Generation.ChatMessage message)
   public static System.Threading.Tasks.Task<(Idrak.Abstraction.Generation.ChatRequest, bool, bool)> Upload(Microsoft.AspNetCore.Http.IFormCollection form, System.Threading.CancellationToken cancellationToken = default)
+
+public sealed class Idrak.AspNetCore.DocumentRequestOptions
+  public DocumentRequestOptions()
+  public Idrak.Abstraction.Generation.DocumentInputOptions Input { get; set; }
+  public const int DefaultMaxPages = 100
+  public const int DefaultMaxSeconds = 60
+  public const long DefaultMaxCharacters = 2000000
+  public const long DefaultMaxTotalPixels = 268435456
+  public int MaxDocuments { get; set; }
+  public long MaxBytes { get; set; }
 
 public sealed record Idrak.AspNetCore.GenerationRequest : System.IEquatable<Idrak.AspNetCore.GenerationRequest>
   public GenerationRequest(string Prompt, System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? Options = null, bool? Stream = null)

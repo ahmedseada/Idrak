@@ -5578,6 +5578,33 @@ public sealed record Idrak.Abstraction.Generation.ChatDelta : System.IEquatable<
   public string Content { get; init; }
   public string Thinking { get; init; }
 
+public sealed record Idrak.Abstraction.Generation.ChatDocument : Idrak.Abstraction.Generation.ChatPart, System.IEquatable<Idrak.Abstraction.Generation.ChatDocument>
+  public Idrak.Abstraction.Generation.DocumentInputOptions OptionsOver(Idrak.Abstraction.Generation.DocumentInputOptions options, bool trusted = true)
+  public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> Settings { get; init; }
+  public System.ReadOnlyMemory<byte> Data { get; }
+  public bool Equals(Idrak.Abstraction.Generation.ChatDocument? other)
+  public override int GetHashCode()
+  public override string Kind { get; }
+  public override string ToString()
+  public static Idrak.Abstraction.Generation.ChatDocument FromBase64(string text, string? name = null)
+  public static Idrak.Abstraction.Generation.ChatDocument FromBytes(System.ReadOnlySpan<byte> data, string? name = null, string? mediaType = null)
+  public static Idrak.Abstraction.Generation.ChatDocument FromFile(string path, string? mediaType = null)
+  public static Idrak.Abstraction.Generation.ChatDocument FromImage(Idrak.Abstraction.Generation.ChatImage image, string? name = null)
+  public static Idrak.Abstraction.Generation.ChatDocument FromStream(System.IO.Stream stream, int length, string? name = null, string? mediaType = null)
+  public static long DecodedBytes(string text)
+  public static string? MediaTypeOf(string text)
+  public string Hash { get; }
+  public string Name { get; }
+  public string ToDataUrl()
+  public string? MediaType { get; }
+
+public static class Idrak.Abstraction.Generation.ChatDocuments
+  public static Idrak.Abstraction.Generation.ChatRequest Without(Idrak.Abstraction.Generation.ChatRequest request)
+  public static System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> Settings(System.Text.Json.Nodes.JsonNode? json)
+  public static System.Threading.Tasks.Task<(Idrak.Abstraction.Generation.ChatRequest, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.DocumentInputReport>)> ExpandAsync(Idrak.Abstraction.Generation.IChatModel model, Idrak.Abstraction.Generation.ChatRequest request, Idrak.Abstraction.Generation.DocumentInputOptions? options = null, bool trusted = true, System.IProgress<Idrak.Abstraction.Generation.DocumentInputProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default)
+  public static System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.DocumentInputContent>> ReadAsync(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.DocumentInput> inputs, Idrak.Abstraction.Generation.IChatModel model, Idrak.Abstraction.Generation.ChatRequest around, System.IProgress<Idrak.Abstraction.Generation.DocumentInputProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default)
+  public static bool Any(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> messages)
+
 public sealed record Idrak.Abstraction.Generation.ChatImage : Idrak.Abstraction.Generation.ChatPart, System.IEquatable<Idrak.Abstraction.Generation.ChatImage>
   public System.ReadOnlyMemory<byte> Data { get; }
   public bool Equals(Idrak.Abstraction.Generation.ChatImage? other)
@@ -5631,6 +5658,7 @@ public abstract record Idrak.Abstraction.Generation.ChatPart : System.IEquatable
 
 public static class Idrak.Abstraction.Generation.ChatParts
   public const string Audio = "audio"
+  public const string Document = "document"
   public const string Image = "image"
   public const string Text = "text"
   public static Idrak.Abstraction.Generation.ChatPart FromJson(System.Text.Json.Nodes.JsonNode? json)
@@ -5652,6 +5680,12 @@ public static class Idrak.Abstraction.Generation.ChatParts
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
   public static void ThrowIfUnsupported(Idrak.Abstraction.Generation.IChatModel model, Idrak.Abstraction.Generation.ChatRequest request, string? name = null)
   public static void ThrowIfUnsupported(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> messages, System.Collections.Generic.IReadOnlySet<string> kinds, string who)
+
+public readonly record struct Idrak.Abstraction.Generation.ChatPromptSize : System.IEquatable<Idrak.Abstraction.Generation.ChatPromptSize>
+  public ChatPromptSize(int Tokens, int Context)
+  public int Context { get; init; }
+  public int Left { get; }
+  public int Tokens { get; init; }
 
 public sealed record Idrak.Abstraction.Generation.ChatRequest : System.IEquatable<Idrak.Abstraction.Generation.ChatRequest>
   public ChatRequest(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> Messages, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ToolDefinition>? Tools = null, bool? Think = null, Idrak.Abstraction.Generation.GenerationOptions? Options = null)
@@ -5901,6 +5935,194 @@ public abstract class Idrak.Abstraction.Generation.DistancePositionBias : Idrak.
   public abstract Idrak.Abstraction.Tensor Table { get; }
   public abstract int Bucket(int relative)
 
+public sealed class Idrak.Abstraction.Generation.DocumentInput : System.IDisposable
+  public Idrak.Abstraction.Data.IDocument Document { get; }
+  public Idrak.Abstraction.Generation.DocumentInput With(Idrak.Abstraction.Generation.DocumentInputOptions options)
+  public Idrak.Abstraction.Generation.DocumentInputContent ReadAll(System.IProgress<Idrak.Abstraction.Generation.DocumentInputProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default)
+  public Idrak.Abstraction.Generation.DocumentInputOptions Options { get; }
+  public System.Collections.Generic.IEnumerable<Idrak.Abstraction.Generation.DocumentInputPage> Read(System.Threading.CancellationToken cancellationToken = default)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatPart> PartsOf(Idrak.Abstraction.Generation.DocumentInputPage page, bool alone)
+  public int PageCount { get; }
+  public long SelectedCount { get; }
+  public static Idrak.Abstraction.Generation.DocumentInput From(Idrak.Abstraction.Data.IDocument document, string name, Idrak.Abstraction.Generation.DocumentInputOptions? options = null)
+  public static Idrak.Abstraction.Generation.DocumentInput Open(System.ReadOnlyMemory<byte> file, string name, Idrak.Abstraction.Generation.DocumentInputOptions? options = null)
+  public static Idrak.Abstraction.Generation.DocumentInput Open(string path, Idrak.Abstraction.Generation.DocumentInputOptions? options = null)
+  public static bool IsDocument(System.ReadOnlySpan<byte> header)
+  public static bool IsDocumentFile(string path)
+  public string FirstPages(int count)
+  public string HeadingOf(Idrak.Abstraction.Generation.DocumentInputPage page, bool alone)
+  public string Name { get; }
+  public void Dispose()
+
+public readonly record struct Idrak.Abstraction.Generation.DocumentInputChoice : System.IEquatable<Idrak.Abstraction.Generation.DocumentInputChoice>
+  public DocumentInputChoice(bool Text, bool Picture, string? Reason = null)
+  public bool LeftOut { get; }
+  public bool Picture { get; init; }
+  public bool Text { get; init; }
+  public string? Reason { get; init; }
+
+public sealed record Idrak.Abstraction.Generation.DocumentInputContent : System.IEquatable<Idrak.Abstraction.Generation.DocumentInputContent>
+  public DocumentInputContent(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatPart> Parts, Idrak.Abstraction.Generation.DocumentInputReport Report)
+  public Idrak.Abstraction.Generation.DocumentInputReport Report { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatPart> Parts { get; init; }
+
+public sealed class Idrak.Abstraction.Generation.DocumentInputContentBuilder
+  public DocumentInputContentBuilder(Idrak.Abstraction.Generation.DocumentInput input)
+  public Idrak.Abstraction.Generation.DocumentInputContent Finish()
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatPart> PartsOf(Idrak.Abstraction.Generation.DocumentInputPage page)
+  public int Given { get; }
+  public int Seen { get; }
+  public long Tokens { get; }
+  public void Add(Idrak.Abstraction.Generation.DocumentInputPage page, long tokens = 0)
+  public void LeaveOut(Idrak.Abstraction.Generation.DocumentInputPage page, string why)
+
+public sealed class Idrak.Abstraction.Generation.DocumentInputException : System.InvalidOperationException
+  public DocumentInputException(string reason, string message, int fitting = 0)
+  public const string NothingToRead = "nothing-to-read"
+  public const string OverContext = "over-context"
+  public const string OverLimit = "over-limit"
+  public int Fitting { get; }
+  public string Reason { get; }
+
+public static class Idrak.Abstraction.Generation.DocumentInputModes
+  public const string Auto = "auto"
+  public const string Both = "both"
+  public const string Images = "images"
+  public const string Text = "text"
+  public static Idrak.Abstraction.Generation.IDocumentInputMode Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Generation.IDocumentInputMode? Default(string name)
+  public static Idrak.Abstraction.Generation.IDocumentInputMode? Find(System.ReadOnlySpan<char> name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Generation.IDocumentInputMode mode)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
+
+public sealed record Idrak.Abstraction.Generation.DocumentInputNote : System.IEquatable<Idrak.Abstraction.Generation.DocumentInputNote>
+  public DocumentInputNote(string Kind, string Detail, int Count, System.Collections.Generic.IReadOnlyList<int> Pages)
+  public System.Collections.Generic.IReadOnlyList<int> Pages { get; init; }
+  public int Count { get; init; }
+  public override string ToString()
+  public string Detail { get; init; }
+  public string Kind { get; init; }
+
+public sealed record Idrak.Abstraction.Generation.DocumentInputOptions : System.IEquatable<Idrak.Abstraction.Generation.DocumentInputOptions>
+  public DocumentInputOptions()
+  public Idrak.Abstraction.Data.DocumentDrawOptions Draw { get; init; }
+  public Idrak.Abstraction.Data.DocumentOptions Document { get; init; }
+  public Idrak.Abstraction.Generation.DocumentOverLimit OverLimit { get; init; }
+  public bool ReadsPictures { get; init; }
+  public const long DefaultMaxPagePixels = 33554432
+  public const string AnswerTokensVariable = "IDRAK_DOCUMENT_INPUT_ANSWER_TOKENS"
+  public const string ColourVariable = "IDRAK_DOCUMENT_INPUT_COLOUR"
+  public const string DefaultHeading = "[{name}, page {page} of {pages}]"
+  public const string HeadingVariable = "IDRAK_DOCUMENT_INPUT_HEADING"
+  public const string ImageFormatVariable = "IDRAK_DOCUMENT_INPUT_FORMAT"
+  public const string LongestSideVariable = "IDRAK_DOCUMENT_INPUT_LONGEST_SIDE"
+  public const string MaxCharactersVariable = "IDRAK_DOCUMENT_INPUT_MAX_CHARACTERS"
+  public const string MaxContextVariable = "IDRAK_DOCUMENT_INPUT_MAX_CONTEXT"
+  public const string MaxPagePixelsVariable = "IDRAK_DOCUMENT_INPUT_MAX_PAGE_PIXELS"
+  public const string MaxPagesVariable = "IDRAK_DOCUMENT_INPUT_MAX_PAGES"
+  public const string MaxSecondsVariable = "IDRAK_DOCUMENT_INPUT_MAX_SECONDS"
+  public const string MaxTotalPixelsVariable = "IDRAK_DOCUMENT_INPUT_MAX_TOTAL_PIXELS"
+  public const string MaxUnmappedVariable = "IDRAK_DOCUMENT_INPUT_MAX_UNMAPPED"
+  public const string MinCharactersVariable = "IDRAK_DOCUMENT_INPUT_MIN_CHARACTERS"
+  public const string ModeVariable = "IDRAK_DOCUMENT_INPUT"
+  public const string OverLimitVariable = "IDRAK_DOCUMENT_INPUT_OVER_LIMIT"
+  public const string PictureShareVariable = "IDRAK_DOCUMENT_INPUT_PICTURE_SHARE"
+  public float MaxUnmapped { get; init; }
+  public float PictureShare { get; init; }
+  public int MaxContext { get; init; }
+  public int MaxPages { get; init; }
+  public int MaxSeconds { get; init; }
+  public int MinCharacters { get; init; }
+  public int? AnswerTokens { get; init; }
+  public int? LongestSide { get; init; }
+  public long MaxCharacters { get; init; }
+  public long MaxPagePixels { get; init; }
+  public long MaxTotalPixels { get; init; }
+  public string ImageFormat { get; init; }
+  public string Mode { get; init; }
+  public string? Heading { get; init; }
+  public string? Pages { get; init; }
+
+public sealed class Idrak.Abstraction.Generation.DocumentInputPage
+  public Idrak.Abstraction.Data.ImageData? Picture { get; }
+  public Idrak.Abstraction.Generation.ChatImage? Image { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentIssue> Notes { get; }
+  public bool LeftOut { get; }
+  public const string ChoiceNote = "choice"
+  public const string LeftOutNote = "left-out"
+  public const string LimitedNote = "limited"
+  public float Dpi { get; }
+  public float Height { get; }
+  public float Width { get; }
+  public int Characters { get; }
+  public int Index { get; }
+  public int Number { get; }
+  public string? Label { get; }
+  public string? Text { get; }
+
+public readonly record struct Idrak.Abstraction.Generation.DocumentInputProgress : System.IEquatable<Idrak.Abstraction.Generation.DocumentInputProgress>
+  public DocumentInputProgress(string Name, int Done, long Total)
+  public int Done { get; init; }
+  public long Total { get; init; }
+  public string Name { get; init; }
+
+public sealed record Idrak.Abstraction.Generation.DocumentInputReport : System.IEquatable<Idrak.Abstraction.Generation.DocumentInputReport>
+  public DocumentInputReport(string Name, string Format, int PageCount, System.Collections.Generic.IReadOnlyList<int> TextPages, System.Collections.Generic.IReadOnlyList<int> ImagePages, System.Collections.Generic.IReadOnlyList<int> LeftOut, long Characters, long Pixels, long Tokens, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.DocumentInputNote> Notes)
+  public System.Collections.Generic.IEnumerable<string> Lines()
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.DocumentInputNote> Notes { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> ImagePages { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> LeftOut { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> TextPages { get; init; }
+  public System.Text.Json.Nodes.JsonObject ToJson()
+  public int Given { get; }
+  public int PageCount { get; init; }
+  public long Characters { get; init; }
+  public long Pixels { get; init; }
+  public long Tokens { get; init; }
+  public string Format { get; init; }
+  public string Name { get; init; }
+  public string Summary()
+
+public sealed record Idrak.Abstraction.Generation.DocumentInputSetting : System.IEquatable<Idrak.Abstraction.Generation.DocumentInputSetting>
+  public DocumentInputSetting(string Name, string Summary, System.Func<Idrak.Abstraction.Generation.DocumentInputOptions, string, Idrak.Abstraction.Generation.DocumentInputOptions> Set, System.Func<Idrak.Abstraction.Generation.DocumentInputOptions, string> Get, bool FromRequest = true, System.Func<Idrak.Abstraction.Generation.DocumentInputOptions, long>? Bound = null)
+  public System.Func<Idrak.Abstraction.Generation.DocumentInputOptions, long>? Bound { get; init; }
+  public System.Func<Idrak.Abstraction.Generation.DocumentInputOptions, string, Idrak.Abstraction.Generation.DocumentInputOptions> Set { get; init; }
+  public System.Func<Idrak.Abstraction.Generation.DocumentInputOptions, string> Get { get; init; }
+  public bool FromRequest { get; init; }
+  public string Name { get; init; }
+  public string Summary { get; init; }
+
+public static class Idrak.Abstraction.Generation.DocumentInputSettings
+  public static Idrak.Abstraction.Generation.DocumentInputOptions With(Idrak.Abstraction.Generation.DocumentInputOptions options, string name, string value)
+  public static Idrak.Abstraction.Generation.DocumentInputOptions WithRequest(Idrak.Abstraction.Generation.DocumentInputOptions options, string name, string value)
+  public static Idrak.Abstraction.Generation.DocumentInputSetting? Find(string name)
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.DocumentInputSetting> All { get; }
+  public static System.Collections.Generic.IReadOnlyList<string> Names { get; }
+  public static string Describe()
+
+public enum Idrak.Abstraction.Generation.DocumentOverLimit : byte
+  LeaveOut = 1
+  Refuse = 0
+
+public readonly record struct Idrak.Abstraction.Generation.DocumentPageContent : System.IEquatable<Idrak.Abstraction.Generation.DocumentPageContent>
+  public DocumentPageContent(int Letters, int Unmapped, int Pictures, bool Drawn, float PictureShare)
+  public bool Drawn { get; init; }
+  public float PictureShare { get; init; }
+  public float UnmappedShare { get; }
+  public int Letters { get; init; }
+  public int Pictures { get; init; }
+  public int Unmapped { get; init; }
+  public static Idrak.Abstraction.Generation.DocumentPageContent Of(Idrak.Abstraction.Data.DocumentPage page)
+
+public static class Idrak.Abstraction.Generation.DocumentPageRanges
+  public static System.Collections.Generic.IReadOnlyList<(int, int)> Parse(string? text, int pageCount)
+  public static string Format(System.Collections.Generic.IEnumerable<int> pages)
+  public static string? Checked(string? text)
+
 public sealed record Idrak.Abstraction.Generation.EncoderDecoderSpec : System.IEquatable<Idrak.Abstraction.Generation.EncoderDecoderSpec>
   public EncoderDecoderSpec(Idrak.Abstraction.Generation.DecoderSpec Decoder, System.Text.Json.Nodes.JsonObject Encoder)
   public Idrak.Abstraction.Generation.DecoderSpec Decoder { get; init; }
@@ -6112,6 +6334,7 @@ public interface Idrak.Abstraction.Generation.IBinaryPartKind : Idrak.Abstractio
 public interface Idrak.Abstraction.Generation.IChatModel
   public (default) Idrak.Abstraction.Generation.SamplingSettings? RecommendedSampling { get; }
   public (default) System.Collections.Generic.IReadOnlySet<string> PartKinds { get; }
+  public (default) System.Threading.Tasks.ValueTask<Idrak.Abstraction.Generation.ChatPromptSize?> PromptSizeAsync(Idrak.Abstraction.Generation.ChatRequest request, System.Threading.CancellationToken cancellationToken = default)
   public System.Collections.Generic.IAsyncEnumerable<Idrak.Abstraction.Generation.ChatChunk> StreamAsync(Idrak.Abstraction.Generation.ChatRequest request, System.Threading.CancellationToken cancellationToken = default)
 
 public interface Idrak.Abstraction.Generation.IChatPartKind : Idrak.Abstraction.IKind
@@ -6152,6 +6375,10 @@ public interface Idrak.Abstraction.Generation.IDecodingStep : System.IDisposable
 public interface Idrak.Abstraction.Generation.IDescribedModel
   public Idrak.Abstraction.Generation.DecoderSpec Spec { get; }
   public string Architecture { get; }
+
+public interface Idrak.Abstraction.Generation.IDocumentInputMode : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Data.DocumentParts Parts { get; }
+  public Idrak.Abstraction.Generation.DocumentInputChoice Choose(Idrak.Abstraction.Generation.DocumentPageContent content, Idrak.Abstraction.Generation.DocumentInputOptions options)
 
 public interface Idrak.Abstraction.Generation.IDraftModel
   public Idrak.Abstraction.Generation.IDraftSession StartDraft(System.Collections.Generic.IReadOnlyList<int> prompt, Idrak.Abstraction.Generation.GenerationOptions options)

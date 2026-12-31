@@ -27,6 +27,10 @@ internal sealed class RunCommand : Command
         and the CPU's when the model is split; with --json, a "bus" object).
         --image gives a vision-language model (Gemma 3 4B and larger) images, before the prompt's text; --audio gives an
         audio-language model sounds (its audio family a plug-in, -P), after the images.
+        --document gives any chat model a document (a PDF): its text page by page, and for a model that reads images the
+        picture of each page without a usable text layer (a scan). What was given of it, what was left out and why goes
+        to the error output (with --json, to "documents"); a document that does not fit the context window is refused,
+        saying which pages do.
         An encoder-decoder (a folder whose architecture a plug-in registers as one) answers its source text
         directly, without a chat template: the generation settings sample its answer (--temperature 0: greedy), or
         --beams N searches N beams; images, sounds, --system, --tools, --mcp and --schema are for chat models.
@@ -36,12 +40,12 @@ internal sealed class RunCommand : Command
           -o, --out FILE         also write the answer (with --json, the JSON document) to FILE as UTF-8 without a BOM,
                                  whatever the console's code page (Arabic stays readable when a shell would garble it)
               --image FILE       an image for the model to read (PNG, JPEG, BMP, PPM/PGM; repeatable), turned upright
-                                 by its EXIF orientation
+                                 by its EXIF orientation; a document (PDF) gives the pictures of its pages
               --grayscale        turn the images grey first (some OCR fine-tunes ask for it; an alias can keep it);
                                  the same as the grayscale image transform first
               --audio FILE       a sound for an audio-language model to hear (WAV, FLAC, MP3, ...: its family decodes
                                  it; repeatable)
-        """ + "\n" + ModelChoices.ImageTransformHelp + "\n" + ModelChoices.VisionOptionHelp + "\n" + """
+        """ + "\n" + DocumentInputs.Help + ModelChoices.ImageTransformHelp + "\n" + ModelChoices.VisionOptionHelp + "\n" + """
           -w, --weights FORMAT   int8, int4, bf16 or a registered packed format (default: auto)
           --head-weights F       the output head's format beside -w (bf16: the checkpoint's own scores and one
                                  vocabulary table for tied models, less memory than int8/int4 heads, slower)
@@ -62,6 +66,8 @@ internal sealed class RunCommand : Command
           idrak run qwen "Extract the name and age: Sara is 31." --schema person.json
           idrak run google/gemma-3-4b-it --image scan.jpg --grayscale "Extract the text of this page." -j -o page.json
           idrak run ocr --image scan.jpg --image-transform grayscale,max_width=1024,contrast=1.5 -j
+          idrak run qwen --document report.pdf "Summarize the report." --context 16384
+          idrak run ocr --image scan.pdf --pages 2 --document-option dpi=200 "Extract the text of this page."
           idrak run ./encoder-decoder "translate English to German: The house is wonderful." --beams 4
 
         Gap: the library has no JSON-schema constrained sampling yet (a logits processor), so
@@ -70,7 +76,7 @@ internal sealed class RunCommand : Command
         """;
 
     public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions, ModelChoices.DeviceLayersOption, ModelChoices.MoeExpertsOption, ModelChoices.DtypeOption, .. GenerationSettings.ValueOptions, "--input", "--schema", "--mcp", "--mcp-token", "--image", "--audio", ModelChoices.ImageTransformOption, "--out", ModelChoices.VisionOption,
-        Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption];
+        Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption, DocumentInputs.DocumentOption, .. DocumentInputs.SettingOptions];
 
     public override IReadOnlyCollection<string> Flags => [.. GenerationSettings.Flags, "--grayscale"];
 
@@ -82,8 +88,9 @@ internal sealed class RunCommand : Command
         string name = context.Argument(0, "MODEL (a Hugging Face id, a folder, a .gguf file or an alias)");
         string prompt = PromptInput.Read(context, 1);
         string? outFile = context.Option("--out");
-        var images = ImageInputs.Read(context.Options("--image"));
+        using var pictures = new PictureInputs(context, context.Options("--image"));     // images, and documents as their pages' pictures
         var sounds = AudioInputs.Read(context.Options("--audio"));
+        using var documents = DocumentInputs.Open(context.Options(DocumentInputs.DocumentOption), DocumentInputs.Options(context));
         var settings = GenerationSettings.From(context);
 
         // An encoder-decoder (its architecture registered in PretrainedSeq2Seq) answers its source text; anything else is a chat model.
@@ -91,7 +98,8 @@ internal sealed class RunCommand : Command
         string folder = ModelChoices.Resolve(context, choice.Model);
         if (Seq2SeqRun.Architecture(folder) is { } architecture)
         {
-            return Seq2SeqRun.Run(context, choice, folder, architecture, prompt, settings, outFile);
+            // It reads its source text alone: a document's text follows the prompt, without headings.
+            return Seq2SeqRun.Run(context, choice, folder, architecture, string.Join("\n\n", [prompt, .. documents.Select(d => DocumentInputs.Text(context, d))]), settings, outFile);
         }
 
         if (Seq2SeqRun.Beams(context).Beams > 1)
@@ -108,7 +116,7 @@ internal sealed class RunCommand : Command
         }
 
         using var loaded = LoadedChat.Load(context, name, settings, choice);
-        if (images.Count > 0)
+        if (pictures.Any)
         {
             loaded.RequireImages("--image");
         }
@@ -124,13 +132,25 @@ internal sealed class RunCommand : Command
             messages.Add(new ChatMessage("system", system));
         }
 
-        messages.Add(images.Count + sounds.Count == 0 ? new ChatMessage("user", prompt) : new ChatMessage("user", [.. images, .. sounds, new ChatText(prompt)]));
+        using var interrupt = new Interrupt(context);           // the first Ctrl+C (or --timeout) stops after the current page or token
+        IReadOnlyList<DocumentInputContent> contents;
+        try
+        {
+            var around = new ChatRequest([.. messages, new ChatMessage("user", [.. pictures.Images, .. sounds, new ChatText(prompt)])], loaded.Registry?.Definitions, settings.Think, settings.ToOptions(loaded.Context));
+            contents = DocumentInputs.Read(context, [.. pictures.Documents, .. loaded.Reading(documents)], loaded.Chat, around, interrupt.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return Stopped(context, interrupt);
+        }
+
+        ChatPart[] parts = [.. pictures.Parts(contents), .. contents.Skip(pictures.Documents.Count).SelectMany(c => c.Parts), .. sounds];
+        messages.Add(parts.Length == 0 ? new ChatMessage("user", prompt) : new ChatMessage("user", [.. parts, new ChatText(prompt)]));
         var responder = new ChatResponder(loaded.Chat, loaded.Registry)
         {
             Stream = context.Json ? null : context.Output,
             ThinkingStream = context.Verbose && !context.Json ? context.ErrorOutput : null,
         };
-        using var interrupt = new Interrupt(context);           // the first Ctrl+C (or --timeout) stops after the current token
         if (context.Verbose)
         {
             ComputeResources.ResetPeakMemoryUsage(loaded.Model.Device);  // -v: the peak of answering (the breakdown's activations), not of loading
@@ -145,8 +165,7 @@ internal sealed class RunCommand : Command
         }
         catch (OperationCanceledException)
         {
-            context.Error(interrupt.TimedOut ? $"stopped: --timeout {Units.Duration(context.Timeout!.Value)} ran out" : "stopped");
-            return ExitCodes.Failed;
+            return Stopped(context, interrupt);
         }
 
         var traffic = Idrak.Abstraction.Devices.OffloadTraffic.Read().Since(trafficBefore);
@@ -177,7 +196,12 @@ internal sealed class RunCommand : Command
             ["device"] = context.Device.ToString(),
             ["text"] = answer.Message.Content,
         };
-        if (images.Count > 0)
+        if (contents.Count > 0)
+        {
+            json["documents"] = new JsonArray([.. contents.Select(c => (JsonNode)c.Report.ToJson())]);
+        }
+
+        if (pictures.Any)
         {
             json["images"] = new JsonArray([.. context.Options("--image").Select(p => (JsonNode)p)]);
             json["grayscale"] = loaded.Choice.Grayscale;
@@ -237,6 +261,12 @@ internal sealed class RunCommand : Command
         context.WriteJson(json);
         WriteOut(context, outFile, answer.Message.Content, json);
         return ExitCodes.Ok;
+    }
+
+    private static int Stopped(CommandContext context, Interrupt interrupt)
+    {
+        context.Error(interrupt.TimedOut ? $"stopped: --timeout {Units.Duration(context.Timeout!.Value)} ran out" : "stopped");
+        return ExitCodes.Failed;
     }
 
     // --out FILE: the answer's text (or, with --json, the document printed) as UTF-8 without a BOM, so a shell that

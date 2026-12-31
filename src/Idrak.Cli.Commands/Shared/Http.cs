@@ -46,7 +46,9 @@ internal static class Http
     {
         var http = new HttpClient(new Guard(context, offline: false, wholeCommand: perCall is null) { InnerHandler = new SocketsHttpHandler() })
         {
-            Timeout = context.Timeout ?? perCall ?? Timeout.InfiniteTimeSpan,
+            // The command's whole time is one timer (TimeoutToken, in Guard and StopAtTimeout): a second one here, as long, could
+            // end first, and the command would not say that --timeout ran out.
+            Timeout = perCall is { } each ? context.Timeout ?? each : Timeout.InfiniteTimeSpan,
         };
         if (perCall is null)
         {

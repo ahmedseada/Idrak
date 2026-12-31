@@ -33,14 +33,14 @@ internal sealed class ChatEngineModel(GenerativeModelBuilder settings, Func<Devi
         _loadedSampling = generator.RecommendedSampling;
         if (settings.ImageReader is null && settings.PartReader is null)
         {
-            return new ChatGenerator(generator, settings.ChatTemplate);
+            return _loaded = new ChatGenerator(generator, settings.ChatTemplate);
         }
 
         ChatImages? images = null;
         try
         {
             images = settings.ImageReader?.Invoke(generator);
-            return new ChatGenerator(generator, settings.ChatTemplate) { Images = images, Parts = settings.PartReader?.Invoke(generator) ?? [] };
+            return _loaded = new ChatGenerator(generator, settings.ChatTemplate) { Images = images, Parts = settings.PartReader?.Invoke(generator) ?? [] };
         }
         catch
         {
@@ -56,6 +56,7 @@ internal sealed class ChatEngineModel(GenerativeModelBuilder settings, Func<Devi
 
     public override void UnloadCopy(ChatGenerator copy)
     {
+        Interlocked.CompareExchange(ref _loaded, null, copy);
         copy.Images?.Owner?.Dispose();
         foreach (var part in copy.Parts)
         {
@@ -91,6 +92,32 @@ internal sealed class ChatEngineModel(GenerativeModelBuilder settings, Func<Devi
     }
 
     private IReadOnlySet<string>? _partKinds;
+
+    /// <summary>
+    /// The prompt's size, measured on the last loaded copy without taking it from the answer it may be giving (rendering,
+    /// tokenizing and an encoder's token counts touch neither its cache nor the device); a copy is loaded when none is.
+    /// </summary>
+    public async ValueTask<ChatPromptSize?> PromptSizeAsync(ChatRequest request, CancellationToken cancellationToken = default)
+    {
+        ChatParts.ThrowIfUnsupported(this, request, Name);
+        if (_loaded is { } copy)
+        {
+            try
+            {
+                return copy.PromptSize(request);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Unloaded while it was measured: a copy of one's own then.
+            }
+        }
+
+        using var lease = await Host.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        return lease.Copy.PromptSize(request);
+    }
+
+    // The last loaded copy still loaded, for measuring.
+    private volatile ChatGenerator? _loaded;
 
     public async IAsyncEnumerable<ChatChunk> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {

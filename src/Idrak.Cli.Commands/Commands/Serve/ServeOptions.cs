@@ -102,6 +102,12 @@ internal sealed record ServeSettings(string Host, int Port, string? ApiKey, IRea
     /// <summary>The most images one request may hold (--max-images).</summary>
     public int MaxImages { get; init; } = ServeOptions.DefaultMaxImages;
 
+    /// <summary>The most documents one request may hold (--max-documents, <see cref="ServeOptions.MaxDocumentsVariable"/>; 0: none are taken).</summary>
+    public int MaxDocuments { get; init; } = ServeOptions.DefaultMaxDocuments;
+
+    /// <summary>How the server reads documents, KEY=VALUE over its defaults (--document-option): the limits a request may only lower among them.</summary>
+    public IReadOnlyList<string> DocumentOptions { get; init; } = [];
+
     /// <summary>Whether image_url parts may give http(s) addresses the server downloads (--allow-image-urls).</summary>
     public bool AllowImageUrls { get; init; }
 
@@ -146,7 +152,7 @@ internal static class ServeOptions
 
     /// <summary>The options of serve and ui (besides the model options).</summary>
     public static readonly string[] ValueOptions = ["--host", "--port", "--api-key", "--cors", "--control-origins", "--max-concurrency", "--keep-alive", "--log-requests",
-        "--max-request-mb", "--max-images", ModelChoices.VisionOption, ModelChoices.ImageTransformOption, Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption];
+        "--max-request-mb", "--max-images", MaxDocumentsOption, DocumentInputs.SettingOption, ModelChoices.VisionOption, ModelChoices.ImageTransformOption, Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption];
 
     /// <summary>The flags of serve and ui.</summary>
     public static readonly string[] Flags = ["--metrics", "--log-content", "--grayscale", "--allow-image-urls", "--allow-private-image-urls", "--refuse-proxied-image-urls", "--require-key", "--any-content-type"];
@@ -174,6 +180,15 @@ internal static class ServeOptions
 
     /// <summary>The most images in one request when --max-images is not given.</summary>
     public const int DefaultMaxImages = 8;
+
+    /// <summary>The option giving the most documents one request may hold.</summary>
+    public const string MaxDocumentsOption = "--max-documents";
+
+    /// <summary>The environment variable giving them when <see cref="MaxDocumentsOption"/> is not given.</summary>
+    public const string MaxDocumentsVariable = "IDRAK_SERVE_MAX_DOCUMENTS";
+
+    /// <summary>The most documents in one request when neither gives them.</summary>
+    public const int DefaultMaxDocuments = 4;
 
     /// <summary>How long the server waits for one http(s) image URL (--allow-image-urls).</summary>
     public static readonly TimeSpan ImageUrlTimeout = TimeSpan.FromSeconds(30);
@@ -244,6 +259,18 @@ internal static class ServeOptions
             throw new UsageException("--max-images must be 0 (no images) or more.");
         }
 
+        int documents = context.Option(MaxDocumentsOption) is not null ? context.IntOption(MaxDocumentsOption, DefaultMaxDocuments)
+            : Environment.GetEnvironmentVariable(MaxDocumentsVariable) is not { Length: > 0 } given ? DefaultMaxDocuments
+            : int.TryParse(given.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int most) ? most
+            : throw new UsageException($"{MaxDocumentsVariable} must be a whole number, not '{given}'.");
+        if (documents < 0)
+        {
+            throw new UsageException($"{(context.Option(MaxDocumentsOption) is not null ? MaxDocumentsOption : MaxDocumentsVariable)} must be 0 (no documents) or more.");
+        }
+
+        var documentOptions = context.Options(DocumentInputs.SettingOption);
+        _ = DocumentInputs.Over(new DocumentInputOptions(), documentOptions);       // a wrong one is refused before a server starts
+
         var (beams, penalty) = Seq2SeqRun.Beams(context);
 
         // An empty key would make the server look protected while an empty bearer matches it: refused, never taken.
@@ -267,6 +294,8 @@ internal static class ServeOptions
             RequestLog = context.Option("--log-requests"),
             MaxRequestBytes = requestMb * 1024L * 1024,
             MaxImages = images,
+            MaxDocuments = documents,
+            DocumentOptions = [.. documentOptions],
             AllowImageUrls = context.Flag("--allow-image-urls"),
             AllowPrivateImageUrls = Switch(context, "--allow-private-image-urls", PrivateImageUrlsVariable) && (context.Flag("--allow-image-urls")
                 ? true : context.Flag("--allow-private-image-urls") ? throw new UsageException("--allow-private-image-urls lets image URL downloads reach private addresses; "

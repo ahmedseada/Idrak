@@ -244,7 +244,8 @@ internal static partial class Messages
             "  /reset                البدء من جديد (يبقى موجه النظام)\n" +
             "  /save FILE            حفظ المحادثة (بصيغة JSON للمحادثات)؛ /load FILE: متابعة محادثة محفوظة\n" +
             "  /file FILE            إضافة محتوى ملف نصي إلى الرسالة التالية\n" +
-            "  /image FILE           إضافة صورة إلى الرسالة التالية (لنموذج يقرأ الصور واللغة)\n" +
+            "  /document FILE [PAGES]  إضافة مستند (PDF) إلى الرسالة التالية، مثل /document report.pdf 1-3\n" +
+            "  /image FILE           إضافة صورة إلى الرسالة التالية (لنموذج يقرأ الصور واللغة)؛ ومن المستند صور صفحاته\n" +
             "  /audio FILE           إضافة صوت إلى الرسالة التالية (لنموذج يسمع الصوت ويكتب اللغة)\n" +
             "  /stats                السرعة والرموز والسياق المستخدم والذاكرة\n" +
             "  /think on|off|default وضع التفكير\n" +
@@ -263,6 +264,8 @@ internal static partial class Messages
         ["No file {0}."] = "لا يوجد ملف {0}.",
         ["Loaded {0} messages from {1}."] = "حملت {0} رسالة من {1}.",
         ["{0} will be sent with the next message."] = "سيرسل الملف {0} مع الرسالة التالية.",
+        ["{0} will be sent with the next message (its pages: {1} of {2})."] = "سيرسل المستند {0} مع الرسالة التالية (صفحاته: {1} من {2}).",
+        ["The message was not sent and its documents were taken off; add them again with fewer pages: /document FILE 1-3"] = "لم ترسل الرسالة وأزيلت مستنداتها؛ أضفها من جديد بصفحات أقل: /document FILE 1-3",
         ["{0} needs a file name, e.g. {0} talk.json"] = "الأمر {0} يحتاج إلى اسم ملف، مثل {0} talk.json",
         ["Reasoning: {0}."] = "التفكير: {0}.",
         ["No tools; give an assembly with --tools FILE.dll."] = "لا توجد أدوات؛ أعط مكتبة بالخيار --tools FILE.dll.",

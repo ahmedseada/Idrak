@@ -88,6 +88,17 @@ internal static class EnvironmentVariables
     // and gives them their size from the resolution DocumentDrawOptions reads; its options win.
     private static readonly string[] DocumentWriteCommands = [.. DocumentCommands, "data synth"];
 
+    // Read by DocumentInputOptions (Idrak.Abstraction), wherever a document is given to a model: the commands that take one
+    // where an image or a text goes. They open and draw it with the documents' own reading and drawing options too (Given).
+    private static readonly string[] DocumentServeCommands = ["serve", "ui"];
+    private static readonly string[] DocumentInputCommands = ["run", "chat", "predict", .. DocumentServeCommands];
+
+    // The table with the commands that give documents to a model added to the rows of the options documents are opened
+    // (DocumentOptions) and drawn (DocumentDrawOptions) with.
+    private static IReadOnlyList<Variable> Given(IReadOnlyList<Variable> table) =>
+        [.. table.Select(v => v.Group == Documents && (v.Meaning.Contains("DocumentOptions.", StringComparison.Ordinal) || v.Meaning.Contains("DocumentDrawOptions.", StringComparison.Ordinal))
+            ? v with { Commands = [.. v.Commands.Union(DocumentInputCommands)] } : v)];
+
     // The documents bench's own settings (BenchDocumentsCommand), each under its option.
     private static readonly string[] DocumentBenchCommands = ["bench documents"];
 
@@ -125,7 +136,7 @@ internal static class EnvironmentVariables
     private static readonly string[] ClusterUi = ["cluster ui", "cluster sim"];
 
     /// <summary>The table, in listing order.</summary>
-    public static IReadOnlyList<Variable> All { get; } =
+    public static IReadOnlyList<Variable> All { get; } = Given(
     [
         new("IDRAK_DISABLE_CUDA", Devices, "not set", "1 or true: CUDA devices are not looked for (the backend reports itself disabled)", OnDevice),
         new("IDRAK_DISABLE_VULKAN", Devices, "not set", "1 or true: Vulkan devices are not looked for", OnDevice),
@@ -319,6 +330,7 @@ internal static class EnvironmentVariables
         new("IDRAK_SERVE_CONTROL_ORIGINS", Tool, "none", "Browser origins (comma-separated, * for any) whose pages may call serve's control endpoints (POST /idrak/load, /idrak/unload, /idrak/stop) when --control-origins is not given; the server's own page and the origins --cors names may always", ["serve", "ui"]),
         new("IDRAK_SERVE_REFUSE_PROXIED_IMAGE_URLS", Tool, "0", "1, true, on or yes: serve and ui refuse every image URL a proxy would carry (--refuse-proxied-image-urls); 0: an https one goes through a tunnel to the address checked, a plain http one through a proxy is refused", ["serve", "ui"]),
         new("IDRAK_SERVE_PRIVATE_IMAGE_URLS", Tool, "0", "1, true, on or yes: with --allow-image-urls, image downloads may reach loopback, link-local, private, multicast and reserved addresses (--allow-private-image-urls); 0: refused, a 400 naming the URL", ["serve", "ui"]),
+        new("IDRAK_SERVE_MAX_DOCUMENTS", Tool, "4", "The most documents (PDF, or any registered format) one request to serve or ui may hold when --max-documents is not given; 0: none are taken", ["serve", "ui"]),
         new("IDRAK_SERVE_ANY_CONTENT_TYPE", Tool, "0", "1, true, on or yes: serve's JSON routes read a body whatever its Content-Type says (--any-content-type); 0: another declared type is a 415", ["serve", "ui"]),
         new("IDRAK_PROGRESS", Tool, "console on a terminal, else none", "The progress reporter: console (one line redrawn in place), plain (a line at intervals), json (a JSON object a line) or quiet; also read by ProgressReporters.Start in the library (an app's choice wins)", [Every]),
         new("IDRAK_PLUGIN_PACKAGES", Tool, "text,vision,audio,reinforcement,imaging", "The plug-in packages the tool registers at startup: none, or a comma list of text, vision, audio, reinforcement and imaging (Idrak.Text.Plugins, Idrak.Vision.Plugins, Idrak.Audio.Plugins, Idrak.Reinforcement.Plugins, Idrak.Imaging.Plugins); -P plug-ins load either way", [Every]),
@@ -577,6 +589,22 @@ internal static class EnvironmentVariables
         new("IDRAK_DOCUMENT_SIGNATURE_INHIBIT_ANY_POLICY", Documents, "off", "on: anyPolicy in a signer's path's certificates is not taken as every policy (SignatureCheckOptions.InhibitAnyPolicy)", DocumentCommands),
         new("IDRAK_DOCUMENT_SIGNATURE_GRACE", Documents, "0", "How long past its next update a revocation list or an OCSP response is still fresh, seconds or a number with s, m, h or d (0 to 3650 days); stale data is fetched again online, else a signature check's revocation step says not checked (stale) (SignatureCheckOptions.FreshnessGrace)", DocumentCommands),
         new("IDRAK_DOCUMENT_SIGNATURE_NAME_CHECKS", Documents, "1048576", "The most name comparisons a signer's path's name constraints may ask for, 1 to 1073741824: a path asking for more fails a signature check's chain step (SignatureCheckOptions.MaxNameConstraintChecks)", DocumentCommands),
+        new("IDRAK_DOCUMENT_INPUT", Documents, "auto", "What a model is given of a document's pages: auto (the text layer, or the picture of a page without one that can be trusted), text, images, both or a registered mode (DocumentInputOptions.Mode; --document-as wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MAX_PAGES", Documents, "no limit (serve: 100)", "The most pages of a request's documents (0: no limit); one with more is refused, or cut as IDRAK_DOCUMENT_INPUT_OVER_LIMIT says (DocumentInputOptions.MaxPages; --document-option max_pages= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MAX_CHARACTERS", Documents, "no limit (serve: 2000000)", "The most characters of a request's documents (0: no limit; DocumentInputOptions.MaxCharacters; --document-option max_characters= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MAX_PAGE_PIXELS", Documents, "33554432 (32 Mi)", "The most pixels one page's picture is drawn with (0: no limit); a larger page is drawn at a lower resolution, which is said (DocumentInputOptions.MaxPagePixels; --document-option max_page_pixels= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MAX_TOTAL_PIXELS", Documents, "no limit (serve: 268435456, 256 Mi)", "The most pixels of a request's page pictures together, checked before each is drawn (0: no limit; DocumentInputOptions.MaxTotalPixels; --document-option max_total_pixels= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MAX_SECONDS", Documents, "no limit (serve: 60)", "The most seconds a request's documents may take to open, read and draw, 0 (no limit) to 86400 (DocumentInputOptions.MaxSeconds; --document-option max_seconds= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_OVER_LIMIT", Documents, "refuse", "A document past a limit or the context window: refuse (saying how many pages fit) or leave-out (the pages that fit are given, the others left out and said; DocumentInputOptions.OverLimit; --document-option over_limit= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_LONGEST_SIDE", Documents, "not set (IDRAK_DOCUMENT_DPI's resolution)", "The pixels of a page picture's longest side, 1 to 1048576: a model's own image size (DocumentInputOptions.LongestSide; --document-option longest_side= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_COLOUR", Documents, "rgb", "rgb or grey: the colour of the page pictures a model is given (DocumentInputOptions.Draw's Colour; --document-option colour= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_FORMAT", Documents, "png", "The image format the page pictures are encoded in: an ImageEncoders name (png: no loss; DocumentInputOptions.ImageFormat; --document-option format= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_HEADING", Documents, "[{name}, page {page} of {pages}]", "The line before each page, {name}, {page}, {pages} and {label} filled in; none: no line; unset, none before a page given as its picture alone (DocumentInputOptions.Heading; --document-option heading= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MIN_CHARACTERS", Documents, "32", "auto: the fewest letters of a text layer on a page pictures cover; with fewer the picture is given (DocumentInputOptions.MinCharacters; --document-option min_characters= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MAX_UNMAPPED", Documents, "0.1", "auto: the largest share, 0 to 1, of a page's characters that may stand for nothing; with more its text is not trusted and the picture is given (DocumentInputOptions.MaxUnmapped; --document-option max_unmapped= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_PICTURE_SHARE", Documents, "0.5", "auto: the share, 0 to 1, of a page that pictures or drawings must cover for a short text layer to be passed over (DocumentInputOptions.PictureShare; --document-option picture_share= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_ANSWER_TOKENS", Documents, "auto (the answer's own limit, at most an eighth of the window)", "The tokens of the context window kept for the answer when a document's pages are measured against it (DocumentInputOptions.AnswerTokens; --document-option answer_tokens= wins)", DocumentInputCommands),
+        new("IDRAK_DOCUMENT_INPUT_MAX_CONTEXT", Documents, "0, the request's own window (serve: the model's)", "The widest context window a server's request with documents may get when it gives none, grown to what its pages and answer need (DocumentInputOptions.MaxContext; --document-option max_context= wins)", DocumentServeCommands),
         new("IDRAK_CODE_FAMILIES", Code, "all registered", "The task families a code extraction runs (TaskFamilies names, separated by commas, or all)", CodeData),
         new("IDRAK_CODE_SKIPPED_FOLDERS", Code, ".git, .vs, .idea and the coding languages' build folders", "The folders a code extraction never reads (names separated by commas)", CodeData),
         new("IDRAK_CODE_MAX_FILE_BYTES", Code, "1048576", "The largest file a code extraction reads, in bytes (larger ones are often generated)", CodeData),
@@ -617,7 +645,7 @@ internal static class EnvironmentVariables
         new("NUGET_PACKAGES", Child, "the csharp environment's package folder", "Set for the csharp environment's commands when it has a package folder (IDRAK_CSHARP_PACKAGES)", ReinforcementRun),
         new("MSBUILDDISABLENODEREUSE", Child, "1", "Set for the csharp environment's commands unless node-reuse=true (build nodes end with their build)", ReinforcementRun),
         new("UseSharedCompilation", Child, "unset", "Set to false for the csharp environment's commands with build-server=false (each build compiles in its own process)", ReinforcementRun),
-    ];
+    ]);
 
     /// <summary>The variable named <paramref name="name"/>, or null.</summary>
     public static Variable? Find(string name) => All.FirstOrDefault(v => v.Name == name);

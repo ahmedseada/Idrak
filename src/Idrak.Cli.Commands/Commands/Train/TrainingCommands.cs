@@ -599,7 +599,8 @@ internal sealed class PredictCommand : Command
           MODEL   a model package (.ikm) written by idrak train or Predictor.Save; or an image model read through its
                   family: a folder (config.json with safetensors, or one .onnx file), a .safetensors or an .onnx file.
                   The family (ImageModelFamilies) and its decoder (DetectionDecoders) come from a plug-in: -P PLUGIN.dll
-          IMAGE   images, folders of images (searched with their subfolders) or patterns such as photos/*.png
+          IMAGE   images, folders of images (searched with their subfolders) or patterns such as photos/*.png; a
+                  document (PDF) named here or with -i gives an image model its pages drawn (report.pdf.page-3.png)
 
         Options:
           -i, --input FILE   rows with the training's feature columns (by name; a target column is ignored), or an image
@@ -616,6 +617,7 @@ internal sealed class PredictCommand : Command
               --weights FILE an image model: weights idrak train wrote (.ikw), read over the checkpoint's
               --batch N      an image model: at most N images at once (default: measured on the device; images whose
                              preprocessing gives the same size run together, as many as fit in half its free memory)
+        """ + "\n" + DocumentInputs.PagesHelp + DocumentInputs.SettingHelp + """
 
         Image models run their family's preprocessing (resize, crop, normalization) on each image. A family or a decoder
         no plug-in registered is refused with its registry's message. Tables follow --format (csv, md); -j gives JSON.
@@ -627,10 +629,12 @@ internal sealed class PredictCommand : Command
           idrak predict -P MyFamilies.dll ./detector street/*.jpg --threshold 0.4 -o boxes.csv
           idrak predict -P MyFamilies.dll ./detector street.jpg --decoder boxes-scores -j
           idrak predict -P MyFamilies.dll ./segmenter ./scans -o ./masks --format md
+          idrak predict -P MyFamilies.dll ./detector report.pdf --pages 1-3 --document-option dpi=200
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
-        ["--input", "--out", "--top", "--decoder", "--threshold", "--iou", "--max", "--weights", "--batch"];
+        ["--input", "--out", "--top", "--decoder", "--threshold", "--iou", "--max", "--weights", "--batch",
+            DocumentInputs.PagesOption, DocumentInputs.PasswordOption, DocumentInputs.SettingOption];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out" };
 
@@ -648,8 +652,10 @@ internal sealed class PredictCommand : Command
 
             try
             {
+                var (pages, drawn) = DocumentInputs.DrawPages(context, images);       // a document's pages, drawn, in its place
+                using var pageFiles = drawn;
                 using var imageModel = ImageModelFiles.Load(context, modelPath, context.Option("--weights"), trainable: false);
-                return ImagePredict.Run(context, modelPath, imageModel, images);
+                return ImagePredict.Run(context, modelPath, imageModel, pages);
             }
             catch (NotRegisteredException e)
             {
@@ -676,8 +682,10 @@ internal sealed class PredictCommand : Command
             // A detector, segmenter, backbone or line recognizer idrak train wrote: the image path, with the package's resize.
             try
             {
+                var (pages, drawn) = DocumentInputs.DrawPages(context, [.. context.Positional.Skip(1), .. context.Options("--input")]);
+                using var pageFiles = drawn;
                 using var imageModel = ImageModelFiles.FromPackage(package, meta!, context.Device);
-                return ImagePredict.Run(context, modelPath, imageModel, [.. context.Positional.Skip(1), .. context.Options("--input")]);
+                return ImagePredict.Run(context, modelPath, imageModel, pages);
             }
             catch (NotRegisteredException e)
             {
@@ -697,15 +705,18 @@ internal sealed class PredictCommand : Command
         // The inputs: rows by feature name, or images.
         List<JsonObject> rows;
         float[] features;
-        if ((string?)meta?["input"] == "images" || Directory.Exists(input) || ImageFiles.IsDecoded(input))
+        bool document = DocumentInputs.IsDocument(input);                      // its pages, drawn, are the images
+        var (drawnPages, drawnFolder) = document ? DocumentInputs.DrawPages(context, [input]) : ([], null);
+        using var drawnFiles = drawnFolder;
+        if ((string?)meta?["input"] == "images" || document || Directory.Exists(input) || ImageFiles.IsDecoded(input))
         {
-            var files = Directory.Exists(input) ? Directory.EnumerateFiles(input, "*", SearchOption.AllDirectories).Where(ImageFiles.IsDecoded).Order(StringComparer.Ordinal).ToList() : [input];
+            var files = document ? drawnPages : Directory.Exists(input) ? Directory.EnumerateFiles(input, "*", SearchOption.AllDirectories).Where(ImageFiles.IsDecoded).Order(StringComparer.Ordinal).ToList() : [input];
             if (builder.InputKind != InputKind.Image)
             {
                 throw new UsageException($"{modelPath} takes {builder.InputKind.ToString().ToLowerInvariant()} input, not images; give a CSV or JSON Lines file.");
             }
 
-            rows = [.. files.Select(f => new JsonObject { ["file"] = f })];
+            rows = [.. files.Select(f => new JsonObject { ["file"] = document ? Path.GetFileName(f) : f })];
             features = [.. Dataset.FromSource(new ImageFolderSource(files, shape[0], shape[1], shape[2])).Features];
         }
         else

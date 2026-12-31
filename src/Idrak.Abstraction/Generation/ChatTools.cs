@@ -43,6 +43,9 @@ public static class ChatTools
 
         public SamplingSettings? RecommendedSampling => model.RecommendedSampling;
 
+        public ValueTask<ChatPromptSize?> PromptSizeAsync(ChatRequest request, CancellationToken cancellationToken = default) =>
+            model.PromptSizeAsync(request with { Tools = tools.Definitions }, cancellationToken);
+
         public async IAsyncEnumerable<ChatChunk> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var messages = new List<ChatMessage>(request.Messages);

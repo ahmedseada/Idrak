@@ -101,6 +101,15 @@ public sealed record ChatChunk(ChatDelta Delta, bool Done = false, string? DoneR
     public int Generated { get; init; }
 }
 
+/// <summary>How much of the context window a request's prompt takes (<see cref="IChatModel.PromptSizeAsync"/>).</summary>
+/// <param name="Tokens">The prompt's tokens, its images' and other parts' included.</param>
+/// <param name="Context">The context window in tokens, as the request's options bound it.</param>
+public readonly record struct ChatPromptSize(int Tokens, int Context)
+{
+    /// <summary>The tokens left for the answer; less than 1 when the prompt does not fit whole.</summary>
+    public int Left => Context - Tokens;
+}
+
 /// <summary>Anything that answers chat requests: <c>ChatGenerator</c>, a model hosted by the inference engine, or <c>FakeChatModel</c> in tests.</summary>
 public interface IChatModel
 {
@@ -119,6 +128,15 @@ public interface IChatModel
     /// <see cref="SamplingSettings.Resolve"/>. A model that forwards to another returns the inner model's.
     /// </summary>
     SamplingSettings? RecommendedSampling => null;
+
+    /// <summary>
+    /// The size of <paramref name="request"/>'s prompt against the model's context window, measured without answering it, so
+    /// an app can say what does not fit before a prompt is cut (a document's pages, <see cref="ChatDocuments"/>); null when the
+    /// model does not know (the default). A model that forwards to another returns the inner model's. Loads a model that
+    /// is not loaded yet.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A message part whose kind is not in <see cref="PartKinds"/>.</exception>
+    ValueTask<ChatPromptSize?> PromptSizeAsync(ChatRequest request, CancellationToken cancellationToken = default) => default;
 
     /// <summary>
     /// Streams the reply to <paramref name="request"/>; the last chunk has <see cref="ChatChunk.Done"/> set and carries the

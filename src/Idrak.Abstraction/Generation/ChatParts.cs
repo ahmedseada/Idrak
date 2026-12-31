@@ -62,6 +62,9 @@ public sealed record ChatImage : ChatPart
     /// <summary>The encoded bytes, as received.</summary>
     public ReadOnlyMemory<byte> Data => _data;
 
+    // The image's own array, for a part that shares it (ChatDocument.FromImage): never written to.
+    internal byte[] Bytes => _data;
+
     /// <summary>
     /// The media type ("image/png"): as given, else read from the bytes' signature (PNG, JPEG, GIF, BMP, WebP, TIFF); null
     /// when neither says.
@@ -231,6 +234,7 @@ public sealed record BinaryPartRecordKeys(string List, string Marker, string? In
 /// <list type="bullet">
 /// <item>"text" (<see cref="ChatText"/>): <c>{"type": "text", "text": "…"}</c>.</item>
 /// <item>"image" (<see cref="ChatImage"/>): <c>{"type": "image", "media_type": "image/png", "data": "&lt;base64&gt;"}</c>.</item>
+/// <item>"document" (<see cref="ChatDocument"/>): <c>{"type": "document", "name": "report.pdf", "media_type": "application/pdf", "data": "&lt;base64&gt;"}</c>.</item>
 /// <item>"audio" (Idrak.Audio's <c>ChatAudio</c>, registered by that package when the application ships it):
 /// <c>{"type": "audio", "media_type": "audio/wav", "data": "&lt;base64&gt;"}</c>.</item>
 /// </list>
@@ -245,6 +249,12 @@ public static class ChatParts
 
     /// <summary>The kind of image parts.</summary>
     public const string Image = "image";
+
+    /// <summary>
+    /// The kind of document parts (<see cref="ChatDocument"/>): no model takes one as it is; <see cref="ChatDocuments.ExpandAsync"/>
+    /// puts its pages' text and pictures in its place.
+    /// </summary>
+    public const string Document = "document";
 
     /// <summary>The kind of audio parts (Idrak.Audio's <c>ChatAudio</c>; a library default only when that package is shipped).</summary>
     public const string Audio = "audio";
@@ -261,6 +271,7 @@ public static class ChatParts
         var table = new KindTable<IChatPartKind>(nameof(ChatParts), "Chat part kind", "add it with ChatParts.Register", Guard, StringComparer.Ordinal);
         table.RegisterDefault(new TextKind());
         table.RegisterDefault(new ImageKind());
+        table.RegisterDefault(new ChatDocumentKind());
         return table;
     }
 

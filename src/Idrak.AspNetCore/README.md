@@ -24,6 +24,31 @@ files, `prompt`, `stream`, ...) and on `MapChatApi` as `images` or image parts; 
 app.MapCompletionsApi("/v1", o => o.Images(i => { i.MaxImages = 4; i.AllowUrls = false; }));
 ```
 
+Documents go to any chat model: the pages' text layers in reading order, or their pictures where a page has no text that
+can be trusted (a scan) and the model reads images. `/v1/chat/completions` takes a `file` content part (`file_data` a
+base64 data URL, and `filename`), `/v1/chat/upload` a file under `file`, and `MapChatApi` a `document` part or a document's
+data URL among `images`; an `image_url` data URL that holds a document is one too. The bytes decide what a file is, by the
+formats registered in `DocumentFormats` (PDF: reference Idrak.Data). `document_options` in the request choose the pages
+and what is given of them, and the answer's `documents` say which pages were given, which were left out and why:
+
+```json
+{"model": "my-gpt", "document_options": {"pages": "1-3,7", "as": "auto"}, "messages": [{"role": "user", "content": [
+  {"type": "file", "file": {"filename": "report.pdf", "file_data": "data:application/pdf;base64,JVBERi0x..."}},
+  {"type": "text", "text": "What does the report conclude?"}]}]}
+```
+
+`DocumentRequestOptions` limits them, checked before the base64 is decoded or a page is read where the limit allows it; a
+request may lower a limit, never raise it, and never names a folder or an address on the server:
+
+```csharp
+app.MapCompletionsApi("/v1", o => o.Documents(d =>
+{
+    d.MaxDocuments = 2;
+    d.MaxBytes = 8L << 20;
+    d.Input = d.Input with { MaxPages = 20, MaxSeconds = 30 };     // also MaxCharacters, MaxTotalPixels, MaxContext, ...
+}));
+```
+
 An encoder-decoder (the engine's "seq2seq" kind) is a text model, not a chat model: it answers `/v1/completions`
 (`num_beams`, `length_penalty` and `early_stopping` per request), and `/v1/chat/completions` answers it with 400. A
 model's own starting options, such as a server's beams, are `TextDefaults`:

@@ -35,14 +35,15 @@ internal sealed class ChatCommand : Command
               --adapter DIR      merge a LoRA adapter into the weights as they are read; one tuned on images
                                  (idrak tune) brings its trained projector and image preparation too
               --history FILE     load the conversation from FILE if it exists, and save it there after every answer
-              --file FILE        add a text file's content to the first message (repeatable; /file adds more later)
+              --file FILE        add a text file's content to the first message (repeatable; /file adds more later); a
+                                 document (PDF) is read as --document reads it
               --image FILE       give a vision-language model an image with the first message (repeatable; /image adds
-                                 more later); turned upright by its EXIF orientation
+                                 more later); turned upright by its EXIF orientation; a document gives its pages' pictures
               --grayscale        turn the images grey first (some OCR fine-tunes ask for it; an alias can keep it);
                                  the same as the grayscale image transform first
               --audio FILE       give an audio-language model a sound with the first message (repeatable; /audio adds
                                  more later; its family a plug-in, -P)
-        """ + "\n" + ModelChoices.ImageTransformHelp + "\n" + ModelChoices.VisionOptionHelp + "\n" + """
+        """ + "\n" + DocumentInputs.Help + ModelChoices.ImageTransformHelp + "\n" + ModelChoices.VisionOptionHelp + "\n" + """
               --mcp SERVER      let the model call an MCP server's tools: an http(s) URL, or a command that starts
                                  the server ("npx -y some-server"); repeatable
               --mcp-token TOKEN  the bearer token sent to http(s) MCP servers (idrak mcp serve --transport http
@@ -58,12 +59,14 @@ internal sealed class ChatCommand : Command
           idrak chat ./model.gguf -w int8 -k int8 --temperature 0 --think
           idrak chat qwen --file notes.md --file todo.txt
           idrak chat google/gemma-3-4b-it --image scan.jpg
+          idrak chat qwen --document report.pdf --pages 1-5 --context 16384
 
         Images stay in the conversation and are read again with each answer (encoded once per turn, not once per
-        conversation, for now).
+        conversation, for now). A document's pages stay in the conversation as their text and pictures: it is read once.
         """;
 
-    public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions, .. GenerationSettings.ValueOptions, "--history", "--file", "--mcp", "--mcp-token", "--image", "--audio", ModelChoices.ImageTransformOption, ModelChoices.VisionOption];
+    public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions, .. GenerationSettings.ValueOptions, "--history", "--file", "--mcp", "--mcp-token", "--image", "--audio", ModelChoices.ImageTransformOption, ModelChoices.VisionOption,
+        DocumentInputs.DocumentOption, .. DocumentInputs.SettingOptions];
 
     public override IReadOnlyCollection<string> Flags => [.. GenerationSettings.Flags, "--grayscale"];
 
@@ -85,10 +88,11 @@ internal sealed class ChatCommand : Command
             throw new UsageException($"File not found: {file}");
         }
 
-        var images = ImageInputs.Read(context.Options("--image"));
+        using var pictures = new PictureInputs(context, context.Options("--image"));     // images, and documents as their pages' pictures
         var sounds = AudioInputs.Read(context.Options("--audio"));
+        using var documents = DocumentInputs.Open([.. files.Where(DocumentInputs.IsDocument), .. context.Options(DocumentInputs.DocumentOption)], DocumentInputs.Options(context));
         using var loaded = LoadedChat.Load(context, name, settings);
-        if (images.Count > 0)
+        if (pictures.Any)
         {
             loaded.RequireImages("--image");
         }
@@ -98,15 +102,20 @@ internal sealed class ChatCommand : Command
             loaded.RequireAudio("--audio");
         }
 
-        var session = new ChatSession(context, loaded, settings, context.Option("--history"));
-        foreach (string file in files)
+        using var session = new ChatSession(context, loaded, settings, context.Option("--history"));
+        foreach (string file in files.Where(f => !DocumentInputs.IsDocument(f)))
         {
             session.Attach(file);
         }
 
-        foreach (var image in images)
+        foreach (var image in pictures.Images)
         {
             session.AttachImage(image);
+        }
+
+        foreach (var document in pictures.Documents.Concat(documents))
+        {
+            session.AttachDocument(document.With(document.Options));            // read with the first message; closed here
         }
 
         foreach (var sound in sounds)
@@ -119,7 +128,7 @@ internal sealed class ChatCommand : Command
 }
 
 /// <summary>A chat: the conversation, the settings and the slash commands, reading lines from any reader (tests drive it).</summary>
-internal sealed class ChatSession
+internal sealed class ChatSession : IDisposable
 {
     /// <summary>The slash commands, for help (translated whole, as one catalog entry).</summary>
     public const string CommandHelp =
@@ -128,7 +137,8 @@ internal sealed class ChatSession
         "  /reset                start over (the system prompt stays)\n" +
         "  /save FILE            save the conversation (chat JSON); /load FILE: continue a saved one\n" +
         "  /file FILE            add a text file's content to the next message\n" +
-        "  /image FILE           add an image to the next message (a vision-language model)\n" +
+        "  /document FILE [PAGES]  add a document (PDF) to the next message, e.g. /document report.pdf 1-3\n" +
+        "  /image FILE           add an image to the next message (a vision-language model); of a document, its pages' pictures\n" +
         "  /audio FILE           add a sound to the next message (an audio-language model)\n" +
         "  /stats                speed, tokens, context used and memory\n" +
         "  /think on|off|default reasoning mode\n" +
@@ -147,6 +157,7 @@ internal sealed class ChatSession
     private readonly List<ChatAnswer> _answers = [];
     private readonly List<string> _attachments = [];
     private readonly List<ChatPart> _images = [];                               // images, then sounds, for the next message
+    private readonly List<DocumentInput> _documents = [];                      // for the next message, read when it is sent
     private readonly bool _color;
     private CancellationTokenSource? _cancel;
 
@@ -181,8 +192,83 @@ internal sealed class ChatSession
     /// <summary>Adds a sound to the next message (after its images).</summary>
     public void AttachAudio(ChatPart sound) => _images.Add(sound);
 
+    /// <summary>Adds a document's pages to the next message (after its images, before its sounds), read when it is sent.</summary>
+    public void AttachDocument(DocumentInput document) => _documents.Add(document);
+
     /// <summary>The conversation so far.</summary>
     public IReadOnlyList<ChatMessage> Messages => _messages;
+
+    /// <summary>Closes the documents still waiting for a message.</summary>
+    public void Dispose() => CloseDocuments();
+
+    private void CloseDocuments()
+    {
+        _documents.ForEach(static d => d.Dispose());
+        _documents.Clear();
+    }
+
+    // /document FILE [PAGES], and /image or /file with a document: opened and checked now, read with the next message.
+    private void AddDocument(string argument, string? mode)
+    {
+        string path = argument;
+        string? pages = null;
+        if (!File.Exists(path) && argument.LastIndexOf(' ') is > 0 and var space && File.Exists(argument[..space].Trim()))
+        {
+            (path, pages) = (argument[..space].Trim(), argument[(space + 1)..]);
+        }
+
+        if (!File.Exists(path))
+        {
+            Say(Shared.Messages.T("No file {0}.", argument));
+            return;
+        }
+
+        try
+        {
+            var options = DocumentInputs.Options(_context, mode);
+            var document = DocumentInputs.Open(path, (mode is null ? options : options with { Mode = mode }) with { Pages = pages ?? options.Pages });
+            _documents.Add(document);
+            Say(Shared.Messages.T("{0} will be sent with the next message (its pages: {1} of {2}).", document.Name, document.SelectedCount, document.PageCount));
+        }
+        catch (UsageException e)
+        {
+            Say(e.Message);
+        }
+    }
+
+    // The next message's documents as its parts, or false when they cannot be sent (said, and the message is not sent).
+    private bool ReadDocuments(string message, out IReadOnlyList<ChatPart> parts)
+    {
+        parts = [];
+        if (_documents.Count == 0)
+        {
+            return true;
+        }
+
+        using var cancel = _cancel = new CancellationTokenSource();
+        try
+        {
+            var around = new ChatRequest([.. _messages, new ChatMessage("user", [.. _images, new ChatText(message)])], _loaded.Registry?.Definitions, _settings.Think, _settings.ToOptions(_loaded.Context));
+            parts = [.. DocumentInputs.Read(_context, [.. _loaded.Reading(_documents)], _loaded.Chat, around, cancel.Token).SelectMany(c => c.Parts)];
+            return true;
+        }
+        catch (UsageException e)
+        {
+            _context.Error(e.Message);
+            Say(Shared.Messages.T("The message was not sent and its documents were taken off; add them again with fewer pages: /document FILE 1-3"));
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            _context.Write(Shared.Messages.T("[stopped]"));
+            return false;
+        }
+        finally
+        {
+            _cancel = null;
+            CloseDocuments();
+        }
+    }
 
     /// <summary>Reads lines from <paramref name="input"/> until it ends or /exit; returns the exit code.</summary>
     public int Run(TextReader input, bool interactive)
@@ -231,12 +317,18 @@ internal sealed class ChatSession
                 if (_attachments.Count > 0)
                 {
                     message = string.Join("\n\n", _attachments) + "\n\n" + message;
-                    _attachments.Clear();
                 }
 
-                if (_images.Count > 0)
+                if (!ReadDocuments(message, out var pages))
                 {
-                    _messages.Add(new ChatMessage("user", [.. _images, new ChatText(message)]));
+                    continue;                                                  // the text files, images and sounds stay for the next message
+                }
+
+                _attachments.Clear();
+                if (_images.Count + pages.Count > 0)
+                {
+                    int images = _images.Count(static p => p is ChatImage);
+                    _messages.Add(new ChatMessage("user", [.. _images.Take(images), .. pages, .. _images.Skip(images), new ChatText(message)]));
                     _images.Clear();
                 }
                 else
@@ -380,6 +472,12 @@ internal sealed class ChatSession
                 _settings.System = _messages.FirstOrDefault(m => m.Role == "system")?.Content;
                 Say(Shared.Messages.T("Loaded {0} messages from {1}.", _messages.Count, argument));
                 break;
+            case "/document" when argument.Length > 0:
+                AddDocument(argument, null);
+                break;
+            case "/file" when argument.Length > 0 && DocumentInputs.IsDocument(argument):
+                AddDocument(argument, null);
+                break;
             case "/file" when argument.Length > 0:
                 if (!File.Exists(argument))
                 {
@@ -391,7 +489,7 @@ internal sealed class ChatSession
                 Say(Shared.Messages.T("{0} will be sent with the next message.", argument));
                 break;
             case "/image" when argument.Length > 0:
-                if (!File.Exists(argument))
+                if (!File.Exists(argument) && !(argument.LastIndexOf(' ') is > 0 and var pagesAt && DocumentInputs.IsDocument(argument[..pagesAt].Trim())))
                 {
                     Say(Shared.Messages.T("No file {0}.", argument));
                     break;
@@ -404,6 +502,12 @@ internal sealed class ChatSession
                 catch (UsageException e)
                 {
                     Say(e.Message);
+                    break;
+                }
+
+                if (!File.Exists(argument) || DocumentInputs.IsDocument(argument))
+                {
+                    AddDocument(argument, DocumentInputModes.Images);
                     break;
                 }
 
@@ -430,7 +534,7 @@ internal sealed class ChatSession
                 AttachAudio(Idrak.Audio.Abstractions.ChatAudio.FromFile(argument));
                 Say(Shared.Messages.T("{0} will be sent with the next message.", argument));
                 break;
-            case "/save" or "/load" or "/file" or "/image" or "/audio":
+            case "/save" or "/load" or "/file" or "/document" or "/image" or "/audio":
                 Say(Shared.Messages.T("{0} needs a file name, e.g. {0} talk.json", command));
                 break;
             case "/stats":

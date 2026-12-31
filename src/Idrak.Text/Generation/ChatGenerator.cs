@@ -202,6 +202,25 @@ public sealed class ChatGenerator(TextGenerator generator, IChatTemplate? templa
         return RenderPrompt(request, images.Count == 0 ? [] : [.. images.Select(i => Images!.Encoder.Blocks(Images.Read(i, request), request.VisionOptions))], SoftLayouts(request));
     }
 
+    /// <summary>
+    /// The size of <paramref name="request"/>'s prompt (<see cref="RenderPrompt(ChatRequest)"/>, encoded) against the context
+    /// window its options leave (<see cref="GenerationOptions.NumCtx"/>): a prompt of <see cref="ChatPromptSize.Context"/>
+    /// tokens or more does not fit whole. Nothing is generated and the device is not used, so it may run beside an answer.
+    /// </summary>
+    public ChatPromptSize PromptSize(ChatRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        int context = Math.Clamp((request.Options ?? new GenerationOptions()).NumCtx, 2, Generator.ContextLength);   // as Stream takes it
+        return new ChatPromptSize(Generator.Tokenizer.Encode(RenderPrompt(request)).Count, context);
+    }
+
+    /// <inheritdoc />
+    public ValueTask<ChatPromptSize?> PromptSizeAsync(ChatRequest request, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult<ChatPromptSize?>(PromptSize(request));
+    }
+
     private string RenderPrompt(ChatRequest request, IReadOnlyList<IReadOnlyList<ImageTokenLayout>> layouts, IReadOnlyList<(ISoftPartSource Source, List<IReadOnlyList<ImageTokenLayout>> Layouts)>? soft = null)
     {
         ChatParts.ThrowIfUnsupported(this, request);

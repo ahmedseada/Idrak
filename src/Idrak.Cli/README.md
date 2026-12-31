@@ -166,6 +166,7 @@ idrak chat Qwen/Qwen3-0.6B -s "Answer briefly." --history talk.json   # /help li
 cat notes.txt | idrak run qwen "Summarize in three bullets"
 idrak run qwen "Extract the name and age: Sara is 31." --schema person.json --json
 idrak run ocr --image scan.jpg --grayscale "Extract the text." -j -o page.json   # -o: the answer as a UTF-8 file
+idrak run qwen --document report.pdf --pages 1-3,7 "What does the report conclude?"     # its text, or its pages as pictures
 idrak batch qwen -i prompts.jsonl -o answers.jsonl                   # resumable after an interruption
 idrak compare qwen qwen --weights-b int4 "Explain recursion" --seed 1
 idrak tokenize qwen --chat "Hello" --count
@@ -177,6 +178,26 @@ idrak transcribe ./whisper-small --live --audio-clean "highpass=80, dehum=50, pr
 idrak speak ./mms-tts-eng "Hello." -o hello.wav            # -o hello.mp3 writes MP3
 idrak run -P MyAudioFamily.dll ./audio-model --audio clip.wav "What is said?"      # an audio-language model
 ```
+
+#### Documents
+
+`idrak run` and `idrak chat` give a model the pages of a document: PDF, or any format registered in `DocumentFormats`
+(`--plugin`), known by its first bytes. `--document FILE` (repeatable; `/document FILE [PAGES]` in a chat) gives each
+page's text layer in reading order, or the page drawn as a picture where it has no text or its text cannot be trusted (a
+scan, many characters that stand for nothing). A document given to `--file` is read the same way, and one given to
+`--image`, or to `idrak predict` for an image model, gives its pages as pictures.
+
+| Option | What it does |
+|---|---|
+| `--pages RANGE` | The pages: `1-3,7`, `5-` (to the last), `last` (default: all) |
+| `--document-as MODE` | What is given of each page: `auto`, `text`, `images` or `both` |
+| `--password PW` | The password of an encrypted document |
+| `--document-option K=V` | Any other setting (repeatable): `dpi`, `longest_side`, `colour`, `fonts`, `heading`, `max_pages`, `max_characters`, `max_total_pixels`, `max_seconds`, `over_limit`, `answer_tokens`, ...; a wrong name lists them all |
+
+What was given and what was left out, page by page, goes to the error output, with the document's own issues. Pages are
+measured against the model's context window as they are read: too many are refused, saying how many fit;
+`--document-option over_limit=leave-out` gives those that fit and names the rest. Each setting has a variable,
+`IDRAK_DOCUMENT_INPUT` and `IDRAK_DOCUMENT_INPUT_*` (`idrak help environment`).
 
 Speech families are plug-ins (`-P`), never the library's: a model whose family is not registered exits 1 with "not
 registered" and the `-P` remedy. `idrak help audio` lists the codecs, encoders, families, converters and splitters
@@ -260,6 +281,8 @@ the answer is one JSON object. On `/v1` no repetition penalty applies unless the
 | `--grayscale` | Read every image grey (Pillow's `convert("L")`, as the OCR fine-tune asks); an alias can keep it. Per request: `"grayscale": true` in a JSON body, `grayscale=true` in a form |
 | `--max-request-mb N` | The largest request body, images included (default 32); larger is a 413 |
 | `--max-images N` | The most images in one request (default 8); more is a 400 |
+| `--max-documents N` | The most documents in one request (default 4, 0: none; `IDRAK_SERVE_MAX_DOCUMENTS`); more is a 400 |
+| `--document-option K=V` | How documents are read and their limits (repeatable), as for `idrak run`: `max_pages=20`, `max_seconds=30`; a request may lower a limit, never raise it |
 | `--allow-image-urls` | Let `image_url` parts give `http(s)` addresses the server downloads (off by default; each download is held to `--max-request-mb` and 30 s). Loopback, link-local, private, multicast and reserved addresses are refused, after redirects too, with a 400 naming the URL |
 | `--allow-private-image-urls` | With `--allow-image-urls`, let downloads reach those addresses too (`IDRAK_SERVE_PRIVATE_IMAGE_URLS`) |
 | `--refuse-proxied-image-urls` | Refuse every image URL a proxy would carry (`IDRAK_SERVE_REFUSE_PROXIED_IMAGE_URLS`). Without it, an https download through a proxy goes through a tunnel the server opens to the address it checked (`CONNECT` to that address, the certificate still checked against the host name), and a plain http one through a proxy is refused |
@@ -268,6 +291,20 @@ The upload form's fields: `image` (one or more files), `prompt` (text), and opti
 (`true`/`false`), `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `grayscale` (`true`/`false`) and `model`
 (needed when several models are served). Requests are answered one at a time per loaded model (each request's images
 are encoded with it); others wait their turn, and `--max-concurrency` bounds them all.
+
+Documents (PDF, or any registered format) go to every chat model, on the same routes: a `file` content part
+(`{"type": "file", "file": {"filename": "report.pdf", "file_data": "data:application/pdf;base64,..."}}`) or a data URL
+among the images on `POST /v1/chat/completions`, a file under `file` (or `image`) on `POST /v1/chat/upload`, a `document`
+part (`{"type": "document", "name": ..., "data": ...}`) or a data URL in `images` on `POST /api/chat`. The request's
+`document_options` (an object: `{"pages": "1-3", "as": "text"}`; in a form, its JSON) choose the pages and what is given
+of them, and the answer's `documents` say what was given and left out. Unless set, a request may hold 4 documents of
+`--max-request-mb` together, 100 pages, 2,000,000 characters and 2^28 pixels of page pictures, read in at most 60
+seconds; past a limit is a 400 (a file too large, a 413) that says how many pages fit.
+
+```bash
+idrak serve qwen --max-documents 2 --document-option max_pages=20
+curl http://127.0.0.1:7317/v1/chat/upload -F file=@report.pdf -F "prompt=What does it conclude?" -F 'document_options={"pages":"1-3"}'
+```
 
 In Postman: `POST http://127.0.0.1:7317/v1/chat/upload`, Body → form-data, add the key `image`, switch its type from
 Text to File and choose the scan, then add `prompt` (and `max_tokens`, `temperature` 0, `stream`) as Text. Send: the

@@ -74,6 +74,13 @@ internal sealed class ServeCommand : Command
                                      request) or -1 (never) (default 5m)
               --max-request-mb N     the largest request body, images included (default 32); larger is a 413
               --max-images N         the most images in one request (default 8)
+              --max-documents N      the most documents (PDF, or any registered format) in one request (default 4,
+                                     IDRAK_SERVE_MAX_DOCUMENTS; 0: none are taken)
+              --document-option K=V  how documents are read, and their limits (repeatable): max_pages (default 100),
+                                     max_characters, max_total_pixels, max_seconds (default 60), max_context, dpi,
+                                     longest_side, fonts (a folder), ...; a request gives its own as
+                                     "document_options": {"pages": "1-3", "as": "images"}, which may lower a limit
+                                     and never raise one
               --grayscale            read a vision model's images grey (some OCR fine-tunes ask for it; an alias
                                      can keep it); a request can also ask with "grayscale": true
               --image-transform P    image transforms run on every image first, in order, as Pillow does them
@@ -127,19 +134,22 @@ internal sealed class ServeCommand : Command
           chat API           POST /api/chat (streamed lines, tool calls, think, keep_alive), GET /api/tags,
                              GET /api/ps, GET /api/version
           OpenAI-style API   GET /v1/models, POST /v1/chat/completions (stream, tools, image_url parts as data
-                             URLs), POST /v1/completions; POST /v1/embeddings answers 404 (no embedding model
+                             URLs, file parts with a document's file_data), POST /v1/completions; POST /v1/embeddings answers 404 (no embedding model
                              can be served yet)
-          image upload       POST /v1/chat/upload, a multipart/form-data form: image (one or more files),
-                             prompt, and optionally system, stream (true: server-sent events), max_tokens,
-                             temperature, grayscale, vision_options (a JSON object), image_transforms,
-                             model; answers as
+          image upload       POST /v1/chat/upload, a multipart/form-data form: image or file (one or more
+                             images or documents), prompt, and optionally system, stream (true: server-sent
+                             events), max_tokens, temperature, grayscale, vision_options (a JSON object),
+                             image_transforms, document_options (a JSON object), model; answers as
                              /v1/chat/completions
           web chat           GET /ui
           control            GET /idrak/ps, POST /idrak/load, /idrak/unload, /idrak/stop, GET /idrak/status
           metrics            GET /metrics (with --metrics)
         A vision-language model (Gemma 3, such as an OCR fine-tune) takes images on /v1/chat/completions,
         /v1/chat/upload and /api/chat (PNG, JPEG, BMP, PPM/PGM; turned upright by their EXIF orientation); a
-        text-only model answers an image with 400. An encoder-decoder (a folder whose architecture a plug-in registers as
+        text-only model answers an image with 400. Every chat model takes documents there too: a page's text layer, or
+        its picture where the page has none that can be trusted and the model reads images; the answer's "documents"
+        says what was given of each page and what was left out, and one that does not fit the context window is
+        answered with 400 saying which pages do. An encoder-decoder (a folder whose architecture a plug-in registers as
         one) answers prompts on /v1/completions and MCP generate (num_beams, length_penalty and early_stopping per
         request, --beams and --length-penalty for every request); the chat routes answer it with 400 and the web chat
         leaves it out. Tool calls are returned to the client, which runs the tools. A request field the OpenAI-style API
@@ -165,6 +175,7 @@ internal sealed class ServeCommand : Command
           idrak s qwen phi -p 8080 --api-key $KEY        # two models on one port
           idrak serve tiny=./tiny.gguf -d vulkan:0 -k int8 --keep-alive 30m --cors http://localhost:3000
           idrak serve ocr=your-org/your-ocr-model -d cuda:0 -w bf16 --grayscale
+          idrak serve qwen --max-documents 2 --document-option max_pages=20
           idrak serve ocr --image-transform "grayscale,max_width=1024,contrast=1.5"
           idrak serve qwen --mcp --tools ./MyTools.dll  # an MCP client's configuration starts it this way
           idrak serve qwen --mcp --transport http        # MCP for clients that connect to it (address and token printed)

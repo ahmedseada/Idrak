@@ -365,6 +365,8 @@ settings above recorded, `--save` and `--compare` as `idrak bench`'s (the `idrak
     numbers' form, which extensions are critical, the CRL number) are not refused, and name and policy constraints are
     applied whether marked critical or not (pyHanko alike; the CA/Browser Forum lets a CA mark name constraints
     non-critical).
+- **As a model's input:** `DocumentInput` (Idrak.Abstraction) gives a document's pages to a chat model as text or
+  pictures; `idrak run --document`, `idrak chat`, the server and the app use it.
 - **Not built on the contract yet:** a `pdf` dataset format (a row per page), document chunking for retrieval, OCR of
   pages whose text has issues.
 

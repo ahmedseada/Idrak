@@ -143,6 +143,14 @@ internal sealed class ServeHost
                 + $"or a form upload to {url}/v1/chat/upload (up to {Settings.MaxImages} per request, {Settings.MaxRequestBytes / (1024 * 1024)} MB a request)");
         }
 
+        if (Settings.MaxDocuments > 0 && Served.Any(m => m.EncoderDecoder is null))
+        {
+            var limits = new DocumentRequestOptions();
+            DocumentLimits(limits);
+            _context.Write($"Documents         {string.Join(", ", DocumentFormats.Names)}: file parts on /v1/chat/completions, a form upload, or /api/chat's images (up to {Settings.MaxDocuments} per request, "
+                + $"{Most(limits.Input.MaxPages)} pages and {Most(limits.Input.MaxSeconds)} seconds a request)");
+        }
+
         _context.Write($"Web chat          {url}/ui");
         if (Settings.Metrics)
         {
@@ -163,6 +171,8 @@ internal sealed class ServeHost
             ["upload"] = url + "/v1/chat/upload",
             ["max_request_bytes"] = Settings.MaxRequestBytes,
             ["max_images"] = Settings.MaxImages,
+            ["max_documents"] = Settings.MaxDocuments,
+            ["document_formats"] = new JsonArray([.. DocumentFormats.Names.Select(n => (JsonNode)n)]),
             ["image_urls"] = Settings.AllowImageUrls,
             ["private_image_urls"] = Settings.AllowImageUrls && Settings.AllowPrivateImageUrls,
             ["proxied_image_urls"] = Settings.AllowImageUrls && !Settings.RefuseProxiedImageUrls,
@@ -232,7 +242,7 @@ internal sealed class ServeHost
             }
 
             string name = Served[i].Name;
-            app.MapChatApi($"{Internal}/{i}/api", name, o => o.Tools(ToolExecution.Client).ModelName(name).Version(Version).Images(Limits));
+            app.MapChatApi($"{Internal}/{i}/api", name, o => o.Tools(ToolExecution.Client).ModelName(name).Version(Version).Images(Limits).Documents(DocumentLimits));
         }
 
         app.MapGet("/", () => Results.Text("Idrak is running\n"));
@@ -242,6 +252,7 @@ internal sealed class ServeHost
         app.MapCompletionsApi("/v1", o =>
         {
             o.Images(Limits);
+            o.Documents(DocumentLimits);
             foreach (var model in Served.Where(m => m.EncoderDecoder is not null))
             {
                 o.TextDefaults(model.Name, TextDefaults());                 // --beams and --length-penalty, under a request's own fields
@@ -283,6 +294,16 @@ internal sealed class ServeHost
         images.MaxUrlBytes = Settings.MaxRequestBytes;
         images.UrlTimeout = ImageUrlTimeout;
     }
+
+    // The document limits of every chat endpoint (--max-documents, --document-option; one is held to the request size).
+    private void DocumentLimits(DocumentRequestOptions documents)
+    {
+        documents.MaxDocuments = Settings.MaxDocuments;
+        documents.MaxBytes = Settings.MaxRequestBytes;
+        documents.Input = DocumentInputs.Over(documents.Input, Settings.DocumentOptions);
+    }
+
+    private static string Most(int limit) => limit == 0 ? "any" : limit.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
     /// <c>idrak serve --mcp</c>: the models as MCP tools (generate, chat) with <paramref name="tools"/>, over the
