@@ -30,26 +30,28 @@ internal sealed class LookLight
     /// <summary>How uneven the light is besides, in the strength that draws it.</summary>
     public double Uneven { get; private set; }
 
+    /// <summary>Whether the paper's level goes in steps and not smoothly: fields of another tone lie on it, and no light is told.</summary>
+    public bool Stepped { get; private set; }
+
     /// <summary>The paper's level where the light is full, a share of its middle level.</summary>
     public double Full { get; private set; } = 1;
 
     /// <summary>What lies past each edge of the paper (top, right, bottom, left).</summary>
     public LookEdge[] Edges { get; private set; } = [];
 
-    /// <summary>The light on <paramref name="paper"/>, the paper of the page of <paramref name="grey"/>.</summary>
-    public static LookLight Find(ReadOnlySpan<byte> grey, LookInk ink, LookPaper paper)
+    /// <summary>The light on <paramref name="paper"/>, the paper of the page of <paramref name="grey"/>, where it lies on the page's <paramref name="ground"/>.</summary>
+    public static LookLight Find(ReadOnlySpan<byte> grey, LookInk ink, LookPaper paper, LookGround ground)
     {
         var light = new LookLight(paper);
         int width = ink.Width, height = ink.Height;
         light.Edges = [.. Enumerable.Range(0, 4).Select(_ => default(LookEdge))];
         var shadows = new (double Wide, double Dark)[4];
-        var levels = new double[paper.Mean.Length];
+        double[] levels = new double[paper.Mean.Length], loose = new double[paper.Mean.Length];
         for (int c = 0; c < levels.Length; c++)
         {
-            levels[c] = paper.IsPlain(c) ? paper.Mean[c] : 0;
+            loose[c] = ground.Near[c] && paper.Clear[c] ? paper.Mean[c] : 0;
+            levels[c] = ground.On[c] && paper.Clear[c] && !paper.Printed[c] ? paper.Mean[c] : 0;
         }
-
-        KeepPaper(levels, paper);
 
         // A lens's dark corners first: all four of them, else what darkens is a shadow or uneven light.
         double strength = 0, explained = 0, least = 0, midX = 0.5, midY = 0.5;
@@ -81,10 +83,12 @@ internal sealed class LookLight
 
         // The clear cells' levels with the shadows and the corners taken back.
         var known = new List<double>();
-        var firm = new double[levels.Length];
+        double[] firm = new double[levels.Length], toned = new double[levels.Length];
         for (int c = 0; c < levels.Length; c++)
         {
-            if (levels[c] <= 0)
+            // Other tones on the paper too, but for what is much darker or lighter: a picture, the table it lies on.
+            toned[c] = paper.Clear[c] && Math.Abs(paper.Mean[c] / ground.Surface[c] - 1) <= Toned ? paper.Mean[c] : 0;
+            if (loose[c] <= 0 && toned[c] <= 0)
             {
                 continue;
             }
@@ -97,9 +101,13 @@ internal sealed class LookLight
                 factor *= 1 - shadows[side].Dark * t * t;
             }
 
-            levels[c] /= factor;
+            loose[c] /= factor;
+            toned[c] /= factor;
             firm[c] = paper.Firm[c] / factor;
-            known.Add(levels[c]);
+            if (levels[c] > 0)
+            {
+                known.Add(levels[c] /= factor);
+            }
         }
 
         if (known.Count < 40)
@@ -109,74 +117,113 @@ internal sealed class LookLight
         }
 
         known.Sort();
-        double middle = known[known.Count / 2], sum = 0, square = 0;
-        int count = 0;
-        foreach (double level in known.GetRange(known.Count / 100, known.Count - known.Count / 50))
+        double middle = known[known.Count / 2];
+
+        // The light that is left as a smooth surface through what is left of the levels: how far it strays over the page.
+        if (LookGround.Find(levels, paper.Across, paper.Down) is not { } even)
         {
-            sum += level / middle;
-            square += level / middle * (level / middle);
-            count++;
+            light.Uneven = double.NaN;
+            return light;
         }
 
-        double mean = sum / count, spread = Math.Sqrt(Math.Max(0, square / count - mean * mean));
+        double sum = 0, square = 0;
+        int count = 0;
+        for (int c = 0; c < levels.Length; c++)
+        {
+            levels[c] = even.On[c] ? levels[c] : 0;
+            if (ground.On[c])
+            {
+                sum += even.Surface[c];
+                square += even.Surface[c] * even.Surface[c];
+                count++;
+            }
+        }
+
+        light.Stepped = IsStepped(toned, even, paper, light.Vignette);
+        double mean = sum / Math.Max(1, count), spread = Math.Sqrt(Math.Max(0, square / Math.Max(1, count) - mean * mean)) / mean;
+        mean = 1;
 
         // A light of strength A leaves 1 - A g, g between 0 and 1.0 with the middle 0.45 and a spread of 0.148 over a page.
         double uneven = spread / (0.148 * mean + 0.45 * spread);
         light.Uneven = Math.Min(0.6, uneven);
         light.Full = 1 / Math.Max(0.5, 1 - 0.45 * light.Uneven);
-        (light._levels, light._firm, light._middle) = (levels, firm, middle);
+        (light._levels, light._firm, light._middle) = (loose, firm, middle);
         return light;
     }
 
-    // Leaves the cells of the page's own paper: of the regions the plain cells make, parted by print, the lightest of the large
-    // ones and those as light as it nearly is; a picture's sky or a tinted field is no paper.
-    private static void KeepPaper(double[] levels, LookPaper paper)
+    // A field's tone is at most so far from the paper's (a share of its level). How much of the surface's reach from light to dark one step between neighbours may be, the least step that counts (a share
+    // of the paper's level), and how many of them, and on what share of the page's rows or columns, make an edge.
+    private const double StepShare = 0.5, LeastStep = 0.012, LeastEdge = 0.06;
+
+    // An edge this near the page's own (a share of its size) is where a turned sheet ends.
+    private const double Margin = 0.05;
+
+    private const double Toned = 0.2;
+
+    private const int FewestSteps = 5;
+
+    // An edge has so many times the steps that any row or column has.
+    private const double Unusual = 4;
+
+    // Whether the levels jump along a straight edge, as they do where a field of another tone lies on the paper: from a cell to
+    // the next one known, a few cells on at the most (the edge itself may be no cell of clear paper), by a large part of all the
+    // difference there is (what the dark corners took with it), the same way at the same place of many rows or columns. Crumpled paper jumps here and there.
+    private static bool IsStepped(double[] levels, LookGround even, LookPaper paper, double corners)
     {
-        const double Large = 0.25, AsLight = 0.97;
-        var region = new int[levels.Length];
-        var regions = new List<(int Count, double Level)>();
-        var stack = new Stack<int>();
+        const int Apart = 5;
+        var reach = new List<double>();
         for (int c = 0; c < levels.Length; c++)
         {
-            if (levels[c] <= 0 || region[c] != 0)
+            if (levels[c] > 0)
             {
-                continue;
+                reach.Add(even.Surface[c]);
             }
+        }
 
-            int number = regions.Count + 1, count = 0;
-            double sum = 0;
-            region[c] = number;
-            stack.Push(c);
-            while (stack.Count > 0)
+        if (reach.Count < 20)
+        {
+            return false;
+        }
+
+        reach.Sort();
+        double large = Math.Max((LeastStep + corners * StepShare / 2) * reach[reach.Count / 2], StepShare * (reach[reach.Count * 97 / 100] - reach[reach.Count * 3 / 100]));
+        for (int way = 0; way < 2; way++)
+        {
+            int lines = way == 0 ? paper.Down : paper.Across, length = way == 0 ? paper.Across : paper.Down;
+            int[] up = new int[length + 1], down = new int[length + 1];
+            int margin = (int)Math.Ceiling(Margin * length);
+            for (int line = 0; line < lines; line++)
             {
-                int at = stack.Pop(), x = at % paper.Across, y = at / paper.Across;
-                count++;
-                sum += levels[at];
-                for (int k = 0; k < 4; k++)
+                int last = -1;
+                double before = 0;
+                for (int k = 0; k < length; k++)
                 {
-                    int nx = x + (k == 0 ? -1 : k == 1 ? 1 : 0), ny = y + (k == 2 ? -1 : k == 3 ? 1 : 0), next = ny * paper.Across + nx;
-                    if (nx >= 0 && ny >= 0 && nx < paper.Across && ny < paper.Down && levels[next] > 0 && region[next] == 0)
+                    double level = levels[way == 0 ? line * paper.Across + k : k * paper.Across + line];
+                    if (level <= 0)
                     {
-                        region[next] = number;
-                        stack.Push(next);
+                        continue;
                     }
+
+                    if (last >= 0 && k - last <= Apart && Math.Abs(level - before) > large)
+                    {
+                        (level > before ? up : down)[k]++;
+                    }
+
+                    (last, before) = (k, level);
                 }
             }
 
-            regions.Add((count, sum / count));
+            double usual = 2.0 * (up.Sum() + down.Sum()) / (2 * length), least = Math.Max(Math.Max(FewestSteps, LeastEdge * lines), Unusual * usual);
+            for (int k = margin; k < length - margin; k++)
+            {
+                if (up[k] + up[k + 1] >= least || down[k] + down[k + 1] >= least)
+                {
+                    return true;
+                }
+            }
         }
 
-        if (regions.Count < 2)
-        {
-            return;
-        }
-
-        int largest = regions.Max(r => r.Count);
-        double light = regions.Where(r => r.Count >= Large * largest).Max(r => r.Level);
-        for (int c = 0; c < levels.Length; c++)
-        {
-            levels[c] = levels[c] > 0 && regions[region[c] - 1].Level < AsLight * light ? 0 : levels[c];
-        }
+        return false;
     }
 
     // The paper's level at Points places going in from an edge: at each the middle one of the pixels along the edge, which text

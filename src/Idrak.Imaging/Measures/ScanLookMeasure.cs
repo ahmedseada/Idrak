@@ -24,7 +24,16 @@ internal sealed class ScanLookMeasure : IPageMeasure
     /// <summary>The words of <see cref="Colours"/>.</summary>
     public const string BlackAndWhite = "black-white", Grey = "grey", Colour = "colour";
 
-    private const string Blurred = "its letters are too blurred for their strokes to tell", FewStrokes = "too few plain strokes to tell", ThinStrokes = "the strokes are too thin to tell", LittleBlank = "too little blank paper to tell", PalePrint = "something pale is printed on its paper", FewLines = "too little text to tell";
+    // Why a page has no look, and why a value is not told.
+    private const string Picture = "a picture, not paper", Sideways = "its writing runs up or down the page",
+        Blurred = "its letters are too blurred for their strokes to tell", FewStrokes = "too few plain strokes to tell", ThinStrokes = "the strokes are too thin to tell", FewLines = "too little text to tell",
+        Bent = "its lines are not turned alike, nor evenly from its head to its foot", TwoInks = "inks of unlike darkness stand side by side", Mottled = "each of its letters is unlike in darkness from place to place", TooFaint = "too faint to be sure of",
+        LittleBlank = "too little blank paper to tell", PalePrint = "something pale is printed on its paper", Tinted = "its paper is not of one tone: fields or a pattern are printed on it",
+        Patchy = "its grain is in some places only: a JPEG's or a copier's marks", Glaring = "the light on it is too uneven to tell", Dotted = "more dots are printed on it than specks lie there", FewSpecks = "only a speck or two", OnePlace = "its specks lie together: a stamp's or a stain's pieces, or dust",
+        FewPlaces = "faint marks, printed or shown through", OnEdge = "a line near its side may be the sheet's own edge", Pasted = "an edge lies across it, a fold or the end of something laid on it", OneRing = "a round mark, a hole or a printed one", Table = "what lies past its edge is neither a straight strip nor a tear";
+
+    // A page with less ink than this, a share of it, is bare: it needs no writing to be paper.
+    private const double Bare = 0.004;
 
     // What a scan step draws and no pixel tells for sure. A lower resolution and motion are measured as the blur they are, a
     // curled edge as a shadow and a cut edge. Untold too: water, foxing, blots, fingerprints, heavier or lighter strokes, letters
@@ -32,7 +41,10 @@ internal sealed class ScanLookMeasure : IPageMeasure
     // toner, banding, a ghost, moire, patterned paper.
     private const string NotTold = "not told from pixels: tape, pen marks, stains, smudges, scratches, burns, glare, lost dots and letters and the like";
 
-    // The settings: what each is unless given, and its range.
+    // The settings: what each is unless given, and its range. The evidence asked for among them: the share of the page that is
+    // even ground and its letters, for it to be paper; how far a cell's colour may be from the paper's own proportion of the
+    // channels, and how much of the paper may be of another; what the calmer places have of the mean grain; the share of the
+    // specks that may lie in a quarter of the page; how weak a marker's weakest channel is beside its strongest.
     private enum Key
     {
         Turn,
@@ -48,24 +60,32 @@ internal sealed class ScanLookMeasure : IPageMeasure
         Faint,
         Print,
         Tinted,
+        Ground,
+        Letters,
+        Hue,
+        Unlike,
+        Alike,
+        Together,
+        Marker,
     }
 
     private static readonly (string Name, double Default, double Least, double Most)[] Known =
     [
         ("turn", 10, 0.5, 44), ("paper", 0.25, 0, 1), ("painted", 0.5, 0, 1000), ("strokes", 20, 1, 100000), ("blank", 0.03, 0, 1), ("colour", 40, 1, 255), ("coloured", 0.0005, 0, 1),
-        ("speck", 14, 1, 255), ("line", 0.012, 0.001, 1), ("crease", 0.04, 0.001, 1), ("faint", 0.02, 0.001, 1), ("print", 0.006, 0, 1), ("tinted", 75, 0, 255),
+        ("speck", 14, 1, 255), ("line", 0.012, 0.001, 1), ("crease", 0.04, 0.001, 1), ("faint", 0.02, 0.001, 1), ("print", 0.006, 0, 1), ("tinted", 75, 0, 255), ("ground", 0.75, 0, 1), ("letters", 40, 0, 1000000),
+        ("hue", 0.03, 0, 1), ("unlike", 0.04, 0, 1), ("alike", 0.35, 0, 1), ("together", 0.8, 0, 1), ("marker", 0.8, 0, 1),
     ];
 
     // The least each effect is said to be there at: weaker, it is 0.
     private static readonly (string Column, double Least)[] Floors =
     [
-        (Rotate, 0.05), (Perspective, 0.025), (Blur, 0.3), (Noise, 0.5), (Fade, 0.04), (Uneven, 0.2), (GlyphInk, 0.25), (Dropout, 0.03), (Light, 0.03), (Vignette, 0.05), (Shadow, 0.01), (Speckle, 3), (Wrinkle, 0.3),
+        (Rotate, 0.05), (Perspective, 0.01), (Blur, 0.3), (Noise, 0.5), (Fade, 0.04), (Uneven, 0.2), (GlyphInk, 0.25), (Dropout, 0.18), (Light, 0.03), (Vignette, 0.05), (Shadow, 0.02), (Speckle, 3), (Wrinkle, 0.3),
         (Bleed, 0.05), (Cutoff, 0.004), (Tear, 0.004), (Misregister, 0.5),
     ];
 
     public string Name => PageMeasures.Look;
 
-    public string Summary => "how a scanned page looks: its turn, blur, grain, ink, paper, light, dust, streaks, folds and other marks, each as the scan step that draws it";
+    public string Summary => "how a scanned page looks: its turn, blur, grain, ink, paper, light, dust, streaks, folds and other marks, each as the scan step that draws it; it reads the pixels of every scan, which takes most of the time: --sample takes fewer pages, --measures those measures named alone";
 
     public string Of => "pages";
 
@@ -126,6 +146,16 @@ internal sealed class ScanLookMeasure : IPageMeasure
             int at = Array.FindIndex(Floors, f => f.Column == column);
             return Math.Abs(value) < Least[at] ? 0 : value;
         }
+
+        // The value of an effect that a page's own unevenness is taken for where it is weak: under its least it is not told, and
+        // absent only where next to nothing is seen.
+        public MeasuredValue Sure(string column, double value, int digits)
+        {
+            double least = Least[Array.FindIndex(Floors, f => f.Column == column)];
+            return value >= least ? Math.Round(value, digits) : value <= Nothing * least ? 0 : MeasuredValue.Unknown(TooFaint);
+        }
+
+        private const double Nothing = 0.2;
     }
 
     public PageMeasureSettings Read(IReadOnlyDictionary<string, string> options)
@@ -177,10 +207,19 @@ internal sealed class ScanLookMeasure : IPageMeasure
         }
 
         var paper = LookPaper.Find(page.Grey.Span, ink);
-
         if (paper.Missing > 0.05)
         {
             rows.Unknown("a part of its image is missing");
+            return;
+        }
+
+        // A picture's ground is no smooth surface, and what stands on it is no writing. What a sheet lies on is not the sheet's.
+        var ground = LookGround.Find(Array.ConvertAll(paper.Level, l => (double)l), paper.Across, paper.Down);
+        var text = LookText.Find(ink);
+        double least = said[Key.Ground] * (paper.Level.Length - paper.Round());
+        if (ground is null || ground.Count < least || (text.Count < said[Key.Letters] && ink.Share > Bare))
+        {
+            rows.Unknown(ground?.Count >= least && LookText.Find(ink, sideways: true).Count >= said[Key.Letters] ? Sideways : Picture);
             return;
         }
 
@@ -193,7 +232,8 @@ internal sealed class ScanLookMeasure : IPageMeasure
             return;
         }
 
-        var look = new Look(page, planes, (red, green, blue), ink, paper, said);
+        double other = ground.Keep(LookColour.Alike(planes, ink.Width, paper, (red, green, blue), said[Key.Hue]));
+        var look = new Look(page, planes, (red, green, blue), ink, text, paper, ground, other, said);
         var values = new MeasuredValue[Columns.Count];
         for (int c = 0; c < values.Length; c++)
         {
@@ -245,7 +285,7 @@ internal sealed class ScanLookMeasure : IPageMeasure
     {
         private readonly Dictionary<string, MeasuredValue> _values = new(StringComparer.Ordinal);
 
-        public Look(MeasuredPage page, byte[][] planes, (double Red, double Green, double Blue) colour, LookInk ink, LookPaper paper, Settings said)
+        public Look(MeasuredPage page, byte[][] planes, (double Red, double Green, double Blue) colour, LookInk ink, LookText text, LookPaper paper, LookGround ground, double other, Settings said)
         {
             var grey = page.Grey.Span;
             int width = ink.Width, height = ink.Height;
@@ -257,20 +297,20 @@ internal sealed class ScanLookMeasure : IPageMeasure
 
             // How the lines are turned, and whether alike from top to bottom.
             var turn = LookTurn.Find(ink, said[Key.Turn]);
-            bool turned = turn.Sharp >= 4 && Math.Abs(turn.Degrees) < said[Key.Turn] - 0.1;
+            bool turned = text.Count >= said[Key.Letters] && turn.Sharp >= 4 && Math.Abs(turn.Degrees) < said[Key.Turn] - 0.1;
             double degrees = turned ? Math.Round(said.Said(Rotate, turn.Degrees), 2) : 0;
             _values[Rotate] = turned ? degrees : MeasuredValue.Unknown(FewLines);
             double apart = Math.Abs(turn.Apart) * Math.PI / 180 * width / height;
-            _values[Perspective] = turned && !double.IsNaN(apart) ? Math.Round(said.Said(Perspective, Math.Min(0.25, apart / Expected)), 3) : MeasuredValue.Unknown(FewLines);
+            _values[Perspective] = turned && double.IsNaN(apart) ? MeasuredValue.Unknown(Bent) : turned ? Math.Round(said.Said(Perspective, Math.Min(0.25, apart / Expected)), 3) : MeasuredValue.Unknown(FewLines);
 
             // The letters' strokes.
-            var strokes = LookStrokes.Find(grey, ink, paper);
+            var strokes = LookStrokes.Find(grey, ink, text, paper);
             var (sideways, along) = kind == LookColour.Kind.Colour ? LookColour.Apart(planes, width, height, strokes, (int)said[Key.Strokes] / 2) : (0, 0);
             double shifted = double.IsNaN(sideways) && double.IsNaN(along) ? double.NaN : Math.Sqrt((double.IsNaN(sideways) ? 0 : sideways * sideways) + (double.IsNaN(along) ? 0 : along * along));
 
             // What else spreads the strokes' edges: a turned page's pixels, taken from between two, and colours that lie apart.
             double spread = (degrees != 0 ? 1 / 6.0 : 0) + (double.IsNaN(sideways) ? 0 : 0.095 * sideways * sideways);
-            Strokes(strokes, planes, ink, turned, spread, tones, said);
+            Strokes(strokes, planes, ink, text.LetterHeight, turned, spread, tones, said);
 
             // The JPEG and the grain.
             var table = new float[64];
@@ -283,51 +323,66 @@ internal sealed class ScanLookMeasure : IPageMeasure
             }
 
             _values[Jpeg] = quality > 0 ? quality : MeasuredValue.None;
-            double noise = tones ? LookGrain.Noise(grey, width, paper, own ? table : []) : 0;
-            _values[Noise] = !tones ? MeasuredValue.None : double.IsNaN(noise) ? MeasuredValue.Unknown(LittleBlank) : Math.Round(said.Said(Noise, Math.Min(100, noise)), 2);
+            double alike = 1;
+            double noise = tones ? said.Said(Noise, Math.Min(100, LookGrain.Noise(grey, width, paper, own ? table : [], out alike))) : 0;
+            _values[Noise] = !tones ? MeasuredValue.None : double.IsNaN(noise) ? MeasuredValue.Unknown(LittleBlank) : noise > 0 && alike < said[Key.Alike] ? MeasuredValue.Unknown(Patchy) : Math.Round(noise, 2);
 
             // The paper, the light on it and what lies past its edges.
-            var light = LookLight.Find(grey, ink, paper);
-            bool lit = !double.IsNaN(light.Uneven);
+            var light = LookLight.Find(grey, ink, paper, ground);
+            bool fields = light.Stepped && (said.Said(Light, light.Uneven) > 0 || light.Vignette > 0), lit = !double.IsNaN(light.Uneven) && !fields && other < said[Key.Unlike];
             MeasuredValue Level(double level) => tones ? Math.Round(Math.Min(255, level * (lit ? light.Full : 1))) : MeasuredValue.None;
             (_values[PaperRed], _values[PaperGreen], _values[PaperBlue]) = (Level(colour.Red), Level(colour.Green), Level(colour.Blue));
-            MeasuredValue Lit(string column, double value, int digits) => !tones ? MeasuredValue.None : lit ? Math.Round(said.Said(column, value), digits) : MeasuredValue.Unknown(LittleBlank);
+            MeasuredValue Lit(string column, double value, int digits) => !tones ? MeasuredValue.None : lit ? Math.Round(said.Said(column, value), digits) : MeasuredValue.Unknown(fields || other >= said[Key.Unlike] ? Tinted : LittleBlank);
             _values[Light] = Lit(Light, light.Uneven, 3);
             _values[Vignette] = Lit(Vignette, light.Vignette, 3);
             _values[Shadow] = tones ? Math.Round(said.Said(Shadow, light.Shadow.Wide), 3) : MeasuredValue.None;
+            foreach (string dark in (ReadOnlySpan<string>)[Vignette, Shadow])
+            {
+                // Under a light this uneven a shadow or dark corners would not be seen.
+                _values[dark] = _values[Light].Or(0) >= Dim && _values[dark] is { IsNumber: true, Number: 0 } ? MeasuredValue.Unknown(Glaring) : _values[dark];
+            }
+
             Edges(light, ink, said);
 
             // The marks: lines across the paper first, then dust and what shows through beside them.
             bool blank = paper.Blanks * (double)paper.Side * paper.Side / 1e6 >= said[Key.Blank] * megapixels;
             var streaks = tones ? LookMarks.Lines(grey, width, height, paper, down: true, sloped: false, said[Key.Line]) : [];
-            var across = tones ? Folds(LookMarks.Lines(grey, width, height, paper, down: false, sloped: true, said[Key.Crease]), height) : [];
-            var down = tones ? Folds(LookMarks.Lines(grey, width, height, paper, down: true, sloped: true, said[Key.Crease]), width).FindAll(l => Math.Abs(l.Slope) > 0.0015 || l.Dark > 0.11) : [];
-            streaks.RemoveAll(s => down.Exists(d => Math.Abs(d.At - s.At) < 4 + Math.Abs(d.Slope) * height / 2) || s.At < 0.004 * width || s.At > 0.996 * width);
+            bool edged = false;
+            var across = tones ? Folds(LookMarks.Lines(grey, width, height, paper, down: false, sloped: true, said[Key.Crease]), height, ref edged) : [];
+            var down = tones ? Folds(LookMarks.Lines(grey, width, height, paper, down: true, sloped: true, said[Key.Crease]), width, ref edged).FindAll(l => Math.Abs(l.Slope) > 0.0015 || l.Dark > 0.11) : [];
+            streaks.RemoveAll(s => down.Exists(d => Math.Abs(d.At - s.At) < 4 + Math.Abs(d.Slope) * height / 2));
+
+            // Lines near a side are more often the sheet's own edge than the scanner's glass.
+            int beside = streaks.RemoveAll(s => s.At < Border * width || s.At > (1 - Border) * width);
 
             // Some of the streaks that are drawn are lighter than the paper: on a white one they are not seen.
             double drawn = paper.Middle >= 250 ? streaks.Count / 0.75 : streaks.Count;
-            _values[Streak] = !tones ? MeasuredValue.None : blank ? Math.Round(Math.Min(20, drawn)) : MeasuredValue.Unknown(LittleBlank);
-            _values[Fold] = !tones ? MeasuredValue.None : blank ? Math.Min(6, across.Count + down.Count) : MeasuredValue.Unknown(LittleBlank);
+            _values[Streak] = !tones ? MeasuredValue.None : streaks.Count == 0 && beside > 0 ? MeasuredValue.Unknown(OnEdge) : blank ? Math.Round(Math.Min(20, drawn)) : MeasuredValue.Unknown(LittleBlank);
+            _values[Fold] = !tones ? MeasuredValue.None : edged && across.Count + down.Count == 0 ? MeasuredValue.Unknown(Pasted) : blank ? Math.Min(6, across.Count + down.Count) : MeasuredValue.Unknown(LittleBlank);
             double shade = light.Shadow.Wide, aside = 0.04 * height;             // a fold's shade reaches so far
             bool InShade(int x, int y) => shade > 0 && (x < shade * width || x > (1 - shade) * width || y < shade * height || y > (1 - shade) * height);
             bool Crossed(int x, int y, double near) => across.Exists(l => Math.Abs(l.At + l.Slope * (x - width / 2.0) - y) < near) || down.Exists(l => Math.Abs(l.At + l.Slope * (y - height / 2.0) - x) < near);
             bool Folded(int x, int y) => Crossed(x, y, 3 * paper.Side) || InShade(x, y);
-            double ripple = lit ? light.Ripple(Folded, firm: false) : double.NaN, bare = lit ? light.Ripple(Folded, firm: true) : double.NaN;
-            _values[Wrinkle] = !tones ? MeasuredValue.None : double.IsNaN(ripple) ? MeasuredValue.Unknown(LittleBlank) : Math.Round(said.Said(Wrinkle, Crumpled(ripple, light, paper, own ? table[0] : 0)), 2);
+            double ripple = light.Ripple(Folded, firm: false), bare = light.Ripple(Folded, firm: true);
             bool AtEdge(int x, int y) => Math.Min(Math.Min(x, width - x), Math.Min(y, height - y)) < 0.03 * Math.Min(width, height);
             bool Marked(int x, int y) => InShade(x, y) || AtEdge(x, y) || streaks.Exists(l => Math.Abs(l.At - x - 2) < 7) || Crossed(x, y, aside);
 
-            bool print = paper.HasPalePrint(said[Key.Print], (x, y) => streaks.Exists(l => Math.Abs(l.At - x) < 1.5 * paper.Side) || Crossed(x, y, 1.5 * paper.Side));
-            using var dust = LookDust.Find(grey, ink, paper, (float)said[Key.Speck], LookPaper.SpeckSide(ink) + 3, (x, y) => streaks.Exists(l => Math.Abs(l.At - x) < 5) || Crossed(x, y, 5), print);
+            bool print = paper.HasPalePrint(said[Key.Print], (x, y) => streaks.Exists(l => Math.Abs(l.At - x) < 1.5 * paper.Side) || Crossed(x, y, 1.5 * paper.Side), out double sharp);
+            _values[Wrinkle] = !tones ? MeasuredValue.None : print ? MeasuredValue.Unknown(PalePrint) : !lit || double.IsNaN(ripple) ? MeasuredValue.Unknown(fields || other >= said[Key.Unlike] ? Tinted : LittleBlank)
+                : said.Sure(Wrinkle, Crumpled(ripple, light, paper, own ? table[0] : 0), 2);
+            using var dust = LookDust.Find(grey, ink, paper, (float)said[Key.Speck], LookPaper.SpeckSide(ink) + 3, text.LetterHeight, (x, y) => streaks.Exists(l => Math.Abs(l.At - x) < 5) || Crossed(x, y, 5), print);
             Dust(dust, megapixels, said);
             int holes = LookMarks.Holes(ink);                                     // one alone is as likely a full stop or a ring
-            _values[Holes] = holes > 1 ? Math.Min(4, holes) : dust.Rings < 2 ? 0 : print ? MeasuredValue.Unknown(PalePrint) : Math.Min(4, dust.Rings);
-            Through(grey, planes, ink, paper, dust, Marked, blank && tones, print, bare < Bared * ripple, said);
+            _values[Holes] = holes > 1 ? Math.Min(4, holes) : holes == 1 && dust.Rings < 2 ? MeasuredValue.Unknown(OneRing) : dust.Rings < 2 ? 0 : print ? MeasuredValue.Unknown(PalePrint) : Math.Min(4, dust.Rings);
+            Through(grey, planes, ink, paper, dust, Marked, text.LetterHeight, blank && tones, print, sharp, ripple > Rippled, bare < Bared * ripple, said);
 
             // The colours apart, and the marker's bands.
             _values[Misregister] = double.IsNaN(shifted) ? MeasuredValue.Unknown(FewStrokes) : Math.Round(said.Said(Misregister, Math.Min(4, shifted / 2 / 0.75)), 2);
-            _values[Highlight] = shifted > 1.5 ? MeasuredValue.Unknown("the colours of its ink lie too far apart to tell") : (double)Math.Min(20, LookColour.Highlights(planes, width, height, ink, colour));
+            _values[Highlight] = shifted > 1.5 ? MeasuredValue.Unknown("the colours of its ink lie too far apart to tell") : (double)Math.Min(20, LookColour.Highlights(planes, width, height, ink, text, colour, said[Key.Marker]));
         }
+
+        // From this unevenness of the light on, an edge's shadow and dark corners are lost in it.
+        private const double Dim = 0.15;
 
         // How far apart the head's and the foot's lines are turned, in shares of the shift, on the mean: each corner is drawn
         // anywhere up to it.
@@ -361,9 +416,9 @@ internal sealed class ScanLookMeasure : IPageMeasure
         }
 
         // Blur, fading, wear and the strokes' width, from the cuts across them.
-        private void Strokes(LookStrokes strokes, byte[][] planes, LookInk ink, bool lined, double other, bool tones, Settings said)
+        private void Strokes(LookStrokes strokes, byte[][] planes, LookInk ink, int letter, bool lined, double other, bool tones, Settings said)
         {
-            int least = (int)said[Key.Strokes], letter = ink.Parts.LetterHeight;
+            int least = (int)said[Key.Strokes];
             var upright = strokes.Cuts.FindAll(c => c.Upright);
             var read = upright.Count >= least ? upright : strokes.Cuts;
             double wide = Middle([.. read.Select(c => (double)c.Width)]);
@@ -380,22 +435,24 @@ internal sealed class ScanLookMeasure : IPageMeasure
             double spread = Math.Sqrt(Math.Max(0, Middle([.. read.Select(c => (double)c.Blur)])) + 1 / 12.0);
             double times = spread > Soft ? FullSoft : Full;
             var full = strokes.Cuts.FindAll(c => c.Width >= times * Math.Sqrt(Math.Max(0, c.Blur) + 1 / 12.0) && !IsColoured(planes, ink.Width, c));
-            bool black = full.Count >= 0.5 * strokes.Cuts.Count(c => c.Width >= times * Math.Sqrt(Math.Max(0, c.Blur) + 1 / 12.0)), solid = black && full.Count >= least && full.Count >= 0.25 * strokes.Cuts.Count && wide >= times * spread;
+            bool black = full.Count >= 0.5 * strokes.Cuts.Count(c => c.Width >= times * Math.Sqrt(Math.Max(0, c.Blur) + 1 / 12.0)), solid = black && full.Count >= least && full.Count >= 0.5 * strokes.Cuts.Count && wide >= times * spread;
             var beside = Beside(full, letter);
             string why = !enough ? FewStrokes : thin ? ThinStrokes : black ? Blurred : "its ink is coloured";
             double unlike = beside.Count >= least && !thin && solid && lined ? said.Said(GlyphInk, Math.Min(1, 2.8 * Middle(beside))) : double.NaN;
-            _values[GlyphInk] = !tones ? MeasuredValue.None : double.IsNaN(unlike) ? MeasuredValue.Unknown(beside.Count < least ? FewStrokes : lined ? why : FewLines) : Math.Round(unlike, 2);
+            bool mottled = unlike > 0 && Within(full) > Even * Middle(beside);
+            _values[GlyphInk] = !tones ? MeasuredValue.None : mottled ? MeasuredValue.Unknown(Mottled) : double.IsNaN(unlike) ? MeasuredValue.Unknown(beside.Count < least ? FewStrokes : lined ? why : FewLines) : Math.Round(unlike, 2);
+            unlike = mottled ? 0 : unlike;
 
-            var (fade, uneven) = !solid ? (double.NaN, double.NaN) : unlike > 0 || thin ? (1 - Share(full, thin ? 0.8 : 0.92), double.NaN) : Faded(full, ink);
+            var (fade, uneven) = !solid ? (double.NaN, double.NaN) : unlike > 0 || thin ? (1 - Share(full, thin ? 0.8 : 0.92), double.NaN) : Faded(full, ink, least);
             fade = said.Said(Fade, fade);
-            _values[Fade] = !tones ? MeasuredValue.None : double.IsNaN(fade) ? MeasuredValue.Unknown(why) : Math.Round(Math.Clamp(fade, 0, 0.95), 3);
-            _values[Uneven] = !tones || fade < 0.1 ? MeasuredValue.None : double.IsPositiveInfinity(uneven) ? MeasuredValue.Unknown("inks of unlike darkness stand side by side") : double.IsNaN(uneven) ? MeasuredValue.Unknown(unlike > 0 ? "its letters are unlike in darkness one by one" : solid && !thin ? FewStrokes : why) : Math.Round(said.Said(Uneven, uneven), 2);
+            _values[Fade] = !tones ? MeasuredValue.None : double.IsNaN(fade) ? MeasuredValue.Unknown(double.IsPositiveInfinity(uneven) ? TwoInks : why) : Math.Round(Math.Clamp(fade, 0, 0.95), 3);
+            _values[Uneven] = !tones || fade < 0.1 ? MeasuredValue.None : double.IsPositiveInfinity(uneven) ? MeasuredValue.Unknown(TwoInks) : double.IsNaN(uneven) ? MeasuredValue.Unknown(unlike > 0 ? "its letters are unlike in darkness one by one" : solid && !thin ? FewStrokes : why) : Math.Round(said.Said(Uneven, uneven), 2);
 
             // Patches over a share D of the ink leave about this much of the strokes light (measured on drawn pages).
             // A blur fills such a patch from its sides.
             double worn = strokes.Worn, filled = 1 + 1.5 * _values[Blur].Or(0);
-            _values[Dropout] = strokes.Strokes < 2 * least ? MeasuredValue.Unknown(FewStrokes) : !lined ? MeasuredValue.Unknown(FewLines) : thin || (tones && wide < FullSoft * spread) ? MeasuredValue.Unknown(thin ? ThinStrokes : Blurred)
-                : Math.Round(said.Said(Dropout, worn < 0.012 ? 0 : Math.Min(0.6, filled * (2.2 * worn + 30 * worn * worn))), 3);
+            _values[Dropout] = !enough || strokes.Strokes < 2 * least ? MeasuredValue.Unknown(FewStrokes) : !lined ? MeasuredValue.Unknown(FewLines) : thin || (tones && wide < FullSoft * spread) ? MeasuredValue.Unknown(thin ? ThinStrokes : Blurred)
+                : said.Sure(Dropout, Math.Min(0.6, filled * (2.2 * worn + 30 * worn * worn)), 3);
         }
 
         // A coloured ink is not black that faded.
@@ -421,6 +478,25 @@ internal sealed class ScanLookMeasure : IPageMeasure
             return darks[Math.Min(darks.Count - 1, (int)(share * darks.Count))];
         }
 
+        // A letter printed at its own strength is as dark all over: its strokes differ by less than this share of what letters do.
+        private const double Even = 0.3;
+
+        // How unlike in darkness the upright strokes of one letter are, the middle one of all.
+        private static double Within(List<LookStrokes.Cut> cuts)
+        {
+            var steps = new List<double>();
+            var upright = cuts.FindAll(c => c.Upright).OrderBy(c => c.Part).ThenBy(c => c.Y).ThenBy(c => c.X).ToList();
+            for (int i = 1; i < upright.Count; i++)
+            {
+                if (upright[i].Part == upright[i - 1].Part)
+                {
+                    steps.Add(Math.Abs(upright[i].Dark - upright[i - 1].Dark) / Math.Max(upright[i].Dark, upright[i - 1].Dark));
+                }
+            }
+
+            return steps.Count < 10 ? double.PositiveInfinity : Middle(steps);
+        }
+
         // How unlike in darkness letters beside each other are: upright strokes of two parts, one after another on a line.
         private static List<double> Beside(List<LookStrokes.Cut> cuts, int letter)
         {
@@ -438,28 +514,42 @@ internal sealed class ScanLookMeasure : IPageMeasure
         }
 
         // How faded the ink is, and how unevenly: the darkness of the strokes in the page's parts. A field of strength U takes
-        // from 0.3 U to 0.7 U of the fading away in the parts a fifth of all are less and more faded than (what is printed pale in a
-        // corner does not count).
-        private static (double Fade, double Uneven) Faded(List<LookStrokes.Cut> cuts, LookInk ink)
+        // from 0.3 U to 0.7 U of the fading away in the parts a fifth of all are less and more faded than. The fading is that of
+        // the darkest ink a good many strokes are written in: a letterhead printed pale is no faded one.
+        private static (double Fade, double Uneven) Faded(List<LookStrokes.Cut> cuts, LookInk ink, int least)
         {
-            const int Parts = 5, Fewest = 8;
+            const int Parts = 5, Fewest = 8, LeastParts = 8;
             var parts = new List<double>[Parts * Parts];
             foreach (var cut in cuts)
             {
                 (parts[Math.Min(Parts - 1, cut.Y * Parts / ink.Height) * Parts + Math.Min(Parts - 1, cut.X * Parts / ink.Width)] ??= []).Add(1 - cut.Dark);
             }
 
-            double whole = Middle([.. cuts.Select(c => 1.0 - c.Dark)]);
+            double main = Darkest([.. cuts.Select(c => 1.0 - c.Dark)], least / 2);
             var filled = parts.Where(p => p is { Count: >= Fewest }).Select(p => (Middle: Middle(p), Values: p)).OrderBy(p => p.Middle).ToList();
             if (filled.Count < 4)
             {
-                return (whole, double.NaN);
+                return (main, double.NaN);
+            }
+
+            // Where half of the strokes are as dark as one another, that is its ink, whatever else is printed paler on it; and the
+            // page is evenly inked where most are.
+            const double Alike = 0.03, Half = 0.5, Most = 0.75;
+            double all = filled.Sum(p => p.Values.Count);
+            foreach (var (from, _) in filled)
+            {
+                var alike = filled.FindAll(p => p.Middle >= from && p.Middle <= from + Alike);
+                double share = alike.Sum(p => p.Values.Count) / all;
+                if (share >= Half)
+                {
+                    return (Math.Min(main, alike[alike.Count / 2].Middle), share >= Most ? 0 : double.PositiveInfinity);
+                }
             }
 
             // Each part counts as its strokes: a logo or a line in a corner says little of how the text is faded.
             double At(double share)
             {
-                double left = share * filled.Sum(p => p.Values.Count);
+                double left = share * all;
                 foreach (var (middle, values) in filled)
                 {
                     if ((left -= values.Count) <= 0)
@@ -471,30 +561,76 @@ internal sealed class ScanLookMeasure : IPageMeasure
                 return filled[^1].Middle;
             }
 
-            // Where half of the strokes are as dark as one another, the page is evenly inked, whatever else is printed paler on it.
-            const double Alike = 0.03;
-            double all = filled.Sum(p => p.Values.Count);
-            foreach (var (from, _) in filled)
+            // Fading changes slowly over a page: every shade between the darkest part and the palest is there, a part is much like
+            // those beside it and its strokes are alike. Inks of two darknesses leave a gap, or stand side by side.
+            double dark = At(0.2), pale = At(0.8), gap = 0;
+            for (int k = 1; k < filled.Count; k++)
             {
-                var alike = filled.FindAll(p => p.Middle >= from && p.Middle <= from + Alike);
-                if (alike.Sum(p => p.Values.Count) >= 0.5 * all)
+                gap = Math.Max(gap, Math.Min(pale, filled[k].Middle) - Math.Max(dark, filled[k - 1].Middle));
+            }
+
+            var beside = new List<double>();
+            for (int p = 0; p < parts.Length; p++)
+            {
+                foreach (int next in (ReadOnlySpan<int>)[p % Parts < Parts - 1 ? p + 1 : -1, p + Parts < parts.Length ? p + Parts : -1])
                 {
-                    return (alike[alike.Count / 2].Middle, 0);
+                    if (next >= 0 && parts[p] is { Count: >= Fewest } one && parts[next] is { Count: >= Fewest } other)
+                    {
+                        beside.Add(Math.Abs(Middle(one) - Middle(other)));
+                    }
                 }
             }
 
-            double dark = At(0.2), pale = At(0.8);
-
-            // Fading changes slowly over a page: where dark and pale ink stand side by side, they were printed so.
-            double within = Middle([.. filled.Select(p => p.Values[p.Values.Count * 85 / 100] - p.Values[p.Values.Count * 15 / 100])]);
-            if (within > 0.08 && within > 0.7 * (pale - dark))
+            var spreads = filled.Select(p => p.Values[p.Values.Count * 85 / 100] - p.Values[p.Values.Count * 15 / 100]).Order().ToList();
+            double within = spreads[spreads.Count * 3 / 4];
+            if (filled.Count < LeastParts || gap > 0.5 * (pale - dark) || beside.Count < LeastParts || Middle(beside) > Rough * (pale - dark) || (within > 0.08 && within > 0.55 * (pale - dark)))
             {
-                return (whole, double.PositiveInfinity);
+                return (main < Black ? main : double.NaN, double.PositiveInfinity);
             }
 
+            double whole = Middle([.. cuts.Select(c => 1.0 - c.Dark)]);
             double ratio = pale > 0 ? Math.Max(0, dark / pale) : 1, uneven = Math.Clamp((1 - ratio) / (0.7 - 0.3 * ratio), 0, 1);
             return (uneven >= 0.2 && whole > 0.1 ? Math.Min(0.95, pale / (1 - 0.3 * uneven)) : whole, uneven);
         }
+
+        // The fading of the darkest ink that a good many of the strokes are written in: the middle of the first band of fadings,
+        // from the darkest on, that holds so many.
+        private static double Darkest(List<double> fadings, int least)
+        {
+            const double Band = 0.12, Much = 0.1;
+            fadings.Sort();
+            int first = 0, last = 0, enough = Math.Min(fadings.Count, Math.Max(least, (int)(Much * fadings.Count)));
+            for (; first < fadings.Count; first++)
+            {
+                while (last < fadings.Count && fadings[last] <= fadings[first] + Band)
+                {
+                    last++;
+                }
+
+                if (last - first >= enough)
+                {
+                    break;
+                }
+            }
+
+            if (first == fadings.Count)
+            {
+                return double.NaN;
+            }
+
+            // The band drawn to where most of its ink is.
+            double middle = fadings[(first + last - 1) / 2];
+            for (int n = 0; n < 4; n++)
+            {
+                double about = middle;
+                middle = Middle(fadings.FindAll(f => Math.Abs(f - about) <= Band / 2));
+            }
+
+            return middle;
+        }
+
+        // Ink this little faded is black; parts beside each other differ by at most this share of what the page's do.
+        private const double Black = 0.1, Rough = 0.4;
 
         // How crumpled the paper is, from how its level ripples, less what a grain and an uneven light do to that.
         private static double Crumpled(double ripple, LookLight light, LookPaper paper, double rounding)
@@ -525,13 +661,32 @@ internal sealed class ScanLookMeasure : IPageMeasure
                 level = Math.Max(cut, torn) > before ? edge.Level : level;
             }
 
+            // A strip along a part of an edge, or one that is neither straight nor torn: the paper lies on something, and how it
+            // is cut off is not told.
+            if (cut < 0.004 && torn < 0.004 && light.Edges.Any(e => e.Share > 0.15 && e.Most > 0.004 * side))
+            {
+                _values[Cutoff] = _values[Tear] = _values[Fill] = MeasuredValue.Unknown(Table);
+                return;
+            }
+
             _values[Cutoff] = Math.Round(said.Said(Cutoff, Math.Min(0.05, cut)), 4);
             _values[Tear] = Math.Round(said.Said(Tear, Math.Min(0.05, torn)), 4);
             _values[Fill] = _values[Cutoff].Or(0) + _values[Tear].Or(0) > 0 ? Math.Round(level) : MeasuredValue.None;
         }
 
-        // A fold is a shade, not a printed line, and no edge of a sheet copied on a larger one.
-        private static List<LookMarks.Line> Folds(List<LookMarks.Line> lines, int length) => lines.FindAll(l => l.Dark is > 0 and < 0.35 && l.At > 0.07 * length && l.At < 0.93 * length);
+        // How near a side of the page a line down it is taken for the sheet's edge.
+        private const double Border = 0.06;
+
+        // The paper to both sides of a fold is as light, within this share.
+        private const double Sided = 0.014;
+
+        // A fold is a shade, not a printed line, no edge of a sheet copied on a larger one, and has the same paper to both sides.
+        private static List<LookMarks.Line> Folds(List<LookMarks.Line> lines, int length, ref bool edge)
+        {
+            var folds = lines.FindAll(l => l.Dark is > 0 and < 0.35 && l.At > 0.07 * length && l.At < 0.93 * length);
+            edge |= folds.RemoveAll(l => l.Sides >= Sided) > 0;
+            return folds;
+        }
 
         private void Dust(LookDust dust, double megapixels, Settings said)
         {
@@ -543,6 +698,15 @@ internal sealed class ScanLookMeasure : IPageMeasure
 
             // A fifth of the specks that are drawn are light: on paper they are not seen.
             double specks = Math.Round(said.Said(Speckle, dust.Specks / dust.Megapixels / 0.8), 1);
+            // Specks that lie in a quarter of the page are something's pieces; beside many printed dots some are such dots; and one
+            // or two may be anything.
+            const int Fewest = 4;
+            if (specks > 0 && (dust.Gathered > said[Key.Together] || dust.Rows > 2 * dust.Specks || dust.Specks < Fewest))
+            {
+                _values[Speckle] = _values[SpeckSize] = MeasuredValue.Unknown(dust.Specks < Fewest ? FewSpecks : dust.Gathered > said[Key.Together] ? OnePlace : Dotted);
+                return;
+            }
+
             _values[Speckle] = Math.Min(100000, specks);
             _values[SpeckSize] = specks > 0 ? Math.Round(SpeckRadius(dust.Pixels), 2) : MeasuredValue.None;
         }
@@ -566,11 +730,16 @@ internal sealed class ScanLookMeasure : IPageMeasure
         // How far a paper spreads the ink on its back, in pixels (the scan step's own, and a pixel's).
         private const double PaperSpread = 2.1;
 
-        // Paper that ripples this much less once what is faint on it is left out is not crumpled.
-        private const double Bared = 0.7;
+        // What shows through a paper is blurred by it: with more than this share of the faint cells sharp, some of it is print;
+        // small letters in lines are sharper.
+        private const double Blurry = 0.28, Sharpest = 0.4;
+
+        // Paper that ripples by more than this share of its level may be crumpled; that which ripples so much less once what is
+        // faint on it is left out is not.
+        private const double Rippled = 0.001, Bared = 0.7;
 
         // What shows through: faint ink about as wide as the page's own strokes and their blur, on enough of its clear paper.
-        private void Through(ReadOnlySpan<byte> grey, byte[][] planes, LookInk ink, LookPaper paper, LookDust dust, Func<int, int, bool> marked, bool blank, bool print, bool written, Settings said)
+        private void Through(ReadOnlySpan<byte> grey, byte[][] planes, LookInk ink, LookPaper paper, LookDust dust, Func<int, int, bool> marked, int letter, bool blank, bool print, double sharp, bool rippled, bool written, Settings said)
         {
             if (!blank)
             {
@@ -578,23 +747,37 @@ internal sealed class ScanLookMeasure : IPageMeasure
                 return;
             }
 
-            var faint = LookMarks.Through(grey, planes, ink.Width, paper, dust, marked, Math.Max(said[Key.Faint], 1.5 * paper.Spread / Math.Max(1, paper.Middle)), _values[Blur].Or(0));
-            if (faint.Share >= 0.0013 && print)
+            var faint = LookMarks.Through(grey, planes, ink.Width, paper, dust, marked, Math.Max(said[Key.Faint], 1.5 * paper.Spread / Math.Max(1, paper.Middle)), _values[Blur].Or(0), letter);
+            if (faint.Share >= 0.0013 && (print || sharp > (faint.Lined ? Sharpest : Blurry)))
             {
                 _values[Bleed] = MeasuredValue.Unknown(PalePrint);
                 return;
             }
 
+            if (faint.Share >= 0.0013 && !faint.Lined)
+            {
+                _values[Bleed] = MeasuredValue.Unknown(FewPlaces);
+                return;
+            }
+
             bool ofInk = faint.Share >= 0.0013 && faint.Wide >= 5.6 && faint.Wide <= 5 * (ink.Parts.Stroke + 2);
+            if (faint.Share >= 0.0013 && !ofInk)
+            {
+                _values[Bleed] = MeasuredValue.Unknown(FewPlaces);
+                return;
+            }
+
             // The back's strokes, as wide as the page's own, are spread by the paper: a thin one keeps less of its darkness.
             double wide = _values[Stroke] is { IsNumber: true } share ? share.Number * ink.Parts.LetterHeight : Math.Max(1, ink.Parts.Stroke), kept = 0.92 * (1 - 2 * LookGrain.Tail(wide / (2 * PaperSpread)));
             double through = said.Said(Bleed, ofInk ? Math.Min(1, faint.Dark / Math.Max(0.2, kept)) : 0);
-            if (through > 0 && written && _values[Wrinkle].Or(0) > 0)
+            rippled = _values[Wrinkle].Or(0) > 0 || (_values[Wrinkle].IsUnknown && rippled);
+            if (through > 0 && written && rippled)
             {
+                rippled = false;
                 _values[Wrinkle] = 0;                                            // the paper is even but for what is written on its back
             }
 
-            _values[Bleed] = through > 0 && _values[Wrinkle].Or(0) > 0 ? MeasuredValue.Unknown("the shades of a crumpled paper look like ink showing through") : Math.Round(through, 3);
+            _values[Bleed] = through > 0 && rippled ? MeasuredValue.Unknown("the shades of a crumpled paper look like ink showing through") : Math.Round(through, 3);
         }
     }
 

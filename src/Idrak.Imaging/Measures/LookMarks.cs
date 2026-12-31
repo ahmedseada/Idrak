@@ -12,8 +12,8 @@ namespace Idrak.Imaging.Measures;
 /// </summary>
 internal static class LookMarks
 {
-    /// <summary>A line of the paper itself, from one edge of the page to the other: where it crosses the page's middle, how it climbs, and how much darker (below 0: lighter) it is than the paper beside it.</summary>
-    internal readonly record struct Line(double At, double Slope, double Dark, double Share);
+    /// <summary>A line of the paper itself, from one edge of the page to the other: where it crosses the page's middle, how it climbs, how much darker (below 0: lighter) it is than the paper beside it, on how much of its way it is seen, and how far the paper well to its one side is from that to the other.</summary>
+    internal readonly record struct Line(double At, double Slope, double Dark, double Share, double Sides);
 
     // How far a fold may be out of true (a share of its length), and how far beside a line its paper is read.
     private const double MostSlope = 0.02;
@@ -116,7 +116,7 @@ internal static class LookMarks
 
                 if (top && Stands(whole, sides, strips, length, t, best[t].Shift, best[t].Dark, least) && Holds(levels, has, strips, length, t, best[t].Shift, best[t].Dark))
                 {
-                    found.Add(new Line(t, 2.0 * best[t].Shift / (strips * side), -best[t].Dark, best[t].Share));
+                    found.Add(new Line(t, 2.0 * best[t].Shift / (strips * side), -best[t].Dark, best[t].Share, Differ(whole, sides, strips, length, t)));
                 }
             }
 
@@ -131,6 +131,33 @@ internal static class LookMarks
             ArrayPool<float>.Shared.Return(whole);
             ArrayPool<float>.Shared.Return(sides);
         }
+    }
+
+    // How far the paper a fold's own shade does not reach differs from one side of a line to the other.
+    private static double Differ(float[] whole, float[] sides, int strips, int length, int t)
+    {
+        double Mean(int from, int to)
+        {
+            double sum = 0;
+            int count = 0;
+            for (int s = 0; s < strips; s++)
+            {
+                for (int k = Math.Max(0, from); k < Math.Min(length, to); k += 3)
+                {
+                    if (sides[s * length + k] > 0)
+                    {
+                        sum += whole[s * length + k];
+                        count++;
+                    }
+                }
+            }
+
+            return count < 50 ? double.NaN : sum / count;
+        }
+
+        int near = (int)(0.07 * length), far = (int)(0.12 * length);
+        double before = Mean(t - far, t - near), after = Mean(t + near, t + far);
+        return double.IsNaN(before) || double.IsNaN(after) ? 0 : Math.Abs(before - after);
     }
 
     // Whether the line stands out from the middle value of the paper on both sides of it, which a shadow's fall, however it
@@ -280,24 +307,90 @@ internal static class LookMarks
         return wide >= LeastHole * side && wide <= MostHole * side && Math.Abs(wide - high) <= 0.2 * wide && (x < Margin * width || x > (1 - Margin) * width);
     }
 
-    /// <summary>What shows faintly on paper no ink touches: how dark it is where it is (a share of the paper), on what share of that paper, and how wide its strokes are in pixels.</summary>
-    internal readonly record struct Faint(double Dark, double Share, double Wide);
+    /// <summary>What shows faintly on paper no ink touches: how dark it is where it is (a share of the paper), on what share of that paper, how wide its strokes are in pixels, and whether it stands in lines as writing does.</summary>
+    internal readonly record struct Faint(double Dark, double Share, double Wide, bool Lined);
 
-    // The page is looked at in so many parts each way; what shows through lies in so many of them, each holding at least this
-    // share of it; and it is no further from grey than this.
-    private const int Places = 4, LeastPlaces = 4, Neutral = 24;
+    // The page is looked at in so many columns, those that hold at least this share of what is faint; and that is no further
+    // from grey than this.
+    private const int Places = 4, Neutral = 24;
 
     private const double LeastPart = 0.03;
 
-    /// <summary>The faint ink on the clear paper: what is darker than the paper by <paramref name="least"/> (a share) in squares of four pixels, but for specks and for squares <paramref name="marked"/> says are another mark's. A letter's edge reaches into the paper beside it as far as its <paramref name="blur"/> does.</summary>
-    public static Faint Through(ReadOnlySpan<byte> grey, byte[][] planes, int width, LookPaper paper, LookDust dust, Func<int, int, bool> marked, double least, double blur)
+    // The page is read in squares of so many pixels. Rows of what is faint: how many a column must have, and how many columns;
+    // how much of a column's height lies free between them, and how high one is at the most, in letters.
+    private const int Square = 4, LeastRows = 6, LeastColumns = 2;
+
+    private const double LeastFree = 0.15, Highest = 2.5;
+
+    // Whether what is faint stands in rows as writing does, each about as high as the page's own: a stamp, a stain and the large
+    // letters of a watermark do not. Told for each column of the page alone, as the page may be turned a little.
+    private static bool IsLined(int[] places, int rows, int all, int letter)
     {
-        const int Square = 4;
+        var high = new List<int>();
+        int free = 0, extent = 0, lined = 0;
+        for (int column = 0; column < Places; column++)
+        {
+            var counts = places.AsSpan(column * rows, rows);
+            int sum = 0;
+            foreach (int count in counts)
+            {
+                sum += count;
+            }
+
+            if (sum < LeastPart * all)
+            {
+                continue;
+            }
+
+            // From the first to the last row but for a hundredth of what is faint at either end.
+            int first = 0, last = rows - 1;
+            for (int left = sum / 100; first < last && left >= counts[first]; first++)
+            {
+                left -= counts[first];
+            }
+
+            for (int left = sum / 100; last > first && left >= counts[last]; last--)
+            {
+                left -= counts[last];
+            }
+
+            double few = 0.25 * sum / (last - first + 1);
+            int run = 0, before = high.Count;
+            for (int row = first; row <= last + 1; row++)
+            {
+                if (row <= last && counts[row] > few)
+                {
+                    run++;
+                }
+                else if (run > 0)
+                {
+                    high.Add(run);
+                    extent += run;
+                    run = 0;
+                }
+            }
+
+            free += last - first + 1;
+            lined += high.Count - before >= LeastRows ? 1 : 0;
+        }
+
+        if (lined < LeastColumns)
+        {
+            return false;
+        }
+
+        high.Sort();
+        return free - extent >= LeastFree * free && high[high.Count / 2] * Square <= Highest * letter;
+    }
+
+    /// <summary>The faint ink on the clear paper: what is darker than the paper by <paramref name="least"/> (a share) in squares of four pixels, but for specks and for squares <paramref name="marked"/> says are another mark's. A letter's edge reaches into the paper beside it as far as its <paramref name="blur"/> does.</summary>
+    public static Faint Through(ReadOnlySpan<byte> grey, byte[][] planes, int width, LookPaper paper, LookDust dust, Func<int, int, bool> marked, double least, double blur, int letter)
+    {
         int side = paper.Side, fours = side / Square, edge = 1 + (int)(2.5 * blur / Square);
         Span<float> dark = stackalloc float[fours];
         var values = new List<float>();
-        Span<int> places = stackalloc int[Places * Places];
-        places.Clear();
+        int height = paper.Down * side, rows = height / Square + 1;
+        var places = new int[Places * rows];                                     // a column of the page after another, each row by row
         long squares = 0, runs = 0;
         for (int c = 0; c < paper.Clear.Length; c++)
         {
@@ -332,7 +425,7 @@ internal static class LookMarks
                     if (here)
                     {
                         values.Add(value);
-                        places[cy * Places / paper.Down * Places + cx * Places / paper.Across]++;
+                        places[cx * Places / paper.Across * rows + py / Square]++;
                         runs += before ? 0 : 1;
                     }
 
@@ -358,14 +451,7 @@ internal static class LookMarks
             return false;
         }
 
-        // A stamp or a mark is in one place; what shows through is wherever the back is written on.
-        int filled = 0;
-        foreach (int count in places)
-        {
-            filled += count >= LeastPart * values.Count ? 1 : 0;
-        }
-
         values.Sort();
-        return values.Count == 0 || filled < LeastPlaces ? default : new Faint(values[values.Count * 9 / 10], (double)values.Count / squares, (double)values.Count * Square / runs);
+        return values.Count == 0 ? default : new Faint(values[values.Count * 9 / 10], (double)values.Count / squares, (double)values.Count * Square / runs, IsLined(places, rows, values.Count, letter));
     }
 }

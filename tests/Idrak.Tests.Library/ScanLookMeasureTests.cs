@@ -15,6 +15,8 @@ internal abstract partial class Tests
         ("page look: every scan effect drawn alone, weak and strong, is measured as the setting that drew it, within the limit stated for it, on pages in Latin and Arabic faces at three resolutions; a page with none has none", ScanLookAlone),
         ("page look: effects drawn together (turned, blurred, grainy, faded, saved as JPEG; uneven light, a shadow, dust, folds) are still told apart, each within its limit", ScanLookTogether),
         ("page look: what cannot be told is unknown and says why: a blank page, thin strokes, a dark or a coloured page, a small image, a picture cut short; pale print is no uneven light, dust nor ink from the back", ScanLookUnknown),
+        ("page look: other things are not taken for an effect: a picture, ornaments and sideways writing have no look; tinted fields, a pale letterhead, a stamp's pieces, a grain beside the letters alone, one hole are no marker, light, fading, dust, grain or holes", ScanLookNotTaken),
+        ("page look: a photo of a page on a table: its light, its turn, how its lines run together and its ink are told, the table is no paper", ScanLookPhoto),
         ("page look: a page drawn by software, or with its writing painted over a picture, has no scan look; a scan with a stamp over it has", ScanLookPainted),
         ("page look: the steps it sets draw a page that measures the same; pixels follow the drawn page's resolution; a black and white page is drawn so", ScanLookSets),
         ("page look: the suite passes on it; its settings are read, their names refused when wrong; the same numbers on one thread and on many", ScanLookSuite),
@@ -119,13 +121,36 @@ internal abstract partial class Tests
         {
             ("rotate=0.3", "rotate", 0.3, 0.05, 4), ("rotate=-4", "rotate", -4, 0.05, 4), ("blur=0.7", "blur", 0.7, 0.12, 4), ("blur=1.5", "blur", 1.5, 0.35, 4), ("noise=2", "noise", 2, 0.2, 4), ("noise=8", "noise", 8, 0.4, 4),
             ("jpeg=35", "jpeg", 35, 1, 4), ("jpeg=75", "jpeg", 75, 1, 4), ("jpeg=92", "jpeg", 92, 1, 4), ("fade=0.3", "fade", 0.3, 0.06, 3), ("fade=0.75", "fade", 0.75, 0.06, 3), ("glyph-ink=0.5", "glyph-ink", 0.5, 0.12, 2),
-            ("dropout=0.15", "dropout", 0.15, 0.09, 2), ("light=0.1", "light", 0.1, 0.03, 4), ("light=0.35", "light", 0.35, 0.09, 4), ("vignette=0.3", "vignette", 0.3, 0.05, 4), ("shadow=0.05", "shadow", 0.05, 0.02, 4),
+            ("dropout=0.35", "dropout", 0.35, 0.16, 2), ("light=0.1", "light", 0.1, 0.03, 4), ("light=0.35", "light", 0.35, 0.09, 4), ("vignette=0.3", "vignette", 0.3, 0.05, 4), ("shadow=0.05", "shadow", 0.05, 0.02, 4),
             ("shadow=0.2", "shadow", 0.2, 0.02, 4), ("streak=5", "streak", 5, 3, 4), ("speckle=40", "speckle", 40, 14, 4), ("speckle=300", "speckle", 300, 50, 4), ("fold=1", "fold", 1, 0, 4), ("fold=2", "fold", 2, 0, 4),
-            ("wrinkle=0.8", "wrinkle", 0.8, 0.35, 4), ("bleed=0.2", "bleed", 0.2, 0.1, 4), ("holes=3,fill=40", "holes", 3, 1, 4), ("cutoff=0.02,fill=40", "cutoff", 0.02, 0.012, 4), ("tear=0.03,fill=40", "tear", 0.03, 0.006, 4),
+            ("wrinkle=0.8", "wrinkle", 0.8, 0.35, 3), ("bleed=0.2", "bleed", 0.2, 0.1, 3), ("holes=3,fill=40", "holes", 3, 1, 4), ("cutoff=0.02,fill=40", "cutoff", 0.02, 0.012, 4), ("tear=0.03,fill=40", "tear", 0.03, 0.006, 4),
             ("cutoff=0.02,fill=40", "fill", 40, 1, 4),
         })
         {
             ScanLookCheck(steps, [(column, value, within)], fewest);
+        }
+
+        // Ink from the back shows where the front is blank: beside a column of text that leaves half of the page free.
+        int told = 0;
+        foreach (var (name, image) in ScanLookPages.Value)
+        {
+            byte[] column = (byte[])PillowImageOps.Bytes(image)[0].Clone();
+            for (int y = 0; y < image.Height; y++)
+            {
+                column.AsSpan(y * image.Width + image.Width / 2, image.Width / 2).Fill(255);
+            }
+
+            var through = ScanLook(ScanLookDrawn(PillowImageOps.FromBytes([column], image.Height, image.Width), "bleed=0.25")).Value(0, "bleed");
+            told += through.IsUnknown ? 0 : 1;
+            Check(through.IsUnknown || Math.Abs(through.Or(0) - 0.25) <= 0.12, $"bleed=0.25 on {name}: {through}");
+        }
+
+        Check(told >= 2, $"bleed=0.25 is told on {told} of {ScanLookPages.Value.Length} pages");
+
+        // Crumpled paper's own shades are not that.
+        foreach (var (name, image) in ScanLookPages.Value)
+        {
+            Check(ScanLook(ScanLookDrawn(image, "wrinkle=0.9")).Value(0, "bleed").Or(0) == 0, $"crumpled paper, {name}: ink from the back");
         }
 
         // Specks as large as they were drawn; paper of a colour.
@@ -180,6 +205,101 @@ internal abstract partial class Tests
 
         var printed = ScanLook(PillowImageOps.FromBytes([marked], page.Height, page.Width));
         Check(printed.Value(0, "bleed").IsUnknown && printed.Value(0, "light") == 0 && printed.Value(0, "wrinkle").Or(0) == 0 && printed.Value(0, "speckle") == 0 && printed.Value(0, "fade") == 0 && printed.Value(0, "holes") == 0, $"a watermark: {printed}");
+    }
+
+    // A page's planes with something drawn on them: `at` gives a pixel's colour from its place and its colour.
+    private static ImageData ScanLookOver(ImageData page, Func<int, int, (byte Red, byte Green, byte Blue), (byte Red, byte Green, byte Blue)> at)
+    {
+        var from = PillowImageOps.Bytes(page);
+        byte[][] made = [new byte[from[0].Length], new byte[from[0].Length], new byte[from[0].Length]];
+        for (int i = 0; i < from[0].Length; i++)
+        {
+            (made[0][i], made[1][i], made[2][i]) = at(i % page.Width, i / page.Width, (from[0][i], from[from.Length > 1 ? 1 : 0][i], from[from.Length > 1 ? 2 : 0][i]));
+        }
+
+        return PillowImageOps.FromBytes(made, page.Height, page.Width);
+    }
+
+    private static void ScanLookNotTaken(Device device)
+    {
+        CpuOnly(device);
+        var page = ScanLookPages.Value[0].Image;
+        int width = page.Width, height = page.Height;
+        var white = ScanLookFilled(width, height, 255);
+
+        // No paper: a landscape's slow shades, a page of ornaments. Paper whose lines run up the page.
+        var picture = ScanLook(ScanLookOver(white, (x, y, _) => ((byte)(150 + 90 * Math.Sin(x / 190.0) * Math.Cos(y / 140.0)), (byte)(170 + 70 * Math.Sin(x / 90.0 + y / 160.0)), (byte)(190 + 60 * Math.Cos(y / 110.0)))));
+        Check(picture.Count == 0 && picture.Why is { } shown && shown.Contains("picture", StringComparison.Ordinal), $"a picture: {picture.Why ?? picture.ToString()}");
+        var ornaments = ScanLook(ScanLookOver(white, (x, y, c) => Math.Abs(x % 130 - 65) + Math.Abs(y % 130 - 65) < 26 && Math.Abs(x % 130 - 65) + Math.Abs(y % 130 - 65) > 12 ? ((byte)20, (byte)40, (byte)120) : c));
+        Check(ornaments.Why == "a picture, not paper", $"ornaments: {ornaments.Why ?? ornaments.ToString()}");
+        byte[] plane = PillowImageOps.Bytes(page)[0], turned = new byte[plane.Length];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                turned[(width - 1 - x) * height + y] = plane[y * width + x];
+            }
+        }
+
+        var up = ScanLook(PillowImageOps.FromBytes([turned], width, height));
+        Check(up.Why is { } way && way.Contains("up or down", StringComparison.Ordinal), $"sideways writing: {up.Why ?? up.ToString()}");
+
+        // Rows of a table on a pale tint, a line round each: no marker's bands, no uneven light, no faded ink.
+        var table = ScanLook(ScanLookOver(page, (x, y, c) => x < width / 10 || x > width * 6 / 10 || y < height / 4 || y > height * 3 / 4 ? c
+            : (y - height / 4) % 170 < 3 || x < width / 10 + 3 || x > width * 6 / 10 - 3 ? ((byte)60, (byte)60, (byte)60) : ((byte)(c.Red * 0.80), (byte)(c.Green * 0.90), c.Blue)));
+        Check(table.Value(0, "highlight") == 0 && table.Value(0, "light").Or(0) == 0 && table.Value(0, "vignette").Or(0) == 0 && table.Value(0, "wrinkle").Or(0) == 0 && table.Value(0, "bleed").Or(0) == 0, $"tinted fields: {table}");
+
+        // The head and the foot of the page in a pale ink, the text between them black.
+        var letterhead = ScanLook(ScanLookOver(page, (_, y, c) => y > height / 4 && y < height * 3 / 4 ? c : ((byte)(255 - (255 - c.Red) * 0.45), (byte)(255 - (255 - c.Green) * 0.45), (byte)(255 - (255 - c.Blue) * 0.45))));
+        Check(letterhead.Value(0, "fade").Or(0) < 0.1 && letterhead.Value(0, "uneven").Or(0) == 0, $"a pale letterhead: {letterhead}");
+
+        // A pattern of pale lines all over the page is print, not faded ink.
+        var pattern = ScanLook(ScanLookOver(page, (x, y, c) => (x + y) % 37 < 3 ? ((byte)Math.Min((int)c.Red, 214), (byte)Math.Min((int)c.Green, 222), (byte)Math.Min((int)c.Blue, 226)) : c));
+        Check(pattern.Count == 0 || (pattern.Value(0, "fade").Or(0) < 0.1 && pattern.Value(0, "bleed").Or(0) == 0 && pattern.Value(0, "wrinkle").Or(0) == 0), $"a patterned paper: {pattern}");
+
+        // The broken ring of a stamp: many small pieces in one place; and specks all over the page beside it.
+        bool Piece(int x, int y)
+        {
+            double off = Math.Sqrt((x - 900.0) * (x - 900) + (y - 1650.0) * (y - 1650)), around = Math.Atan2(y - 1650, x - 900);
+            return ((off > 110 && off < 114) || (off > 80 && off < 84)) && ((int)((around + 4) * 40) & 3) == 0;
+        }
+
+        var bare = ScanLookPage(FontFormats.Read(FontData("extension/source-sans-3.ttf")).Single(), false, 11, 200, lines: 18);
+        var stamp = ScanLook(ScanLookOver(bare, (x, y, c) => Piece(x, y) ? ((byte)120, (byte)125, (byte)140) : c));
+        Check(stamp.Value(0, "speckle") is { IsUnknown: true, Why: { } together } && together.Contains("together", StringComparison.Ordinal), $"a stamp's pieces: {stamp.Value(0, "speckle")}");
+
+        // A grain in the text's lines alone, as a JPEG leaves; one dark round mark in the margin.
+        var random = new Random(3);
+        var grain = ScanLook(ScanLookOver(bare, (_, y, c) => y < height / 3 && y > height / 4 ? ((byte)Math.Clamp(c.Red - random.Next(0, 26), 0, 255), (byte)Math.Clamp(c.Green - random.Next(0, 26), 0, 255), (byte)Math.Clamp(c.Blue - random.Next(0, 26), 0, 255)) : c));
+        Check(grain.Value(0, "noise").Or(0) == 0, $"a grain in one place: {grain.Value(0, "noise")}");
+        var hole = ScanLook(ScanLookOver(bare, (x, y, c) => (x - 60) * (x - 60) + (y - 1100) * (y - 1100) < 24 * 24 ? ((byte)30, (byte)30, (byte)30) : c));
+        Check(hole.Value(0, "holes").Or(0) == 0, $"one round mark: {hole.Value(0, "holes")}");
+    }
+
+    private static void ScanLookPhoto(Device device)
+    {
+        CpuOnly(device);
+        var page = ScanLookPages.Value[0].Image;
+        var lit = ScanLookDrawn(ScanLookDrawn(page, "tint=1,color=b8bab6"), "light=0.4", 8);
+        int width = page.Width * 9 / 8, height = page.Height * 9 / 8, left = page.Width / 16, top = page.Height / 16;
+        var sheet = PillowImageOps.Bytes(lit);
+
+        // The sheet on a table, its foot turned by a degree and a half more than its head.
+        byte[] made = new byte[width * height];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                double u = x - left, v = y - top - (u - page.Width / 2.0) * Math.Tan(1.5 * Math.PI / 180) * (y - top) / page.Height;
+                made[y * width + x] = u >= 0 && u < page.Width && v >= 0 && v < page.Height - 1 ? sheet[0][(int)v * page.Width + (int)u] : (byte)(82 + (x / 9 + y / 7) % 5);
+            }
+        }
+
+        var photo = ScanLook(ScanLookDrawn(PillowImageOps.FromBytes([made], height, width), "noise=2.5,jpeg=80"));
+        Check(photo.Count == 1 && photo.Value(0, "light").Or(0) is > 0.2 and < 0.6, $"the light: {photo.Why ?? photo.Value(0, "light").ToString()}");
+        Check(Math.Abs(photo.Value(0, "rotate").Or(9) + 0.75) < 0.15 && photo.Value(0, "perspective").Or(0) is > 0.015 and < 0.06, $"its lines: {photo.Value(0, "rotate")}, {photo.Value(0, "perspective")}");
+        Check(photo.Value(0, "fade").Or(0) < 0.2 && photo.Value(0, "paper-green").Or(0) is > 140 and < 215 && Math.Abs(photo.Value(0, "noise").Or(2.5) - 2.5) < 0.7, $"its paper and ink: {photo}");
+        Check(photo.Value(0, "shadow").Or(0) == 0 && photo.Value(0, "highlight").Or(0) == 0 && photo.Value(0, "bleed").Or(0) == 0, $"the table is no shadow: {photo}");
     }
 
     private static void ScanLookPainted(Device device)

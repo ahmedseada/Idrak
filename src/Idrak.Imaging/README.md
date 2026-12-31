@@ -221,13 +221,22 @@ double turned = look.Value(0, "rotate").Or(0);                              // d
   `speck-size`, `bleed`, `holes`, `cutoff` and `tear` with their `fill`, `highlight`.
 - **File:** `colours` (colour, grey, black-white), `noise` before the JPEG, `jpeg` (its table's quality, or told from the pixels
   where the file no longer says it), `misregister`.
-- **0 and unknown:** 0 is looked for and not there; a page too bare, thin, blurred or dark to tell says unknown, and why. What
-  no pixel tells for sure (tape, pen marks, stains, scratches and the like) is unknown on every page, in `others`. A page
-  drawn by software, or whose writing is painted over a picture, has no row.
-- **Weaker ones:** weak `perspective` and `wrinkle`, `uneven`, and white punch holes on white paper are often missed; a
-  watermark makes `bleed` unknown.
+- **0 and unknown:** 0 is looked for and not there; where something is seen that may be the effect or not, or a page is too
+  bare, thin, blurred or dark to tell, the value is unknown, and says why. What no pixel tells for sure (tape, pen marks,
+  stains, scratches and the like) is unknown on every page, in `others`.
+- **No row:** a page drawn by software, one whose writing is painted over a picture, a picture or a cover (hardly any even
+  ground, or no lines of letters: `look.ground`, `look.letters`), a page whose writing runs up or down. The reason is given.
+- **Asked for much evidence,** as other things look like them: `bleed` and `wrinkle` are unknown on paper with a watermark or
+  another pale print, `light` and `vignette` on paper of more than one tone, `noise` where its grain is in some places only,
+  `perspective` unless the lines' turn changes evenly down the page, `uneven` where inks of two darknesses stand on the page,
+  a weak `dropout`, `highlight` only for a strong colour over letters. A weak effect is missed rather than made up.
+- **Photos:** what lies round the paper is not measured as paper; `cutoff` and `tear` are unknown where it is no straight strip.
 - **Settings** (`IDRAK_PAGE_MEASURES`, `--set`): `look.least-NAME` is the least an effect is said to be there at;
-  `look.turn=20` looks for wider turns; `look.speck`, `look.line`, `look.crease` and `look.faint` are how dark a mark must be.
+  `look.turn=20` looks for wider turns; `look.speck`, `look.line`, `look.crease` and `look.faint` are how dark a mark must be;
+  `look.hue`, `look.unlike`, `look.alike`, `look.together` and `look.marker` are the evidence asked for (paper of one colour, a
+  grain all over it, specks that lie apart, a marker's strong colour).
+- **Its time:** it reads the pixels of every scan, which takes most of a run's time over scans: `--sample` measures fewer pages,
+  and `--measures` only the measures named.
 
 ## Documents
 

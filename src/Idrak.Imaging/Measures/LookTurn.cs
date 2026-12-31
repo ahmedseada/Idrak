@@ -14,7 +14,7 @@ internal static class LookTurn
     // Strips the page is cut into: within one a line's climb is taken as none.
     private const int Strips = 96;
 
-    /// <summary>The turn in degrees, counterclockwise; how much sharper the rows are at it than at the middle angle (1: no more); and how much more the lines at the page's head are turned than those at its foot, not a number where too little of the page has lines.</summary>
+    /// <summary>The turn in degrees, counterclockwise; how much sharper the rows are at it than at the middle angle (1: no more); and how much more the lines at the page's foot are turned than those at its head: 0 where they are turned alike, not a number where that cannot be told.</summary>
     internal readonly record struct Turned(double Degrees, double Sharp, double Apart);
 
     /// <summary>The turn of the lines of <paramref name="ink"/>, looked for up to <paramref name="most"/> degrees either way.</summary>
@@ -29,7 +29,7 @@ internal static class LookTurn
             var parts = ink.Parts;
             foreach (ref readonly var run in parts.Runs)
             {
-                if (!parts.IsText(run.Part))
+                if (!parts.IsText(run.Part) && !IsRule(parts.Parts[run.Part], width))
                 {
                     continue;
                 }
@@ -52,27 +52,54 @@ internal static class LookTurn
 
             double about = whole.Degrees;
 
-            // The upper and the lower half of the lines, and what a page's whole height makes of the difference.
-            var rowsOf = new double[height];
+            // The lines band by band down the page, each holding as much of the ink: on a page seen at an angle their turn
+            // changes evenly from the first to the last.
+            var inkOf = new double[height];
             double all = 0;
             for (int s = 0; s < Strips; s++)
             {
                 for (int y = 0; y < height; y++)
                 {
-                    rowsOf[y] += strips[s * height + y];
+                    inkOf[y] += strips[s * height + y];
                     all += strips[s * height + y];
                 }
             }
 
-            int first = Row(rowsOf, 0.02 * all), quarter = Row(rowsOf, 0.25 * all), middle = Row(rowsOf, 0.5 * all), last = Row(rowsOf, 0.98 * all), far = Row(rowsOf, 0.75 * all) - quarter;
-            if (far < LeastFar * height)
+            Span<double> at = stackalloc double[Bands], turns = stackalloc double[Bands];
+            int told = 0;
+            for (int n = 0; n < Bands; n++)
+            {
+                int top = Row(inkOf, all * n / Bands), bottom = Row(inkOf, all * (n + 1) / Bands);
+                if (bottom - top < LeastBand * height)
+                {
+                    continue;
+                }
+
+                var band = Best(strips, sums, width, height, pad, top, bottom, about, BandReach);
+                if (band.Sharp >= BandSharp && Math.Abs(band.Degrees - about) < BandReach - 0.1)
+                {
+                    (at[told], turns[told]) = ((double)Row(inkOf, all * (n + 0.5) / Bands) / height, band.Degrees);
+                    told++;
+                }
+            }
+
+            if (told < LeastBands || at[told - 1] - at[0] < LeastFar)
             {
                 return new Turned(about, whole.Sharp, double.NaN);
             }
 
-            var upper = Best(strips, sums, width, height, pad, first, middle, about, 1);
-            var lower = Best(strips, sums, width, height, pad, middle, last, about, 1);
-            return new Turned(about, whole.Sharp, upper.Sharp > 1.5 && lower.Sharp > 1.5 ? (upper.Degrees - lower.Degrees) * height / far : double.NaN);
+            var (slope, level, off) = Line(at[..told], turns[..told]);
+            double apart = Math.Abs(slope);
+            bool evenly = apart >= LeastApart && off <= LeastOff + MostOff * apart;
+            if (!evenly && apart >= LeastApart)
+            {
+                // Lines turned this way and that: the page's turn is the middle band's.
+                turns[..told].Sort();
+                double low = turns[(told - 1) / 2], high = turns[told / 2];
+                about = Math.Abs(low - about) < Math.Abs(high - about) ? low : high;
+            }
+
+            return new Turned(evenly ? level + slope * 0.5 : about, whole.Sharp, apart < NoApart ? 0 : evenly ? slope : double.NaN);
         }
         finally
         {
@@ -81,8 +108,40 @@ internal static class LookTurn
         }
     }
 
-    // The least the middles of the lines' two halves lie apart, a share of the page's height.
-    private const double LeastFar = 0.15;
+    // A line drawn across much of the page (a table's, an underline) says how it is turned as text does; a box or a picture does not.
+    private static bool IsRule(in InkParts.Part part, int width) => part.Width > width / 5 && part.Height * 12 < part.Width;
+
+    // The bands, how many must be told, how high one is at least and how far the first and last lie apart (shares of the page's
+    // height); how far round the page's turn a band's is looked for (degrees), and how sharp it must be.
+    private const int Bands = 6, LeastBands = 4;
+
+    private const double LeastBand = 0.02, LeastFar = 0.3, BandReach = 3, BandSharp = 1.8;
+
+    // The least the head and the foot are turned apart to say so, and under how much they are said to be alike (degrees); how
+    // far the bands may lie off an even change (degrees, and a share of it; root mean square).
+    private const double LeastApart = 0.6, NoApart = 0.25, LeastOff = 0.04, MostOff = 0.03;
+
+    // The line through the turns by least squares: its slope, its height at the page's head and what is left (root mean square).
+    private static (double Slope, double Level, double Off) Line(ReadOnlySpan<double> at, ReadOnlySpan<double> turns)
+    {
+        double n = at.Length, x = 0, y = 0, xx = 0, xy = 0;
+        for (int i = 0; i < at.Length; i++)
+        {
+            x += at[i];
+            y += turns[i];
+            xx += at[i] * at[i];
+            xy += at[i] * turns[i];
+        }
+
+        double slope = (xy - x * y / n) / Math.Max(1e-9, xx - x * x / n), level = (y - slope * x) / n, off = 0;
+        for (int i = 0; i < at.Length; i++)
+        {
+            double left = turns[i] - level - slope * at[i];
+            off += left * left;
+        }
+
+        return (slope, level, Math.Sqrt(off / n));
+    }
 
     // The row down to which the rows hold `part` of the ink.
     private static int Row(double[] rows, double part)

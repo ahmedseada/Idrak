@@ -37,6 +37,12 @@ internal sealed class LookDust : IDisposable
     /// <summary>Rings as large as a punch hole in a side margin, one under another.</summary>
     public int Rings { get; private set; }
 
+    /// <summary>Spots that were taken for printed dots, as they stand in rows.</summary>
+    public long Rows { get; private set; }
+
+    /// <summary>The share of the specks in the four fullest of the page's sixteen parts: a stamp's or a stain's pieces lie together, dust does not. 0 for too few to say.</summary>
+    public double Gathered { get; private set; }
+
     /// <summary>Whether a pixel is a speck's.</summary>
     public bool Covers(int x, int y)
     {
@@ -57,8 +63,8 @@ internal sealed class LookDust : IDisposable
     // A speck is darker than its cell's paper by so many times the spread of the cell's own pixels.
     private const float Spreads = 5.5f;
 
-    /// <summary>The specks darker than the paper by <paramref name="least"/> grey levels, and by more than its grain, up to <paramref name="widest"/> pixels wide, where nothing else is <paramref name="marked"/>. Where something pale is <paramref name="printed"/> on the paper, a speck is much darker than that: the print's own pieces are not.</summary>
-    public static LookDust Find(ReadOnlySpan<byte> grey, LookInk ink, LookPaper paper, float least, int widest, Func<int, int, bool> marked, bool printed)
+    /// <summary>The specks darker than the paper by <paramref name="least"/> grey levels, and by more than its grain, up to <paramref name="widest"/> pixels wide, on a page whose letters are <paramref name="letter"/> pixels high, where nothing else is <paramref name="marked"/>. Where something pale is <paramref name="printed"/> on the paper, a speck is much darker than that: the print's own pieces are not.</summary>
+    public static LookDust Find(ReadOnlySpan<byte> grey, LookInk ink, LookPaper paper, float least, int widest, int letter, Func<int, int, bool> marked, bool printed)
     {
         int width = ink.Width, height = ink.Height, side = paper.Side, across = paper.Across;
         var dust = new LookDust(width, height);
@@ -106,7 +112,9 @@ internal sealed class LookDust : IDisposable
             }
         }
 
-        pixels -= dust.DropRows(4 * Math.Max(4, ink.Parts.LetterHeight));
+        pixels -= dust.DropLines(grey, width, height, Math.Max(4, paper.Spread));
+        pixels -= dust.DropRows(4 * Math.Max(4, letter));
+        dust.Gathered = dust.InFour(width, height);
         dust.Megapixels = area / 1e6;
         dust.Pixels = dust.Specks > 0 ? (double)pixels / dust.Specks : 0;
         foreach (var ring in rings)
@@ -119,32 +127,124 @@ internal sealed class LookDust : IDisposable
 
     private readonly List<(int Y, int X, int Pixels)> _spots = [];
 
-    // Spots that stand in a row with three others near (leaders of dots, a dotted line) were printed: they are taken away.
+    // Spots a faint line runs through, on the same row or column to both sides of them, are pieces of it: they are taken away.
     // Gives the pixels they covered.
-    private long DropRows(int near)
+    private long DropLines(ReadOnlySpan<byte> grey, int width, int height, float least)
     {
-        const int Beside = 3;
-        _spots.Sort();
         long pixels = 0;
+        int kept = 0;
         for (int k = 0; k < _spots.Count; k++)
         {
-            int others = 0;
-            for (int way = -1; way <= 1; way += 2)
-            {
-                for (int n = k + way; n >= 0 && n < _spots.Count && others < Beside && Math.Abs(_spots[n].Y - _spots[k].Y) <= 1; n += way)
-                {
-                    others += Math.Abs(_spots[n].X - _spots[k].X) <= near ? 1 : 0;
-                }
-            }
-
-            if (others >= Beside)
+            var (y, x, count) = _spots[k];
+            if (IsOnLine(grey, width, height, x, y, 1, width, least) || IsOnLine(grey, width, height, x, y, width, 1, least))
             {
                 Specks--;
-                pixels += _spots[k].Pixels;
+                pixels += count;
+                Rows++;
+            }
+            else
+            {
+                _spots[kept++] = _spots[k];
             }
         }
 
+        _spots.RemoveRange(kept, _spots.Count - kept);
         return pixels;
+    }
+
+    // Whether the paper beside a spot, some pixels on along `step` to both sides, is darker than that further off along
+    // `across`: the darkest of three pixels at each place, as a line may climb by one.
+    private static bool IsOnLine(ReadOnlySpan<byte> grey, int width, int height, int x, int y, int step, int across, float least)
+    {
+        const int From = 5, To = 14, Off = 7;
+        if (x < To + 2 || y < To + 2 || x >= width - To - 2 || y >= height - To - 2)
+        {
+            return false;
+        }
+
+        int at = y * width + x;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            int line = 0, beside = 0;
+            for (int t = From; t < To; t++)
+            {
+                int place = at + side * t * step;
+                line += Math.Min(grey[place], Math.Min(grey[place - across], grey[place + across]));
+                for (int off = -Off; off <= Off; off += 2 * Off)
+                {
+                    int away = place + off * across;
+                    beside += Math.Min(grey[away], Math.Min(grey[away - across], grey[away + across]));
+                }
+            }
+
+            if (0.5f * beside - line < least * (To - From))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Spots that stand in a row or a column with two others near (leaders of dots, a dotted line, a table's dots) were printed:
+    // they are taken away. Gives the pixels they covered.
+    private long DropRows(int near)
+    {
+        const int Beside = 2;
+        var printed = new HashSet<(int, int)>();
+        for (int way = 0; way < 2; way++)
+        {
+            var spots = _spots.ConvertAll(s => way == 0 ? (Line: s.Y, Along: s.X) : (Line: s.X, Along: s.Y));
+            spots.Sort();
+            for (int k = 0; k < spots.Count; k++)
+            {
+                int others = 0;
+                for (int step = -1; step <= 1; step += 2)
+                {
+                    for (int n = k + step; n >= 0 && n < spots.Count && others < Beside && Math.Abs(spots[n].Line - spots[k].Line) <= 1; n += step)
+                    {
+                        others += Math.Abs(spots[n].Along - spots[k].Along) <= near ? 1 : 0;
+                    }
+                }
+
+                if (others >= Beside)
+                {
+                    printed.Add(way == 0 ? spots[k] : (spots[k].Along, spots[k].Line));
+                }
+            }
+        }
+
+        long pixels = 0;
+        foreach (var (y, x, count) in _spots)
+        {
+            if (printed.Contains((y, x)))
+            {
+                Specks--;
+                pixels += count;
+            }
+        }
+
+        Rows += _spots.RemoveAll(s => printed.Contains((s.Y, s.X)));
+        return pixels;
+    }
+
+    private double InFour(int width, int height)
+    {
+        const int Parts = 4, Fewest = 20;
+        if (_spots.Count < Fewest)
+        {
+            return 0;
+        }
+
+        Span<int> parts = stackalloc int[Parts * Parts];
+        parts.Clear();
+        foreach (var (y, x, _) in _spots)
+        {
+            parts[(int)((long)y * Parts / height) * Parts + (int)((long)x * Parts / width)]++;
+        }
+
+        parts.Sort();
+        return (double)(parts[^1] + parts[^2] + parts[^3] + parts[^4]) / _spots.Count;
     }
 
     private bool IsSeen(int at) => (_seen[at >> 6] >> (at & 63) & 1) != 0;

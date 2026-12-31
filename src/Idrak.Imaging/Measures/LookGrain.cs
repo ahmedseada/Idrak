@@ -367,10 +367,12 @@ internal static class LookGrain
 
     /// <summary>
     /// The grain on the blank paper as a normal noise's sigma in grey levels, before the JPEG of <paramref name="table"/> (empty:
-    /// none) and before what was over white was cut; NaN when there is too little blank paper.
+    /// none) and before what was over white was cut; NaN when there is too little blank paper. <paramref name="alike"/> says how
+    /// much of the mean grain the calmer parts of the paper have: about 1 for a grain, far less for what lies in some places only.
     /// </summary>
-    public static double Noise(ReadOnlySpan<byte> grey, int width, LookPaper paper, ReadOnlySpan<float> table)
+    public static double Noise(ReadOnlySpan<byte> grey, int width, LookPaper paper, ReadOnlySpan<float> table, out double alike)
     {
+        alike = 1;
         int across = paper.Side / Side, perCell = across * across;
         long all = (long)paper.Blanks * perCell;
         if (all < 32)
@@ -388,6 +390,10 @@ internal static class LookGrain
             fine += IsFine(f) ? 1 : 0;
         }
 
+        // A grain is alike all over the paper: what a JPEG or a copier leaves beside the letters is not. So the energy of groups
+        // of blocks near each other too.
+        var groups = new List<double>();
+        double group = 0;
         long seen = 0;
         float speck = Math.Max(12, 7 * paper.Spread);
         for (int c = 0; c < paper.Blank.Length; c++)
@@ -423,6 +429,12 @@ internal static class LookGrain
                 grained += energy > 1 ? 1 : 0;
                 level += values[0] / Side + 128;
                 kept++;
+                group += energy;
+                if (kept % Together == 0)
+                {
+                    groups.Add(group / Together);
+                    group = 0;
+                }
             }
         }
 
@@ -431,7 +443,9 @@ internal static class LookGrain
             return double.NaN;
         }
 
-        double variance = sum / kept / fine;
+        groups.Sort();
+        double calm = groups[groups.Count * 3 / 10] / fine, variance = sum / kept / fine;
+        alike = calm / Math.Max(1e-9, variance);
         if (variance < 0.01 || grained < LeastGrained * kept)
         {
             return 0;                                                            // no grain, or none the JPEG left; marks here and there are no grain
@@ -440,6 +454,9 @@ internal static class LookGrain
         double sigma = Math.Sqrt(table.IsEmpty ? Math.Max(0, variance - 1 / 12.0) : BeforeRounding(variance, table));
         return Uncut(sigma, 255 - level / kept);
     }
+
+    // So many blocks near each other make a group.
+    private const int Together = 8;
 
     // The least share of the blank paper's blocks a grain is seen in.
     private const double LeastGrained = 0.25;

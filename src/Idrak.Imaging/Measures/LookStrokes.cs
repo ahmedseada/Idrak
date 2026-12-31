@@ -37,8 +37,8 @@ internal sealed class LookStrokes
     // The variance of a pixel itself: what a drawn or scanned edge has without any blur.
     private const double PixelVariance = 1 / 12.0;
 
-    /// <summary>The strokes of <paramref name="ink"/>'s letters.</summary>
-    public static LookStrokes Find(ReadOnlySpan<byte> grey, LookInk ink, LookPaper paper)
+    /// <summary>The strokes of the letters of <paramref name="text"/> in <paramref name="ink"/>.</summary>
+    public static LookStrokes Find(ReadOnlySpan<byte> grey, LookInk ink, LookText text, LookPaper paper)
     {
         var parts = ink.Parts;
         var runs = parts.Runs;
@@ -58,7 +58,7 @@ internal sealed class LookStrokes
                 above++;
             }
 
-            if (!parts.IsText(run.Part))
+            if (!text.IsWritten(run.Part))
             {
                 continue;
             }
@@ -113,7 +113,7 @@ internal sealed class LookStrokes
         }
 
         var strokes = new LookStrokes(cuts);
-        strokes.Wear(grey, ink, paper, under, before);
+        strokes.Wear(grey, ink, text.LetterHeight, paper, under, before);
         return strokes;
     }
 
@@ -124,10 +124,10 @@ internal sealed class LookStrokes
     private const float Lighter = 0.75f, Break = 0.2f, After = 0.22f;
 
     // Reads the upright strokes from top to bottom: where they are light, and where they stop and go on right below.
-    private void Wear(ReadOnlySpan<byte> grey, LookInk ink, LookPaper paper, int[] under, int[] before)
+    private void Wear(ReadOnlySpan<byte> grey, LookInk ink, int letter, LookPaper paper, int[] under, int[] before)
     {
         var runs = ink.Parts.Runs;
-        int width = ink.Width, height = ink.Height, letter = ink.Parts.LetterHeight, longest = (int)(Break * letter), after = Math.Max(4, (int)(After * letter));
+        int width = ink.Width, height = ink.Height, longest = (int)(Break * letter), after = Math.Max(4, (int)(After * letter));
         var goesOn = new bool[runs.Length];
         for (int k = 0; k < runs.Length; k++)
         {

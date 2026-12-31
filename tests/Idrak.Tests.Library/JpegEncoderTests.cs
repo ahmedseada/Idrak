@@ -268,10 +268,16 @@ internal abstract partial class Tests
                 PillowImageOps.JpegRoundTrip(image, 75);                                // warm: the pooled buffers
             }
 
-            long before = GC.GetTotalAllocatedBytes(precise: true);
-            var result = PillowImageOps.JpegRoundTrip(image, 75);
-            long allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
-            long pixels = (long)result.Channels * result.Height * result.Width;
+            // The count is the process's, another thread's bytes with it: the least of a few round trips is this one's own.
+            long allocated = long.MaxValue, pixels = 0;
+            for (int i = 0; i < 5; i++)
+            {
+                long before = GC.GetTotalAllocatedBytes(precise: true);
+                var result = PillowImageOps.JpegRoundTrip(image, 75);
+                allocated = Math.Min(allocated, GC.GetTotalAllocatedBytes(precise: true) - before);
+                pixels = (long)result.Channels * result.Height * result.Width;
+            }
+
             Check(allocated < pixels + (64 << 10), $"{what}: a round trip allocated {allocated:N0} bytes for {pixels:N0} bytes of pixels");
             Console.WriteLine($"    {what}: {allocated:N0} bytes allocated for {pixels:N0} bytes of pixels");
         }

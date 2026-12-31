@@ -21,6 +21,21 @@ internal sealed record LookInk(int Width, int Height, byte Paper, int Dark, InkP
     // the second share.
     private const double Pale = 0.45, Nearest = 0.93;
 
+    /// <summary>The share of the page's pixels it covers.</summary>
+    public double Share
+    {
+        get
+        {
+            long pixels = 0;
+            foreach (ref readonly var part in Parts.Parts)
+            {
+                pixels += part.Ink;
+            }
+
+            return (double)pixels / ((long)Width * Height);
+        }
+    }
+
     /// <summary>The ink of <paramref name="page"/>.</summary>
     public static LookInk Of(MeasuredPage page)
     {

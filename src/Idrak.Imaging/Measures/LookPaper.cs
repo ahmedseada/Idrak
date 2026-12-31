@@ -77,7 +77,7 @@ internal sealed class LookPaper
     public bool[] Pale { get; }
 
     /// <summary>Whether something pale is printed on more than <paramref name="least"/> of the clear paper (a share), a watermark or a tinted field, but for the places <paramref name="marked"/> says are another mark's.</summary>
-    public bool HasPalePrint(double least, Func<int, int, bool> marked)
+    public bool HasPalePrint(double least, Func<int, int, bool> marked, out double sharp)
     {
         int clear = 0, printed = 0, pale = 0;
         for (int c = 0; c < Clear.Length; c++)
@@ -90,31 +90,44 @@ internal sealed class LookPaper
             }
         }
 
+        sharp = printed > least * clear ? (double)printed / pale : 0;
         return printed > least * clear && (printed > Sharp * pale || printed > Much * clear);
     }
 
-    /// <summary>Whether a clear cell and all those round it, three each way, are free of pale print: what says how the light lies.</summary>
-    public bool IsPlain(int cell)
+    /// <summary>
+    /// How many cells lie round the paper, on what it lies on: those between it and the page's edges, where three sides at
+    /// least have something other than paper along most of them. 0 for a sheet that fills its page.
+    /// </summary>
+    public int Round()
     {
-        if (!Clear[cell])
+        const int Sides = 3;
+        var round = new bool[Level.Length];
+        int sides = 0;
+        for (int side = 0; side < 4; side++)
         {
-            return false;
-        }
-
-        const int Round = 3;
-        int cx = cell % Across, cy = cell / Across;
-        for (int y = Math.Max(0, cy - Round); y <= Math.Min(Down - 1, cy + Round); y++)
-        {
-            for (int x = Math.Max(0, cx - Round); x <= Math.Min(Across - 1, cx + Round); x++)
+            bool rows = side < 2;
+            int lines = rows ? Down : Across, length = rows ? Across : Down, before = 0;
+            for (int line = 0; line < lines; line++)
             {
-                if (Printed[y * Across + x])
+                int k = 0;
+                for (; k < length; k++)
                 {
-                    return false;
+                    int along = side % 2 == 0 ? k : length - 1 - k, cell = rows ? line * Across + along : along * Across + line;
+                    if (Level[cell] > 0)
+                    {
+                        break;
+                    }
+
+                    round[cell] = true;
                 }
+
+                before += k > 0 ? 1 : 0;
             }
+
+            sides += 2 * before > lines ? 1 : 0;
         }
 
-        return true;
+        return sides >= Sides ? round.AsSpan().Count(true) : 0;
     }
 
     /// <summary>How many cells are blank.</summary>

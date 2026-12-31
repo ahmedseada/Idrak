@@ -161,19 +161,60 @@ internal static class LookColour
         return (colour[0], colour[1], colour[2]);
     }
 
+    /// <summary>Whether each clear cell has the hue of the page's paper: its channels in the same proportion, within <paramref name="most"/>. A cell with ink on it is taken as alike.</summary>
+    public static bool[] Alike(byte[][] planes, int width, LookPaper paper, (double Red, double Green, double Blue) colour, double most)
+    {
+        var alike = new bool[paper.Clear.Length];
+        Array.Fill(alike, true);
+        if (planes.Length < 3)
+        {
+            return alike;
+        }
+
+        int side = paper.Side;
+        double red = colour.Red / Math.Max(1, colour.Green), blue = colour.Blue / Math.Max(1, colour.Green);
+        for (int cell = 0; cell < alike.Length; cell++)
+        {
+            if (!paper.Clear[cell])
+            {
+                continue;
+            }
+
+            int r = 0, g = 0, b = 0;
+            for (int y = 1; y < side; y += 4)
+            {
+                int at = (cell / paper.Across * side + y) * width + cell % paper.Across * side;
+                for (int x = 1; x < side; x += 3)
+                {
+                    r += planes[0][at + x];
+                    g += planes[1][at + x];
+                    b += planes[2][at + x];
+                }
+            }
+
+            double green = Math.Max(1, g);
+            alike[cell] = Math.Abs(r / green - red) <= most * red && Math.Abs(b / green - blue) <= most * blue;
+        }
+
+        return alike;
+    }
+
     /// <summary>
     /// Bands of a see-through marker over text: rows of cells most of whose paper has one strong light colour the page's paper
-    /// has not, longer than high and about a line high, with ragged ends.
+    /// has not, longer than high and about a line high, with writing in them and no line drawn round them. Pale ones, whose
+    /// weakest channel is not under <paramref name="strong"/> of the strongest, are left out: a tinted field, a pale line of
+    /// print look the same.
     /// </summary>
-    public static int Highlights(byte[][] planes, int width, int height, LookInk ink, (double Red, double Green, double Blue) paper)
+    public static int Highlights(byte[][] planes, int width, int height, LookInk ink, LookText text, (double Red, double Green, double Blue) paper, double strong)
     {
-        if (planes.Length < 3 || ink.Parts.LetterHeight < 4)
+        if (planes.Length < 3 || text.LetterHeight < 4)
         {
             return 0;
         }
 
-        // Squares of a third of a letter: marked when most of their pixels are light and coloured.
-        int side = Math.Clamp(ink.Parts.LetterHeight / 3, 4, 24), across = width / side, down = height / side;
+        // Squares of a third of a letter: marked when most of their pixels beside the ink are light and coloured (a coloured letter
+        // is not what a marker leaves).
+        int side = Math.Clamp(text.LetterHeight / 3, 4, 24), across = width / side, down = height / side;
         var marked = new bool[across * down];
         double[] white = [paper.Red, paper.Green, paper.Blue];
         for (int cy = 0; cy < down; cy++)
@@ -184,15 +225,21 @@ internal static class LookColour
                 for (int y = 1; y < side; y += 2)
                 {
                     int at = (cy * side + y) * width + cx * side;
-                    for (int x = 1; x < side; x += 2, read++)
+                    for (int x = 1; x < side; x += 2)
                     {
+                        if (77 * planes[0][at + x] + 150 * planes[1][at + x] + 29 * planes[2][at + x] < 256 * ink.Dark)
+                        {
+                            continue;
+                        }
+
+                        read++;
                         double r = planes[0][at + x] / white[0], g = planes[1][at + x] / white[1], b = planes[2][at + x] / white[2];
                         double most = Math.Max(r, Math.Max(g, b)), least = Math.Min(r, Math.Min(g, b));
-                        hits += most > 0.88 && least < 0.86 * most ? 1 : 0;
+                        hits += most > 0.88 && least < strong * most ? 1 : 0;
                     }
                 }
 
-                marked[cy * across + cx] = hits > 0.5 * read;
+                marked[cy * across + cx] = hits > 0.5 * read && 4 * read >= side / 2 * (side / 2);
             }
         }
 
@@ -226,7 +273,7 @@ internal static class LookColour
                 }
             }
 
-            if (bottom - top + 1 is >= 3 and <= 12 && right - left + 1 >= LeastLong && count >= 0.55 * (right - left + 1) * (bottom - top + 1))
+            if (bottom - top + 1 is >= 3 and <= 12 && right - left + 1 >= LeastLong && count >= 0.5 * (right - left + 1) * (bottom - top + 1))
             {
                 pieces.Add((top, left, right, bottom, count));
             }
@@ -252,10 +299,26 @@ internal static class LookColour
         foreach (var (top, left, right, bottom, count) in pieces)
         {
             int wide = right - left + 1, high = bottom - top + 1;
-            bands += high <= 12 && wide >= 2 * high && count >= 0.45 * wide * high && !IsField(planes[1], width, height, ink.Dark, left * side, (right + 1) * side, top * side, (bottom + 1) * side, side) ? 1 : 0;
+            bands += high <= 12 && wide >= 2 * high && count >= 0.45 * wide * high && IsWritten(ink, text, left * side, (right + 1) * side, top * side, (bottom + 1) * side)
+                && !IsField(planes[1], width, height, ink.Dark, left * side, (right + 1) * side, top * side, (bottom + 1) * side, side) ? 1 : 0;
         }
 
         return bands;
+    }
+
+    // Whether a band has letters in it, a few at least.
+    private static bool IsWritten(LookInk ink, LookText text, int left, int right, int top, int bottom)
+    {
+        const int Few = 3;
+        int found = 0;
+        var parts = ink.Parts.Parts;
+        for (int i = 0; i < parts.Length && found < Few; i++)
+        {
+            int x = (parts[i].Left + parts[i].End) / 2, y = (parts[i].Top + parts[i].Bottom) / 2;
+            found += text.IsWritten(i) && x >= left && x < right && y >= top && y < bottom ? 1 : 0;
+        }
+
+        return found >= Few;
     }
 
     // Whether a band is a field of a table or a box: a line is drawn along its top or its foot.
