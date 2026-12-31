@@ -742,12 +742,13 @@ internal sealed class DocumentScene
         private readonly float _embolden = context.Options.SubstituteStroke;
 
         // What a font with no face of its own cost the page: its runs, the faces that stood in, the characters no face has
-        // and the glyphs with no character, the first few named.
+        // and the glyphs with no character, the first few named, and the characters drawn with a shape made for them.
         private sealed class Substituted
         {
             public int Runs, Missing, Lost, Unknown;
             public List<string> Faces { get; } = [];
             public List<int> First { get; } = [];
+            public SortedSet<int> Made { get; } = [];                          // the characters whose shapes were made, not found
         }
 
         /// <summary>One issue a font for what stood in for it or was left out, and one a face for glyphs that could not be read.</summary>
@@ -761,7 +762,7 @@ internal sealed class DocumentScene
                 string why = !font.Embedded ? $"the font {name} is not embedded" : $"the font {name} is embedded, but its program cannot be read ({font.Problem ?? "no reason is given"})";
                 if (had.Runs > 0)
                 {
-                    context.Issue(DocumentIssue.SubstitutedFont, $"{where}{why}: drawn with {string.Join(", ", had.Faces)}", had.Runs);
+                    context.Issue(DocumentIssue.SubstitutedFont, $"{where}{why}: drawn with {string.Join(", ", had.Faces)}{Made(had.Made)}", had.Runs);
                 }
 
                 if (had.Missing > 0)
@@ -794,6 +795,10 @@ internal sealed class DocumentScene
         }
 
         private const int MostNamed = 8;
+
+        // The characters whose shapes were made to look like the font: how many, the first few named; "" for none.
+        private static string Made(SortedSet<int> made) => made.Count == 0 ? ""
+            : $"; {made.Count} of its characters {(made.Count == 1 ? "was" : "were")} made to look like it, not found: {string.Join(", ", made.Take(MostNamed).Select(c => $"U+{c:X4}"))}{(made.Count > MostNamed ? ", ..." : "")}";
 
         // Fonts of one name and one fate are one: a file often has the same font several times, an encoding each.
         private Substituted Had(DocumentFont font, IReadOnlyList<int> lost)
@@ -1473,7 +1478,7 @@ internal sealed class DocumentScene
                 if (!ReferenceEquals(g.Face, last))
                 {
                     last = g.Face;
-                    slanted = italic && last is not EmbeddedFace && !FontNameParts.Of(last.Family + " " + last.Style).Italic ? m with { C = m.C + _slant * m.A, D = m.D + _slant * m.B } : m;
+                    slanted = italic && last is not EmbeddedFace { Own: true } && !FontNameParts.Of(last.Family + " " + last.Style).Italic ? m with { C = m.C + _slant * m.A, D = m.D + _slant * m.B } : m;
                     if (had is not null && $"{last.Family} {last.Style} (from {context.PlaceOf(last)})" is var shown && !had.Faces.Contains(shown))
                     {
                         had.Faces.Add(shown);
@@ -1483,12 +1488,13 @@ internal sealed class DocumentScene
                 AddGlyph(outline, g.Face, g.Glyph, g.X, g.Y, slanted with { A = slanted.A * g.Stretch, B = slanted.B * g.Stretch }, g.Face.Metrics.UnitsPerEm > 0 ? g.Face.Metrics.UnitsPerEm : 1000);
             }
 
-            embolden = bold && primary is not EmbeddedFace && !FontNameParts.Of(primary.Family + " " + primary.Style).Bold;   // the document's own is as it is
+            embolden = bold && primary is not EmbeddedFace { Own: true } && !FontNameParts.Of(primary.Family + " " + primary.Style).Bold;   // the document's own is as it is
             if (had is not null)
             {
                 had.Runs += standIn.Glyphs.Count > 0 ? 1 : 0;
                 had.Lost += standIn.Lost.Count;
                 had.Unknown += standIn.Unknown;
+                had.Made.UnionWith(standIn.Made);
             }
 
             return outline;

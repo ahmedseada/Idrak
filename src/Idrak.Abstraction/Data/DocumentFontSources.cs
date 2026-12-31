@@ -16,6 +16,12 @@ public sealed record DocumentFontRequest(DocumentFont Font, string Text, Documen
     /// called; null when the page is of no document. A source that does not need them leaves it uncalled.
     /// </summary>
     public Func<IReadOnlyList<DocumentFont>>? DocumentFonts { get; init; }
+
+    /// <summary>
+    /// Every character the page shows in the font, each once, for a source that makes the face it gives: once for a page,
+    /// not once a run. "" when it is not known.
+    /// </summary>
+    public string PageText { get; init; } = "";
 }
 
 /// <summary>
@@ -29,6 +35,7 @@ public interface IDocumentFontSource : IKind
     /// The place it looks in under <paramref name="options"/>, as a drawing's issues name it ("this machine's fonts", a
     /// folder's path); null when they give it nowhere to look, and it is then not asked.
     /// </summary>
+    /// <exception cref="NotRegisteredException">What it works with is not registered (a font completer): the drawing says so, once, and passes it over.</exception>
     string? Place(DocumentDrawOptions options);
 
     /// <summary>
@@ -36,6 +43,7 @@ public interface IDocumentFontSource : IKind
     /// character it lacks is then asked for alone, of every source in order); null when nothing here has any, or there is
     /// nothing to look in. Its character map gives only characters it is certain of: a wrong letter is worse than none.
     /// </summary>
+    /// <exception cref="NotSupportedException">It may not give a face for this font (a licence that forbids it): the drawing says why, once, and asks the next.</exception>
     DocumentStandIn? Find(DocumentFontRequest request);
 
     /// <summary>What it could not read where it looked under <paramref name="options"/> (font files), each with why.</summary>
@@ -44,7 +52,8 @@ public interface IDocumentFontSource : IKind
 
 /// <summary>
 /// The sources of fonts for a document's text whose font has no face, by name (ignoring case). Built in (Idrak.Imaging):
-/// <see cref="Document"/>, <see cref="Folders"/> and <see cref="Machine"/>. A drawing asks those
+/// <see cref="Document"/>, <see cref="Completed"/>, <see cref="Folders"/> and <see cref="Machine"/>, and
+/// <see cref="DocumentLike"/>, which is asked only where an order names it. A drawing asks those
 /// <see cref="DocumentDrawOptions.FontSources"/> names, in its order. Register another with <see cref="Register"/>; one
 /// registered under a library name takes its place, which stays behind it (see <see cref="SetPolicy"/>).
 /// </summary>
@@ -53,14 +62,20 @@ public static class DocumentFontSources
     /// <summary>"document": the same font embedded elsewhere in the document (another page's, another subset of it), for the characters whose widths the document confirms.</summary>
     public const string Document = "document";
 
+    /// <summary>"completed": that font, with the characters it lacks made to look like it by a font completer (<see cref="DocumentDrawOptions.FontCompleter"/>), in memory; a font whose licence forbids changing it is left as it is.</summary>
+    public const string Completed = "completed";
+
+    /// <summary>"document-like": another font the document embeds, the most like it first (its family in another style, one made to its widths, its kind), for the characters that font's own program names. Not in <see cref="Order"/>: named where it is wanted.</summary>
+    public const string DocumentLike = "document-like";
+
     /// <summary>"folders": what the matcher (<see cref="DocumentDrawOptions.FontMatcher"/>) finds in the folder given (<see cref="DocumentDrawOptions.Fonts"/>).</summary>
     public const string Folders = "folders";
 
     /// <summary>"machine": what the matcher finds among this machine's fonts, only where <see cref="DocumentDrawOptions.MachineFonts"/> allows them.</summary>
     public const string Machine = "machine";
 
-    /// <summary>The order a drawing asks in unless it is told another: "document, folders, machine".</summary>
-    public const string Order = $"{Document}, {Folders}, {Machine}";
+    /// <summary>The order a drawing asks in unless it is told another: "document, completed, folders, machine".</summary>
+    public const string Order = $"{Document}, {Completed}, {Folders}, {Machine}";
 
     private static readonly KindTable<IDocumentFontSource> Table = new(nameof(DocumentFontSources), "Document font source",
         "add it with DocumentFontSources.Register, or reference a package that registers one (DocumentDrawOptions.FontSources or IDRAK_DOCUMENT_FONT_SOURCES names those asked)",

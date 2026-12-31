@@ -1480,6 +1480,8 @@ public sealed record Idrak.Abstraction.Data.DocumentDrawOptions : System.IEquata
   public int MinBandRows { get; init; }
   public int ShadingSteps { get; init; }
   public string Drawer { get; init; }
+  public string FontCompleter { get; init; }
+  public string FontCompletion { get; init; }
   public string FontMatcher { get; init; }
   public string FontSources { get; init; }
   public string Pen { get; init; }
@@ -1639,13 +1641,16 @@ public sealed record Idrak.Abstraction.Data.DocumentFontRequest : System.IEquata
   public Idrak.Abstraction.Data.DocumentDrawOptions Options { get; init; }
   public Idrak.Abstraction.Data.DocumentFont Font { get; init; }
   public System.Func<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentFont>>? DocumentFonts { get; init; }
+  public string PageText { get; init; }
   public string Text { get; init; }
 
 public static class Idrak.Abstraction.Data.DocumentFontSources
+  public const string Completed = "completed"
   public const string Document = "document"
+  public const string DocumentLike = "document-like"
   public const string Folders = "folders"
   public const string Machine = "machine"
-  public const string Order = "document, folders, machine"
+  public const string Order = "document, completed, folders, machine"
   public static Idrak.Abstraction.Data.IDocumentFontSource Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Default(string name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Find(System.ReadOnlySpan<char> name)
@@ -2113,6 +2118,7 @@ public sealed class Idrak.Abstraction.Data.DocumentSoftMask
 public sealed record Idrak.Abstraction.Data.DocumentStandIn : System.IEquatable<Idrak.Abstraction.Data.DocumentStandIn>
   public DocumentStandIn(Idrak.Abstraction.Data.IFontFace Face, bool SameFont)
   public Idrak.Abstraction.Data.IFontFace Face { get; init; }
+  public System.Collections.Generic.IReadOnlySet<int>? Made { get; init; }
   public bool SameFont { get; init; }
 
 public sealed record Idrak.Abstraction.Data.DocumentStandInRequest : System.IEquatable<Idrak.Abstraction.Data.DocumentStandInRequest>

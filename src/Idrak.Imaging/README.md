@@ -163,11 +163,20 @@ the characters those before it could not give; an app registers its own place, a
    by the program's own character map (or, where it has none, by a document whose widths agree throughout); never a
    letter that joins, whose shape its place decides. The document's other fonts are looked at only when a font is
    missing, once a document.
-2. "folders": the folder given, `DocumentDrawOptions.Fonts` (`IDRAK_DOCUMENT_FONTS`), through a font matcher
+2. "completed": that font, with the characters it lacks made to look like it by a font completer (`FontCompleters`,
+   `DocumentDrawOptions.FontCompleter`; see "Fonts completed"), in memory and only those its pages show, once a document.
+   The issue says how many characters were made, not found, and names them. A letter that joins is not made, and a font
+   whose licence bits forbid changing it is used as it is: the reason is an issue, and the next place is asked.
+3. "folders": the folder given, `DocumentDrawOptions.Fonts` (`IDRAK_DOCUMENT_FONTS`), through a font matcher
    (`DocumentFontMatchers`, "likeness" built in, `DocumentDrawOptions.FontMatcher`): the font of its name, else of its
    family, else one made to its widths, else the one most like it (fixed pitch, serifs, weight, slant) that has its
    characters; a character that face lacks comes from the next one that has it.
-3. "machine": the machine's own fonts through the same matcher, only when asked (`MachineFonts`).
+4. "machine": the machine's own fonts through the same matcher, only when asked (`MachineFonts`).
+
+One more is asked only where an order names it ("document, completed, document-like, folders"): "document-like", another
+font the document embeds, the most like the one named first (its family in another style, one made to its widths, then
+its kind), for the characters that font's own program names. The order is yours too: "document, folders, completed" takes
+a folder's font before a made character.
 
 The very font the document names draws its glyph ids as they are; any other draws its characters, letters that join shaped across the glyphs and runs they were
 stored in, each glyph fitted to the document's width (a dot or a dash never widened), slanted and emboldened as the name
@@ -182,7 +191,8 @@ glyph included. The drawer's settings are `DocumentDrawOptions`, each refused ou
 | `Parts`, `Printed` | `IDRAK_DOCUMENT_ANNOTATIONS` (screen, print, off) | text, images, paths and annotations; false | What is drawn, and whether annotations are drawn as printed |
 | `Fonts` | `IDRAK_DOCUMENT_FONTS` | none | A folder of fonts for text whose font is not embedded or cannot be read |
 | `MachineFonts` | `IDRAK_DOCUMENT_MACHINE_FONTS` | off | Whether this machine's fonts stand in too, after `Fonts` (off: a page is drawn the same everywhere) |
-| `FontSources` | `IDRAK_DOCUMENT_FONT_SOURCES` | "document, folders, machine" | Where a face for such text is looked for, in order; a name left out turns that place off ("none": all) |
+| `FontSources` | `IDRAK_DOCUMENT_FONT_SOURCES` | "document, completed, folders, machine" | Where a face for such text is looked for, in order; a name left out turns that place off ("none": all) |
+| `FontCompleter`, `FontCompletion` | `IDRAK_FONT_COMPLETION` (the settings) | "matched", its defaults | What makes the characters a document's own font lacks, by name, and its settings, `KEY=VALUE,...` |
 | `FontMatcher` | | "likeness" | What finds the stand-in in a folder, by name |
 | `BandPixels` | `IDRAK_DOCUMENT_BAND_PIXELS` | 131,072 | About how many pixels a band holds (1 to 67,108,864); `MinBandRows` 8 and `MaxBandRows` 1,024 bound its rows |
 | `ShadingSteps` | `IDRAK_DOCUMENT_SHADING_STEPS` | 1,024 | The table axial and radial shadings are drawn through (2 to 1,048,576) |

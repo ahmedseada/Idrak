@@ -5,16 +5,21 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using Idrak.Imaging;
+using Idrak.Imaging.Completion;
 
 // Where a face for text whose font is not there is looked for, and in what order: the document's own other fonts, only for
-// the characters that are certain, then the folder given, then the machine's; each turned off, reordered or replaced by the
-// options, and nothing looked for when every font is embedded. Every PDF is made here, from the repository's fonts.
+// the characters that are certain, then that font completed, then the folder given, then the machine's; each turned off,
+// reordered or replaced by the options, and nothing looked for when every font is embedded. Every PDF is made here, from
+// the repository's fonts.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] DocumentFontSourcesGroup =
     [
         ("documents font sources: text whose font is not embedded is drawn with the same font embedded on other pages, from as many subsets as hold its letters, pixel for pixel as if it were embedded; a letter in none of them comes from the folder, or is left out and counted; the issue says where each face is from", FontSourcesDocument),
         ("documents font sources: a character of the document's own font is taken only when it is certain: as wide as the document says, not another glyph by the program's own map, drawing something; never a digit no map names, a letter that joins, a mark, or a character of two widths; nor from a font of another style or name", FontSourcesCertain),
+        ("documents font sources: a letter the document's own font lacks is made to look like it, in memory, and counted as made, by name; the page is drawn the same whichever was drawn before it; a completer or a way of making turned off, or not registered, leaves the letter to the next place, said once", FontSourcesCompleted),
+        ("documents font sources: a font is completed only with what is certain: a glyph the font may not mean is made anew, never given; no letter that joins; the pen is the font's own, read from its other letters too; a font whose licence forbids changes is used as it is, and the reason and the folder's letters follow", FontSourcesLook),
+        ("documents font sources: another font of the document stands in only where the order names it, the most like it first, for the characters its own program names", FontSourcesLike),
         ("documents font sources: a page whose fonts are all embedded never looks at the document's other fonts, one that misses a font looks once a document, and a page drawn after its document is closed is drawn with what is left, saying so", FontSourcesCost),
         ("documents font sources: the order is the options': reversed, shortened, turned off, with an app's own place in it or in the library's place; a name that is not registered is passed over and said once", FontSourcesOrder),
     ];
@@ -129,14 +134,15 @@ internal abstract partial class Tests
         // A letter no subset has: left out and counted, or from the folder, the others still the document's.
         using (var some = DocumentFormats.Open(FontElsewherePdf(Text, "Reports").AsMemory(), "some-letters.pdf"))
         {
-            var alone = some.DrawPage(0, SourceOptions).Issues;
+            const string Found = "document, folders, machine";
+            var alone = some.DrawPage(0, SourceOptions with { FontSources = Found }).Issues;
             if (alone.Count != 2 || alone.SingleOrDefault(i => i.Kind == DocumentIssue.MissingFont) is not { Count: 1 } left || !left.Detail.Contains("U+004E", StringComparison.Ordinal) || left.Detail.Contains("U+0052", StringComparison.Ordinal))
             {
                 failures.Add($"a letter in no subset, nowhere else to look: {FontIssues(alone)}");
             }
 
             string folder = FontFolder();
-            var both = some.DrawPage(0, SourceOptions with { Fonts = folder }).Issues;
+            var both = some.DrawPage(0, SourceOptions with { FontSources = Found, Fonts = folder }).Issues;
             if (both.Count != 1 || both[0].Kind != DocumentIssue.SubstitutedFont || !both[0].Detail.Contains("(from the document's other fonts)", StringComparison.Ordinal) || !both[0].Detail.Contains($"(from {folder})", StringComparison.Ordinal))
             {
                 failures.Add($"and with a folder: {FontIssues(both)}");
@@ -217,6 +223,167 @@ internal abstract partial class Tests
         public ReadOnlyMemory<byte> Table(string tag) => face.Table(tag);
     }
 
+    private const string FromDocument = "(from the document's other fonts)", FromCompleted = "(from the document's other fonts, completed)", FromAlike = "(from the document's fonts like it)";
+
+    private static void FontSourcesCompleted(Device device)
+    {
+        CpuOnly(device);
+        const string Text = "Report Notes";
+        byte[] file = FontElsewherePdf(Text, "Reports");                       // every letter but N
+        var failures = new List<string>();
+        using var document = DocumentFormats.Open(file.AsMemory(), "completed.pdf");
+        using var embedded = DocumentFormats.Open(FontElsewherePdf(Text, Text).AsMemory(), "embedded.pdf");
+        string folder = FontFolder();
+
+        // The whole text is drawn, the letter made beside the font's own, with nothing left to the folder.
+        var drawn = document.DrawPage(0, SourceOptions with { Fonts = folder });
+        string detail = FontIssues(drawn.Issues);
+        if (drawn.Issues.Count != 1 || drawn.Issues[0].Kind != DocumentIssue.SubstitutedFont || !detail.Contains(FromDocument, StringComparison.Ordinal) || !detail.Contains(FromCompleted, StringComparison.Ordinal)
+            || !detail.Contains("1 of its characters was made to look like it, not found: U+004E", StringComparison.Ordinal) || detail.Contains(folder, StringComparison.Ordinal))
+        {
+            failures.Add($"a letter made: {detail}");
+        }
+
+        // The rest of the page is the embedded font's, and the made letter stands where the font's own would.
+        byte[] pixels = PdfInterleaved(drawn.Image), expected = PdfInterleaved(embedded.DrawPage(1, SourceOptions).Image);
+        int width = drawn.Image.Width, height = drawn.Image.Height, mine = 0, theirs = 0, elsewhere = 0;
+        var sample = SubsetFace();
+        float from = 10f + "Report ".Sum(c => MathF.Round(sample.Advance(sample.Glyph(c)) * 1000f / sample.Metrics.UnitsPerEm)) * 24f / 1000f;
+        float to = from + MathF.Round(sample.Advance(sample.Glyph('N')) * 1000f / sample.Metrics.UnitsPerEm) * 24f / 1000f;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                int at = y * width + x;
+                if (x >= (int)(2 * from) && x <= (int)MathF.Ceiling(2 * to))
+                {
+                    mine += pixels[at] < 128 ? 1 : 0;
+                    theirs += expected[at] < 128 ? 1 : 0;
+                }
+                else
+                {
+                    elsewhere += pixels[at] != expected[at] ? 1 : 0;
+                }
+            }
+        }
+
+        if (elsewhere != 0 || theirs < 40 || mine < theirs * 0.7 || mine > theirs * 1.4)
+        {
+            failures.Add($"the made N has {mine} dark pixels, the font's own {theirs}; {elsewhere} pixels differ elsewhere");
+        }
+
+        // The same whichever page came before, in another opening of the document, and on one thread.
+        using (var again = DocumentFormats.Open(file.AsMemory(), "again.pdf"))
+        {
+            _ = again.DrawPage(1, SourceOptions);
+            _ = DocumentPageDrawers.Draw(new DocumentPage(0, 200f, 40f) { Runs = [FontRun("5?@", again.ReadPage(0, DocumentPageDrawers.PartsFor(SourceOptions)).Runs[0].FontInfo!, 10f, 30f, 20f, 0.6f)], DocumentFonts = () => again.ReadFonts() }, SourceOptions);
+            Check(PdfInterleaved(again.DrawPage(0, SourceOptions with { FontCompletion = "threads=1" }).Image).AsSpan().SequenceEqual(pixels), "drawn otherwise on one thread");
+            Check(PdfInterleaved(again.DrawPage(0, SourceOptions).Image).AsSpan().SequenceEqual(pixels), "drawn otherwise after other characters were asked for");
+        }
+
+        void Expect(string what, DocumentDrawOptions options, int count, string[] has, params string[] lacks)
+        {
+            var issues = document.DrawPage(0, options).Issues;
+            string said = FontIssues(issues);
+            if (issues.Count != count || !has.All(t => said.Contains(t, StringComparison.Ordinal)) || lacks.Any(t => said.Contains(t, StringComparison.Ordinal)))
+            {
+                failures.Add($"{what}: {said}");
+            }
+        }
+
+        string given = $"(from {folder})";
+        Expect("the ways of making turned off, nowhere else to look", SourceOptions with { FontCompletion = "found=off,composed=off,drawn=off" }, 2, [DocumentIssue.MissingFont, "U+004E"], FromCompleted, "made to look");
+        Expect("the ways of making turned off, with a folder", SourceOptions with { FontCompletion = "found=off,composed=off,drawn=off", Fonts = folder }, 1, [FromDocument, given], FromCompleted);
+        Expect("the folder before it", SourceOptions with { FontSources = "document, folders, completed", Fonts = folder }, 1, [FromDocument, given], FromCompleted, "made to look");
+        Expect("a completer that is not registered", SourceOptions with { FontCompleter = "none-such", Fonts = folder }, 2, [DocumentIssue.NotSupported, "none-such", FontCompleters.Matched, given], FromCompleted);
+        ThrowsNaming<ArgumentException>(() => document.DrawPage(0, SourceOptions with { FontCompletion = "no-such-key=1" }), "a key the completer does not take", "no-such-key");
+        Check(failures.Count == 0, string.Join("\n      ", failures));
+    }
+
+    private static void FontSourcesLook(Device device)
+    {
+        CpuOnly(device);
+        var sample = SubsetFace();
+        var amiri = FontFormats.Read(FontData("arabic/amiri.ttf")).Single();
+        var source = DocumentFontSources.Get(DocumentFontSources.Completed);
+        float Ems(IFontFace face, int glyph) => face.Advance(glyph) / (float)face.Metrics.UnitsPerEm;
+        DocumentFontGlyph[] Own(IFontFace face, string text) => [.. text.Select(c => new DocumentFontGlyph(face.Glyph(c), c.ToString(), Ems(face, face.Glyph(c))))];
+        DocumentFont Embedded(string name, IFontFace face, DocumentFontGlyph[] glyphs) => new(name, () => (face, null), () => glyphs) { Embedded = true };
+        DocumentStandIn? Made(DocumentFont font, string text, params DocumentFont[] all) => source.Find(new DocumentFontRequest(font, text, SourceOptions) { DocumentFonts = () => [font, .. all], PageText = text });
+        var failures = new List<string>();
+
+        // The font shows an R as wide as another letter: what the subset has at R may be anything, so an R is made. A glyph
+        // the document gives no character is passed over.
+        DocumentFontGlyph[] glyphs = [.. Own(sample, "Reports"), new DocumentFontGlyph(1, "", 0.5f)];
+        DocumentFont Missing() => new("Sample", null, () => [.. Own(sample, "eports"), new DocumentFontGlyph(90, "R", 0.4f)]);
+        var made = Made(Missing(), "Rep", Embedded("ABCDEF+Sample", sample, glyphs));
+        if (made is not { SameFont: true, Made: { Count: 1 } one } || !one.Contains('R') || made.Face.Glyph('R') < sample.GlyphCount || made.Face.Glyph('e') != sample.Glyph('e') || made.Face.Glyph('Q') != 0)
+        {
+            failures.Add($"an uncertain R: made {string.Join(",", made?.Made ?? new HashSet<int>())}, glyph {made?.Face.Glyph('R')} of {sample.GlyphCount}, e {made?.Face.Glyph('e')}");
+        }
+
+        // A subset with letters that join and nothing the page shows: they say how thick its strokes are, and are not given.
+        const string Joins = "\u0627\u0628\u0644\u0646";
+        double Bar(double heavier)
+        {
+            var other = new Faced(amiri) { Heavier = heavier };
+            var stand = Made(new DocumentFont("Amiri", null, () => [new DocumentFontGlyph(1, "=", 0.6f), new DocumentFontGlyph(2, "\u0628", 0.8f)]), "=\u0628", Embedded("ABCDEF+Amiri", other, Own(amiri, Joins)));
+            if (stand is not { Made.Count: 1 } || stand.Face.Glyph(0x628) != 0 || stand.Face.Glyph('=') <= 0)
+            {
+                failures.Add($"letters that join, {heavier} heavier: made {string.Join(",", stand?.Made ?? new HashSet<int>())}, beh {stand?.Face.Glyph(0x628)}");
+                return 0;
+            }
+
+            var pieces = GlyphShape.Of(stand.Face.Outline(stand.Face.Glyph('='))).Pieces();
+            return pieces.Min(p => p.Bounds.Height);
+        }
+
+        double regular = Bar(0), bold = Bar(amiri.Metrics.UnitsPerEm * 0.02);
+        if (!(regular > 0 && bold > regular * 1.2))
+        {
+            failures.Add($"the strokes of a sign made for a regular font are {regular:F0} units thick, for a heavier one {bold:F0}");
+        }
+
+        Check(Made(Missing(), "\u0628", Embedded("ABCDEF+Sample", sample, glyphs)) is null, "a letter that joins was made");
+        Check(Made(Missing(), "Rep", Embedded("ABCDEF+Specimen", sample, glyphs)) is null, "another font was completed");
+        Check(Made(new DocumentFont("Sample", null, () => [new DocumentFontGlyph(1, "-", 0.36f)]), "-", Embedded("ABCDEF+Sample", new FaceWithNoMap(sample), [new DocumentFontGlyph(7, "7", 0.6f)])) is null, "completed from a font nothing is known of");
+
+        // A licence that forbids changes: its letters are used as they are, the reason is told once, and the folder is asked.
+        var restricted = Embedded("ABCDEF+Sample", Restricted(new Faced(sample) { Hidden = new HashSet<int> { 'N' } }), glyphs);
+        var shown = new DocumentFont("Sample", null, () => [.. "Report".Distinct().Select((c, i) => new DocumentFontGlyph(i + 1, c.ToString(), Ems(sample, sample.Glyph(c)))), new DocumentFontGlyph(20, "N", Ems(sample, sample.Glyph('N')))]);
+        var run = FontRun("ReN", shown, 10f, 30f, 20f, 0.7f);
+        string folder = FontFolder();
+        var issues = DocumentPageDrawers.Draw(new DocumentPage(0, 200f, 80f) { Runs = [run, FontRun("NeR", shown, 10f, 60f, 20f, 0.7f)], DocumentFonts = () => [shown, restricted] }, SourceOptions with { Fonts = folder }).Issues;
+        string said = FontIssues(issues);
+        if (issues.Count(i => i.Kind == DocumentIssue.NotSupported) != 1 || !said.Contains("fsType", StringComparison.Ordinal) || !said.Contains(FromDocument, StringComparison.Ordinal) || !said.Contains($"(from {folder})", StringComparison.Ordinal)
+            || said.Contains(FromCompleted, StringComparison.Ordinal))
+        {
+            failures.Add($"a licence that forbids changes: {said}");
+        }
+
+        Check(failures.Count == 0, string.Join("\n      ", failures));
+    }
+
+    private static void FontSourcesLike(Device device)
+    {
+        CpuOnly(device);
+        var sample = SubsetFace();
+        var mono = FontFormats.Read(Path.Combine(FontFolder(), "JetBrainsMono-Regular.ttf")).Single();
+        float Ems(IFontFace face, int glyph) => face.Advance(glyph) / (float)face.Metrics.UnitsPerEm;
+        DocumentFont Embedded(string name, IFontFace face, IFontFace? map = null) => new(name, () => (face, null), () => [.. "Report".Distinct().Select(c => new DocumentFontGlyph((map ?? face).Glyph(c), c.ToString(), Ems(face, (map ?? face).Glyph(c))))]) { Embedded = true };
+        var missing = new DocumentFont("Sample-Bold", null, () => [.. "Report".Distinct().Select((c, i) => new DocumentFontGlyph(i + 1, c.ToString(), 0.6f))]);
+        string Drawn(string sources, params DocumentFont[] others) => FontIssues(DocumentPageDrawers.Draw(
+            new DocumentPage(0, 200f, 40f) { Runs = [FontRun("Report", missing, 10f, 30f, 20f, 0.6f)], DocumentFonts = () => [missing, .. others] }, SourceOptions with { FontSources = sources }).Issues);
+        DocumentFont[] both = [Embedded("ABCDEF+Specimen", mono), Embedded("ABCDEF+Sample-Regular", sample)];
+        string asIs = Drawn(DocumentFontSources.Order, both), named = Drawn("document, completed, document-like", both);
+        Check(asIs.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal) && !asIs.Contains(DocumentIssue.SubstitutedFont, StringComparison.Ordinal), $"not named in the order: {asIs}");
+        Check(named.Contains(FromAlike, StringComparison.Ordinal) && named.Contains("Sample Regular", StringComparison.Ordinal) && !named.Contains("JetBrains", StringComparison.Ordinal) && !named.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal),
+            $"its family in another style, before the first listed: {named}");
+        missing = new DocumentFont("Sample-Bold", null, () => [.. "Report".Distinct().Select((c, i) => new DocumentFontGlyph(i + 1, c.ToString(), 0.6f))]);
+        string silent = Drawn("document-like", Embedded("ABCDEF+Specimen", new FaceWithNoMap(mono), mono));
+        Check(silent.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal) && !silent.Contains(DocumentIssue.SubstitutedFont, StringComparison.Ordinal), $"a font whose program names no character: {silent}");
+    }
+
     private static void FontSourcesCost(Device device)
     {
         CpuOnly(device);
@@ -254,7 +421,7 @@ internal abstract partial class Tests
         }
 
         var closed = DocumentPageDrawers.Draw(page, SourceOptions).Issues;
-        Check(closed.Count(i => i.Kind == DocumentIssue.NotSupported && i.Detail.Contains("the document's other fonts", StringComparison.Ordinal)) == 1 && closed.Any(i => i.Kind == DocumentIssue.MissingFont),
+        Check(closed.Count(i => i.Kind == DocumentIssue.NotSupported && i.Detail.Contains("in the document's other fonts:", StringComparison.Ordinal)) == 1 && closed.Any(i => i.Kind == DocumentIssue.MissingFont),
             $"a page of a closed document: {FontIssues(closed)}");
     }
 

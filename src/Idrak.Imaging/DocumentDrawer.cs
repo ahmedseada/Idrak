@@ -336,9 +336,19 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
                 {
                     Issue(DocumentIssue.NotSupported, $"\"{name}\", a place fonts are to be looked for in, is not registered and is passed over (DocumentDrawOptions.FontSources, {DocumentDrawOptions.FontSourcesVariable}; registered: {string.Join(", ", DocumentFontSources.Names)})");
                 }
-                else if (source.Place(Options) is { } place)
+                else
                 {
-                    places.Add(new FontPlace(source, place));
+                    try
+                    {
+                        if (source.Place(Options) is { } place)
+                        {
+                            places.Add(new FontPlace(source, place));
+                        }
+                    }
+                    catch (NotRegisteredException e)
+                    {
+                        Issue(DocumentIssue.NotSupported, $"\"{name}\", a place fonts are to be looked for in, is passed over: {e.Message}");
+                    }
                 }
             }
 
@@ -359,15 +369,26 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
     }
 
     private readonly Dictionary<IFontFace, int> _placeOf = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IFontFace, IReadOnlySet<int>> _madeOf = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<(int Place, DocumentFont Font)> _refused = [];
+
+    /// <summary>Whether a face that stands in draws <paramref name="codePoint"/> with a shape made to look like the font, not found.</summary>
+    public bool IsMade(IFontFace face, int codePoint)
+    {
+        lock (_gate)
+        {
+            return _madeOf.Count > 0 && _madeOf.TryGetValue(face, out var made) && made.Contains(codePoint);
+        }
+    }
 
     /// <summary>
     /// The face that stands in for <paramref name="font"/> with the characters of <paramref name="text"/>, or some of them
     /// ("": the font itself, when it is there): the first place's that has any, asked once a drawing; null when none does.
     /// </summary>
-    public DocumentStandIn? StandIn(DocumentFont font, string text) => Found(font, text)?.StandIn;
-
-    /// <summary><see cref="StandIn"/>, with the place it is from.</summary>
-    public FoundFace? Found(DocumentFont font, string text)
+    /// <param name="font">The font without a face.</param>
+    /// <param name="text">The characters to draw.</param>
+    /// <param name="pageText">Every character the page shows in the font.</param>
+    public FoundFace? Found(DocumentFont font, string text, string pageText)
     {
         var places = Places();
         if (places.Length == 0)
@@ -384,11 +405,11 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
             }
         }
 
-        var request = new DocumentFontRequest(font, text, Options) { DocumentFonts = documentFonts };
+        var request = new DocumentFontRequest(font, text, Options) { DocumentFonts = documentFonts, PageText = pageText };
         FoundFace? found = null;
         for (int i = 0; i < places.Length && found is null; i++)
         {
-            found = Ask(places[i], request) is { } standIn ? new FoundFace(standIn, i) : null;
+            found = Ask(places, i, request) is { } standIn ? new FoundFace(standIn, i) : null;
         }
 
         lock (_gate)
@@ -397,6 +418,10 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
             if (found is not null)
             {
                 _placeOf.TryAdd(found.StandIn.Face, found.Place);
+                if (found.StandIn.Made is { Count: > 0 } made)
+                {
+                    _madeOf.TryAdd(found.StandIn.Face, made);
+                }
             }
         }
 
@@ -404,12 +429,17 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
     }
 
     // A place asked for a face. One that cannot be looked in (a damaged document, one closed since its page was read) is
-    // counted once and passed over from then on: the page is drawn with what the others give.
-    private DocumentStandIn? Ask(FontPlace place, DocumentFontRequest request)
+    // counted once and passed over from then on: the page is drawn with what the others give. One that may not give a face
+    // for a font (a licence that forbids it) says why once, and is not asked for that font again.
+    private DocumentStandIn? Ask(FontPlace[] places, int index, DocumentFontRequest request)
     {
-        if (place.Failed)
+        var place = places[index];
+        lock (_gate)
         {
-            return null;
+            if (place.Failed || _refused.Contains((index, request.Font)))
+            {
+                return null;
+            }
         }
 
         place.Asked = true;
@@ -421,6 +451,18 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
         {
             place.Failed = true;
             Issue(DocumentIssue.NotSupported, $"no font is looked for in {place.Name}: {e.Message}");
+            return null;
+        }
+        catch (NotSupportedException e) when (e is not NotRegisteredException)
+        {
+            lock (_gate)
+            {
+                if (_refused.Add((index, request.Font)))
+                {
+                    Issue(DocumentIssue.NotSupported, $"nothing is taken from {place.Name}, for the font {request.Font.Name}: {e.Message}");
+                }
+            }
+
             return null;
         }
     }

@@ -282,11 +282,12 @@ Any page is drawn to pixels, a scan's image or a vector page alike, through `Doc
 "coverage", is in Idrak.Imaging: its settings are in that package's README). Embedded fonts are read however little of a
 font file they hold (a subset with no character map, tables missing or cut short, a bare CFF or Type 1 program): the
 document says which glyph each code shows. A font a file does not embed, or whose program cannot be read, is stood in for
-by the same font embedded elsewhere in the document, then from a folder (`DocumentDrawOptions.Fonts`,
-`IDRAK_DOCUMENT_FONTS`), and from the machine's own fonts only when asked (`MachineFonts`,
-`IDRAK_DOCUMENT_MACHINE_FONTS=on`), in the order `FontSources` gives (`IDRAK_DOCUMENT_FONT_SOURCES`); each stand-in is
-counted (`substituted-font`: which font, why, what stands in and where it is from), and text nothing can draw is left out
-and counted (`missing-font`), never drawn as boxes. Stamps, notes and form fields are drawn as a viewer shows them, their
+by the same font embedded elsewhere in the document, then by that font with the characters it lacks made to look like it,
+then from a folder (`DocumentDrawOptions.Fonts`, `IDRAK_DOCUMENT_FONTS`), and from the machine's own fonts only when
+asked (`MachineFonts`, `IDRAK_DOCUMENT_MACHINE_FONTS=on`), in the order `FontSources` gives
+(`IDRAK_DOCUMENT_FONT_SOURCES`); each stand-in is counted (`substituted-font`: which font, why, what stands in, where it
+is from and how many characters were made, not found), and text nothing can draw is left out and counted
+(`missing-font`), never drawn as boxes. Stamps, notes and form fields are drawn as a viewer shows them, their
 flags honoured (`Parts` without `DocumentParts.Annotations`, or `IDRAK_DOCUMENT_ANNOTATIONS=off`, leaves them out;
 `Printed` draws those that print).
 
@@ -312,7 +313,7 @@ font under the character map the document gives it, ready for `FontWriters` (`id
 | | `EmbedFonts` | `IDRAK_DOCUMENT_EMBED_FONTS` | `subset` |
 | | `SaveMode` (when the app does not choose) | `IDRAK_DOCUMENT_SAVE_MODE` | `incremental` |
 | | `Compression`, `LineArtLevels`, `SmoothSteps`, `Version`, `Deterministic`, `ObjectStreams`, `Forms` | | 6; 32; 0.25; the writer's; true; true; `DocumentFormOptions` |
-| `DocumentDrawOptions` (drawing) | `Dpi`, `Fonts`, `MachineFonts`, `FontSources`, annotations and the drawer's settings | `IDRAK_DOCUMENT_DPI`, `IDRAK_DOCUMENT_FONTS`, `IDRAK_DOCUMENT_MACHINE_FONTS`, `IDRAK_DOCUMENT_FONT_SOURCES`, `IDRAK_DOCUMENT_ANNOTATIONS`, ... | 150 dpi; none; off; the document, the folder, the machine; as on screen (Idrak.Imaging's README) |
+| `DocumentDrawOptions` (drawing) | `Dpi`, `Fonts`, `MachineFonts`, `FontSources`, annotations and the drawer's settings | `IDRAK_DOCUMENT_DPI`, `IDRAK_DOCUMENT_FONTS`, `IDRAK_DOCUMENT_MACHINE_FONTS`, `IDRAK_DOCUMENT_FONT_SOURCES`, `IDRAK_DOCUMENT_ANNOTATIONS`, ... | 150 dpi; none; off; the document, its fonts completed, the folder, the machine; as on screen (Idrak.Imaging's README) |
 | `SignatureCheckOptions`, `SigningOptions` | `Online` | `IDRAK_DOCUMENT_SIGNATURE_ONLINE` | off |
 | `SignatureCheckOptions` | `MinimumRsaKeyBits` (0: any size) | `IDRAK_DOCUMENT_SIGNATURE_RSA_BITS` | 2048 bits (pyHanko's default) |
 | | `MaxChainLength` (certificates, the signer's and the trusted one's included) | `IDRAK_DOCUMENT_SIGNATURE_CHAIN` | 12 |

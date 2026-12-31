@@ -205,7 +205,14 @@ public sealed record DocumentStandInRequest(DocumentFont Font, string Text, IRea
 /// <summary>A face that stands in for a document's font.</summary>
 /// <param name="Face">The face.</param>
 /// <param name="SameFont">Whether it is the font the document names (its name and style): the document's glyph ids and symbol codes may be its own.</param>
-public sealed record DocumentStandIn(IFontFace Face, bool SameFont);
+public sealed record DocumentStandIn(IFontFace Face, bool SameFont)
+{
+    /// <summary>
+    /// The characters whose shapes were made to look like the document's font, not found in it or in a font file (a
+    /// completed font's): a drawing counts those it shows. Null when every shape is a font's own.
+    /// </summary>
+    public IReadOnlySet<int>? Made { get; init; }
+}
 
 /// <summary>
 /// Finds the face that stands in for a font a document does not give (not embedded, or its program damaged), among

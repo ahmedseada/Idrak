@@ -19,6 +19,9 @@ internal readonly record struct StandInGlyph(IFontFace Face, int Glyph, float X,
 /// <param name="Unknown">How many of the run's glyphs have no character the document gives.</param>
 internal sealed record StandInRun(IFontFace? Primary, IReadOnlyList<StandInGlyph> Glyphs, IReadOnlyList<int> Lost, int Unknown)
 {
+    /// <summary>The characters drawn with a shape made to look like the font, not found (<see cref="DocumentStandIn.Made"/>).</summary>
+    public IReadOnlyList<int> Made { get; init; } = [];
+
     /// <summary>Nothing can stand in (a font of signs of its own): the run is left out.</summary>
     public static StandInRun None { get; } = new(null, [], [], 0);
 
@@ -54,6 +57,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     /// <summary>What stands in for <paramref name="run"/>'s font.</summary>
     public StandInRun Of(DocumentTextRun run)
     {
+        _made.Clear();
         var font = context.FontOf(run);
         var glyphs = run.Glyphs.Span;
         if (glyphs.IsEmpty)
@@ -84,7 +88,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             return StandInRun.Blank;
         }
 
-        var primary = context.StandIn(font, all)?.Face;
+        var primary = StandIn(font, all)?.Face;
         if (primary is null)
         {
             return new StandInRun(null, [], Shown(all), texts.Count(t => t.Length == 0));
@@ -110,7 +114,44 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             }
         }
 
-        return new StandInRun(Main(primary, placed), placed, lost, unknown);
+        return new StandInRun(Main(primary, placed), placed, lost, unknown) { Made = [.. _made] };
+    }
+
+    private readonly List<int> _made = [];                                     // what the run being placed shows with a made shape
+
+    // The face the first place gives for a font's text, and every character the page shows in the font, worked out once.
+    private DrawContext.FoundFace? Found(DocumentFont font, string text) => context.Found(font, text, PageText(font));
+
+    private DocumentStandIn? StandIn(DocumentFont font, string text) => Found(font, text)?.StandIn;
+
+    private readonly Dictionary<DocumentFont, string> _pageTexts = new(ReferenceEqualityComparer.Instance);
+
+    private string PageText(DocumentFont font)
+    {
+        if (_pageTexts.TryGetValue(font, out string? known))
+        {
+            return known;
+        }
+
+        var characters = new SortedSet<int>();
+        foreach (var run in page.Runs)
+        {
+            if (run.Face is null && ReferenceEquals(context.FontOf(run), font))
+            {
+                foreach (string text in run.GlyphTexts.Count > 0 ? run.GlyphTexts : [run.Text])
+                {
+                    foreach (var rune in text.EnumerateRunes())
+                    {
+                        if (Seen(rune))
+                        {
+                            characters.Add(rune.Value);
+                        }
+                    }
+                }
+            }
+        }
+
+        return _pageTexts[font] = string.Concat(characters.Select(char.ConvertFromUtf32));
     }
 
     // The face most of the glyphs are of (the characters of one run may come from several places).
@@ -129,7 +170,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     // before the one it is in has all the run's characters; else by characters.
     private (Way Way, IFontFace? Own) WayOf(DocumentTextRun run, DocumentFont font, string[] texts)
     {
-        if (context.Found(font, "") is { StandIn: { SameFont: true } same } itself && !(itself.Place > 0 && !font.Symbolic && Before(font, texts, itself.Place)))
+        if (Found(font, "") is { StandIn: { SameFont: true } same } itself && !(itself.Place > 0 && !font.Symbolic && Before(font, texts, itself.Place)))
         {
             if (font.Numbers == DocumentGlyphNumbers.Glyphs && context.Agrees(font, same.Face))
             {
@@ -153,7 +194,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     // Whether a place before the `place`th has a face with every character of a run (each of its glyphs has one).
     private bool Before(DocumentFont font, string[] texts, int place)
     {
-        if (Array.Exists(texts, t => t.Length == 0) || context.Found(font, string.Concat(texts)) is not { } first || first.Place >= place)
+        if (Array.Exists(texts, t => t.Length == 0) || Found(font, string.Concat(texts)) is not { } first || first.Place >= place)
         {
             return false;
         }
@@ -232,7 +273,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             return StandInRun.None;
         }
 
-        var primary = context.StandIn(font, run.Text)?.Face;
+        var primary = StandIn(font, run.Text)?.Face;
         if (primary is null)
         {
             return new StandInRun(null, [], Shown(run.Text), 0);
@@ -251,13 +292,18 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 continue;
             }
 
+            if (context.IsMade(face, rune.Value))
+            {
+                _made.Add(rune.Value);
+            }
+
             placed.Add(new StandInGlyph(face, glyph, x, y, 1f, 0));
             float advance = face.Advance(glyph) / (float)Units(face);
             x += m.A * advance;
             y += m.B * advance;
         }
 
-        return new StandInRun(primary, placed, lost, 0);
+        return new StandInRun(primary, placed, lost, 0) { Made = [.. _made] };
     }
 
     // The characters of glyph `i` drawn one after another from its origin, fitted to its width.
@@ -279,6 +325,11 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             {
                 lost.Add(rune.Value);
                 continue;
+            }
+
+            if (context.IsMade(face, rune.Value))
+            {
+                _made.Add(rune.Value);
             }
 
             sign &= !Rune.IsLetterOrDigit(rune) && !UnicodeText.IsMark(rune.Value);
@@ -308,7 +359,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     // when its ink is wider than its place.
     private (float Stretch, float Left) Fit(float own, float width, float? ink)
     {
-        if (!(own > 0f) || !(width > 0f) || MathF.Abs(own - width) <= EmbeddedFace.Tolerance)
+        if (!(own > 0f) || !(width > 0f) || MathF.Abs(own - width) <= EmbeddedFonts.Tolerance)
         {
             return (1f, 0f);
         }
@@ -343,7 +394,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     {
         if (primary.Glyph(codePoint) is > 0 and var glyph)
         {
-            return (primary, glyph);
+            return (primary, glyph);                                           // the face the run's own text was found in, which comes first
         }
 
         if (!Seen(new Rune(codePoint)))
@@ -352,7 +403,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         }
 
         string text = char.ConvertFromUtf32(codePoint);
-        if (context.StandIn(font, text)?.Face is { } other && other.Glyph(codePoint) is > 0 and var found)
+        if (StandIn(font, text)?.Face is { } other && other.Glyph(codePoint) is > 0 and var found)
         {
             return (other, found);
         }
@@ -366,7 +417,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 return (primary, same);
             }
 
-            if (context.StandIn(font, plain)?.Face is { } last && last.Glyph(rune.Value) is > 0 and var lastGlyph)
+            if (StandIn(font, plain)?.Face is { } last && last.Glyph(rune.Value) is > 0 and var lastGlyph)
             {
                 return (last, lastGlyph);
             }
@@ -591,7 +642,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         string stored = string.Concat(cells.Select(c => c.Text));
         bool forms = Array.Exists(stored.ToCharArray(), Form);
         if (forms && cells.All(c => Mark(c.Text) || c.Text.All(Form))
-            && context.StandIn(cells[0].Piece.Font, stored)?.Face is { } holds && stored.EnumerateRunes().All(r => holds.Glyph(r.Value) > 0))
+            && StandIn(cells[0].Piece.Font, stored)?.Face is { } holds && stored.EnumerateRunes().All(r => holds.Glyph(r.Value) > 0))
         {
             return;
         }
@@ -641,7 +692,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 end++;
             }
 
-            if (context.StandIn(font, word[start..end])?.Face is { } face)
+            if (StandIn(font, word[start..end])?.Face is { } face)
             {
                 Shape(cells, cellOf, word, start, end - start, face);
             }

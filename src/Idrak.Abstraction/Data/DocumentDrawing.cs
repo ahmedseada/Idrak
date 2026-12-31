@@ -34,7 +34,7 @@ public sealed partial record DocumentDrawOptions
     /// <summary>The variable that lets this machine's installed fonts stand in for those a document does not embed (<see cref="MachineFonts"/>; "on", off unless set): "IDRAK_DOCUMENT_MACHINE_FONTS".</summary>
     public const string MachineFontsVariable = "IDRAK_DOCUMENT_MACHINE_FONTS";
 
-    /// <summary>The variable that names the places another font is looked for in for text whose font is not there, in order (<see cref="FontSources"/>; "document, folders, machine" unless set, "none": nowhere): "IDRAK_DOCUMENT_FONT_SOURCES".</summary>
+    /// <summary>The variable that names the places another font is looked for in for text whose font is not there, in order (<see cref="FontSources"/>; "document, completed, folders, machine" unless set, "none": nowhere): "IDRAK_DOCUMENT_FONT_SOURCES".</summary>
     public const string FontSourcesVariable = "IDRAK_DOCUMENT_FONT_SOURCES";
 
     /// <summary>The variable that leaves annotations out ("off") or draws them as on screen ("screen", the default) or as printed ("print"): "IDRAK_DOCUMENT_ANNOTATIONS".</summary>
@@ -83,11 +83,17 @@ public sealed partial record DocumentDrawOptions
 
     /// <summary>
     /// Where a face is looked for when text has a font with no face of its own: <see cref="DocumentFontSources"/> names
-    /// separated by commas, in order ("document, folders, machine" unless <see cref="FontSourcesVariable"/> sets it; "none"
+    /// separated by commas, in order ("document, completed, folders, machine" unless <see cref="FontSourcesVariable"/> sets it; "none"
     /// or "": nowhere). Each is asked only for the characters those before it could not give, so a name left out turns that
     /// step off; one that is not registered is passed over and counted once in the drawing's issues.
     /// </summary>
     public string FontSources { get; init; } = DocumentSettings.Text(FontSourcesVariable) ?? DocumentFontSources.Order;
+
+    /// <summary>What makes the characters a document's own font lacks (<see cref="DocumentFontSources.Completed"/>): a <see cref="FontCompleters"/> name (<see cref="FontCompleters.Matched"/>).</summary>
+    public string FontCompleter { get; init; } = FontCompleters.Matched;
+
+    /// <summary>That completer's settings, written <c>KEY=VALUE,...</c> ("": its defaults; <see cref="FontCompletionOptions.SettingsVariable"/>'s unless set).</summary>
+    public string FontCompletion { get; init; } = DocumentSettings.Text(FontCompletionOptions.SettingsVariable) ?? "";
 
     /// <summary>
     /// The parts drawn: any of text, images, paths and annotations (all four: a page as a viewer shows it, its stamps, notes
