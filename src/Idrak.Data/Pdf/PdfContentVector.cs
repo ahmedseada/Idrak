@@ -34,6 +34,7 @@ internal sealed partial class PdfContentReader
     // pattern also lies in the space of the content that uses it: a form drawn twice has it in two places.
     private readonly Dictionary<(PdfDictionary? Resources, string Name), PdfColourSpace> _spaces = [];
     private readonly Dictionary<(PdfDictionary? Resources, string Name, DocumentColour? Under, PdfMatrix Base), DocumentPattern?> _patterns = [];
+    private readonly Dictionary<(PdfDictionary? Resources, string Name, DocumentColour? Under), DocumentPage> _cells = [];   // a tiling's cell, the same in every place
     private bool _vector;
     private int _clipRule;              // 0: none pending; 1: W; 2: W*
     private int _textClipFirst = -1, _textClipCount;
@@ -70,6 +71,7 @@ internal sealed partial class PdfContentReader
         _paints.Clear();
         _spaces.Clear();
         _patterns.Clear();
+        _cells.Clear();
         _vector = false;
         (_clipRule, _textClipFirst, _textClipCount, _nesting) = (0, -1, 0, 0);
         _fixed = null;
@@ -588,10 +590,12 @@ internal sealed partial class PdfContentReader
 
     // ---- patterns ----------------------------------------------------------------------------------------------------
 
-    // A pattern by name: a tiling's cell read once (an uncoloured one's for each colour it is painted in), or a shading.
+    // A pattern by name: a tiling's cell read once (an uncoloured one's for each colour it is painted in) and placed for
+    // each content that uses it, or a shading.
     private DocumentPattern? Pattern(byte[] name, DocumentColour? under, PdfDictionary? resources, int depth)
     {
-        var key = (resources, Key(name), under, _state.BaseCtm);
+        string own = Key(name);
+        var key = (resources, own, under, _state.BaseCtm);
         if (_patterns.TryGetValue(key, out var known))
         {
             return known;
@@ -621,7 +625,12 @@ internal sealed partial class PdfContentReader
                     double yStep = _file.Resolve(dictionary["YStep"u8]).TryNumber(out double y) && y != 0 ? y : box[3] - box[1];
                     bool uncoloured = _file.Resolve(dictionary["PaintType"u8]).TryInteger(out long paint) && paint == 2;
                     var cellResources = _file.Dictionary(dictionary["Resources"u8]) ?? resources;
-                    var cell = SubPage(stream, cellResources, PdfMatrix.Identity, PdfMatrix.Identity, depth, clipToBox: false, colour: uncoloured ? under ?? DocumentColour.Black : null);
+                    if (!_cells.TryGetValue((resources, own, under), out var cell))
+                    {
+                        cell = SubPage(stream, cellResources, PdfMatrix.Identity, PdfMatrix.Identity, depth, clipToBox: false, colour: uncoloured ? under ?? DocumentColour.Black : null);
+                        _cells[(resources, own, under)] = cell;
+                    }
+
                     double left = Math.Min(box[0], box[2]), bottom = Math.Min(box[1], box[3]);
                     pattern = xStep != 0 && yStep != 0 && double.IsFinite(xStep) && double.IsFinite(yStep)
                         ? new DocumentPattern(cell, new DocumentBox((float)left, (float)bottom, (float)Math.Abs(box[2] - box[0]), (float)Math.Abs(box[3] - box[1])),

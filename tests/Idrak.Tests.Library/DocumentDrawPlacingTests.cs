@@ -248,7 +248,9 @@ internal abstract partial class Tests
         CpuOnly(device);
         // The form's /Own is a green screen colour and its /P a shading from red (left) to blue (right) over its 20 points;
         // the page's /Own is the pattern space and its /P a shading that is green throughout. The form is drawn first, twice.
-        const string Form = "/Own cs 1 scn 0 0 20 10 re f /Pattern cs /P scn 0 10 20 10 re f";
+        // Its /T is a tiling as wide as the form, its left half black: read once, it lies with the form in both places.
+        const string Form = "/Own cs 1 scn 0 0 20 10 re f /Pattern cs /P scn 0 10 20 10 re f /T scn 0 8 20 2 re f";
+        const string Tile = "0 g 0 0 10 20 re f";
         const string Content = "/F Do q 1 0 0 1 20 0 cm /F Do Q /Own cs /P scn 40 0 20 20 re f";
         static string Shading(string from, string to) =>
             $"<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [{from}] /C1 [{to}] >> >> >>";
@@ -257,7 +259,8 @@ internal abstract partial class Tests
             $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 20] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> /ColorSpace << /Own [/Pattern] >> /Pattern << /P {Shading("0 0.6 0", "0 0.6 0")} >> >> >>",
             $"<< /Length {Content.Length} >>\nstream\n{Content}\nendstream",
             "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << /ColorSpace << /Own [/Separation /Leaf /DeviceRGB << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 1 1] /C1 [0 0.8 0.2] >>] >> "
-            + $"/Pattern << /P {Shading("1 0 0", "0 0 1")} >> >> /Length {Form.Length} >>\nstream\n{Form}\nendstream",
+            + $"/Pattern << /P {Shading("1 0 0", "0 0 1")} /T 6 0 R >> >> /Length {Form.Length} >>\nstream\n{Form}\nendstream",
+            $"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 40 /YStep 20 /Resources << >> /Length {Tile.Length} >>\nstream\n{Tile}\nendstream",
         ]);
         using var document = DocumentFormats.Open(file.AsMemory(), "names.pdf");
         var page = document.ReadPage(0, DocumentParts.All);
@@ -269,6 +272,8 @@ internal abstract partial class Tests
                      ("the form's spot colour", 10, 15, 0, 204, 51), ("the form's pattern, left", 1, 5, 236, 0, 19), ("right", 18, 5, 19, 0, 236),
                      ("the second form's spot colour", 30, 15, 0, 204, 51), ("the second form's pattern, left", 21, 5, 236, 0, 19), ("right", 38, 5, 19, 0, 236),
                      ("the page's pattern", 50, 10, 0, 153, 0),
+                     ("the form's tiling, its black half", 5, 11, 0, 0, 0), ("its empty half", 15, 11, 0, 204, 51),
+                     ("the second form's tiling, its black half", 25, 11, 0, 0, 0), ("its empty half", 35, 11, 0, 204, 51),
                  })
         {
             var at = drawn.AsSpan(3 * (y * 60 + x), 3);
