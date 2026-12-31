@@ -3479,9 +3479,12 @@ public class Idrak.Abstraction.Data.PageMeasureSettings
   public System.Collections.Generic.IReadOnlyDictionary<string, string> Options { get; }
 
 public static class Idrak.Abstraction.Data.PageMeasures
+  public const string Areas = "areas"
   public const string Fonts = "fonts"
   public const string Page = "page"
   public const string SettingsVariable = "IDRAK_PAGE_MEASURES"
+  public const string ShapeCounts = "shape-counts"
+  public const string Shapes = "shapes"
   public static Idrak.Abstraction.Data.IPageMeasure Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IPageMeasure? Default(string name)
   public static Idrak.Abstraction.Data.IPageMeasure? Find(System.ReadOnlySpan<char> name)

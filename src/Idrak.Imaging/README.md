@@ -180,6 +180,29 @@ the columns that split them, so a rare kind stays. In a measure of your own:
 3. register it with `PageMeasures.Register`; every run then measures it, `idrak data measure` too, and
    `Conformance.CheckPageMeasure` checks it (Idrak.Abstraction.Testing).
 
+**The shapes on a page.** The measure `shapes` has a row for each: its kind, its place and size (shares of the page), its
+line's width (thousandths of the page's width) and kind, its colours, its turn, whether it is filled, a grid's rows and
+columns, how many lines of text stand in it, and whether it stands at the same place on the document's other pages. The
+measure `shape-counts` has a row for each page and a column for each kind: the share of pages with one is the chance to draw
+one.
+
+- **From a document** the shapes are exact: lines, rules, underlines, boxes, grids, circles, ellipses, polygons, curves,
+  fills, rows of bars, pictures and watermarks, however they were drawn (a table of thin fills, a frame of two outlines).
+  Headers, footers and page numbers are what repeats on a few pages spread over the document; a page alone does not say,
+  and they are unknown.
+- **From a scan or an image** the same kinds, as far as the pixels tell; what they do not is unknown (polygons, curves,
+  what repeats).
+- **`found` says how sure a row is:** `drawn` (the document draws it), `seen` (measured on the pixels) or `likely`. An
+  `emblem`, a `stamp` and a `signature` are always likely: they are told by their look and place alone (compact at the
+  page's head; with a rim, or over text; thin long strokes), never by what they stand for.
+- **Drawn again:** `Set` writes each shape as a step of the layout `shapes` at its place, an emblem, a stamp or a signature
+  as one of the library's own designs. Pictures, watermarks, rows of bars, free curves, a shape's own colour, a filled
+  circle and joined cells are measured and have no step yet.
+- **Settings** (`idrak data measure --set shapes.KEY=VALUE`, the same keys for `shape-counts`): `least`, `line-least`,
+  `line-most`, `join`, `align`, `rule`, `grey`, `pale`, `watermark`, `band`, `repeat-pages`, `repeat-share`, `mark-least`,
+  `mark-most`, `head`, `foot`, `pixels-least` (an image smaller than this, 400 pixels, says nothing of its shapes: they are
+  unknown) and `likely` (`off`: no kind told by its look alone). Lengths are shares of the page's width.
+
 ## Documents
 
 **Pages drawn to pixels.** The page drawer "coverage" (registered in `DocumentPageDrawers`, used by

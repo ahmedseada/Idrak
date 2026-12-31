@@ -89,10 +89,10 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.Augmentations` | registry | public | — |  | affine, color-jitter, cutout, flip, mixup, mosaic, noise, resize, +3 | Imaging, Vision | Abstraction |
 | `Idrak.Abstraction.Data.CharacterSets` | registry | public | — |  | all, arabic, arabic-extended, arabic-indic-digits, arabic-letters, arabic-marks, arabic-more-letters, arabic-more-marks, +28 | Abstraction, Data, Imaging, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.ColourProfiles` | registry | public | — |  | icc, none | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
-| `Idrak.Abstraction.Data.DocumentFontMatchers` | registry | public | — |  | likeness | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
+| `Idrak.Abstraction.Data.DocumentFontMatchers` | registry | public | — |  | likeness | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFontSources` | registry | public | — |  | completed, completed-like, document, document-family, document-like, folders, folders-like, machine, +2 | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFormats` | registry | public | — |  | pdf | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
-| `Idrak.Abstraction.Data.DocumentInks` | registry | public | — |  | plain, press | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
+| `Idrak.Abstraction.Data.DocumentInks` | registry | public | — |  | plain, press | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.DocumentPageDrawers` | registry | public | — |  | coverage | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentTextLayouts` | registry | public | — |  | content, lines, tagged | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentTextSetters` | registry | public | — |  | shaped | Data, Imaging | Abstraction |
@@ -109,14 +109,14 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.IAugmentationKind` | interface | public | — | Augmentations.FunctionKind, Augmentations.GuardedKind |  | Abstraction, Imaging, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IColourProfile` | interface | public | — | IccCurves, IccTables |  | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.IColourProfileReader` | interface | public | — | ColourProfiles.GuardedReader, ColourProfiles.NoProfiles, IccProfileReader |  | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
-| `Idrak.Abstraction.Data.IDocument` | interface | public | — | DocumentFormats.GuardedDocument, DocumentFormats.OwningDocument, PdfDocument |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
+| `Idrak.Abstraction.Data.IDocument` | interface | public | — | DocumentFormats.GuardedDocument, DocumentFormats.OwningDocument, PdfDocument |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentBuilder` | interface | public | — | DocumentWriters.OwningBuilder, DocumentWriters.ShadowBuilder, PdfDocumentBuilder |  | Abstraction, Data, Text | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentEditor` | interface | public | — | PdfEditor |  | Abstraction, Data, Text | Abstraction |
-| `Idrak.Abstraction.Data.IDocumentFontMatcher` | interface | public | — | DocumentFontMatchers.GuardedMatcher, LikenessFontMatcher |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
+| `Idrak.Abstraction.Data.IDocumentFontMatcher` | interface | public | — | DocumentFontMatchers.GuardedMatcher, LikenessFontMatcher |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentFontSource` | interface | public | — | CompletedFontSource, DocumentFontSources.GuardedSource, DocumentLikeFontSource, DocumentOwnFontSource, MatchedFontSource, PlainFontSource |  | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentFormat` | interface | public | — | DocumentFormats.GuardedFormat, PdfFormat |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentGlyphDrawings` | interface | public | — | PdfType3Face |  | Data, Imaging | Abstraction |
-| `Idrak.Abstraction.Data.IDocumentInks` | interface | public | — | DocumentInks.GuardedInks, PlainInks, PressInks |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
+| `Idrak.Abstraction.Data.IDocumentInks` | interface | public | — | DocumentInks.GuardedInks, PlainInks, PressInks |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentPageBuilder` | interface | public | — | DocumentWriters.ShadowPageBuilder, PdfPageBuilder, SyntheticDocuments.WidenedPage |  | Abstraction, Data, Imaging, Text | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentPageDrawer` | interface | public | — | CoverageDocumentDrawer, DocumentPageDrawers.GuardedDrawer |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.IDocumentTextLayout` | interface | public | — | ContentLayout, DocumentTextLayouts.GuardedLayout, LinesLayout, TaggedLayout |  | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
@@ -137,7 +137,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.IOutlineRasterizer` | interface | public | — | CoverageRasterizer, OutlineRasterizers.GuardedRasterizer |  | Abstraction, Imaging, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IOutlineTracer` | interface | public | — | ContourTracer, OutlineTracers.GuardedTracer |  | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.IPageLayout` | interface | public | — | LetterLayout, PageLayouts.GuardedLayout, PlainLayout, ShapesLayout |  | Abstraction, Imaging, Text | Abstraction |
-| `Idrak.Abstraction.Data.IPageMeasure` | interface | public | — | FontsMeasure, PageMeasures.GuardedMeasure, PageSizeMeasure |  | Imaging | Abstraction |
+| `Idrak.Abstraction.Data.IPageMeasure` | interface | public | — | DetectedAreasMeasure, FontsMeasure, PageMeasures.GuardedMeasure, PageSizeMeasure, ShapeCountsMeasure, ShapesMeasure |  | Abstraction, Imaging, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IPageVectors` | interface | public | — | PageRecord |  | Abstraction, Imaging, Text | Abstraction |
 | `Idrak.Abstraction.Data.IPen` | interface | public | — | BallpointPen, IdealPen, Pens.GuardedPen |  | Abstraction, Imaging, Text | Abstraction |
 | `Idrak.Abstraction.Data.IReadingOrder` | interface | public | — | BidiReadingOrder, ReadingOrders.GuardedOrder, RunsReadingOrder |  | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text, Vision | Abstraction |
@@ -158,7 +158,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.OutlineRasterizers` | registry | public | — |  | coverage | Imaging, Vision | Abstraction |
 | `Idrak.Abstraction.Data.OutlineTracers` | registry | public | — |  | contour | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.PageLayouts` | registry | public | — |  | letter, plain, shapes | Imaging, Text | Abstraction |
-| `Idrak.Abstraction.Data.PageMeasures` | registry | public | — |  | fonts, page | Imaging | Abstraction |
+| `Idrak.Abstraction.Data.PageMeasures` | registry | public | — |  | areas, fonts, page, shape-counts, shapes | Abstraction, Imaging, Vision | Abstraction |
 | `Idrak.Abstraction.Data.Pens` | registry | public | — |  | ballpoint, ideal | Imaging, Text | Abstraction |
 | `Idrak.Abstraction.Data.ReadingOrders` | registry | public | — |  | bidi, runs | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.SampleSources` | registry | public | — |  | csv, images, npy, tokens | Idrak, Imaging | Abstraction |
@@ -340,9 +340,9 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.IBlockWriter` | interface | public | — | BlockWriter, GeneralBlockWriter |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Imaging.Plugins, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.ICommandSandbox` | interface | public | — | ContainerSandbox, ProcessCommandSandbox |  | Abstraction, Reinforcement.Plugins, Text | Abstraction |
 | `Idrak.Abstraction.ICommandSession` | interface | public | — | ProcessCommandSession |  | Abstraction, Reinforcement.Plugins, Text | Abstraction |
-| `Idrak.Abstraction.IConfigurableKind` | interface | public | — | AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, AttentionPositionBiases.BuiltInKind, +147 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Data, Idrak, Imaging, Mcp, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.IConfigurableKind` | interface | public | — | AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, AttentionPositionBiases.BuiltInKind, +150 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Data, Idrak, Imaging, Mcp, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.IFlag` | interface | internal | — | No, Yes |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Imaging.Plugins, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
-| `Idrak.Abstraction.IKind` | interface | public | — | AdamW8BitKind, AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, +256 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Imaging.Plugins, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
+| `Idrak.Abstraction.IKind` | interface | public | — | AdamW8BitKind, AdvantageEstimators.GuardedEstimator, AgcProcessor, AnswerMatchMetric, ArcShape, ArrowShape, +259 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Imaging.Plugins, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.IKind<TRequest, T>` | interface | public | — | AttentionPositionBiases.BuiltInKind, AudioFeatureExtractors.Kind, BoxesScoresDecoder, ChatTemplates.GuardedReader, ClassicControlPlugin.ClassicKind, CodingEnvironmentKind, +39 |  | Abstraction, Audio, Audio.Plugins, Data, Idrak, Imaging, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.ILanePath` | interface | internal | — | NativeLanes, PortableLanes |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Imaging.Plugins, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.ILibraryRegistrations` | interface | public | — | LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, LibraryRegistrations, +6 |  | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Imaging.Plugins, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |

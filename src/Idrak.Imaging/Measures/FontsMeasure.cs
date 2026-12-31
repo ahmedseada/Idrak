@@ -257,7 +257,7 @@ internal sealed class FontsMeasure : IPageMeasure
     }
 
     // The hue's name and the saturation (the spread of red, green and blue: a dark blue is as blue as it is bright).
-    private static (string Hue, double Saturation) ColourOf(DocumentColour colour, float grey)
+    internal static (string Hue, double Saturation) ColourOf(DocumentColour colour, float grey)
     {
         var (red, green, blue) = colour.Light;
         float most = Math.Max(red, Math.Max(green, blue)), spread = most - Math.Min(red, Math.Min(green, blue));

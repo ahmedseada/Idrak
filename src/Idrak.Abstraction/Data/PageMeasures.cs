@@ -692,6 +692,9 @@ public interface IPageMeasure : IConfigurableKind
 /// an app adds its own with <see cref="Register"/>, and every run measures it (<c>idrak data measure</c>); one registered
 /// under a library name shadows the library's, which <see cref="Unregister"/> brings back, guarded by its
 /// <see cref="SetPolicy">policy</see>.
+/// <para>Also built in: "shapes" (<see cref="Shapes"/>: the shapes on a page, a row each) and "shape-counts"
+/// (<see cref="ShapeCounts"/>: how many of each kind), and in Idrak.Vision "areas" (<see cref="Areas"/>: what a detector
+/// the user gives names).</para>
 /// </summary>
 public static class PageMeasures
 {
@@ -701,11 +704,20 @@ public static class PageMeasures
     /// <summary>"fonts": the fonts, sizes and colours a document's text is set in.</summary>
     public const string Fonts = "fonts";
 
+    /// <summary>"shapes": the shapes on a page, a row each: what they are, their place, size, line and colours.</summary>
+    public const string Shapes = "shapes";
+
+    /// <summary>"shape-counts": how many shapes of each kind a page has, a column a kind.</summary>
+    public const string ShapeCounts = "shape-counts";
+
+    /// <summary>"areas" (Idrak.Vision): the areas a trained detector the user gives names on a page, a row each.</summary>
+    public const string Areas = "areas";
+
     /// <summary>The variable holding the measures' settings where none are given (<c>MEASURE.KEY=VALUE,...</c>): "IDRAK_PAGE_MEASURES".</summary>
     public const string SettingsVariable = "IDRAK_PAGE_MEASURES";
 
     private static readonly KindTable<IPageMeasure> Table = new(nameof(PageMeasures), "Page measure",
-        "add it with PageMeasures.Register, or reference a package that registers it (Idrak.Imaging registers page and fonts)",
+        "add it with PageMeasures.Register, or reference a package that registers it",
         (slot, app, library) => new GuardedMeasure(slot, app, library), StringComparer.OrdinalIgnoreCase);
 
     static PageMeasures() => LibraryDefaults.Ensure(typeof(PageMeasures));

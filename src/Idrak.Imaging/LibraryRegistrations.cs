@@ -89,6 +89,8 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         {
             PageMeasures.Register(new Measures.PageSizeMeasure());
             PageMeasures.Register(new Measures.FontsMeasure());
+            PageMeasures.Register(new Measures.ShapesMeasure());                       // shapes: a row a shape
+            PageMeasures.Register(new Measures.ShapeCountsMeasure());                  // shape-counts: a column a kind
         },
         [typeof(GlyphPoses)] = () =>                                             // none, drift
         {

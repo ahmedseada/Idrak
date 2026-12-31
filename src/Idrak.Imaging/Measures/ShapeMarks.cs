@@ -1,0 +1,366 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Runtime.InteropServices;
+
+namespace Idrak.Imaging.Measures;
+
+/// <summary>
+/// What a mark on a page (a drawing, a picture, ink that is no text and no line) looks like, however it was found: what its
+/// likely kind is told by.
+/// </summary>
+/// <param name="X">Its box's left edge.</param>
+/// <param name="Y">Its top edge.</param>
+/// <param name="Width">Its width.</param>
+/// <param name="Height">Its height.</param>
+internal readonly record struct MarkLook(float X, float Y, float Width, float Height)
+{
+    /// <summary>The share of its box that is ink.</summary>
+    public float Density { get; init; }
+
+    /// <summary>How thick its strokes are; 0 when it is not made of strokes.</summary>
+    public float Stroke { get; init; }
+
+    /// <summary>How long its longest stroke is, over its box's longer side: a line across it 1, a scribble several times that.</summary>
+    public float Reach { get; init; }
+
+    /// <summary>Whether something goes round it (a ring, a frame) with more of it inside.</summary>
+    public bool Rim { get; init; }
+
+    /// <summary>The colour of its ink, on average.</summary>
+    public ShapeColour Ink { get; init; }
+
+    /// <summary>How it is turned, counterclockwise in degrees.</summary>
+    public float Turn { get; init; }
+
+    /// <summary>Whether it lies over the page's text.</summary>
+    public bool OverText { get; init; }
+
+    /// <summary>Whether text stands on its level, to its left and to its right, close by: it is part of a line.</summary>
+    public bool InText { get; init; }
+}
+
+/// <summary>
+/// The likely kind of a mark by its look and place, for drawings and for scans alike: a signature is thin long strokes taller
+/// than wide text, below the page's head; a stamp has a rim, or is coloured or turned or lies over text, below the head too;
+/// an emblem is compact, at the head, or alone in the page's middle. Anything else is a picture. No kind of document is
+/// known here: only shape, ink, colour and place.
+/// </summary>
+internal static class ShapeMarks
+{
+    // A signature: its strokes no thicker than this share of its smaller side, its ink no more than this share of its box, its
+    // longest stroke at least this many times its longer side, its width over its height in this range.
+    private const float ThinStroke = 0.1f, SparseInk = 0.24f, LongStroke = 1.25f, NarrowestHand = 0.6f, WidestHand = 9f;
+
+    // A compact mark: its width over its height in this range.
+    private const float NarrowestMark = 0.3f, WidestMark = 5f, WidestStamp = 3.2f;
+
+    // A part of a mark is a large one from this share of the mark's longer side on; a hand's ink is in large parts, at least
+    // this share of it.
+    private const float LargePart = 0.2f, MostlyLarge = 0.7f;
+
+    // A hand's ink is at least this dark: a paler mark is one behind the text.
+    private const float Written = 0.3f;
+
+    // A mark is turned from this many degrees on.
+    private const float Turned = 2.5f;
+
+    // A frame's corners are round from this radius on (a share of its smaller side); a ring or a frame with words in it is an
+    // emblem up to this size, a share of the page's width.
+    private const float RoundCorner = 0.05f, SmallMark = 0.25f;
+
+    // An emblem alone on its page: its middle no further from the page's than this share of its width, at least this large.
+    private const float Middle = 0.1f, LargeMark = 0.08f;
+
+    /// <summary>The kind of the mark <paramref name="look"/> on a page <paramref name="width"/> by <paramref name="height"/>.</summary>
+    public static string Kind(in MarkLook look, float width, float height, ShapeSettings settings)
+    {
+        float size = Math.Max(look.Width, look.Height) / width, aspect = look.Width / Math.Max(look.Height, 1e-3f), top = look.Y / height, middle = (look.Y + look.Height / 2) / height;
+        if (!settings.Likely || size < settings.MarkLeast || size > settings.MarkMost)
+        {
+            return ShapeKinds.Picture;
+        }
+
+        bool below = top >= settings.Foot;
+        if (below && !look.Rim && look.Ink.Darkness >= Written && IsHand(look, aspect))
+        {
+            return ShapeKinds.Signature;
+        }
+
+        if (below && aspect >= NarrowestMark && aspect <= WidestStamp && !look.InText
+            && (look.Rim || (look.OverText || Math.Abs(look.Turn) >= Turned) && look.Density <= 0.6f))
+        {
+            return ShapeKinds.Stamp;
+        }
+
+        if (aspect >= NarrowestMark && aspect <= WidestMark && !look.InText)
+        {
+            if (middle <= settings.Head && !look.OverText)
+            {
+                return ShapeKinds.Emblem;
+            }
+
+            if (Math.Abs((look.X + look.Width / 2) / width - 0.5f) <= Middle && size >= LargeMark && middle <= 0.6f && !look.OverText)
+            {
+                return ShapeKinds.Emblem;
+            }
+        }
+
+        return ShapeKinds.Picture;
+    }
+
+    /// <summary>
+    /// The likely kind of a ring, a frame or another closed shape that stands alone with words in it, or null when it is just
+    /// that shape: an emblem when it is round (or its corners are) and stands at the page's head clear of the text; a stamp
+    /// when it lies below, over the text or with its words turned.
+    /// </summary>
+    public static string? Alone(FoundShape shape, bool words, float turn, bool overText, float width, float height, ShapeSettings settings)
+    {
+        float size = Math.Max(shape.Width, shape.Height) / width, aspect = shape.Width / Math.Max(shape.Height, 1e-3f);
+        if (!settings.Likely || !words || size < settings.MarkLeast || size > settings.MarkMost || aspect < NarrowestMark || aspect > WidestStamp)
+        {
+            return null;
+        }
+
+        if (shape.MiddleY <= settings.Head * height)
+        {
+            bool round = shape.Kind != ShapeKinds.Box || shape.Corner >= RoundCorner;
+            return round && !overText && size <= SmallMark ? ShapeKinds.Emblem : null;
+        }
+
+        return shape.Y >= settings.Foot * height && (overText || Math.Max(Math.Abs(turn), Math.Abs(shape.Turn)) >= Turned) ? ShapeKinds.Stamp : null;
+    }
+
+    private static bool IsHand(in MarkLook look, float aspect) =>
+        look.Stroke > 0 && look.Stroke <= ThinStroke * Math.Min(look.Width, look.Height) && look.Density <= SparseInk && look.Reach >= LongStroke && aspect >= NarrowestHand && aspect <= WidestHand;
+
+    /// <summary>Takes out of <paramref name="shapes"/> the lines, rings and areas that are parts of a mark: those that lie in one.</summary>
+    public static void Clear(List<FoundShape> shapes)
+    {
+        var marks = shapes.FindAll(s => s.Kind is ShapeKinds.Emblem or ShapeKinds.Stamp or ShapeKinds.Signature || s is { Kind: ShapeKinds.Picture, Certainty: ShapeCertainty.Seen });
+        shapes.RemoveAll(s => s.Kind is ShapeKinds.Line or ShapeKinds.Underline or ShapeKinds.Box or ShapeKinds.Grid or ShapeKinds.Circle or ShapeKinds.Ellipse or ShapeKinds.Polygon
+                              or ShapeKinds.Curve or ShapeKinds.Fill or ShapeKinds.Picture && marks.Exists(m => m != s && m.Width * m.Height >= s.Width * s.Height && Holds(m, s)));
+
+        static bool Holds(FoundShape mark, FoundShape shape)
+        {
+            // Most of it lies in the mark, a line by its length.
+            float w = Math.Max(shape.Width, 1), h = Math.Max(shape.Height, 1);
+            float across = Math.Min(shape.X + w, mark.Right) - Math.Max(shape.X, mark.X), down = Math.Min(shape.Y + h, mark.Bottom) - Math.Max(shape.Y, mark.Y);
+            return across > 0 && down > 0 && across * down >= 0.7f * w * h;
+        }
+    }
+
+    /// <summary>
+    /// The look of a picture from its pixels, <paramref name="mask"/> (how much of it shows; null: all) laid on white, in a
+    /// box of <paramref name="width"/> by <paramref name="height"/> at (<paramref name="x"/>, <paramref name="y"/>) of the page:
+    /// its own box is that of what is on it, of no size when nothing is.
+    /// </summary>
+    public static MarkLook Of(ImageData image, ImageData? mask, float x, float y, float width, float height)
+    {
+        // Read on a grid of at most Most pixels a side: a picture's look needs no more.
+        const int Most = 256;
+        int step = Math.Max(1, (Math.Max(image.Width, image.Height) + Most - 1) / Most), w = Math.Max(1, image.Width / step), h = Math.Max(1, image.Height / step);
+        var grey = new byte[w * h];
+        var pixels = new ShapePixelReader(image);
+        var masked = mask is null ? null : new ShapePixelReader(mask);
+        float red = 0, green = 0, blue = 0, ink = 0;
+        for (int row = 0; row < h; row++)
+        {
+            for (int column = 0; column < w; column++)
+            {
+                int px = column * step, py = row * step;
+                var colour = pixels[px, py];
+                if (masked is not null)
+                {
+                    colour = colour.Over(ShapeColour.White, masked[px * mask!.Width / image.Width, py * mask.Height / image.Height].Red);
+                }
+
+                float dark = colour.Darkness;
+                grey[row * w + column] = (byte)Math.Clamp((int)((1 - dark) * 255 + 0.5f), 0, 255);
+                if (dark > 0.15f)
+                {
+                    (red, green, blue, ink) = (red + colour.Red * dark, green + colour.Green * dark, blue + colour.Blue * dark, ink + dark);
+                }
+            }
+        }
+
+        // The box of its ink: a picture's own edge is often clear.
+        var parts = InkParts.Find(grey, w, h, 200);
+        var all = new InkParts.Part(w, h, 0, 0, 0);
+        foreach (var part in parts.Parts)
+        {
+            all = new InkParts.Part(Math.Min(all.Left, part.Left), Math.Min(all.Top, part.Top), Math.Max(all.End, part.End), Math.Max(all.Bottom, part.Bottom), all.Ink + part.Ink);
+        }
+
+        if (all.Width <= 0)
+        {
+            return new MarkLook(x, y, 0, 0);                                     // nothing is on it
+        }
+
+        var look = Of(parts, null, all);
+        look = look with { Rim = look.Rim || ShapeRims.Find(parts, null, all) is not null };
+        float scale = width / w;
+        return look with
+        {
+            X = x + all.Left * width / w, Y = y + all.Top * height / h, Width = all.Width * width / w, Height = all.Height * height / h, Stroke = look.Stroke * scale, Ink = ink > 0 ? new ShapeColour(red / ink, green / ink, blue / ink) : ShapeColour.White,
+        };
+    }
+
+    /// <summary>
+    /// The look of the parts of <paramref name="parts"/> that <paramref name="own"/> says (null: all) within
+    /// <paramref name="box"/>, in pixels, its colour left out.
+    /// </summary>
+    public static MarkLook Of(InkParts parts, HashSet<int>? own, InkParts.Part box)
+    {
+        long ink = 0, longest = 0, large = 0;
+        int widest = -1, side = Math.Max(box.Width, box.Height);
+        var all = parts.Parts;
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (own is null || own.Contains(i))
+            {
+                ink += all[i].Ink;
+                long diagonal = Math.Max(all[i].Width, all[i].Height);
+                large += diagonal >= LargePart * side ? all[i].Ink : 0;
+                if (diagonal > longest)
+                {
+                    (longest, widest) = (diagonal, i);
+                }
+            }
+        }
+
+        var look = new MarkLook(box.Left, box.Top, box.Width, box.Height) { Density = (float)ink / Math.Max(1, (long)box.Width * box.Height) };
+        if (widest < 0)
+        {
+            return look;
+        }
+
+        // The strokes of the longest part: how thick they are, and so how long the way along the large parts is. Many small
+        // parts (a drawing with words under it) are no hand's.
+        float stroke = Thickness(parts, widest);
+        return look with
+        {
+            Stroke = stroke, Reach = large >= MostlyLarge * ink ? large / Math.Max(stroke, 1) / Math.Max(1, side) : 0, Rim = Surrounds(parts, widest, own, box),
+        };
+    }
+
+    // How thick a part's strokes are: its ink over the length of its edge on one side (half of all its edge).
+    private static float Thickness(InkParts parts, int part)
+    {
+        long ink = 0, edge = 0;
+        var runs = parts.Runs;
+        int above = 0;
+        for (int i = 0; i < runs.Length; i++)
+        {
+            ref readonly var run = ref runs[i];
+            if (run.Part != part)
+            {
+                continue;
+            }
+
+            // Its two ends, and its top and foot: all of both, less twice what it shares with the row over it.
+            int length = run.End - run.First;
+            ink += length;
+            edge += 2 + 2 * length;
+            while (above < i && runs[above].Row < run.Row - 1)
+            {
+                above++;
+            }
+
+            for (int k = above; k < i && runs[k].Row < run.Row && runs[k].First < run.End; k++)
+            {
+                if (runs[k].Part == part)
+                {
+                    edge -= 2 * Math.Max(0, Math.Min(runs[k].End, run.End) - Math.Max(runs[k].First, run.First));
+                }
+            }
+        }
+
+        // An edge counted along rows and columns is longer than it is by about a quarter for strokes that run every way.
+        return Math.Max(1, 2 * ink / Math.Max(1, edge * 0.8f));
+    }
+
+    // Whether the largest part goes round the mark: its box is nearly the mark's, its ink stays near the edge of it, and
+    // others stand inside.
+    private static bool Surrounds(InkParts parts, int part, HashSet<int>? own, InkParts.Part box)
+    {
+        var all = parts.Parts;
+        var rim = all[part];
+        if (rim.Width < 0.85f * box.Width || rim.Height < 0.85f * box.Height)
+        {
+            return false;
+        }
+
+        // The ink of the rim on every side: a run near the left end and one near the right end in most of its rows.
+        int both = 0, inside = 0, row = -1, first = 0, end = 0;
+        float slack = 0.32f * rim.Width;
+        foreach (ref readonly var run in parts.Runs)
+        {
+            if (run.Part != part)
+            {
+                continue;
+            }
+
+            if (run.Row != row)
+            {
+                both += row >= 0 && IsBoth(first, end) ? 1 : 0;
+                (row, first, end) = (run.Row, run.First, run.End);
+            }
+
+            end = Math.Max(end, run.End);
+        }
+
+        both += row >= 0 && IsBoth(first, end) ? 1 : 0;
+        for (int i = 0; i < all.Length; i++)
+        {
+            var other = all[i];
+            inside += i != part && (own is null || own.Contains(i)) && other.Left > rim.Left && other.End < rim.End && other.Top > rim.Top && other.Bottom < rim.Bottom ? other.Ink : 0;
+        }
+
+        bool hollow = rim.Ink < 0.5f * rim.Width * rim.Height;
+        return hollow && both >= 0.75f * rim.Height && inside > 0.01f * rim.Width * rim.Height;
+
+        bool IsBoth(int from, int to) => from - rim.Left <= slack && rim.End - to <= slack;
+    }
+}
+
+/// <summary>Reads an image's colours pixel by pixel, from its bytes where it holds them.</summary>
+internal sealed class ShapePixelReader
+{
+    private readonly ReadOnlyMemory<byte>[]? _planes;
+    private readonly float[]? _levels, _pixels;
+    private readonly int _width, _size, _channels;
+
+    public ShapePixelReader(ImageData image)
+    {
+        (_width, _size, _channels) = (image.Width, image.Width * image.Height, image.Channels);
+        if (image.TryGetPlanes(out var planes, out var levels))
+        {
+            (_planes, _levels) = ([.. planes], levels.ToArray());
+        }
+        else
+        {
+            _pixels = image.Pixels;
+        }
+    }
+
+    /// <summary>Whether it is in colour.</summary>
+    public bool IsColour => _channels >= 3;
+
+    public ShapeColour this[int x, int y]
+    {
+        get
+        {
+            int at = y * _width + x;
+            if (_channels < 3)
+            {
+                float level = Level(0, at);
+                return new ShapeColour(level, level, level);
+            }
+
+            return new ShapeColour(Level(0, at), Level(1, at), Level(2, at));
+        }
+    }
+
+    private float Level(int plane, int at) => _planes is not null ? _levels![_planes[plane].Span[at]] : _pixels![plane * _size + at];
+}

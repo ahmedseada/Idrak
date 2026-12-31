@@ -17,6 +17,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
     {
         [typeof(Augmentations)] = RegisterAugmentations,
         [typeof(GlyphSources)] = RegisterGlyphSources,
+        [typeof(PageMeasures)] = () => PageMeasures.Register(new DetectedAreasMeasure()),      // areas: what a detector the user gives names on a page
     };
 
     public void RegisterFor(Type registry)

@@ -119,10 +119,10 @@ internal abstract partial class DesktopTests : Tests
             Check(json.Code == 0 && (int)said["pages"]! == 3 && (int)said["found"]! == 8 && said["measures"]!.AsObject().Select(m => m.Key).SequenceEqual(["fonts"]) && (double)said["measures"]!["fonts"]!["columns"]!["size"]!["median"]! > 8
                   && (int)said["kept"]! == 2 && PageStatistics.Read(stats).Sources.Count == 9, $"exit {json.Code}: {json.Out} {json.Err}");
 
-            // A detector's model is for the measure "areas": refused while there is none, given to it as it is written (a path may hold a comma).
+            // A detector's model is for the measure "areas": refused when it is not there, given to it as it is written (a path may hold a comma).
             string model = Path.Combine(folder, "a, b=c", "model.bin");
             var refusedModel = SynthCli("data", "measure", documents, "--detector", model);
-            Check(refusedModel.Code == 2 && refusedModel.Err.Contains("areas", StringComparison.Ordinal) && refusedModel.Err.Contains("not registered", StringComparison.Ordinal), $"--detector with no such measure: exit {refusedModel.Code}: {refusedModel.Err}");
+            Check(refusedModel.Code == 2 && refusedModel.Err.Contains("areas", StringComparison.Ordinal) && refusedModel.Err.Contains("model.bin is not there", StringComparison.Ordinal), $"--detector with no such model: exit {refusedModel.Code}: {refusedModel.Err}");
             string? given = null;
             PageMeasures.Register(new AreasToy(options => given = options.GetValueOrDefault("model")));
             try

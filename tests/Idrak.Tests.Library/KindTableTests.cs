@@ -221,7 +221,7 @@ internal abstract partial class Tests
                 $"Font maker '{None}' is not registered (registered: {Listed(FontMakers.Names)}); add it with FontMakers.Register, or reference a package that registers it (Idrak.Imaging registers traced).",
                 () => FontMakers.Get(None)),
             ("PageMeasures", None, PageMeasures.Names,
-                $"Page measure '{None}' is not registered (registered: {Listed(PageMeasures.Names)}); add it with PageMeasures.Register, or reference a package that registers it (Idrak.Imaging registers page and fonts).",
+                $"Page measure '{None}' is not registered (registered: {Listed(PageMeasures.Names)}); add it with PageMeasures.Register, or reference a package that registers it.",
                 () => PageMeasures.Get(None)),
             ("FontCompleters", None, FontCompleters.Names,
                 $"Font completer '{None}' is not registered (registered: {Listed(FontCompleters.Names)}); add it with FontCompleters.Register, or reference a package that registers it (Idrak.Imaging registers matched).",
