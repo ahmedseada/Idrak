@@ -453,6 +453,8 @@ internal abstract partial class Tests
         float[] objectness = [0.5f, -0.25f, 2f];
         IReadOnlyList<IReadOnlyList<BoundingBox>> truths = [[BoundingBox.FromCorners(0, 0, 10, 10)]];
         IReadOnlyList<IReadOnlyList<int>> labels = [[1]];
+        var threshold = new DetectionObjectiveOptions();
+        Check(threshold is { Matcher: BoxMatchers.Threshold, MatchOn: DetectionMatchBoxes.Auto, ObjectnessBalance: ObjectnessBalance.Auto }, "threshold matching by default");
         static double Bce(float x, float target) => target > 0 ? Math.Log(1 + Math.Exp(-x)) : Math.Log(1 + Math.Exp(x));
         double FocalRow(int row, bool background = false)
         {
@@ -468,14 +470,14 @@ internal abstract partial class Tests
         using (var scope = new TensorScope())
         {
             var candidates = new DetectionCandidates(Tensor.From(boxes, [1, 3, 4], device), Tensor.From(logits, [1, 3, 2], device), Tensor.From(objectness, [1, 3], device));
-            double got = DetectionObjective.Loss(candidates, truths, labels).Item();
+            double got = DetectionObjective.Loss(candidates, truths, labels, threshold).Item();
             Check(Math.Abs(got - withObject) < 1e-5, $"with objectness: {got}, expected {withObject}");
             var bare = new DetectionCandidates(Tensor.From(boxes, [1, 3, 4], device), Tensor.From(logits, [1, 3, 2], device), null);
-            got = DetectionObjective.Loss(bare, truths, labels).Item();
+            got = DetectionObjective.Loss(bare, truths, labels, threshold).Item();
             Check(Math.Abs(got - without) < 1e-5, $"without objectness: {got}, expected {without}");
 
             // No objects: every candidate is background, nothing matched (the normalizer is 1).
-            got = DetectionObjective.Loss(bare, [[]], [[]]).Item();
+            got = DetectionObjective.Loss(bare, [[]], [[]], threshold).Item();
             double background = Enumerable.Range(0, 3).Sum(r => FocalRow(r, background: true));
             Check(Math.Abs(got - background) < 1e-5, $"an image without objects: {got}, expected {background}");
 
@@ -489,11 +491,11 @@ internal abstract partial class Tests
 
         // Gradients reach the boxes, the class logits and the objectness (matching stays put under the small steps).
         GradCheckAt(device, boxes, [1, 3, 4], b => DetectionObjective.Loss(new DetectionCandidates(b, Tensor.From(logits, [1, 3, 2], device), Tensor.From(objectness, [1, 3], device)),
-            truths, labels), "the objective's gradient on the boxes");
+            truths, labels, threshold), "the objective's gradient on the boxes");
         GradCheckAt(device, logits, [1, 3, 2], l => DetectionObjective.Loss(new DetectionCandidates(Tensor.From(boxes, [1, 3, 4], device), l, Tensor.From(objectness, [1, 3], device)),
-            truths, labels), "the objective's gradient on the class logits");
+            truths, labels, threshold), "the objective's gradient on the class logits");
         GradCheckAt(device, objectness, [1, 3], o => DetectionObjective.Loss(new DetectionCandidates(Tensor.From(boxes, [1, 3, 4], device), Tensor.From(logits, [1, 3, 2], device), o),
-            truths, labels), "the objective's gradient on the objectness");
+            truths, labels, threshold), "the objective's gradient on the objectness");
 
         ExpectRefusal<NotSupportedException>(() => DetectionDecoders.CreateHead("nobody", new DetectionDecoderRequest(0, 0, null, [])), "Detection decoder 'nobody' is not registered",
             "an unregistered decoder has no head");

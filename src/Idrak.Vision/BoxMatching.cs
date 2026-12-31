@@ -205,11 +205,12 @@ public static class BoxMatching
     /// <summary>
     /// "task-aligned" (TOOD, Feng et al. 2021, arXiv:2108.07755): each truth the <see cref="BoxMatchOptions.Candidates"/>
     /// predictions of its highest t = score^a · IoU^b (<see cref="BoxMatchOptions.ScorePower"/>,
-    /// <see cref="BoxMatchOptions.OverlapPower"/>; the score its class gets, the IoU of the predicted box), among those whose
-    /// anchor has its centre in the truth, with the nearest anchors added when fewer than that have; every prediction when
-    /// the request has no anchors. A prediction several truths pick goes to the one it overlaps most, and a truth left with
-    /// none takes one back. A match learns a confidence of t over its truth's highest t, times its truth's highest IoU; every
-    /// other prediction is a negative.
+    /// <see cref="BoxMatchOptions.OverlapPower"/>; the score its class gets, the IoU of the predicted box); with
+    /// <see cref="BoxMatchOptions.CenterInside"/>, among those whose centre (their anchor's, or without anchors their own) is in
+    /// the truth, the nearest added when fewer than that are; without it, or when the request has no boxes, only those that
+    /// overlap the truth when any does, else the nearest ones. A prediction several truths pick goes to the one it overlaps
+    /// most, and a truth left with none takes one back. A match learns a confidence of t over its truth's highest t, times its
+    /// truth's highest IoU; every other prediction is a negative.
     /// </summary>
     public static BoxAssignment AssignAligned(BoxMatchRequest request)
     {
@@ -231,7 +232,7 @@ public static class BoxMatching
         try
         {
             var t = rented.AsSpan(0, pairs);
-            Allowed(request, options.Candidates, t);
+            bool centred = Allowed(request, options.Candidates, t);
             for (int i = 0; i < pairs; i++)
             {
                 if (t[i] == 0)
@@ -243,6 +244,16 @@ public static class BoxMatching
 
             var picked = Best(t, predictions, truths, options.Candidates);
             int k = picked.Length / truths;
+            for (int i = 0; i < picked.Length && !centred; i++)
+            {
+                // A truth some prediction overlaps takes none that does not touch it: too few are fewer, never far ones.
+                int g = i / k;
+                if (picked[i] >= 0 && t[picked[i] * truths + g] <= 0 && t[picked[g * k] * truths + g] > 0)
+                {
+                    picked[i] = -1;
+                }
+            }
+
             var matches = Share(q, predictions, truths, picked, k);
             for (int g = 0; g < truths; g++)
             {
@@ -279,18 +290,18 @@ public static class BoxMatching
         }
     }
 
-    // 0 for each pair whose anchor has its centre inside the truth (or is among the truth's `least` nearest, when fewer than
-    // that have), -∞ for the others; 0 for every pair when the request has no anchors.
-    private static void Allowed(BoxMatchRequest request, int least, Span<float> pairs)
+    // 0 for each pair whose anchor (or, without anchors, box) has its centre inside the truth, or is among the truth's `least`
+    // nearest when fewer than that have; -∞ for the others. False, and 0 for every pair, without CenterInside or boxes.
+    private static bool Allowed(BoxMatchRequest request, int least, Span<float> pairs)
     {
         pairs.Clear();
-        if (request.Anchors.IsEmpty || request.TruthBoxes.IsEmpty)
+        ReadOnlySpan<float> anchors = request.Anchors.IsEmpty ? request.Boxes.Span : request.Anchors.Span, boxes = request.TruthBoxes.Span;
+        if (!request.Options.CenterInside || anchors.IsEmpty || boxes.IsEmpty)
         {
-            return;
+            return false;
         }
 
         int predictions = request.Predictions, truths = request.Truths;
-        ReadOnlySpan<float> anchors = request.Anchors.Span, boxes = request.TruthBoxes.Span;
         var inside = new int[truths];
         for (int p = 0; p < predictions; p++)
         {
@@ -305,7 +316,7 @@ public static class BoxMatching
 
         if (inside.All(n => n >= least))
         {
-            return;
+            return true;
         }
 
         // The nearest anchors of the truths too small to hold enough centres: their negated distances, ranked as qualities.
@@ -334,6 +345,8 @@ public static class BoxMatching
                     pairs[nearest[i] * truths + small[i / k]] = 0f;
                 }
             }
+
+            return true;
         }
         finally
         {

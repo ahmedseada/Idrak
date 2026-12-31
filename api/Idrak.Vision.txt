@@ -13,6 +13,7 @@ public sealed record Idrak.Vision.Abstractions.BoxAssignment : System.IEquatable
 public sealed record Idrak.Vision.Abstractions.BoxMatchOptions : System.IEquatable<Idrak.Vision.Abstractions.BoxMatchOptions>
   public BoxMatchOptions()
   public bool AllowLowQuality { get; init; }
+  public bool CenterInside { get; init; }
   public float NegativeThreshold { get; init; }
   public float OverlapPower { get; init; }
   public float PositiveThreshold { get; init; }
@@ -24,6 +25,7 @@ public sealed record Idrak.Vision.Abstractions.BoxMatchRequest : System.IEquatab
   public BoxMatchRequest(System.ReadOnlyMemory<float> Quality, int Predictions, int Truths, Idrak.Vision.Abstractions.BoxMatchOptions Options)
   public Idrak.Vision.Abstractions.BoxMatchOptions Options { get; init; }
   public System.ReadOnlyMemory<float> Anchors { get; init; }
+  public System.ReadOnlyMemory<float> Boxes { get; init; }
   public System.ReadOnlyMemory<float> Quality { get; init; }
   public System.ReadOnlyMemory<float> Scores { get; init; }
   public System.ReadOnlyMemory<float> TruthBoxes { get; init; }
@@ -509,8 +511,9 @@ public static class Idrak.Vision.NonMaxSuppression
   public static System.Collections.Generic.List<Idrak.Vision.Abstractions.Detection> Apply(System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.Detection> detections, float iouThreshold = 0.5f, float minScore = 0f, bool perClass = true, int maxDetections = 2147483647)
 
 public enum Idrak.Vision.ObjectnessBalance : int
-  Candidates = 0
-  Matched = 1
+  Auto = 0
+  Candidates = 1
+  Matched = 2
 
 public static class Idrak.Vision.PatchGrid
   public static Idrak.Abstraction.Tensor AveragePool(Idrak.Abstraction.Tensor x, int poolSize)

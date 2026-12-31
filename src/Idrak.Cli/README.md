@@ -464,16 +464,17 @@ threads (`--augment "flip, rotation(degrees=10)"`), and takes `--loss`, `--match
 voc) and `--eval`; a fine-tuned model's weights go to an .ikw that `idrak predict --weights` reads.
 
 What a detector learns from is settable. `--matcher` picks the rule that gives each true box its candidates:
-`iou-threshold` (the default), `top-k`, `task-aligned` or `hungarian`; `--objective "KEY=VALUE, ..."` sets the rule and the
-losses (`match-on` the head's anchors or its predictions, the thresholds, the candidates a box gets, the weights, and
-`objectness-balance=matched`, which keeps small objects from being drowned by thousands of background candidates);
-`--decoder-settings` gives the decoder its own keys. Small objects among large ones need `task-aligned`, or a head that
-gives its anchors. `--schedule cosine --warmup 0.03` changes the learning rate over the run, `--metric-every N` logs the
-metric while it trains, and `--best map50` keeps the epoch of the best metric instead of the lowest loss:
+`iou-threshold` (the default: every candidate that overlaps it enough; small objects among large ones need a head that
+gives its anchors), `top-k` or `task-aligned` (every object, small or large, the same number of its best candidates) or
+`hungarian`; `--objective "KEY=VALUE, ..."` sets the rule and the losses (`match-on` the head's anchors or its
+predictions, the candidates a box gets, the thresholds, the weights, what the objectness is divided by);
+`--decoder-settings` gives the decoder its own keys. `--schedule cosine --warmup 0.03` changes the learning rate over the
+run, `--metric-every N` logs the metric while it trains, and `--best map50` keeps the epoch of the best metric instead of
+the lowest loss:
 
 ```bash
 idrak train detector.json -P MyHeads.dll --decoder my-head --data ./coco/train.json --eval ./coco/val.json \
-    --matcher task-aligned --objective "objectness-balance=matched" --schedule cosine --best map50
+    --matcher task-aligned --objective "candidates=13" --schedule cosine --best map50
 ```
 
 #### Fine-tuning with `idrak tune`

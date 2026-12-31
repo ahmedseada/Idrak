@@ -25,6 +25,7 @@ internal static class ObjectiveSettings
         ("quality-share", (o, v) => o with { Match = o.Match with { QualityShare = Number("quality-share", v) } }),
         ("score-power", (o, v) => o with { Match = o.Match with { ScorePower = Number("score-power", v) } }),
         ("overlap-power", (o, v) => o with { Match = o.Match with { OverlapPower = Number("overlap-power", v) } }),
+        ("center-inside", (o, v) => o with { Match = o.Match with { CenterInside = Flag("center-inside", v) } }),
         ("class-loss", (o, v) => o with
         {
             ClassLoss = VisionLosses.Names.FirstOrDefault(n => n.Equals(v, StringComparison.OrdinalIgnoreCase) && VisionLosses.Get(n).Target == VisionLossTarget.Classes)

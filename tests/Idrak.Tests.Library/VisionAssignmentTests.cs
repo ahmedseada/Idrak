@@ -53,7 +53,8 @@ internal abstract partial class Tests
                  {
                      ("threshold", BoxMatchers.Threshold, new BoxMatchOptions { AllowLowQuality = true }), ("threshold_predicted", BoxMatchers.Threshold, new BoxMatchOptions { AllowLowQuality = true }),
                      ("top_k", BoxMatchers.TopK, new BoxMatchOptions { Candidates = 5 }), ("task_aligned", BoxMatchers.TaskAligned, new BoxMatchOptions { Candidates = 6 }),
-                     ("task_aligned_free", BoxMatchers.TaskAligned, new BoxMatchOptions { Candidates = 6 }),
+                     ("task_aligned_free", BoxMatchers.TaskAligned, new BoxMatchOptions { Candidates = 6, CenterInside = false }),
+                     ("task_aligned_centers", BoxMatchers.TaskAligned, new BoxMatchOptions { Candidates = 6 }),
                  })
         {
             for (int image = 0; image < 2; image++)
@@ -75,7 +76,8 @@ internal abstract partial class Tests
                     }
                 }
 
-                var got = BoxMatchers.Assign(name, new BoxMatchRequest(quality, p, truths.Length, options) { Anchors = kind == "task_aligned_free" ? default : anchors, TruthBoxes = corners, Scores = scores });
+                var got = BoxMatchers.Assign(name, new BoxMatchRequest(quality, p, truths.Length, options) 
+                    { Anchors = kind == "task_aligned_centers" ? default : anchors, Boxes = moved ? predicted.AsMemory(image * 4 * p, 4 * p) : anchors, TruthBoxes = corners, Scores = scores });
                 var expected = c["assignments"]![kind]![image]!;
                 int[] matches = [.. expected["matches"]!.AsArray().Select(v => (int)v!)];
                 Check(got.Matches.SequenceEqual(matches), $"{kind}, image {image}: [{string.Join(", ", got.Matches)}], the reference [{string.Join(", ", matches)}]");
@@ -89,7 +91,8 @@ internal abstract partial class Tests
             }
         }
 
-        // Every truth keeps a candidate where there are enough, however the truths crowd; the same answer every time; none ignored by task-aligned.
+        // Every truth keeps a candidate where there are enough, however the truths crowd (by the centres, whose nearest are added); the same answer
+        // every time; none ignored by task-aligned.
         var random = new Random(4);
         for (int round = 0; round < 60; round++)
         {
@@ -98,13 +101,13 @@ internal abstract partial class Tests
             BoundingBox[] some = [.. Enumerable.Range(0, n).Select(_ => Box(30))], truths = [.. Enumerable.Range(0, g).Select(_ => Box(12))];
             float[] Corners(BoundingBox[] boxes) => [.. boxes.SelectMany(b => new[] { b.X, b.Y, b.Right, b.Bottom })];
             float[] quality = BoxMatching.IouMatrix(some, truths);
-            var request = new BoxMatchRequest(quality, n, g, new BoxMatchOptions { Candidates = n }) { Anchors = Corners(some), TruthBoxes = Corners(truths), Scores = quality.Select(_ => random.NextSingle()).ToArray() };
+            var request = new BoxMatchRequest(quality, n, g, new BoxMatchOptions { Candidates = n, CenterInside = round % 2 == 0 }) { Anchors = Corners(some), TruthBoxes = Corners(truths), Scores = quality.Select(_ => random.NextSingle()).ToArray() };
             foreach (string name in new[] { BoxMatchers.TopK, BoxMatchers.TaskAligned })
             {
                 var got = BoxMatchers.Assign(name, request);
                 Check(got.Matches.SequenceEqual(BoxMatchers.Assign(name, request).Matches), $"{name}: the same answer every time");
                 Check(got.Targets is null || got.Targets.Zip(got.Matches).All(t => t.First is >= 0 and <= 1 && (t.Second >= 0 || t.First == 0)), $"{name}: targets in [0, 1], 0 for the background");
-                Check(name != BoxMatchers.TaskAligned || Enumerable.Range(0, g).All(got.Matches.Contains) && !got.Matches.Contains(BoxMatchers.Ignored),
+                Check(name != BoxMatchers.TaskAligned || (!request.Options.CenterInside || Enumerable.Range(0, g).All(got.Matches.Contains)) && !got.Matches.Contains(BoxMatchers.Ignored),
                     $"{name}: {n} predictions, {g} truths: [{string.Join(", ", got.Matches)}]");
             }
         }
@@ -117,6 +120,8 @@ internal abstract partial class Tests
 
         Check(BoxMatchers.Match(BoxMatchers.TopK, new[] { 0.9f, 0.5f, 0.46f, 0.44f, 0.3f }, 5, 1).SequenceEqual([0, 0, 0, -2, -1]), "top-k: half the best one's quality, then ignored, then background");
         Check(BoxMatchers.Match(BoxMatchers.TopK, new[] { 0.9f, 0.5f, 0.46f, 0.44f, 0.3f }, 5, 1, new() { Candidates = 1, NegativeThreshold = 1 }).SequenceEqual([0, -1, -1, -1, -1]), "top-k: one candidate");
+        Check(BoxMatchers.Match(BoxMatchers.TaskAligned, new[] { 0f, 0f, 0.9f, 0f, 0.2f }, 5, 1).SequenceEqual([-1, -1, 0, -1, 0]), "task-aligned: fewer than its candidates, never one that does not touch the truth");
+        Check(BoxMatchers.Match(BoxMatchers.TaskAligned, new[] { -1.9f, -1.2f, -1.4f, -1.8f }, 4, 1, new() { Candidates = 2 }).SequenceEqual([-1, 0, 0, -1]), "task-aligned: the nearest for a truth nothing overlaps");
         ExpectRefusal<ArgumentException>(() => BoxMatchers.Assign(BoxMatchers.TaskAligned, new BoxMatchRequest(new[] { 0.5f }, 1, 1, new())), "reads the scores", "task-aligned without scores");
         ExpectRefusal<ArgumentException>(() => BoxMatchers.Assign(BoxMatchers.Threshold, new BoxMatchRequest(new[] { 0.5f }, 1, 1, new()) { Anchors = new float[8] }), "8 anchor corners", "anchors of another number");
     }
@@ -138,7 +143,7 @@ internal abstract partial class Tests
             {
                 Matcher = kind switch { "top_k" => BoxMatchers.TopK, "task_aligned" => BoxMatchers.TaskAligned, _ => BoxMatchers.Threshold },
                 Match = new BoxMatchOptions { AllowLowQuality = true, Candidates = kind == "top_k" ? 5 : 6 },
-                MatchOn = kind == "threshold_predicted" ? DetectionMatchBoxes.Predicted : DetectionMatchBoxes.Auto,
+                MatchOn = kind switch { "threshold_predicted" => DetectionMatchBoxes.Predicted, "top_k" => DetectionMatchBoxes.Anchors, _ => DetectionMatchBoxes.Auto },
                 ObjectnessBalance = (bool)o["matched_balance"]! ? ObjectnessBalance.Matched : ObjectnessBalance.Candidates,
                 ObjectnessAlpha = (float)o["alpha"]!, ObjectnessGamma = (float)o["gamma"]!, BoxWeight = weights[0], ClassWeight = weights[1], ObjectnessWeight = weights[2],
             };
@@ -166,13 +171,29 @@ internal abstract partial class Tests
         {
             // Auto without anchors is the predicted boxes; asking for anchors a head does not give, or of a matcher that reads predictions, is refused.
             var bare = Candidates(gradients: false, withAnchors: false);
-            float auto = DetectionObjective.Loss(bare, truths, labels).Item();
-            float asked = DetectionObjective.Loss(bare, truths, labels, new() { MatchOn = DetectionMatchBoxes.Predicted }).Item();
+            float auto = DetectionObjective.Loss(bare, truths, labels, new() { Matcher = BoxMatchers.Threshold }).Item();
+            float asked = DetectionObjective.Loss(bare, truths, labels, new() { Matcher = BoxMatchers.Threshold, MatchOn = DetectionMatchBoxes.Predicted }).Item();
             Check(auto == asked, $"a head without anchors: {auto} by default, {asked} on the predicted boxes");
             ExpectRefusal<ArgumentException>(() => DetectionObjective.Loss(bare, truths, labels, new() { MatchOn = DetectionMatchBoxes.Anchors }), "gives its anchors", "anchors a head does not give");
             var full = Candidates(gradients: false);
-            ExpectRefusal<ArgumentException>(() => DetectionObjective.Loss(full, truths, labels, new() { MatchOn = DetectionMatchBoxes.Anchors, Matcher = BoxMatchers.TaskAligned }), "matches the predicted boxes",
-                "task-aligned matching on anchors");
+            // The objectness balance follows the matcher too: the matched for task-aligned, the candidates for the others.
+            foreach (string matcher in new[] { BoxMatchers.TaskAligned, BoxMatchers.Threshold })
+            {
+                float Balanced(ObjectnessBalance balance) => DetectionObjective.Loss(full, truths, labels, new() { Matcher = matcher, ObjectnessBalance = balance }).Item();
+                var suits = matcher == BoxMatchers.TaskAligned ? ObjectnessBalance.Matched : ObjectnessBalance.Candidates;
+                Check(Balanced(ObjectnessBalance.Auto) == Balanced(suits) && Balanced(ObjectnessBalance.Matched) != Balanced(ObjectnessBalance.Candidates), $"{matcher}: the objectness divided by the {suits}");
+            }
+
+            // Auto: the anchors for threshold matching, the predictions for a matcher that gives each truth a set number; what is asked for is done.
+            float On(string matcher, DetectionMatchBoxes boxes) => DetectionObjective.Loss(full, truths, labels, new() { Matcher = matcher, MatchOn = boxes }).Item();
+            Check(On(BoxMatchers.Threshold, DetectionMatchBoxes.Auto) == On(BoxMatchers.Threshold, DetectionMatchBoxes.Anchors)
+                  && On(BoxMatchers.Threshold, DetectionMatchBoxes.Auto) != On(BoxMatchers.Threshold, DetectionMatchBoxes.Predicted), "iou-threshold matches the anchors by default");
+            foreach (string matcher in new[] { BoxMatchers.TopK, BoxMatchers.TaskAligned })
+            {
+                Check(On(matcher, DetectionMatchBoxes.Auto) == On(matcher, DetectionMatchBoxes.Predicted) && On(matcher, DetectionMatchBoxes.Auto) != On(matcher, DetectionMatchBoxes.Anchors),
+                    $"{matcher} matches the predictions by default");
+            }
+
             ExpectRefusal<ArgumentException>(() => DetectionObjective.Loss(full with { Anchors = new float[4] }, truths, labels), "anchors [P, 4]", "anchors of another number");
 
             // An app's matcher sees the overlaps of the boxes it asks for (a vector at a time: the boxes' own IoU to the bit), the anchors, the truths and, when it reads them, the scores.
@@ -196,7 +217,7 @@ internal abstract partial class Tests
                         var pairs = Enumerable.Range(0, p).Select(i => i * many.Length + g).ToArray();
                         return pairs.Any(i => overlaps[i] > 0) ? pairs.All(i => got[i] == overlaps[i]) : pairs.All(i => got[i] < 0);
                     }), $"the overlaps of {many.Length} truths with the {(onAnchors ? "anchors" : "predicted boxes")}");
-                    Check(seen.Anchors.Length == 4 * p && seen.TruthBoxes.Length == 4 * many.Length
+                    Check(seen.Anchors.Length == 4 * p && seen.TruthBoxes.Length == 4 * many.Length && seen.Boxes.Span.SequenceEqual(onAnchors ? anchors : predicted.AsSpan(0, 4 * p))
                           && Enumerable.Range(0, p * many.Length).All(i => got[i] <= 0 ? scores[i] == 0
                               : MathF.Abs(scores[i] - Logistic(objectness[i / many.Length]) * Logistic(logits[i / many.Length * classes + i % many.Length % classes])) < 1e-5f), "the anchors, the truths and the scores");
                 }

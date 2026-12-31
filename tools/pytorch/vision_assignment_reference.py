@@ -16,7 +16,8 @@ and written out.
   top_k           each truth its 5 best anchors of at least half its best one's IoU (or 0.5 when that is less); a candidate of
                   several truths to the one it overlaps most; the others ignored from an IoU of 0.4
   task_aligned    TOOD (arXiv:2108.07755): each truth the 6 candidates of its highest score^0.5 * IoU^6 among the anchors with
-                  their centre inside it (with its 6 nearest when fewer have), and each match's target; with and without anchors
+                  their centre inside it (with its 6 nearest when fewer have), and each match's target; by the anchors' centres,
+                  by the predicted boxes' own (_centers), and without the centres' limit (_free)
   objectives      the loss of each way of matching and balancing, and its gradients for the boxes, class logits and objectness
 """
 
@@ -92,6 +93,9 @@ def task_aligned(q, scores, anchors, truths, k, a=0.5, b=6.0):
     align = [[-float("inf") if not allowed[i][g] else float(np.float32(scores[i][g]) ** np.float32(a) * np.float32(q[i][g]) ** np.float32(b)) if q[i][g] > 0 else q[i][g]
               for g in range(t)] for i in range(n)]
     picks = [best([row[g] for row in align], k) for g in range(t)]
+    if anchors is None:
+        # without the centres' limit, a truth some candidate overlaps takes none that does not touch it
+        picks = [[i for i in rows if align[i][g] > 0 or align[rows[0]][g] <= 0] for g, rows in enumerate(picks)]
     matches, targets = share(q, picks), [0.0] * n
     for g, rows in enumerate(picks):
         top, overlap = max(0.0, max(align[i][g] for i in rows)), max(0.0, max(q[i][g] for i in rows))
@@ -123,12 +127,13 @@ def main():
         if kind.startswith("task"):
             q = quality(predicted[image], t)
             scores = (logits[image].sigmoid() * objectness[image].sigmoid()[:, None])[:, labels[image]]
-            return task_aligned(q.tolist(), scores.tolist(), anchors if kind == "task_aligned" else None, t, 6)
+            centred = {"task_aligned": anchors, "task_aligned_free": None, "task_aligned_centers": predicted[image]}[kind]
+            return task_aligned(q.tolist(), scores.tolist(), centred, t, 6)
         q = quality(predicted[image] if kind == "threshold_predicted" else anchors, t)
         m = top_k(q.tolist(), 5) if kind == "top_k" else Matcher(0.5, 0.4, allow_low_quality_matches=True)(q.T.clone()).tolist()
         return m, None
 
-    kinds = ["threshold", "threshold_predicted", "top_k", "task_aligned", "task_aligned_free"]
+    kinds = ["threshold", "threshold_predicted", "top_k", "task_aligned", "task_aligned_free", "task_aligned_centers"]
     assignments = {k: [dict(zip(("matches", "targets"), assign(k, i))) for i in range(2)] for k in kinds}
 
     def objective(kind, matched_balance=False, alpha=-1.0, gamma=0.0, weights=(1.0, 1.0, 1.0)):

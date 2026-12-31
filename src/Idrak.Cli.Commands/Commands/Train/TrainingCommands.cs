@@ -51,13 +51,16 @@ internal sealed class TrainCommand : Command
               --loss NAME        image models: a VisionLosses name (focal, dice, giou, ...); default cross-entropy for
                                  classes and pixels, giou for a detector's boxes
               --matcher NAME     detection: a BoxMatchers name: which candidates learn each true box. iou-threshold (the
-                                 default: every candidate that overlaps it enough), top-k (its best few), task-aligned
-                                 (its best few in score and overlap together) or hungarian (one)
+                                 default: every one that overlaps it enough; small objects need a head that gives its
+                                 anchors), top-k (its best few), task-aligned (its best few in score and overlap
+                                 together) or hungarian (one)
               --objective "K=V, ..."  detection: the matcher's and the losses' settings: match-on=auto|predicted|anchors
-                                 (auto: the head's anchors when it gives them), positive=0.5, negative=0.4,
-                                 low-quality=true, candidates=10, quality-share=0.5, score-power=0.5, overlap-power=6,
-                                 class-loss=focal, class-alpha=0.25, class-gamma=2, box-weight=1, class-weight=1,
-                                 objectness-weight=1, objectness-balance=candidates|matched, objectness-alpha=-1 (none),
+                                 (auto: the predictions; for iou-threshold the head's anchors when it gives them),
+                                 candidates=10, score-power=0.5, overlap-power=6, center-inside=true (task-aligned:
+                                 only those with their centre in the box), quality-share=0.5 (top-k), positive=0.5,
+                                 negative=0.4, low-quality=true, class-loss=focal, class-alpha=0.25, class-gamma=2,
+                                 box-weight=1, class-weight=1, objectness-weight=1, objectness-balance=auto|candidates|
+                                 matched (auto: matched for task-aligned), objectness-alpha=-1 (none),
                                  objectness-gamma=0
               --metric NAME      image models: scored on the evaluation data at the end: accuracy (classification), or a
                                  VisionMetrics name (miou for segmentation, coco, voc or voc07 for detection; the defaults)
@@ -110,7 +113,7 @@ internal sealed class TrainCommand : Command
           idrak train unet.json --data ./scans --data-format masks --loss dice -o scans.ikm
           idrak train -P MyFamilies.dll ./detector --data ./coco/train.json --eval ./coco/val.json --metric coco -o tuned.ikw
           idrak train detector.json -P MyHeads.dll --decoder my-head --data ./train.json --eval ./val.json \
-                --matcher task-aligned --objective "objectness-balance=matched" --schedule cosine --best map50
+                --matcher task-aligned --objective "candidates=13" --schedule cosine --best map50
           idrak train crnn.json --task line-recognition --data ./lines --eval ./lines-test --direction rtl -o lines.ikm
           idrak train network.json --data houses.csv --run run --cluster lan.json
         """;

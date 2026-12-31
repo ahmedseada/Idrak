@@ -344,7 +344,7 @@ internal static class ImageTraining
         DetectionDecoder? decoder = decoderName is null ? null : DetectionDecoders.Create(decoderName, decoderContext);
         var objective = ObjectiveSettings.Read(options.Objective, new DetectionObjectiveOptions
         {
-            Matcher = matcherName ?? BoxMatchers.Threshold, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width),
+            Matcher = matcherName ?? new DetectionObjectiveOptions().Matcher, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width),
         });
         string? bestBy = options.Best is null || options.Best.Equals("loss", StringComparison.OrdinalIgnoreCase) ? null : options.Best;
         if (bestBy is not null && evaluation is null)

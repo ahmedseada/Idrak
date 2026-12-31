@@ -10,7 +10,11 @@ namespace Idrak.Vision;
 /// <summary>Which of a detector's boxes its matcher compares with the true ones (<see cref="DetectionObjectiveOptions.MatchOn"/>).</summary>
 public enum DetectionMatchBoxes
 {
-    /// <summary>The head's anchors when it gives them (<see cref="DetectionCandidates.Anchors"/>), else the predicted boxes; the predicted boxes for a matcher that reads those (<see cref="BoxMatchInputs.PredictedBoxes"/>).</summary>
+    /// <summary>
+    /// What suits the matcher: the predicted boxes for one that asks for them (<see cref="BoxMatchInputs.PredictedBoxes"/>: those that
+    /// give each truth a set number of candidates), else ("iou-threshold") the head's anchors when it gives them (<see cref="DetectionCandidates.Anchors"/>),
+    /// whose overlaps stay as they are while the predictions gather on the large objects.
+    /// </summary>
     Auto,
 
     /// <summary>The boxes the network predicts at this step.</summary>
@@ -23,6 +27,9 @@ public enum DetectionMatchBoxes
 /// <summary>What the objectness term's sum is divided by (<see cref="DetectionObjectiveOptions.ObjectnessBalance"/>).</summary>
 public enum ObjectnessBalance
 {
+    /// <summary><see cref="Matched"/> for a matcher that reads the scores (<see cref="BoxMatchInputs.Scores"/>: "task-aligned"), <see cref="Candidates"/> for the others.</summary>
+    Auto,
+
     /// <summary>The candidates scored, matched and background: with thousands of candidates an image, each object weighs next to nothing.</summary>
     Candidates,
 
@@ -34,15 +41,17 @@ public enum ObjectnessBalance
 public sealed record DetectionObjectiveOptions
 {
     /// <summary>
-    /// The <see cref="BoxMatchers"/> entry that assigns candidates to true objects (default "iou-threshold", which reads
-    /// the IoU; "hungarian" reads the set-prediction quality, <see cref="BoxMatching.SetPredictionQuality"/>).
+    /// The <see cref="BoxMatchers"/> entry that assigns candidates to true objects (default "iou-threshold", which reads the
+    /// IoU). With thousands of candidates an image and no anchors, that one gives the large objects most of them and small ones
+    /// few or none: "top-k" and "task-aligned" give each object the same number. "hungarian" reads the set-prediction quality,
+    /// <see cref="BoxMatching.SetPredictionQuality"/>.
     /// </summary>
     public string Matcher { get; init; } = BoxMatchers.Threshold;
 
-    /// <summary>The matcher's settings (default: thresholds 0.5 and 0.4, every truth keeping its best candidates).</summary>
+    /// <summary>The matcher's settings (default: thresholds 0.5 and 0.4, every truth keeping its best candidates; 10 candidates a truth for the matchers by count).</summary>
     public BoxMatchOptions Match { get; init; } = new() { AllowLowQuality = true };
 
-    /// <summary>Which boxes the matcher compares with the true ones (default <see cref="DetectionMatchBoxes.Auto"/>: the head's anchors when it gives them).</summary>
+    /// <summary>Which boxes the matcher compares with the true ones (default <see cref="DetectionMatchBoxes.Auto"/>: what suits the matcher).</summary>
     public DetectionMatchBoxes MatchOn { get; init; } = DetectionMatchBoxes.Auto;
 
     /// <summary>The <see cref="VisionLosses"/> entry for the matched candidates' boxes against their truths' (default "giou").</summary>
@@ -63,8 +72,8 @@ public sealed record DetectionObjectiveOptions
     /// <summary>The weight of the objectness term, when the head has one (default 1).</summary>
     public float ObjectnessWeight { get; init; } = 1f;
 
-    /// <summary>What the objectness term is divided by (default <see cref="ObjectnessBalance.Candidates"/>).</summary>
-    public ObjectnessBalance ObjectnessBalance { get; init; } = ObjectnessBalance.Candidates;
+    /// <summary>What the objectness term is divided by (default <see cref="ObjectnessBalance.Auto"/>: what suits the matcher).</summary>
+    public ObjectnessBalance ObjectnessBalance { get; init; } = ObjectnessBalance.Auto;
 
     /// <summary>The objectness term's focal α, a matched candidate's share against a background one's 1 - α; below 0 (the default) both weigh 1.</summary>
     public float ObjectnessAlpha { get; init; } = -1f;
@@ -217,7 +226,9 @@ public static class DetectionObjective
                 objectLoss *= Tensor.From(values, [n, p], device);
             }
 
-            float over = options.ObjectnessBalance == ObjectnessBalance.Matched ? normalizer : Math.Max(1, rows - ignored);
+            bool byMatched = options.ObjectnessBalance == ObjectnessBalance.Matched
+                || options.ObjectnessBalance == ObjectnessBalance.Auto && (BoxMatchers.Get(options.Matcher).Reads & BoxMatchInputs.Scores) != 0;
+            float over = byMatched ? normalizer : Math.Max(1, rows - ignored);
             return total + objectLoss.Sum() * (options.ObjectnessWeight / over);
         }
         finally
@@ -229,14 +240,17 @@ public static class DetectionObjective
     // Whether the matcher compares the head's anchors, not its predictions, with the true boxes.
     private static bool OnAnchors(DetectionCandidates candidates, IBoxMatcher matcher, DetectionObjectiveOptions options)
     {
-        bool predictions = (matcher.Reads & BoxMatchInputs.PredictedBoxes) != 0;
-        if (options.MatchOn == DetectionMatchBoxes.Anchors && (predictions || candidates.Anchors.IsEmpty))
+        if (options.MatchOn == DetectionMatchBoxes.Anchors && candidates.Anchors.IsEmpty)
         {
-            throw new ArgumentException(predictions ? $"The box matcher '{matcher.Name}' matches the predicted boxes; it does not take MatchOn = Anchors."
-                : "MatchOn = Anchors needs a head that gives its anchors (DetectionCandidates.Anchors); this one gives none.", nameof(options));
+            throw new ArgumentException("MatchOn = Anchors needs a head that gives its anchors (DetectionCandidates.Anchors); this one gives none.", nameof(options));
         }
 
-        return options.MatchOn != DetectionMatchBoxes.Predicted && !predictions && !candidates.Anchors.IsEmpty;
+        return options.MatchOn switch
+        {
+            DetectionMatchBoxes.Anchors => true,
+            DetectionMatchBoxes.Predicted => false,
+            _ => (matcher.Reads & BoxMatchInputs.PredictedBoxes) == 0 && !candidates.Anchors.IsEmpty,
+        };
     }
 
     // Each image's assignment (null for one without objects: all background), the images spread over the CPU's threads for
@@ -256,28 +270,50 @@ public static class DetectionObjective
             return assignments;
         }
 
-        ReadOnlyMemory<float> corners = onAnchors ? candidates.Anchors : candidates.Boxes.ToArray();
-        float[]? logits = set || scored ? candidates.ClassLogits.ToArray() : null, objectness = scored ? candidates.Objectness?.ToArray() : null;
-        if (library && n > 1)
+        // What the matcher reads of the outputs, in pooled buffers: a batch's scores are its largest host copy, and every step needs one.
+        float[]? predictions = onAnchors ? null : Read(candidates.Boxes), logits = set || scored ? Read(candidates.ClassLogits) : null,
+            objectness = scored && candidates.Objectness is { } o ? Read(o) : null;
+        ReadOnlyMemory<float> corners = predictions ?? candidates.Anchors;
+        try
         {
-            try
+            if (library && n > 1)
             {
-                Parallel.For(0, n, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, ComputeResources.MaxCpuThreads) }, Assign);
+                try
+                {
+                    Parallel.For(0, n, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, ComputeResources.MaxCpuThreads) }, Assign);
+                }
+                catch (AggregateException e) when (e.InnerExceptions.Count > 0)
+                {
+                    ExceptionDispatchInfo.Throw(e.InnerExceptions[0]);
+                }
             }
-            catch (AggregateException e) when (e.InnerExceptions.Count > 0)
+            else
             {
-                ExceptionDispatchInfo.Throw(e.InnerExceptions[0]);
+                for (int i = 0; i < n; i++)
+                {
+                    Assign(i);
+                }
             }
         }
-        else
+        finally
         {
-            for (int i = 0; i < n; i++)
+            foreach (var buffer in new[] { predictions, logits, objectness })
             {
-                Assign(i);
+                if (buffer is not null)
+                {
+                    ArrayPool<float>.Shared.Return(buffer);
+                }
             }
         }
 
         return assignments;
+
+        static float[] Read(Tensor values)
+        {
+            float[] buffer = ArrayPool<float>.Shared.Rent(values.Size);
+            values.CopyTo(buffer.AsSpan(0, values.Size));
+            return buffer;
+        }
 
         void Assign(int i)
         {
@@ -304,7 +340,7 @@ public static class DetectionObjective
                 }
 
                 assignments[i] = BoxMatchers.Assign(matcher, new BoxMatchRequest(
-                    BoxMatching.SetPredictionQuality(probabilities, c, predicted, labels[i], truths, scale: options.Scale), p, g, options.Match) { Anchors = candidates.Anchors });
+                    BoxMatching.SetPredictionQuality(probabilities, c, predicted, labels[i], truths, scale: options.Scale), p, g, options.Match) { Anchors = candidates.Anchors, Boxes = mine });
                 return;
             }
 
@@ -336,7 +372,7 @@ public static class DetectionObjective
 
                 assignments[i] = BoxMatchers.Assign(matcher, new BoxMatchRequest(quality.AsMemory(0, pairs), p, g, options.Match)
                 {
-                    Anchors = candidates.Anchors, TruthBoxes = truthCorners, Scores = scores is null ? default : scores.AsMemory(0, pairs),
+                    Anchors = candidates.Anchors, Boxes = mine, TruthBoxes = truthCorners, Scores = scores is null ? default : scores.AsMemory(0, pairs),
                 });
             }
             finally

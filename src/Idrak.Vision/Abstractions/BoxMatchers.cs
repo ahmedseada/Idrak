@@ -37,16 +37,24 @@ public sealed record BoxMatchOptions
 
     /// <summary>"task-aligned": the power b of score^a · IoU^b (default 6).</summary>
     public float OverlapPower { get; init; } = 6f;
+
+    /// <summary>
+    /// "task-aligned": only the predictions with their centre inside a truth are its candidates (the nearest ones added when
+    /// there are too few), as the paper's: the centre of the anchor when the head gives its anchors, else of the predicted
+    /// box (default true). False: every prediction that overlaps the truth, which can teach more of long flat objects but lets a
+    /// small network's boxes be pulled across the image.
+    /// </summary>
+    public bool CenterInside { get; init; } = true;
 }
 
 /// <summary>What a box matcher reads besides a quality matrix (<see cref="IBoxMatcher.Reads"/>).</summary>
 [Flags]
 public enum BoxMatchInputs
 {
-    /// <summary>The quality matrix alone, of whichever boxes the caller matches (the anchors at rest, or the predicted boxes).</summary>
+    /// <summary>The quality matrix alone, of the anchors at rest when the head gives them, else of the predicted boxes.</summary>
     None = 0,
 
-    /// <summary>The quality matrix is of the predicted boxes, also for a head that has anchors.</summary>
+    /// <summary>The quality matrix is of the predicted boxes, also for a head that has anchors (unless the objective is told to match those).</summary>
     PredictedBoxes = 1,
 
     /// <summary>The probability each prediction gives each truth's class (<see cref="BoxMatchRequest.Scores"/>).</summary>
@@ -65,6 +73,9 @@ public sealed record BoxMatchRequest(ReadOnlyMemory<float> Quality, int Predicti
 {
     /// <summary>Each prediction's anchor (its box before the network moves it), corners [predictions, 4] row-major; empty when the head has none.</summary>
     public ReadOnlyMemory<float> Anchors { get; init; }
+
+    /// <summary>The boxes the quality is of (the predicted ones, or the anchors), corners [predictions, 4] row-major; empty when the caller has only a quality matrix.</summary>
+    public ReadOnlyMemory<float> Boxes { get; init; }
 
     /// <summary>The true boxes, corners [truths, 4] row-major; empty when the caller has only a quality matrix.</summary>
     public ReadOnlyMemory<float> TruthBoxes { get; init; }
@@ -138,7 +149,8 @@ public static class BoxMatchers
         var table = new KindTable<IBoxMatcher>(nameof(BoxMatchers), "Box matcher", "add it with BoxMatchers.Register", Guard, StringComparer.OrdinalIgnoreCase);
         table.RegisterDefault(new Matcher(Threshold, "each prediction to its best truth above the positive threshold, a negative below the negative one, ignored between",
             BoxMatching.MatchByThreshold));
-        table.RegisterDefault(new Matcher(TopK, "each truth its best predictions, a set number of them; the others negatives, or ignored above the negative threshold", BoxMatching.MatchTopK));
+        table.RegisterDefault(new Matcher(TopK, "each truth its best predictions, a set number of them; the others negatives, or ignored above the negative threshold", BoxMatching.MatchTopK,
+            BoxMatchInputs.PredictedBoxes));
         table.RegisterDefault(new Matcher(TaskAligned, "each truth the predictions best in score and overlap together, their confidence learning how good they are",
             BoxMatching.MatchAligned, BoxMatchInputs.PredictedBoxes | BoxMatchInputs.Scores, BoxMatching.AssignAligned));
         table.RegisterDefault(new Matcher(Hungarian, "one to one, the largest total quality (the Hungarian algorithm)", BoxMatching.MatchOneToOne, BoxMatchInputs.PredictedBoxes));
@@ -206,10 +218,11 @@ public static class BoxMatchers
         int predictions = request.Predictions, truths = request.Truths;
         long pairs = (long)predictions * truths;
         if (predictions < 0 || truths < 0 || request.Quality.Length != pairs || !request.Scores.IsEmpty && request.Scores.Length != pairs
-            || !request.Anchors.IsEmpty && request.Anchors.Length != 4L * predictions || !request.TruthBoxes.IsEmpty && request.TruthBoxes.Length != 4L * truths)
+            || !request.Anchors.IsEmpty && request.Anchors.Length != 4L * predictions || !request.Boxes.IsEmpty && request.Boxes.Length != 4L * predictions
+            || !request.TruthBoxes.IsEmpty && request.TruthBoxes.Length != 4L * truths)
         {
             throw new ArgumentException($"{predictions} predictions and {truths} truths take a quality (and scores) for each pair and 4 corners a box, not {request.Quality.Length} qualities, "
-                + $"{request.Scores.Length} scores, {request.Anchors.Length} anchor corners and {request.TruthBoxes.Length} truth corners.", nameof(request));
+                + $"{request.Scores.Length} scores, {request.Anchors.Length} anchor corners, {request.Boxes.Length} box corners and {request.TruthBoxes.Length} truth corners.", nameof(request));
         }
 
         if (pairs > 0 && request.Scores.IsEmpty && (matcher.Reads & BoxMatchInputs.Scores) != 0)
