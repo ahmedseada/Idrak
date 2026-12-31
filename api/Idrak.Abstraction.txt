@@ -1203,8 +1203,10 @@ public readonly record struct Idrak.Abstraction.Data.BoundingBox : System.IEquat
 public sealed class Idrak.Abstraction.Data.CharacterList
   nested Idrak.Abstraction.Data.CharacterList.Entry (below)
   public CharacterList(System.Collections.Generic.IReadOnlyList<(Idrak.Abstraction.Data.CharacterSet, int)> sets)
+  public Idrak.Abstraction.Data.CharacterList Where(System.Func<Idrak.Abstraction.Data.CharacterSetItem, bool> keep)
   public System.Collections.Generic.IReadOnlyList<(Idrak.Abstraction.Data.CharacterSet, int)> Sets { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CharacterList.Entry> Entries { get; }
+  public System.Collections.Generic.IReadOnlyList<int> CodePoints { get; }
   public int Count { get; }
   public override string ToString()
   public static Idrak.Abstraction.Data.CharacterList Parse(string? text, int times = 1, scoped params System.ReadOnlySpan<string> files)
@@ -1218,12 +1220,15 @@ public readonly record struct Idrak.Abstraction.Data.CharacterList.Entry : Syste
 
 public sealed class Idrak.Abstraction.Data.CharacterSet : Idrak.Abstraction.IKind
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CharacterSetItem> Items { get; }
+  public System.Collections.Generic.IReadOnlyList<int> CodePoints { get; }
+  public System.Collections.Generic.IReadOnlyList<int> LackedBy(Idrak.Abstraction.Data.IFontFace face)
   public bool RightToLeft { get; }
   public int Code { get; }
   public override string ToString()
   public static Idrak.Abstraction.Data.CharacterSet FromText(string name, string text, string source)
   public static Idrak.Abstraction.Data.CharacterSet Parse(System.ReadOnlyMemory<byte> utf8, string source)
   public static Idrak.Abstraction.Data.CharacterSet Read(string path)
+  public static System.Collections.Generic.IReadOnlyList<int> CodePointsOf(string text)
   public string Name { get; }
   public string Source { get; }
   public string Summary { get; }
@@ -1262,6 +1267,22 @@ public static class Idrak.Abstraction.Data.ColourProfiles
   public static string? Origin(string name)
   public static void Register(Idrak.Abstraction.Data.IColourProfileReader reader)
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
+
+public sealed record Idrak.Abstraction.Data.CompletedCharacter : System.IEquatable<Idrak.Abstraction.Data.CompletedCharacter>
+  public CompletedCharacter(string Text, Idrak.Abstraction.Data.FontCompletionWay Way, int Glyph, string How)
+  public Idrak.Abstraction.Data.FontCompletionWay Way { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CompletedGlyph> Glyphs { get; init; }
+  public int CodePoint { get; }
+  public int Glyph { get; init; }
+  public override string ToString()
+  public string How { get; init; }
+  public string Text { get; init; }
+
+public readonly record struct Idrak.Abstraction.Data.CompletedGlyph : System.IEquatable<Idrak.Abstraction.Data.CompletedGlyph>
+  public CompletedGlyph(string? Form, int Glyph, Idrak.Abstraction.Data.FontCompletionWay Way)
+  public Idrak.Abstraction.Data.FontCompletionWay Way { get; init; }
+  public int Glyph { get; init; }
+  public string? Form { get; init; }
 
 public sealed record Idrak.Abstraction.Data.DocumentAnnotation : System.IEquatable<Idrak.Abstraction.Data.DocumentAnnotation>
   public DocumentAnnotation(string Kind, int Page, Idrak.Abstraction.Data.DocumentBox Box)
@@ -2221,6 +2242,64 @@ public static class Idrak.Abstraction.Data.FontCache
   public static string Folder { get; set; }
   public static string Writer { get; set; }
 
+public class Idrak.Abstraction.Data.FontCompleterSettings
+  public FontCompleterSettings(System.Collections.Generic.IReadOnlyDictionary<string, string>? options = null)
+  public System.Collections.Generic.IReadOnlyDictionary<string, string> Options { get; }
+  public static Idrak.Abstraction.Data.FontCompleterSettings None { get; }
+
+public static class Idrak.Abstraction.Data.FontCompleters
+  public const string Matched = "matched"
+  public static Idrak.Abstraction.Data.FontCompletion Complete(Idrak.Abstraction.Data.IFontFace face, Idrak.Abstraction.Data.FontCompletionOptions options)
+  public static Idrak.Abstraction.Data.IFontCompleter Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.IFontCompleter? Default(string name)
+  public static Idrak.Abstraction.Data.IFontCompleter? Find(System.ReadOnlySpan<char> name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Complete(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> faces, Idrak.Abstraction.Data.FontCompletionOptions options)
+  public static System.Collections.Generic.IReadOnlyList<string> AllKeys()
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Data.IFontCompleter completer)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
+
+public sealed record Idrak.Abstraction.Data.FontCompletion : System.IEquatable<Idrak.Abstraction.Data.FontCompletion>
+  public FontCompletion(Idrak.Abstraction.Data.IFontFace Face, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CompletedCharacter> Characters)
+  public Idrak.Abstraction.Data.FontLayoutAdditions Layout { get; init; }
+  public Idrak.Abstraction.Data.IFontFace Face { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CompletedCharacter> Characters { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CompletedCharacter> Ligatures { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Notes { get; init; }
+  public int Count(Idrak.Abstraction.Data.FontCompletionWay way)
+  public override string ToString()
+
+public sealed record Idrak.Abstraction.Data.FontCompletionOptions : System.IEquatable<Idrak.Abstraction.Data.FontCompletionOptions>
+  public FontCompletionOptions(string Characters)
+  public System.Collections.Generic.IReadOnlyDictionary<string, string> Settings { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Donors { get; init; }
+  public const string SettingsVariable = "IDRAK_FONT_COMPLETION"
+  public static System.Collections.Generic.IReadOnlyDictionary<string, string> FromEnvironment()
+  public static System.Collections.Generic.IReadOnlyDictionary<string, string> Parse(string? settings)
+  public string Characters { get; init; }
+  public string Completer { get; init; }
+
+public sealed record Idrak.Abstraction.Data.FontCompletionRequest : System.IEquatable<Idrak.Abstraction.Data.FontCompletionRequest>
+  public FontCompletionRequest(Idrak.Abstraction.Data.IFontFace Face, System.Collections.Generic.IReadOnlyList<int> Characters, Idrak.Abstraction.Data.FontCompleterSettings Settings)
+  public Idrak.Abstraction.Data.FontCompleterSettings Settings { get; init; }
+  public Idrak.Abstraction.Data.IFontFace Face { get; init; }
+  public System.Collections.Generic.IReadOnlyDictionary<int, int>? Known { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Donors { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Characters { get; init; }
+  public System.IProgress<int>? Progress { get; init; }
+
+public enum Idrak.Abstraction.Data.FontCompletionWay : int
+  Blank = 2
+  Composed = 3
+  Drawn = 5
+  Found = 1
+  LeftOut = 6
+  Present = 0
+  Taken = 4
+
 public static class Idrak.Abstraction.Data.FontFormats
   public const int HeaderBytes = 16
   public static Idrak.Abstraction.Data.IFontFormat Get(string name)
@@ -2249,6 +2328,14 @@ public enum Idrak.Abstraction.Data.FontGlyphRefKind : int
   Code = 0
   Id = 1
   Name = 2
+
+public readonly record struct Idrak.Abstraction.Data.FontLayoutAdditions : System.IEquatable<Idrak.Abstraction.Data.FontLayoutAdditions>
+  public FontLayoutAdditions(int Forms, int Ligatures, int BaseAnchors, int MarkAnchors)
+  public bool IsEmpty { get; }
+  public int BaseAnchors { get; init; }
+  public int Forms { get; init; }
+  public int Ligatures { get; init; }
+  public int MarkAnchors { get; init; }
 
 public sealed record Idrak.Abstraction.Data.FontMakerRequest : System.IEquatable<Idrak.Abstraction.Data.FontMakerRequest>
   public FontMakerRequest(Idrak.Abstraction.Data.FoundGlyphs Glyphs, string Family, Idrak.Abstraction.Data.FontMakerSettings Settings)
@@ -2362,6 +2449,7 @@ public sealed record Idrak.Abstraction.Data.FontMapLigature : System.IEquatable<
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.FontGlyphRef> Glyph { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.FontMapComponent> Components { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Fonts { get; init; }
+  public bool OfDrawn { get; init; }
   public string Feature { get; init; }
 
 public sealed record Idrak.Abstraction.Data.FontMapMark : System.IEquatable<Idrak.Abstraction.Data.FontMapMark>
@@ -2404,6 +2492,7 @@ public static class Idrak.Abstraction.Data.FontMaps
   public static bool Builtin { get; set; }
   public static bool Sidecars { get; set; }
   public static bool Unregister(string name)
+  public static int? OwnGlyphs(Idrak.Abstraction.Data.IFontFace face)
   public static string Describe()
   public static string Mapper { get; set; }
   public static string SidecarOf(string fontPath)
@@ -2574,6 +2663,13 @@ public static class Idrak.Abstraction.Data.GlyphSources
   public static void Register(Idrak.Abstraction.Data.IGlyphSource source)
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
+public readonly record struct Idrak.Abstraction.Data.GlyphStandIn : System.IEquatable<Idrak.Abstraction.Data.GlyphStandIn>
+  public GlyphStandIn(string Text, string Form, string By)
+  public override string ToString()
+  public string By { get; init; }
+  public string Form { get; init; }
+  public string Text { get; init; }
+
 public interface Idrak.Abstraction.Data.IAugmentation
   public Idrak.Abstraction.Data.AnnotatedImage Apply(Idrak.Abstraction.Data.AnnotatedImage sample, Idrak.Abstraction.Data.AugmentationContext context)
   public string Name { get; }
@@ -2696,6 +2792,10 @@ public interface Idrak.Abstraction.Data.IDownloader
   public System.Threading.Tasks.Task<string> GetStringAsync(string url, System.Collections.Generic.IReadOnlyDictionary<string, string>? headers = null, System.Threading.CancellationToken cancellationToken = default)
   public string CacheFolder { get; }
   public string PathFor(string cachePath)
+
+public interface Idrak.Abstraction.Data.IFontCompleter : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Data.FontCompleterSettings Read(System.Collections.Generic.IReadOnlyDictionary<string, string> options)
+  public Idrak.Abstraction.Data.FontCompletion Complete(Idrak.Abstraction.Data.FontCompletionRequest request)
 
 public interface Idrak.Abstraction.Data.IFontFace
   public Idrak.Abstraction.Data.FontMetrics Metrics { get; }
@@ -2999,11 +3099,13 @@ public sealed record Idrak.Abstraction.Data.LabelledGlyph : System.IEquatable<Id
   public string? Form { get; }
 
 public sealed record Idrak.Abstraction.Data.MadeFont : System.IEquatable<Idrak.Abstraction.Data.MadeFont>
+  public Idrak.Abstraction.Data.FontCompletion? Completion { get; init; }
   public Idrak.Abstraction.Data.FontMap Map { get; init; }
   public Idrak.Abstraction.Data.IFontFace Face { get; init; }
   public Idrak.Abstraction.Data.MadeFontMetrics Metrics { get; init; }
   public MadeFont(Idrak.Abstraction.Data.IFontFace Face, Idrak.Abstraction.Data.FontMap Map, Idrak.Abstraction.Data.MadeFontMetrics Metrics, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MadeGlyph> Glyphs, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.GlyphLeftOut> LeftOut)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.GlyphLeftOut> LeftOut { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.GlyphStandIn> StandIns { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MadeGlyph> Glyphs { get; init; }
 
 public sealed record Idrak.Abstraction.Data.MadeFontMetrics : System.IEquatable<Idrak.Abstraction.Data.MadeFontMetrics>
