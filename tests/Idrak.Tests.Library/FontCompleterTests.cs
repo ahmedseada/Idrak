@@ -28,6 +28,8 @@ internal abstract partial class Tests
         ("font completer: what a font has stays: its lines shape to the same glyphs in the same places in the completed font, every table but those that grow is byte for byte its own, and a font that lacks nothing is given back as it is", FontCompletionKeeps),
         ("font completer: the written font: cmap formats 4 and 12, the Unicode ranges of what was added, glyph names, no advance on marks, one glyph for characters that look the same; read back it completes to itself", FontCompletionWritten),
         ("font completer: glyphs a font really has, hidden and made again, come out near them: heights, pen and advances of digits, capitals and small letters in an upright, a heavy and a leaning font", FontCompletionMatches),
+        ("font completer: a font with a few letters, whichever they are (small ones, one alone, capitals, round ones, digits, another script's, brackets, a dash), is completed in its own weight: a bold one bold, a regular one no heavier than it is", FontCompletionWeighs),
+        ("fonts: a face lists every character it has a glyph for, ascending: read from a file, embedded in a document, mapped, completed, made or standing in; writing and completing one asks it for no others, and give the same font as for a face that lists none, which is asked for every code there is", FacesListCharacters),
         ("font completer: a font with no letter of a joining script gets them all: each form its own glyph through the font's rules, neighbours meeting, lam-alef one glyph, digits equally wide", FontCompletionJoins),
         ("font completer: marks: every mark on every letter in every joining form and on lam-alef, and every pair of a doubling mark and a vowel: on its side, clear of the ink and dots, in order, with no advance; the places a font has are its own", FontCompletionMarks),
         ("font completer: donors: a glyph comes from the first donor that has it, brought to the font's heights and pen; a donor's licence is checked too; each way of making a glyph is switched off by its setting, and what is left out says why", FontCompletionDonors),
@@ -553,6 +555,149 @@ internal abstract partial class Tests
         }
 
         Check(problems.Count == 0, $"{problems.Count} glyphs are far from the real ones:\n      {string.Join("\n      ", problems)}");
+    }
+
+    internal static void FontCompletionWeighs(Device device)
+    {
+        CpuOnly(device);
+        var pair = FontFormats.Read(FontData("dejavu-sans-pair.ttc"));
+        IFontFace regular = pair[0], bold = pair[1];
+        (string What, string Kept)[] subsets =
+        [
+            ("M, d and r", "Mdr"), ("one small letter", "r"), ("capitals", "BCDFGJKLMNOPQRSUVW"), ("one round capital", "O"), ("round letters", "aceos"), ("digits", "0123456789"), ("3, 6 and 9", "369"), ("2 alone", "2"),
+            ("Arabic", "\u0627\u0628\u062A\u062D\u062F\u0633\u0644\u0645\u0646"), ("Arabic without alef or lam", "\u062D\u062F\u0633\u0645\u0648"), ("Cyrillic", "\u0431\u0432\u0434\u0436\u043F"), ("brackets", "()"), ("a dash", "-"), ("a full stop", "."), ("a vowel mark, and what the font says its weight is", "\u064F"),
+        ];
+        const string Wanted = "lnHTEhu4";
+        var problems = new List<string>();
+        foreach (var (what, kept) in subsets)
+        {
+            // How thick the strokes of the letters made are against those the font really has: the mean over them.
+            double Made(IFontFace face, IFontFace against)
+            {
+                var few = new Faced(face) { Hidden = face.Characters!.Where(c => c > 0xFFFF || !kept.Contains((char)c)).ToHashSet() };
+                int[] made = [.. Wanted.Where(c => !kept.Contains(c)).Select(c => (int)c)];
+                var done = FontCompleters.Complete(few, new FontCompletionOptions(string.Join(',', made.Select(Code))));
+                return Math.Exp(made.Average(c => Math.Log(Middle(GlyphShape.Of(done.Face.Outline(done.Face.Glyph(c)))) / Middle(GlyphShape.Of(against.Outline(against.Glyph(c)))))));
+            }
+
+            double plain = Made(regular, regular), heavy = Made(bold, bold), over = Made(regular, bold), under = Made(bold, regular);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"    {what}: regular {plain:F2} of the font's own strokes, bold {heavy:F2}"));
+            // This bold font's level strokes are thinner than its upright ones, which only its alef and lam show: without them a
+            // letter is made as thick as what there is to see, still a third over the regular's. It is heavier than most bold
+            // fonts, whose strokes a weight that is only stated gives.
+            var (least, darker) = what == "Arabic without alef or lam" ? (0.6, 1.33) : what.StartsWith("a vowel mark", StringComparison.Ordinal) ? (0.75, 1.5) : (0.82, 1.5);
+            if (plain is < 0.85 or > 1.18 || heavy < least || heavy > 1.18 || over > 0.7 || under < darker)
+            {
+                problems.Add(string.Create(CultureInfo.InvariantCulture, $"{what}: a regular font's letters are made {plain:F2} as thick as its own ({over:F2} of the bold's), a bold one's {heavy:F2} ({under:F2} of the regular's)"));
+            }
+        }
+
+        Check(problems.Count == 0, string.Join("\n      ", problems));
+
+        // Bad data over the library's is refused, naming the pen.
+        string file = Path.Combine(Path.GetTempPath(), $"idrak-pens-{Guid.NewGuid():N}.json");
+        try
+        {
+            foreach (var (data, named) in new[]
+                     {
+                         ("""{ "pens": { "latin": { "stem-else": [[["d"]]] } } }""", "[characters, factor]"), ("""{ "pens": { "latin": { "bar-else": [[["d"], 1, 1.5]] } } }""", "share"),
+                         ("""{ "pens": { "latin": { "broad": [["nobody", 1]] } } }""", "nobody"),
+                         ("""{ "weights": [[400]] }""", "[weight, times]"),
+                     })
+            {
+                File.WriteAllText(file, data);
+                ThrowsNaming<Exception>(() => FontCompleters.Complete(regular, new FontCompletionOptions("arrows") { Settings = PageOptionsOf((MatchedFontCompleter.DataKey, file)) }), data, data.Contains("latin", StringComparison.Ordinal) ? "latin" : "weights", named);
+            }
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    // A face that counts what it is asked for, and lists its characters or does not.
+    private sealed class Asked(IFontFace face, bool lists) : IFontFace
+    {
+        public int Times;
+
+        public string Family => face.Family;
+
+        public string Style => face.Style;
+
+        public string Format => face.Format;
+
+        public FontMetrics Metrics => face.Metrics;
+
+        public int GlyphCount => face.GlyphCount;
+
+        public IReadOnlyList<int>? Characters => lists ? face.Characters : null;
+
+        public int Glyph(int codePoint)
+        {
+            Interlocked.Increment(ref Times);
+            return face.Glyph(codePoint);
+        }
+
+        public int Advance(int glyph) => face.Advance(glyph);
+
+        public GlyphOutline Outline(int glyph) => face.Outline(glyph);
+
+        public ReadOnlyMemory<byte> Table(string tag) => face.Table(tag);
+    }
+
+    internal static void FacesListCharacters(Device device)
+    {
+        CpuOnly(device);
+        var sample = SubsetFace();
+        var faces = new List<(string Name, IFontFace Face)>();
+        foreach (string file in Directory.EnumerateFiles(Path.GetDirectoryName(FontData("dejavu-sans-subset.ttf"))!, "*.*", SearchOption.AllDirectories).Where(f => Path.GetExtension(f) is ".ttf" or ".otf" or ".ttc").Order(StringComparer.Ordinal))
+        {
+            faces.AddRange(FontFormats.Read(file).Select((f, i) => ($"{Path.GetFileName(file)} {i}", f)));
+        }
+
+        int files = faces.Count;
+        foreach (var (name, (face, made)) in AllCompleted.Value)
+        {
+            faces.AddRange([($"{name} as completed", face), ($"{name}, completed", made.Face)]);
+        }
+
+        // A document's font: its characters are the program's and the document's, one of them over the program's own.
+        var embedded = new DocumentFont("Sample", () => (sample, null), () => [new DocumentFontGlyph(sample.Glyph('a'), "\uE000", 0.6f), new DocumentFontGlyph(sample.Glyph('b'), "c", 0.6f)]) { Embedded = true };
+        var missing = new DocumentFont("Sample", null, () => [new DocumentFontGlyph(1, "a", sample.Advance(sample.Glyph('a')) / (float)sample.Metrics.UnitsPerEm), new DocumentFontGlyph(2, "\u2192", 0.8f)]);
+        var standIn = DocumentFontSources.Get(DocumentFontSources.Completed).Find(new DocumentFontRequest(missing, "a\u2192", new DocumentDrawOptions()) { DocumentFonts = () => [missing, embedded] })!.Face;
+        faces.AddRange([("a document's", embedded.MappedFace()!), ("one standing in", standIn), ("a made hand", LatinMade.Value.Made.Face)]);
+        var problems = new List<string>();
+        foreach (var (name, face) in faces)
+        {
+            if (face.Characters is not { } listed)
+            {
+                problems.Add($"{name} ({face.GetType().Name}) lists none");
+                continue;
+            }
+
+            var scanned = Enumerable.Range(0, 0x110000).Where(c => c is < 0xD800 or > 0xDFFF && face.Glyph(c) > 0).ToList();
+            var has = listed.Where(c => face.Glyph(c) > 0).ToList();
+            if (!has.SequenceEqual(scanned) || listed.Zip(listed.Skip(1)).Any(p => p.First >= p.Second))
+            {
+                problems.Add($"{name} ({face.GetType().Name}) lists {has.Count} of the {scanned.Count} characters it has: {string.Join(" ", scanned.Except(has).Take(5).Select(Code))}");
+            }
+        }
+
+        Check(files > 10 && problems.Count == 0, $"{files} files; {string.Join("\n      ", problems)}");
+        Check(new Faced(sample) is IFontFace { Characters: null }, "a face written before it could list its characters lists none");
+
+        // The marks, joining letters and digits a completer looks for are all in the planes it looks in.
+        var (part, whole) = (SourceFont.Listed(SourceFont.Assigned), SourceFont.Listed([(0x80, 0x10FFFF)]));
+        Check(part.Marks.Length > 2_000 && part.Marks.SequenceEqual(whole.Marks) && part.Joiners.SequenceEqual(whole.Joiners) && part.Digits.SequenceEqual(whole.Digits),
+            $"{part.Marks.Length} of {whole.Marks.Length} marks, {part.Joiners.Length} of {whole.Joiners.Length} joining letters, {part.Digits.Length} of {whole.Digits.Length} digits");
+
+        // Written and completed the same, asked for its own characters alone, or for every code.
+        Asked lists = new(sample, true), silent = new(sample, false);
+        Check(Written(lists).AsSpan().SequenceEqual(Written(silent)) && lists.Times < 5_000 && silent.Times > 1_000_000, $"written: asked {lists.Times:N0} times, and {silent.Times:N0}; the same bytes");
+        (lists.Times, silent.Times) = (0, 0);
+        const string New = "U+20AC,U+2192,U+06A9,U+0670,U+08F0";
+        Check(Written(FontCompleters.Complete(lists, new FontCompletionOptions(New)).Face).AsSpan().SequenceEqual(Written(FontCompleters.Complete(silent, new FontCompletionOptions(New)).Face)) && lists.Times < silent.Times - 1_000_000,
+            $"completed: asked {lists.Times:N0} times, and {silent.Times:N0}; the same font");
     }
 
     // A glyph's usual stroke: the middle one of its runs of ink across, or (`down`, for signs drawn with level strokes) down it.

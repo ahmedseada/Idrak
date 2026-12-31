@@ -127,38 +127,47 @@ internal sealed class SourceFont
     /// <summary>The letters that join their neighbours the face itself has glyphs for, in order.</summary>
     public IEnumerable<int> Joiners => s_unicode.Value.Joiners.Where(c => Given.Glyph(c) > 0);
 
+    /// <summary>The code points Unicode gives characters to, by plane: none in planes 4 to 13, only private ones in 15 and 16.</summary>
+    internal static readonly (int From, int To)[] Assigned = [(0x80, 0x3FFFF), (0xE0000, 0xE0FFF)];
+
     // What is looked for in every face, whatever characters it can say it has: the combining marks, the letters that join,
     // and the scripts' digits with the plain ones they stand for (a wide or a mathematical digit is the plain one written
     // otherwise).
-    private static readonly Lazy<(int[] Marks, int[] Joiners, (int Digit, int Plain)[] Digits)> s_unicode = new(static () =>
+    private static readonly Lazy<(int[] Marks, int[] Joiners, (int Digit, int Plain)[] Digits)> s_unicode = new(static () => Listed(Assigned));
+
+    /// <summary>The combining marks, the letters that join and the scripts' digits (each with the plain one it stands for) of <paramref name="ranges"/>.</summary>
+    internal static (int[] Marks, int[] Joiners, (int Digit, int Plain)[] Digits) Listed((int From, int To)[] ranges)
     {
         var marks = new List<int>();
         var joiners = new List<int>();
         var digits = new List<(int, int)>();
         Span<int> parts = stackalloc int[UnicodeNormalization.MaxDecompositionLength(true)];
-        for (int c = 0x80; c <= 0x10FFFF; c++)
+        foreach (var (from, to) in ranges)
         {
-            if (!Rune.IsValid(c))
+            for (int c = from; c <= to; c++)
             {
-                continue;
-            }
+                if (!Rune.IsValid(c))
+                {
+                    continue;
+                }
 
-            if (UnicodeText.IsMark(c))
-            {
-                marks.Add(c);
-            }
-            else if (UnicodeText.Joining(c) is JoiningType.D or JoiningType.R)
-            {
-                joiners.Add(c);
-            }
-            else if (Rune.IsDigit(new Rune(c)) && UnicodeNormalization.Decompose(c, parts, compatibility: true) == 1 && parts[0] == c)
-            {
-                digits.Add((c, '0' + (int)Rune.GetNumericValue(new Rune(c))));
+                if (UnicodeText.IsMark(c))
+                {
+                    marks.Add(c);
+                }
+                else if (UnicodeText.Joining(c) is JoiningType.D or JoiningType.R)
+                {
+                    joiners.Add(c);
+                }
+                else if (Rune.IsDigit(new Rune(c)) && UnicodeNormalization.Decompose(c, parts, compatibility: true) == 1 && parts[0] == c)
+                {
+                    digits.Add((c, '0' + (int)Rune.GetNumericValue(new Rune(c))));
+                }
             }
         }
 
         return ([.. marks], [.. joiners], [.. digits]);
-    });
+    }
 
     // Whether two shapes are one, but for a unit here and there.
     private static bool Alike(GlyphShape a, GlyphShape b)

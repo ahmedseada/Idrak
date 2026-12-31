@@ -88,6 +88,8 @@ internal sealed class PdfType3Face : IFontFace, IDocumentGlyphDrawings
 
     public int Glyph(int codePoint) => 0;
 
+    public IReadOnlyList<int> Characters => [];
+
     public int Advance(int glyph) => 0;
 
     public GlyphOutline Outline(int glyph) => Glyph3(glyph)?.Outline ?? GlyphOutline.Empty;

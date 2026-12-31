@@ -139,6 +139,7 @@ internal sealed class DocumentFontFace : IFontFace
     private readonly IFontFace _inner;
     private readonly Dictionary<int, int> _characters = [];
     private readonly Dictionary<int, int> _advances = [];                      // the document's, for glyphs the program gives none
+    private int[]? _listed;                                                    // the document's characters and the program's, once asked for
 
     public DocumentFontFace(DocumentFont font, IFontFace inner)
     {
@@ -178,6 +179,8 @@ internal sealed class DocumentFontFace : IFontFace
     public int GlyphCount => _inner.GlyphCount;
 
     public int Glyph(int codePoint) => _characters.TryGetValue(codePoint, out int glyph) ? glyph : _inner.Glyph(codePoint);
+
+    public IReadOnlyList<int>? Characters => _listed ?? (_inner.Characters is { } own ? _listed = [.. own.Union(_characters.Keys).Order()] : null);
 
     public int Advance(int glyph) => _advances.TryGetValue(glyph, out int advance) ? advance : _inner.Advance(glyph);
 

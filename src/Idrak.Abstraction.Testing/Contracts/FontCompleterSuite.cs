@@ -339,6 +339,8 @@ public sealed class FontCompleterSuite : ContractSuite<IFontCompleter>
 
         public int Glyph(int codePoint) => face.Glyph(codePoint);
 
+        public IReadOnlyList<int>? Characters => face.Characters;
+
         public int Advance(int glyph) => face.Advance(glyph);
 
         public GlyphOutline Outline(int glyph) => face.Outline(glyph);

@@ -306,8 +306,12 @@ internal sealed class OpenTypeFace : IFontFace
         return glyf[start..end];
     }
 
+    private int[]? _codes;                                                    // the code points the character map lists, once asked for
+
     /// <summary>The code points the character map lists, ascending (<see cref="Glyph"/> answers each; some may answer 0).</summary>
-    internal int[] MappedCodes()
+    public IReadOnlyList<int> Characters => _codes ??= MappedCodes();
+
+    private int[] MappedCodes()
     {
         if (!_mapped)
         {
@@ -316,16 +320,18 @@ internal sealed class OpenTypeFace : IFontFace
 
         if (_groups is { } groups)
         {
-            var codes = new SortedSet<int>();
+            var codes = new List<int>();
+            bool ascending = true;                                             // as the format asks, and a search needs
             foreach (var (start, end, _) in groups)
             {
+                ascending &= codes.Count == 0 || start > (uint)codes[^1];
                 for (uint c = start; c <= Math.Min(end, 0x10FFFFu); c++)
                 {
                     codes.Add((int)c);
                 }
             }
 
-            return [.. codes];
+            return ascending ? [.. codes] : [.. codes.Distinct().Order()];
         }
 
         var list = new List<int>();

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Imaging.Shaping;
+
 namespace Idrak.Imaging.Completion;
 
 /// <summary>A font's pen for a group of characters, in font units: how wide its upright and level strokes are, how far it leans (units across a unit of height), whether its strokes end round, and whether any of it was read from the font.</summary>
@@ -149,6 +151,7 @@ internal sealed class FontStyle
 {
     private readonly CompletionData _data;
     private readonly StyleChoice _choice;
+    private readonly double _heavy;                                            // how many times the usual pen the font's is, by the weight it says it has
     private readonly Dictionary<string, (double Value, bool Measured)> _measures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FontPen> _pens = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FontDot> _dots = new(StringComparer.Ordinal);
@@ -159,6 +162,7 @@ internal sealed class FontStyle
         Font = font;
         _data = data;
         _choice = choice;
+        _heavy = Heavy(font.Given, data.Weights);
         _measures["baseline"] = (0, true);
         _measures["em"] = (font.Units, true);
 
@@ -293,29 +297,8 @@ internal sealed class FontStyle
 
     private FontPen ReadPen(PenRule rule, int depth)
     {
-        double stem = 0, bar = 0, slope = 0;
+        double stem = Stroke(rule.Stem, rule.StemElse, null, down: false), bar = Stroke(rule.Bar, rule.BarElse, rule.Form, down: true), slope = 0;
         bool? round = null;
-        var values = new List<double>();
-        foreach (int c in rule.Stem)
-        {
-            if (Drawn(c, null) is { } drawn && Thickness(drawn.Shape, down: false) is { } t)
-            {
-                values.Add(t);
-            }
-        }
-
-        stem = InkMeasure.Median(values);
-        values.Clear();
-        foreach (int c in rule.Bar)
-        {
-            if (Drawn(c, rule.Form) is { } drawn && Thickness(drawn.Shape, down: true) is { } t)
-            {
-                values.Add(t);
-            }
-        }
-
-        bar = InkMeasure.Median(values);
-        values.Clear();
         double? lean = Leaning(rule.Slant);
         if (lean is { } read)
         {
@@ -340,8 +323,9 @@ internal sealed class FontStyle
             round = rounded > flat;
         }
 
+        // Another pen counts only when the font's own ink says it, so its own others are not asked.
         bool measured = stem > 0 || bar > 0;
-        if (!measured && depth < 8)
+        if (!measured && depth == 0)
         {
             foreach (var (other, factor) in rule.Else)
             {
@@ -349,7 +333,13 @@ internal sealed class FontStyle
                 if (pen.Measured)
                 {
                     (stem, bar, slope) = (pen.Stem * factor, pen.Bar * factor, rule.Slant.Length > 0 ? pen.Slope : slope);
-                    if (Array.IndexOf(rule.Even, other) >= 0)
+                    if (Array.Find(rule.Broad, b => b.Pen == other) is { Pen: not null } broad)
+                    {
+                        // Another script may write its level strokes the broad ones: as broad here where strokes stand.
+                        stem = Math.Max(stem, bar);
+                        bar = stem * broad.Level;
+                    }
+                    else if (Array.IndexOf(rule.Even, other) >= 0)
                     {
                         // Another script's contrast is not this one's: a pen as wide both ways.
                         stem = bar = (stem + bar) / 2;
@@ -368,10 +358,56 @@ internal sealed class FontStyle
         }
 
         // One of the two alone: strokes as wide both ways, as a pen without contrast draws them.
-        stem = stem > 0 ? stem : bar > 0 ? bar : rule.StemEm * Font.Units;
-        bar = bar > 0 ? bar : stem > 0 && measured ? stem : rule.BarEm * Font.Units;
+        stem = stem > 0 ? stem : bar > 0 ? bar : rule.StemEm * Font.Units * _heavy;
+        bar = bar > 0 ? bar : stem > 0 && measured ? stem : rule.BarEm * Font.Units * _heavy;
         double scale = depth == 0 ? _choice.Pen : 1;
         return new FontPen(stem * scale, bar * scale, _choice.Slant ?? slope, _choice.Round ?? round ?? false, measured);
+    }
+
+    // How many times the usual pen a font's is, by the weight its OS/2 table says, no less than bold for a bold name.
+    private static double Heavy(IFontFace face, (double Weight, double Times)[] weights)
+    {
+        if (weights.Length == 0)
+        {
+            return 1;
+        }
+
+        var os2 = face.Table("OS/2").Span;
+        double weight = os2.Length >= 6 && Bytes.U16(os2, 4) is >= 100 and <= 1000 and var said ? said : 400;
+        weight = weight < 600 && FontNameParts.Of($"{face.Family} {face.Style}").Bold ? 700 : weight;
+        int above = Array.FindIndex(weights, w => w.Weight >= weight);
+        if (above <= 0)
+        {
+            return above == 0 ? weights[0].Times : weights[^1].Times;
+        }
+
+        var (from, to) = (weights[above - 1], weights[above]);
+        return from.Times + ((to.Times - from.Times) * (weight - from.Weight) / (to.Weight - from.Weight));
+    }
+
+    // How thick the strokes of the characters of these the font has are (the median); where it has none, those of the first
+    // others it has any of, each read as the data says. 0 when it has none of all.
+    private double Stroke(int[] characters, PenCharacters[] others, string? form, bool down)
+    {
+        var values = new List<double>();
+        void Read(in PenCharacters of)
+        {
+            foreach (int c in of.Characters)
+            {
+                if (Drawn(c, form) is { } drawn && Thickness(drawn.Shape, down, of.Share) is { } t)
+                {
+                    values.Add(t / of.Factor);
+                }
+            }
+        }
+
+        Read(new PenCharacters(characters, 1, 0.5));
+        for (int i = 0; i < others.Length && values.Count == 0; i++)
+        {
+            Read(others[i]);
+        }
+
+        return InkMeasure.Median(values);
     }
 
     // The lean of the characters of these the font draws with one plain stem (the median), or null.
@@ -389,8 +425,11 @@ internal sealed class FontStyle
         return values.Count > 0 ? InkMeasure.Median(values) : null;
     }
 
-    // The width of a glyph's strokes: the middle one of its runs of ink across (or, down, up) it, away from its ends.
-    private static double? Thickness(GlyphShape shape, bool down)
+    /// <summary>
+    /// The width of a glyph's strokes: the middle one of its runs of ink across (or, <paramref name="down"/>, up) it, away from
+    /// its ends, or the one at another share of them; null for no ink.
+    /// </summary>
+    internal static double? Thickness(GlyphShape shape, bool down, double share = 0.5)
     {
         var box = shape.Bounds;
         double from = down ? box.MinX : box.MinY, size = down ? box.Width : box.Height;
@@ -409,7 +448,13 @@ internal sealed class FontStyle
             }
         }
 
-        return lengths.Count > 0 ? InkMeasure.Median(lengths) : null;
+        if (lengths.Count == 0 || share == 0.5)
+        {
+            return lengths.Count > 0 ? InkMeasure.Median(lengths) : null;
+        }
+
+        lengths.Sort();
+        return lengths[(int)(share * lengths.Count)];
     }
 
     // How far a stem leans: its middle's step across between a quarter and three quarters of its height.

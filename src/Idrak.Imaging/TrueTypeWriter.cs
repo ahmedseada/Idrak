@@ -102,14 +102,8 @@ internal sealed class TrueTypeFont
         _ => (null, 0),
     };
 
-    // The code points to ask the face about: its character map's (and a map's) where the library made the face, else every one.
-    internal static IEnumerable<int> CharacterCodes(IFontFace face) => face switch
-    {
-        OpenTypeFace open => open.MappedCodes(),
-        MappedFontFace mapped => CharacterCodes(mapped.Inner).Concat(mapped.MappedCodes).Distinct().Order(),
-        CompletedFontFace completed => CharacterCodes(completed.Inner).Concat(completed.Characters).Distinct().Order(),
-        _ => EveryCode(),
-    };
+    // The code points to ask the face about: those it lists, else every one.
+    internal static IEnumerable<int> CharacterCodes(IFontFace face) => face.Characters ?? EveryCode();
 
     private static IEnumerable<int> EveryCode()
     {

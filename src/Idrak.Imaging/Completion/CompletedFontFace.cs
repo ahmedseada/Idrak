@@ -35,8 +35,10 @@ internal sealed class CompletedFontFace(IFontFace inner, FrozenDictionary<int, i
     /// <summary>The face completed.</summary>
     public IFontFace Inner => inner;
 
-    /// <summary>The characters given here, over the inner face's.</summary>
-    public IEnumerable<int> Characters => _characters.Keys;
+    /// <summary>The characters given here and the inner face's.</summary>
+    public IReadOnlyList<int>? Characters => _listed ?? (inner.Characters is { } own ? _listed = [.. own.Union(_characters.Keys).Order()] : null);
+
+    private int[]? _listed;
 
     public string Family => inner.Family;
 

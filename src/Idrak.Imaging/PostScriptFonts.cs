@@ -74,6 +74,8 @@ internal sealed class CffFace : IFontFace
 
     public int Glyph(int codePoint) => 0;
 
+    public IReadOnlyList<int> Characters => [];                               // its glyphs have names, not characters
+
     public int Advance(int glyph)
     {
         if ((uint)glyph >= (uint)_advances.Length)
@@ -237,6 +239,8 @@ internal sealed class Type1Face : IFontFace
     public int GlyphCount => _names.Length;
 
     public int Glyph(int codePoint) => 0;
+
+    public IReadOnlyList<int> Characters => [];                               // its glyphs have names, not characters
 
     public int Advance(int glyph)
     {

@@ -617,8 +617,10 @@ internal sealed class MappedFontFace : IFontFace
     /// <summary>The map that was applied.</summary>
     internal FontMap Map => _map;
 
-    /// <summary>The code points the map answers (the others are the inner face's).</summary>
-    internal IEnumerable<int> MappedCodes => _cmap.Keys;
+    /// <summary>The code points the map answers and the inner face's.</summary>
+    public IReadOnlyList<int>? Characters => _characters ?? (_inner.Characters is { } own ? _characters = [.. own.Union(_cmap.Keys).Order()] : null);
+
+    private int[]? _characters;
 
     public string Format => _inner.Format;
 

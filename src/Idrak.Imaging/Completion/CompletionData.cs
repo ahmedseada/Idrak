@@ -26,6 +26,12 @@ internal sealed record MeasureRule(string Name, MeasureKind Kind, int[] Characte
 }
 
 /// <summary>
+/// Characters that say how thick a pen is where a font has none of those it is read from: how many times the pen's
+/// thickness the run of ink is that stands at <paramref name="Share"/> of theirs, from the shortest (0.5: the middle one).
+/// </summary>
+internal readonly record struct PenCharacters(int[] Characters, double Factor, double Share);
+
+/// <summary>
 /// A font's pen for a group of characters: which characters give its upright and level strokes, its lean and its ends;
 /// else another pen's share (without its contrast, of those in <paramref name="Even"/>).
 /// </summary>
@@ -33,6 +39,18 @@ internal sealed record PenRule(string Name, int[] Stem, int[] Bar, string? Form,
 {
     /// <summary>Where none of <see cref="Slant"/> is in the font: the characters whose lean the pen follows once it is as much as the least, no further than the most.</summary>
     public (int[] Characters, double Least, double Most)? Follow { get; init; }
+
+    /// <summary>The characters its upright strokes are read from where the font has none of <see cref="Stem"/>: the first of these the font has any of.</summary>
+    public PenCharacters[] StemElse { get; init; } = [];
+
+    /// <summary>The same for its level strokes.</summary>
+    public PenCharacters[] BarElse { get; init; } = [];
+
+    /// <summary>
+    /// Of the pens of <see cref="Else"/>, those whose broadest stroke, whichever way they write it, is this one's upright one,
+    /// and how broad its level one is then against it: they do not tell.
+    /// </summary>
+    public (string Pen, double Level)[] Broad { get; init; } = [];
 }
 
 /// <summary>A font's dot for a group of characters: the characters whose smallest piece is one, else another dot, else a share of a pen.</summary>
@@ -199,6 +217,9 @@ internal sealed class CompletionData
 
     public Dictionary<string, PenRule> Pens { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>How many times a pen's usual thickness the strokes of a font of a weight (100 to 1,000) are, ascending: for a font nothing is read from.</summary>
+    public (double Weight, double Times)[] Weights { get; private set; } = [];
+
     public Dictionary<string, DotRule> Dots { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<string, GridRule> Grids { get; } = new(StringComparer.Ordinal);
@@ -304,6 +325,10 @@ internal sealed class CompletionData
                 {
                     case "measures": Each(part, (k, e, w) => Measures[k] = Measure(k, e, w)); break;
                     case "pens": Each(part, (k, e, w) => Pens[k] = Pen(k, e, w)); break;
+                    case "weights":
+                        Weights = [.. List(part.Value, "weights").Select(o => List(o, "weights") is [var weight, var times] ? (Number(weight, "weights"), Number(times, "weights")) : throw Bad("weights", "lists [weight, times]")).OrderBy(w => w.Item1)];
+                        Need(Weights.All(w => w.Weight > 0 && w.Times > 0), "weights", "holds a weight or a share that is not more than 0");
+                        break;
                     case "dots": Each(part, (k, e, w) => Dots[k] = Dot(k, e, w)); break;
                     case "grids": Each(part, (k, e, w) => Grids[k] = Grid(k, e, w)); break;
                     case "glyphs":
@@ -353,7 +378,7 @@ internal sealed class CompletionData
 
         foreach (var p in Pens.Values)
         {
-            foreach (string other in p.Else.Select(o => o.Pen).Concat(p.Even))
+            foreach (string other in p.Else.Select(o => o.Pen).Concat(p.Even).Concat(p.Broad.Select(b => b.Pen)))
             {
                 Need(Pens.ContainsKey(other), $"pens.{p.Name}", $"names the pen {other}, which there is not");
             }
@@ -535,6 +560,8 @@ internal sealed class CompletionData
             {
                 "stem" => rule with { Stem = Characters(p.Value, where) },
                 "bar" => rule with { Bar = Characters(p.Value, where) },
+                "stem-else" => rule with { StemElse = Strokes(p.Value, where) },
+                "bar-else" => rule with { BarElse = Strokes(p.Value, where) },
                 "form" => rule with { Form = Text(p.Value, where) },
                 "slant" => rule with { Slant = Characters(p.Value, where) },
                 "follow" => List(p.Value, where) is [var lean, var least, var most]
@@ -542,13 +569,23 @@ internal sealed class CompletionData
                 "ends" => rule with { Ends = Characters(p.Value, where) },
                 "else" => rule with { Else = Others(p.Value, where) },
                 "even" => rule with { Even = [.. List(p.Value, where).Select(o => Text(o, where))] },
+                "broad" => rule with { Broad = Others(p.Value, where) },
                 "em" => List(p.Value, where) is [var stem, var bar] ? rule with { StemEm = Number(stem, where), BarEm = Number(bar, where) } : throw Bad(where, "gives em as [stem, bar]"),
-                _ => throw Bad(where, $"has '{p.Name}' (valid: stem, bar, form, slant, follow, ends, else, even, em)"),
+                _ => throw Bad(where, $"has '{p.Name}' (valid: stem, bar, stem-else, bar-else, form, slant, follow, ends, else, even, broad, em)"),
             };
         }
 
         return rule;
     }
+
+    // Characters a pen's strokes are read from, with how many times as thick theirs are, and which of their runs of ink tells.
+    private PenCharacters[] Strokes(JsonElement e, string where) => [.. List(e, where).Select(o =>
+    {
+        var parts = List(o, where);
+        double factor = parts.Count is 2 or 3 ? Number(parts[1], where) : 0, share = parts.Count == 3 ? Number(parts[2], where) : 0.5;
+        return factor > 0 && share is >= 0 and < 1 ? new PenCharacters(Characters(parts[0], where), factor, share)
+            : throw Bad(where, "lists the characters a stroke is read from as [characters, factor] or [characters, factor, share of their runs]");
+    })];
 
     private DotRule Dot(string name, JsonElement e, string where)
     {

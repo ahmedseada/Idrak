@@ -19,6 +19,7 @@ internal abstract partial class Tests
         ("documents font sources: a character of the document's own font is taken only when it is certain: as wide as the document says, not another glyph by the program's own map, drawing something; never a digit no map names, a letter that joins, a mark, or a character of two widths; nor from a font of another style or name", FontSourcesCertain),
         ("documents font sources: a letter the document's own font lacks is made to look like it, in memory, and counted as made, by name; the page is drawn the same whichever was drawn before it; a completer or a way of making turned off, or not registered, leaves the letter to the next place, said once", FontSourcesCompleted),
         ("documents font sources: a font is completed only with what is certain: a glyph the font may not mean is made anew, never given; no letter that joins; the pen is the font's own, read from its other letters too; a font whose licence forbids changes is used as it is, and the reason and the folder's letters follow", FontSourcesLook),
+        ("documents font sources: a letter made for a font is as wide as the document says it is, its strokes as thick as the font's: one that is all stroke stands in the middle of its place, a wider one is stretched as far as the options allow; a sign keeps its shape", FontSourcesFitted),
         ("documents font sources: the font itself is looked for in every place first, then one like it: its family in the document, the folder's, any other of the document's, each saying why it was chosen; the order without them leaves the text out", FontSourcesLike),
         ("documents font sources: a page whose fonts are all embedded never looks at the document's other fonts, one that misses a font looks once a document, and a page drawn after its document is closed is drawn with what is left, saying so", FontSourcesCost),
         ("documents font sources: the order is the options': reversed, shortened, turned off, with an app's own place in it or in the library's place; a name that is not registered is passed over and said once", FontSourcesOrder),
@@ -360,6 +361,45 @@ internal abstract partial class Tests
             || said.Contains(FromCompleted, StringComparison.Ordinal))
         {
             failures.Add($"a licence that forbids changes: {said}");
+        }
+
+        Check(failures.Count == 0, string.Join("\n      ", failures));
+    }
+
+    private static void FontSourcesFitted(Device device)
+    {
+        CpuOnly(device);
+        var sample = SubsetFace();
+        var few = new Faced(sample) { Hidden = sample.Characters!.Where(c => !"Report".Contains((char)c)).ToHashSet() };
+        float em = sample.Metrics.UnitsPerEm;
+        DocumentFontGlyph[] own = [.. "Report".Distinct().Select(c => new DocumentFontGlyph(sample.Glyph(c), c.ToString(), sample.Advance(sample.Glyph(c)) / em))];
+        const string Shown = "IHl.";
+        (char C, float Width)[] widths = [('I', 0.6f), ('H', 0.95f), ('l', 0.2f), ('.', 0.5f)];
+        DocumentStandIn Made(DocumentDrawOptions options)
+        {
+            var missing = new DocumentFont("Sample", null, () => [.. own.Select((g, i) => g with { Glyph = i + 1 }), .. widths.Select((w, i) => new DocumentFontGlyph(50 + i, w.C.ToString(), w.Width))]);
+            var embedded = new DocumentFont("ABCDEF+Sample", () => (few, null), () => own) { Embedded = true };
+            return DocumentFontSources.Get(DocumentFontSources.Completed).Find(new DocumentFontRequest(missing, Shown, options) { DocumentFonts = () => [missing, embedded], PageText = Shown })!;
+        }
+
+        static double Stroke(GlyphShape shape) => FontStyle.Thickness(shape, down: false)!.Value;
+        var failures = new List<string>();
+        var plain = FontCompleters.Complete(few, new FontCompletionOptions(string.Join(',', Shown.Select(c => $"U+{(int)c:X4}")))).Face;
+        foreach (float most in new[] { 4f / 3f, 1f })
+        {
+            var made = Made(SourceOptions with { MaxSubstituteStretch = most });
+            foreach (var (c, width) in widths)
+            {
+                GlyphShape before = GlyphShape.Of(plain.Outline(plain.Glyph(c))), after = GlyphShape.Of(made.Face.Outline(made.Face.Glyph(c)));
+                double advance = made.Face.Advance(made.Face.Glyph(c)), stretch = Math.Clamp(width * em / plain.Advance(plain.Glyph(c)), 0.75, most), left = after.Bounds.MinX, right = advance - after.Bounds.MaxX;
+                bool same = c == '.' ? advance == plain.Advance(plain.Glyph(c)) && after.Bounds == before.Bounds
+                    : Math.Abs(advance - width * em) <= 1 && Math.Abs(Stroke(after) - Stroke(before)) < 0.06 * Stroke(before) && Math.Abs(left - right) < 0.02 * em && after.Bounds.Height == before.Bounds.Height
+                      && Math.Abs(after.Bounds.Width - ((before.Bounds.Width * stretch) - ((stretch - 1) * Stroke(before)))) < 0.01 * em;
+                if (!same || made.Made is not { Count: 4 })
+                {
+                    failures.Add(string.Create(CultureInfo.InvariantCulture, $"{c}, stretched {most:F2} at most: {advance:F0} units wide, {width * em:F0} wanted; strokes {Stroke(after):F0}, {Stroke(before):F0} as made; {left:F0} free at its left, {right:F0} at its right; ink {after.Bounds.Width:F0} wide of {before.Bounds.Width:F0}"));
+                }
+            }
         }
 
         Check(failures.Count == 0, string.Join("\n      ", failures));

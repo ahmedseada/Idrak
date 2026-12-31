@@ -2858,6 +2858,7 @@ public interface Idrak.Abstraction.Data.IFontCompleter : Idrak.Abstraction.IConf
   public Idrak.Abstraction.Data.FontCompletion Complete(Idrak.Abstraction.Data.FontCompletionRequest request)
 
 public interface Idrak.Abstraction.Data.IFontFace
+  public (default) System.Collections.Generic.IReadOnlyList<int>? Characters { get; }
   public Idrak.Abstraction.Data.FontMetrics Metrics { get; }
   public Idrak.Abstraction.Data.GlyphOutline Outline(int glyph)
   public System.ReadOnlyMemory<byte> Table(string tag)

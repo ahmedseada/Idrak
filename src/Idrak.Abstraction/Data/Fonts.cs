@@ -120,6 +120,14 @@ public interface IFontFace
     /// <summary>The glyph of a Unicode code point, or 0 when the font has none.</summary>
     int Glyph(int codePoint);
 
+    /// <summary>
+    /// The code points the face has a glyph for, ascending, each once (<see cref="Glyph"/> may still answer 0 for some of
+    /// them; it does for every other); null for a face that does not list them, which is then asked for every code point
+    /// there is, 1.1 million of them, by whoever needs them all. A face over another adds its own to that one's list, or
+    /// has none where that one has none.
+    /// </summary>
+    IReadOnlyList<int>? Characters => null;
+
     /// <summary>A glyph's advance width, in font units.</summary>
     int Advance(int glyph);
 
