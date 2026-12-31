@@ -1,0 +1,7 @@
+{
+  "name": "arabic-indic-digits",
+  "code": 2,
+  "summary": "the Arabic-Indic digits, U+0660 to U+0669",
+  "notes": { "U+0660": "zero", "U+0665": "five" },
+  "groups": [{ "characters": ["U+0660..U+0669"] }]
+}

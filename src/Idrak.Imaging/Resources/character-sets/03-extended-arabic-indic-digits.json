@@ -1,0 +1,7 @@
+{
+  "name": "extended-arabic-indic-digits",
+  "code": 3,
+  "summary": "the extended Arabic-Indic digits, U+06F0 to U+06F9",
+  "notes": { "U+06F0": "zero", "U+06F5": "five" },
+  "groups": [{ "characters": ["U+06F0..U+06F9"] }]
+}

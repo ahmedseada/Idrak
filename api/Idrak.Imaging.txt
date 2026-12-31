@@ -41,6 +41,87 @@ public sealed class Idrak.Imaging.GaussianNoise : Idrak.Abstraction.Data.ISample
   public float StandardDeviation { get; }
   public void Apply(System.Span<float> features, System.Span<float> targets, System.Collections.Generic.IReadOnlyList<int> featureShape, System.Random random)
 
+public sealed class Idrak.Imaging.GlyphSheet
+  public (float, float) PageSize { get; }
+  public (float, float) ToPixels(float x, float y, float dpi)
+  public (int, int, int) Place(int index)
+  public GlyphSheet(Idrak.Abstraction.Data.CharacterList characters, Idrak.Imaging.GlyphSheetOptions? options = null)
+  public Idrak.Abstraction.Data.CharacterList Characters { get; }
+  public Idrak.Abstraction.Data.ImageData Draw(int page, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts, float dpi = 300f)
+  public Idrak.Imaging.GlyphSheetLayout Layout { get; }
+  public Idrak.Imaging.GlyphSheetMark Mark(int page)
+  public Idrak.Imaging.GlyphSheetOptions Options { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CharacterSetItem> Unlabelled(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts)
+  public float PixelsPerUnit(float dpi)
+  public int PageCount { get; }
+  public static (int, int, int)[] Places(Idrak.Abstraction.Data.CharacterList characters, Idrak.Imaging.GlyphSheetLayout layout)
+  public void Write(Idrak.Abstraction.Data.IDocumentPageBuilder to, int page, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts)
+
+public sealed record Idrak.Imaging.GlyphSheetLayout : System.IEquatable<Idrak.Imaging.GlyphSheetLayout>
+  [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public GlyphSheetLayout()
+  public (float, float) CellCorner(int column, int row)
+  public (float, float) MarkCentre(int corner)
+  public System.Collections.Generic.IReadOnlyList<(float, float)> BaselineRuns(Idrak.Abstraction.Data.CharacterSetItem item)
+  public System.Collections.Generic.IReadOnlyList<(float, float)> JoinRuns(Idrak.Abstraction.Data.CharacterSetItem item)
+  public const float Band = 10f
+  public const float DotSize = 0.9f
+  public const float FrameWidth = 186f
+  public const float Inset = 1.2f
+  public const float JoinThickness = 3f
+  public const float MarkSize = 7f
+  public float GridLeft { get; }
+  public float GridTop { get; }
+  public int CellsPerPage { get; }
+  public required float Ascender { get; init; }
+  public required float Baseline { get; init; }
+  public required float CellHeight { get; init; }
+  public required float CellWidth { get; init; }
+  public required float Descender { get; init; }
+  public required float FrameHeight { get; init; }
+  public required float GuideWidth { get; init; }
+  public required float LabelHeight { get; init; }
+  public required float Size { get; init; }
+  public required float XHeight { get; init; }
+  public required int Columns { get; init; }
+  public required int Rows { get; init; }
+
+public sealed record Idrak.Imaging.GlyphSheetMark : System.IEquatable<Idrak.Imaging.GlyphSheetMark>
+  [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public GlyphSheetMark()
+  public System.Collections.Generic.IReadOnlyList<(int, int)>? Sets { get; init; }
+  public bool[] Encode()
+  public const float ModuleSize = 1.4f
+  public const int Columns = 120
+  public const int MostPages = 255
+  public const int MostSets = 11
+  public const int Rows = 5
+  public required Idrak.Imaging.GlyphSheetLayout Layout { get; init; }
+  public required int Page { get; init; }
+  public required int Pages { get; init; }
+  public required uint Hash { get; init; }
+  public static (float, float) ModuleCentre(int column, int row)
+  public static Idrak.Imaging.GlyphSheetLayout Kept(Idrak.Imaging.GlyphSheetLayout layout)
+  public static Idrak.Imaging.GlyphSheetMark? Decode(System.ReadOnlySpan<bool> modules)
+
+public sealed record Idrak.Imaging.GlyphSheetOptions : System.IEquatable<Idrak.Imaging.GlyphSheetOptions>
+  public GlyphSheetOptions()
+  public float Ascender { get; init; }
+  public float CellHeight { get; init; }
+  public float CellWidth { get; init; }
+  public float Descender { get; init; }
+  public float GuideWidth { get; init; }
+  public float Guides { get; init; }
+  public float LabelHeight { get; init; }
+  public float LabelTone { get; init; }
+  public float Margin { get; init; }
+  public float PageHeight { get; init; }
+  public float PageWidth { get; init; }
+  public float Size { get; init; }
+  public float XHeight { get; init; }
+  public static Idrak.Imaging.GlyphSheetOptions Read(System.Collections.Generic.IReadOnlyDictionary<string, string> settings)
+  public static System.Collections.Generic.IReadOnlySet<string> Keys { get; }
+  public string Note { get; init; }
+  public string Title { get; init; }
+
 public sealed class Idrak.Imaging.ImageFolderSource : Idrak.Abstraction.Data.ISampleSource
   public ImageFolderSource(System.Collections.Generic.IReadOnlyList<(string, int)> files, System.Collections.Generic.IReadOnlyList<string> classes, int channels, int height, int width)
   public ImageFolderSource(System.Collections.Generic.IReadOnlyList<string> files, int channels, int height, int width)
@@ -148,6 +229,12 @@ public sealed class Idrak.Imaging.OpenTypeFormat : Idrak.Abstraction.Data.IFontF
   public bool Accepts(System.ReadOnlySpan<byte> header)
   public const string FormatName = "opentype"
   public string Name { get; }
+
+public static class Idrak.Imaging.PerspectiveWarp
+  public static (double, double) Apply(double[] homography, double x, double y)
+  public static double[] Fit(System.ReadOnlySpan<double> from, System.ReadOnlySpan<double> to, double[] start)
+  public static double[] Homography(double[] from, double[] to)
+  public static void WarpPlanes(System.Collections.Generic.IReadOnlyList<byte[]> planes, int w, int h, System.Collections.Generic.IReadOnlyList<byte[]> output, int width, int height, System.Action<int, double[], double[]> map, byte[] fills)
 
 public static class Idrak.Imaging.PillowImageOps
   public static Idrak.Abstraction.Data.ImageData Autocontrast(Idrak.Abstraction.Data.ImageData image, double cutoffLow = 0, double cutoffHigh = 0, int? ignore = null, bool preserveTone = false)

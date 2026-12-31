@@ -23,6 +23,26 @@ checkpointed while a trainer's `ActivationMemory.CheckpointBlocks()` scope is on
 `VisionTransformerConfig`, every value a setting. `PatchGrid.AveragePool` pools the patch grid a projector reads. The
 Gemma 3 (`Idrak.Vision.Plugins`) and IdrakVision plug-ins build their towers from it.
 
+## Glyphs of handwriting
+
+`GlyphSources` (Idrak.Abstraction.Data) names what finds labelled glyphs in an image, for a font made of them
+(`OutlineTracers`, `FontMakers`; `idrak data font-from` runs the whole path). This package registers:
+
+- **"sheet"**: a filled `GlyphSheet` (Idrak.Imaging) from a scan, a phone's photo or a drawn PDF page. The page is found
+  whichever way up it lies, seen at an angle, mildly curled or unevenly lit, and with one corner mark missing; its ink is
+  straightened at the image's own scale; each guide, label and carrier is taken out by the tone measured on the page, so
+  a stroke across a guide is neither cut nor thickened (on a hard black and white copy a guide goes except where a
+  stroke passes through it). Each glyph keeps the sheet's baseline and size. Empty cells, cells filled over and cells
+  whose ink runs into the next are left out by name, page, row and column; a glyph unlike the other copies of its
+  character gets a lower `Confidence` and says so in `Doubt`. Its settings: `chars` and `chars-file` (what the sheet asks
+  for, when its mark does not name it), `times`, `page`, `ink` (any, dark or coloured), `level`, `strong`, `speck`,
+  `overlap`, `overfull`, `likeness`, `straightened`.
+
+```csharp
+var source = GlyphSources.Get("sheet");
+FoundGlyphs found = source.Find(new GlyphSourceRequest(ImageCodecs.Decode("scan-1.jpg"), null, source.Read(new Dictionary<string, string>())));
+```
+
 ## Contracts
 
 In `Idrak.Vision.Abstractions` (add the `using` line to name them): `IObjectDetector`, `ISegmenter`, `IRegionProposer`,

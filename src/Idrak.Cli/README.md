@@ -544,6 +544,8 @@ subcommands work on local files.
 | `idrak data mix` | Assemble a training set from several sources with weights (a dataset recipe) |
 | `idrak data text` | Random text in a language (pages, lines or words) to draw training pages from |
 | `idrak data fonts` | Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz |
+| `idrak data font-sheet` | The blank sheet to write a font on by hand: a cell for each character, as a PDF or page images |
+| `idrak data font-from` | Make a font of handwriting: a filled sheet, or scans with their text |
 | `idrak data redact` | Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite |
 | `idrak data font-extract` | List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them |
 | `idrak data audio` | Convert, resample and split sound files into a folder of WAV files with a manifest.jsonl |
@@ -559,6 +561,8 @@ idrak data convert alpaca.json chats.jsonl --as chat
 idrak data split chats.jsonl -t label --seed 2
 idrak data audio rec/ -o clips --rate 16000 --mono --split silence --min-seconds 3   # manifest.jsonl beside the pieces
 idrak data mel talk.wav -o mels --preprocessor ./whisper-small                        # NAME.npy and features.json
+idrak data font-sheet -o sheet.pdf --chars latin-digits*3,latin-letters --fonts fonts  # print, write, scan
+idrak data font-from scan-1.jpg scan-2.jpg --name "My Hand" -o my-hand.ttf --proof proof.png
 idrak data redact report.pdf --text "Project Falcon" -o report-shared.pdf             # every place the words stand, removed
 idrak data redact newsletter.pdf --boxes areas.json -o newsletter-public.pdf           # [{"page": 1, "box": [x, y, w, h]}]
 idrak data font-extract newsletter.pdf -o newsletter-fonts                             # its embedded fonts as font files
@@ -575,6 +579,23 @@ page; each record names its file as its image and the page's index in it, from 0
 registered document writer, `--pdf-images` and `--pdf-fonts` the image encoding and font embedding
 (`IDRAK_DOCUMENT_IMAGE_ENCODING`, `IDRAK_DOCUMENT_EMBED_FONTS`) and `--quality` the JPEG quality
 (`IDRAK_DOCUMENT_JPEG_QUALITY`).
+
+**A font of your handwriting.** Print the sheet `idrak data font-sheet` writes, write each character once in its cell
+with a dark pen, and scan or photograph the pages, in any order and any way up; `idrak data font-from` finds every
+character, traces it and writes the font, which `idrak data synth --fonts` and `idrak data fonts` read like any other.
+
+- What is on the sheet: `--chars latin-letters*2,latin-digits*3,arabic-letters,arabic-marks` (`--list` names the sets;
+  `*N` asks for a character N times, and its copies become alternates that drawn text picks from), or `--chars-file` with
+  characters of your own (JSON or plain text; give the same file to `font-from`). `--fonts` gives the fonts of the
+  labels; characters none of them has are labelled by their code, and the command says which.
+- How it is printed: `--sheet page=letter,cell=22x26,size=12,guides=0.25` (page, margin, cell, writing size, guides,
+  title, note); `-o sheet.pdf` writes vector pages, `-o sheet.png` one image a page (`--dpi`).
+- What came of it: the command names the characters left out and why (an empty cell, ink in two cells, a cell filled
+  over), `--report FILE.json` lists every page and character, `--proof FILE.png` sets each glyph's own ink beside the
+  font's, and `--pages DIR` keeps the straightened pages. A page written on a tablet over the PDF works too, drawn or as
+  ink annotations.
+- A copy that is unlike the others of its character is kept but doubted: `--confidence 0.9` leaves such copies out, and
+  `--leave-out` drops characters by name.
 
 #### Data sources and recipes
 

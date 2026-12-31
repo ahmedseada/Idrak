@@ -77,16 +77,16 @@ internal static class EnvironmentVariables
         Cluster = "Cluster", Code = "Code data", Fonts = "Fonts", Documents = "Documents";
 
     // Read by FontMaps and FontMapDrawing (Idrak.Abstraction): the legacy font support, wherever fonts are read.
-    private static readonly string[] FontCommands = ["data synth", "data fonts"];
+    private static readonly string[] FontCommands = ["data synth", "data fonts", "data font-sheet"];
 
     // Read by the document options (DocumentOptions, DocumentWriteOptions, DocumentDrawOptions, SignatureCheckOptions)
     // and FontWriteOptions in Idrak.Abstraction, wherever documents are read, written or drawn and fonts written: idrak data
     // redact reads and writes documents, idrak bench documents measures all of it.
-    private static readonly string[] DocumentCommands = ["data redact", "bench documents", "data font-extract"];
+    private static readonly string[] DocumentCommands = ["data redact", "bench documents", "data font-from", "data font-extract"];
 
     // idrak data synth writes its pages as PDFs (--format pdf, pdf-vector) through DocumentWriteOptions,
     // and gives them their size from the resolution DocumentDrawOptions reads; its options win.
-    private static readonly string[] DocumentWriteCommands = [.. DocumentCommands, "data synth"];
+    private static readonly string[] DocumentWriteCommands = [.. DocumentCommands, "data synth", "data font-sheet"];
 
     // Read by DocumentInputOptions (Idrak.Abstraction), wherever a document is given to a model: the commands that take one
     // where an image or a text goes. They open and draw it with the documents' own reading and drawing options too (Given).

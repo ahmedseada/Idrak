@@ -21,6 +21,8 @@ internal static class DataCommands
         new DataMixCommand(),
         new DataTextCommand(),
         new DataFontsCommand(),
+        new DataFontSheetCommand(),
+        new DataFontFromCommand(),
         new DataRedactCommand(),
         new DataFontExtractCommand(),
         new DataSynthCommand(),

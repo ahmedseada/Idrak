@@ -181,6 +181,8 @@ dependency.
   BidiCharacterTest.txt), text layout with wrapping, justification and
   fallback fonts, page layouts, and about fifty seeded scan and paper effects (`idrak data synth`, `idrak data text`,
   `idrak data fonts`).
+- A font of handwriting: a printed sheet to write on, its scans or photos read back, and the glyphs traced into a font
+  with joining forms, ligatures, vowel marks and alternates (`idrak data font-sheet`, `idrak data font-from`).
 
 ### Audio and speech
 

@@ -14,6 +14,8 @@ namespace Idrak.Abstraction.Data;
 /// </summary>
 public sealed record LabelledGlyph
 {
+    private readonly float _confidence = 1f;
+
     /// <summary>A glyph found in an image.</summary>
     /// <param name="text">The character it is (a whole character: a letter with its marks, or the letters of a ligature).</param>
     /// <param name="form">Its joining form as data (for example "isol", "init", "medi" or "fina"), or null for none.</param>
@@ -71,6 +73,17 @@ public sealed record LabelledGlyph
     /// <summary>The size it was written at, in pixels per em.</summary>
     public float Size { get; }
 
+    /// <summary>How sure the source is of the glyph (its label and that its ink is whole and its own), from 0 to 1 (1 unless the source measures it).</summary>
+    /// <exception cref="ArgumentOutOfRangeException">Not from 0 to 1.</exception>
+    public float Confidence
+    {
+        get => _confidence;
+        init => _confidence = value is >= 0f and <= 1f ? value : throw new ArgumentOutOfRangeException(nameof(Confidence), value, "A confidence is from 0 to 1.");
+    }
+
+    /// <summary>What the source doubts about the glyph, in words ("written far above its line"), or null for nothing.</summary>
+    public string? Doubt { get; init; }
+
     /// <summary>
     /// Where <see cref="Ink"/> sits against the font units of a face of <paramref name="unitsPerEm"/> units per em: a
     /// tracer's placement (<see cref="IOutlineTracer.Trace"/>) with the ink's left edge at x = 0 and the baseline at y = 0.
@@ -120,6 +133,22 @@ public sealed record FoundGlyphs(IReadOnlyList<LabelledGlyph> Glyphs, IReadOnlyL
 
     /// <summary>The characters of the known text (or a sheet's list) it gave no glyph for.</summary>
     public IReadOnlyList<GlyphLeftOut> LeftOut { get; init; } = LeftOut ?? throw new ArgumentNullException(nameof(LeftOut));
+
+    /// <summary>What the source says about the image as a whole ("no sheet's corner marks were found", "a corner is missing: placed from the other three"); empty for nothing.</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
+
+    /// <summary>Which page of its own kind the image is, from 1 (a sheet's page number, read from the page), or null when the source knows none.</summary>
+    public int? Page { get; init; }
+
+    /// <summary>How many pages belong together with <see cref="Page"/>, or null when the source knows none.</summary>
+    public int? Pages { get; init; }
+
+    /// <summary>
+    /// The image the glyphs' boxes are in when it is not the one given: the page as the source straightened it (turned
+    /// upright, flat, at the image's own scale), kept when the source's settings ask for it. Null: not kept, or the boxes
+    /// are in the image given.
+    /// </summary>
+    public ImageData? Straightened { get; init; }
 }
 
 /// <summary>
@@ -157,7 +186,9 @@ public sealed record GlyphSourceRequest(ImageData Image, string? Text, GlyphSour
 /// ink pieces of a table's cells, the letters of a word) and labels it with the character it is, in its joining form, from
 /// the image's known text or the source's own list; it gives the ink as coverage with its box, the region it was cut from,
 /// its baseline and size (<see cref="LabelledGlyph"/>), and reports each character it was asked for and gave no glyph
-/// for (<see cref="GlyphLeftOut"/>). Every glyph is labelled once and lies inside its region. Its settings (ink level,
+/// for (<see cref="GlyphLeftOut"/>). A source that straightens a page (turned, seen at an angle, curled) gives its boxes in
+/// the straightened page, which lies over the image where the image is upright already. Every glyph is labelled once and
+/// lies inside its region. Its settings (ink level,
 /// specks, the character list) are read once (<see cref="Read"/>). The same image, text and settings give the same glyphs,
 /// from any thread. Register one with <see cref="GlyphSources.Register"/>.
 /// </summary>
@@ -172,12 +203,15 @@ public interface IGlyphSource : IConfigurableKind
 }
 
 /// <summary>
-/// The glyph sources, by name (ignoring case). None is built in yet; a package registers its own with
-/// <see cref="Register"/>, and one registered under a library name shadows the library's, which <see cref="Unregister"/>
-/// brings back, guarded by its <see cref="SetPolicy">policy</see>.
+/// The glyph sources, by name (ignoring case). Built in (Idrak.Vision): <see cref="Sheet"/>, a filled glyph sheet read
+/// back. A package registers its own with <see cref="Register"/>, and one registered under a library name shadows the
+/// library's, which <see cref="Unregister"/> brings back, guarded by its <see cref="SetPolicy">policy</see>.
 /// </summary>
 public static class GlyphSources
 {
+    /// <summary>The source that reads a filled glyph sheet: "sheet".</summary>
+    public const string Sheet = "sheet";
+
     private static readonly KindTable<IGlyphSource> Table = new(nameof(GlyphSources), "Glyph source", "add it with GlyphSources.Register, or reference a package that registers it",
         (slot, app, library) => new GuardedSource(slot, app, library), StringComparer.OrdinalIgnoreCase);
 

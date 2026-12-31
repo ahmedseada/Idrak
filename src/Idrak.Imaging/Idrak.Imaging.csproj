@@ -17,6 +17,8 @@
     <!-- The legacy font support's data: the font maps (rules, no font) and the drawn glyphs' strokes. -->
     <EmbeddedResource Include="Resources\font-maps\*.json" LogicalName="Idrak.Imaging.font-maps.%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="Resources\drawn-glyphs.json" LogicalName="Idrak.Imaging.drawn-glyphs.json" WithCulture="false" />
+    <!-- The character sets a glyph sheet asks for, as data. -->
+    <EmbeddedResource Include="Resources\character-sets\*.json" LogicalName="Idrak.Imaging.character-sets.%(Filename)%(Extension)" WithCulture="false" />
   </ItemGroup>
 
   <ItemGroup>

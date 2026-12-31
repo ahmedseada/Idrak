@@ -44,6 +44,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(FontWriters)] = () => FontWriters.Register(new TrueTypeWriter()),            // .ttf, whole and subsets, the format Idrak works from
         [typeof(FontMappers)] = () => FontMappers.Register(new OpenTypeFontMapper()),       // a map's forms, ligatures and marks as OpenType tables
         [typeof(FontMaps)] = RegisterFontMaps,                                   // the legacy layouts the library ships, as data
+        [typeof(CharacterSets)] = RegisterCharacterSets,                         // the characters a glyph sheet asks for, as data
         [typeof(OutlineRasterizers)] = () => OutlineRasterizers.Register(new CoverageRasterizer()),
         [typeof(DocumentPageDrawers)] = () => DocumentPageDrawers.Register(new CoverageDocumentDrawer()),   // "coverage": any document's pages to pixels
         [typeof(DocumentFontMatchers)] = () => DocumentFontMatchers.Register(new LikenessFontMatcher()),   // "likeness": a stand-in for a font a document does not give
@@ -121,6 +122,21 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             var bytes = new byte[stream.Length];
             stream.ReadExactly(bytes);
             FontMaps.Register(FontMap.Parse(bytes, "Idrak.Imaging/" + name[prefix.Length..]));
+        }
+    }
+
+    // The library's character sets: every Resources/character-sets/*.json, read once when CharacterSets is first used, in
+    // the order of the files' names.
+    private static void RegisterCharacterSets()
+    {
+        const string prefix = "Idrak.Imaging.character-sets.";
+        var assembly = typeof(LibraryRegistrations).Assembly;
+        foreach (string name in assembly.GetManifestResourceNames().Where(n => n.StartsWith(prefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal))
+        {
+            using var stream = assembly.GetManifestResourceStream(name)!;
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            CharacterSets.Register(CharacterSet.Parse(bytes, "Idrak.Imaging/" + name[prefix.Length..]));
         }
     }
 

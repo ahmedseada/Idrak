@@ -1,0 +1,8 @@
+{
+  "name": "arabic-punctuation",
+  "code": 8,
+  "summary": "the Arabic comma, semicolon, question mark, percent and number separators, and the angle quotes",
+  "rightToLeft": true,
+  "notes": { "U+060C": "comma", "U+061B": "semicolon", "U+066B": "decimal", "U+066C": "thousands", "U+0640": "long stroke" },
+  "groups": [{ "characters": ["U+060C", "U+061B", "U+061F", "U+066A", "U+066B", "U+066C", "U+00AB", "U+00BB"] }]
+}

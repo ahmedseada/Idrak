@@ -1,0 +1,25 @@
+{
+  "name": "arabic-letters",
+  "code": 5,
+  "summary": "the Arabic letters in each of their joining forms, with the lam-alef ligatures",
+  "rightToLeft": true,
+  // How a form is shown (joined to a stroke on the side it joins) and where its own stroke runs on.
+  "forms": {
+    "isol": { "label": "{0}" },
+    "init": { "label": "{0}\u0640", "joins": ["left"] },
+    "medi": { "label": "\u0640{0}\u0640", "joins": ["left", "right"] },
+    "fina": { "label": "\u0640{0}", "joins": ["right"] }
+  },
+  "groups": [
+    { "characters": ["U+0621"] },
+    { "characters": ["U+0627", "U+0623", "U+0625", "U+0622"], "forms": ["isol", "fina"] },
+    { "characters": ["U+0628"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+0629"], "forms": ["isol", "fina"] },
+    { "characters": ["U+062A..U+062E"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+062F..U+0632"], "forms": ["isol", "fina"] },
+    { "characters": ["U+0633..U+063A", "U+0641..U+0647"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+0648", "U+0624", "U+0649"], "forms": ["isol", "fina"] },
+    { "characters": ["U+064A", "U+0626"], "forms": ["isol", "init", "medi", "fina"] },
+    { "characters": ["U+0644 U+0627", "U+0644 U+0623", "U+0644 U+0625", "U+0644 U+0622"], "forms": ["isol", "fina"] }
+  ]
+}

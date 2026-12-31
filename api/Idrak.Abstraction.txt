@@ -1200,6 +1200,56 @@ public readonly record struct Idrak.Abstraction.Data.BoundingBox : System.IEquat
   public static Idrak.Abstraction.Data.BoundingBox FromCenter(float centerX, float centerY, float width, float height)
   public static Idrak.Abstraction.Data.BoundingBox FromCorners(float x1, float y1, float x2, float y2)
 
+public sealed class Idrak.Abstraction.Data.CharacterList
+  nested Idrak.Abstraction.Data.CharacterList.Entry (below)
+  public CharacterList(System.Collections.Generic.IReadOnlyList<(Idrak.Abstraction.Data.CharacterSet, int)> sets)
+  public System.Collections.Generic.IReadOnlyList<(Idrak.Abstraction.Data.CharacterSet, int)> Sets { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CharacterList.Entry> Entries { get; }
+  public int Count { get; }
+  public override string ToString()
+  public static Idrak.Abstraction.Data.CharacterList Parse(string? text, int times = 1, scoped params System.ReadOnlySpan<string> files)
+  public uint Hash { get; }
+
+public readonly record struct Idrak.Abstraction.Data.CharacterList.Entry : System.IEquatable<Idrak.Abstraction.Data.CharacterList.Entry>
+  public Entry(Idrak.Abstraction.Data.CharacterSetItem Item, Idrak.Abstraction.Data.CharacterSet Set, int Copy)
+  public Idrak.Abstraction.Data.CharacterSet Set { get; init; }
+  public Idrak.Abstraction.Data.CharacterSetItem Item { get; init; }
+  public int Copy { get; init; }
+
+public sealed class Idrak.Abstraction.Data.CharacterSet : Idrak.Abstraction.IKind
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.CharacterSetItem> Items { get; }
+  public bool RightToLeft { get; }
+  public int Code { get; }
+  public override string ToString()
+  public static Idrak.Abstraction.Data.CharacterSet FromText(string name, string text, string source)
+  public static Idrak.Abstraction.Data.CharacterSet Parse(System.ReadOnlyMemory<byte> utf8, string source)
+  public static Idrak.Abstraction.Data.CharacterSet Read(string path)
+  public string Name { get; }
+  public string Source { get; }
+  public string Summary { get; }
+
+public sealed record Idrak.Abstraction.Data.CharacterSetItem : System.IEquatable<Idrak.Abstraction.Data.CharacterSetItem>
+  public CharacterSetItem(string Text, string? Form)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapePath> Carrier { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Joins { get; init; }
+  public override string ToString()
+  public string Codes { get; }
+  public string Label { get; init; }
+  public string Text { get; init; }
+  public string? Form { get; init; }
+  public string? Note { get; init; }
+
+public static class Idrak.Abstraction.Data.CharacterSets
+  public static Idrak.Abstraction.Data.CharacterSet Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.CharacterSet? Default(string name)
+  public static Idrak.Abstraction.Data.CharacterSet? Find(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.CharacterSet? WithCode(int code)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Data.CharacterSet set)
+
 public sealed record Idrak.Abstraction.Data.DocumentAnnotation : System.IEquatable<Idrak.Abstraction.Data.DocumentAnnotation>
   public DocumentAnnotation(string Kind, int Page, Idrak.Abstraction.Data.DocumentBox Box)
   public Idrak.Abstraction.Data.DocumentAnnotationFlags Flags { get; init; }
@@ -2400,8 +2450,12 @@ public static class Idrak.Abstraction.Data.FontWriters
 
 public sealed record Idrak.Abstraction.Data.FoundGlyphs : System.IEquatable<Idrak.Abstraction.Data.FoundGlyphs>
   public FoundGlyphs(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.LabelledGlyph> Glyphs, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.GlyphLeftOut> LeftOut)
+  public Idrak.Abstraction.Data.ImageData? Straightened { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.GlyphLeftOut> LeftOut { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.LabelledGlyph> Glyphs { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Notes { get; init; }
+  public int? Page { get; init; }
+  public int? Pages { get; init; }
   public static Idrak.Abstraction.Data.FoundGlyphs None { get; }
 
 public sealed class Idrak.Abstraction.Data.GlyphCoverage
@@ -2489,6 +2543,7 @@ public class Idrak.Abstraction.Data.GlyphSourceSettings
   public static Idrak.Abstraction.Data.GlyphSourceSettings None { get; }
 
 public static class Idrak.Abstraction.Data.GlyphSources
+  public const string Sheet = "sheet"
   public static Idrak.Abstraction.Data.IGlyphSource Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IGlyphSource? Default(string name)
   public static Idrak.Abstraction.Data.IGlyphSource? Find(System.ReadOnlySpan<char> name)
@@ -2907,9 +2962,11 @@ public sealed record Idrak.Abstraction.Data.LabelledGlyph : System.IEquatable<Id
   public Idrak.Abstraction.Data.PixelBox Region { get; }
   public LabelledGlyph(string text, string? form, Idrak.Abstraction.Data.GlyphCoverage ink, Idrak.Abstraction.Data.PixelBox box, Idrak.Abstraction.Data.PixelBox region, float baseline, float size)
   public float Baseline { get; }
+  public float Confidence { get; init; }
   public float Size { get; }
   public override string ToString()
   public string Text { get; }
+  public string? Doubt { get; init; }
   public string? Form { get; }
 
 public sealed record Idrak.Abstraction.Data.MadeFont : System.IEquatable<Idrak.Abstraction.Data.MadeFont>

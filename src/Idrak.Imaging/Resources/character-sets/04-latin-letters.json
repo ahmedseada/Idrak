@@ -1,0 +1,7 @@
+{
+  "name": "latin-letters",
+  "code": 4,
+  "summary": "the letters A to Z and a to z",
+  "notes": { "O": "letter", "I": "capital i", "l": "small L", "o": "small", "c": "small", "C": "capital", "s": "small", "S": "capital", "u": "small", "U": "capital", "v": "small", "V": "capital", "w": "small", "W": "capital", "x": "small", "X": "capital", "z": "small", "Z": "capital" },
+  "groups": [{ "characters": ["U+0041..U+005A", "U+0061..U+007A"] }]
+}

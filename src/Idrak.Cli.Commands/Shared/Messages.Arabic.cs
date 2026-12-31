@@ -344,6 +344,10 @@ internal static partial class Messages
         ["A random (or, with -t, stratified) sample of rows"] = "عينة عشوائية من الصفوف (أو عينة طبقية بالخيار -t)",
         ["Assemble a training set from several sources with weights (a dataset recipe)"] = "تجميع مجموعة تدريب من عدة مصادر بأوزان (وصفة مجموعة بيانات)",
         ["Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz"] = "فحص الخطوط لرسم الصفحات: المحارف وميزات التخطيط والتشكيل مقارنة مع HarfBuzz",
+        ["The blank sheet to write a font on by hand: a cell for each character, as a PDF or page images"] =
+            "ورقة فارغة لكتابة خط باليد: خانة لكل محرف، ملف PDF أو صور صفحات",
+        ["Make a font of handwriting: a filled sheet (data font-sheet), or scans with their text"] =
+            "صنع خط من الكتابة باليد: ورقة مملوءة (data font-sheet) أو صفحات ممسوحة مع نصها",
         ["Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite"] =
             "حذف النص والرسوم وبكسلات الصور تحت مناطق من ملف PDF حذفا فعليا، وحفظه ملفا نظيفا معادة كتابته",
         ["List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them"] =

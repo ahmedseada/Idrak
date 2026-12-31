@@ -1,0 +1,246 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Idrak.Imaging;
+
+// Idrak data font-sheet and idrak data font-from: the blank sheet written, filled by drawing a repository font into its
+// cells, scanned, photographed or written on in a PDF, and made into a font other commands read. What the runs write is
+// kept in test-output/fonts/hand for looking at and for tools/documents/check_font.py.
+internal abstract partial class DesktopTests
+{
+    internal static readonly (string Name, Action<Device> Run)[] CliHandFontGroup =
+    [
+        ("cli: hand font: data font-sheet writes the blank sheet as page images and as one PDF, lists the character sets, and says which characters no font labels", CliFontSheet),
+        ("cli: hand font: data font-from reads a filled sheet's pages given in the wrong order (one a photo on its side) and writes the font, the report and the proof; data fonts and data synth read the font like any other", CliFontFrom),
+        ("cli: hand font: data font-from reads PDFs: scanned pages as stored, pages drawn as vectors on a tablet, and pen strokes kept as ink annotations", CliFontFromPdf),
+        ("cli: hand font: a missing page, a page given twice (its copies are alternates), characters left out by name and by confidence, WOFF out", CliFontFromChoices),
+        ("cli: hand font: usage errors: no output, no name, no fonts, a character set and a source nobody registered, settings they do not take, what is no page, a page that is no sheet", CliHandFontUsage),
+    ];
+
+    private static string HandFontFolder() => Directory.CreateDirectory(RepositoryPath("test-output", "fonts", "hand")).FullName;
+
+    private static string HandFontLabels() => Path.GetDirectoryName(FontData("arabic/amiri.ttf"))!;
+
+    private static void CliFontSheet(Device device)
+    {
+        CpuOnly(device);
+        string folder = HandFontFolder(), pdf = Path.Combine(folder, "sheet.pdf"), png = Path.Combine(folder, "sheet.png");
+        var (code, output, error) = RedactCli("data", "font-sheet", "-o", pdf, "--chars", "latin-digits*3,latin-letters,arabic-letters,arabic-marks", "--fonts", FontData("arabic/amiri.ttf"), "--fonts", FontData("dejavu-sans-subset.ttf"));
+        Check(code == 0 && output.Contains("cells (latin-digits*3,latin-letters,arabic-letters,arabic-marks) on 3 pages of 10 x 11", StringComparison.Ordinal), $"the PDF: exit {code}: {error}{output}");
+        using (var document = DocumentFormats.Open(pdf))
+        {
+            var page = document.ReadPage(0, DocumentParts.All);
+            Check(document.PageCount == 3 && Math.Abs(page.Width - 595.3f) < 0.2f && Math.Abs(page.Height - 841.9f) < 0.2f && page.Images.Count == 0 && page.Paths.Count > 50 && page.Text.Contains("zero", StringComparison.Ordinal),
+                $"an A4 page of vectors with its labels as text: {page.Width} x {page.Height}, {page.Paths.Count} paths, {page.Images.Count} images");
+        }
+
+        (code, output, error) = RedactCli("data", "font-sheet", "-o", png, "-c", "latin-letters", "--times", "3", "--fonts", FontData("dejavu-sans-subset.ttf"), "--dpi", "100", "--sheet", "page=letter,guides=0.2", "--title", "My sheet", "--json");
+        var report = JsonNode.Parse(output)!;
+        Check(code == 0 && report["pages"]!.GetValue<int>() == 2 && report["cells"]!.GetValue<int>() == 156 && report["named"]!.GetValue<bool>()
+              && File.Exists(Path.Combine(folder, "sheet-1.png")) && File.Exists(Path.Combine(folder, "sheet-2.png")), $"the images: exit {code}: {error}{output}");
+        var first = ImageCodecs.Decode(Path.Combine(folder, "sheet-1.png"));
+        Check(first is { Width: 850, Height: 1100 }, $"a Letter page of {first.Width} x {first.Height} at 100 dots an inch");
+
+        // Letters the font lacks are labelled by their codes, and said.
+        (code, output, _) = RedactCli("data", "font-sheet", "-o", Path.Combine(folder, "coded.png"), "-c", "arabic-letters", "--fonts", FontData("extension/source-sans-3.ttf"), "--dpi", "150");
+        Check(code == 0 && output.Contains("are labelled with their code points", StringComparison.Ordinal) && output.Contains("U+0621, U+0627 isol", StringComparison.Ordinal), $"characters without a label: {output}");
+        (code, output, _) = RedactCli("data", "font-sheet", "--list");
+        Check(code == 0 && output.Contains("arabic-marks", StringComparison.Ordinal) && output.Contains("the digits 0 to 9", StringComparison.Ordinal), $"--list: {output}");
+    }
+
+    private static void CliFontFrom(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateDirectory(Path.Combine(HandFontFolder(), "scans")).FullName;
+        var sheet = SheetOf("latin-letters*2,latin-digits*2,punctuation*2,arabic-letters,arabic-marks,arabic-indic-digits");
+        IFontFace[] labels = [HandFace("arabic/amiri.ttf"), SubsetFace()];
+        Check(sheet.PageCount == 4, $"{sheet.PageCount} pages");
+        var files = new List<string>();
+        int written = 0;
+        for (int page = 0; page < sheet.PageCount; page++)
+        {
+            // Written in Amiri, and in DejaVu what Amiri lacks.
+            var (one, cells, _) = FillPage(sheet, page, labels, HandFace("arabic/amiri.ttf"), page == 1 ? 250 : 200, second: SubsetFace());
+            written += cells.Count;
+            var scan = page switch
+            {
+                1 => ImageTransformPipeline.Parse("perspective=0.03,seed=4,light=0.3,seed=2,noise=4,seed=2").Apply(OnTable(one, 90, 50)),
+                2 => ImageTransformPipeline.Parse("noise=4,seed=5").Apply(OnTable(one, 180, 0)),
+                _ => ImageTransformPipeline.Parse("rotate=0.8,noise=4,seed=5").Apply(one),
+            };
+            files.Add(Path.Combine(folder, $"scan-{page}.jpg"));
+            ImageEncoders.Save(files[^1], scan);
+        }
+
+        string font = Path.Combine(HandFontFolder(), "my-hand.ttf"), reportFile = Path.Combine(HandFontFolder(), "report.json"), proof = Path.Combine(HandFontFolder(), "proof.png");
+        var (code, output, error) = RedactCli("data", "font-from", files[2], files[0], files[3], files[1], "--name", "My Hand", "-o", font, "--report", reportFile, "--proof", proof,
+            "--pages", Path.Combine(HandFontFolder(), "pages"), "--proof-text", "Thank you for your letter of 12 May.\\n\u0634\u0643\u0631\u0627 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u062A\u0643\u0645");
+        Check(code == 0, $"data font-from: exit {code}: {error}{output}");
+        var report = JsonNode.Parse(File.ReadAllText(reportFile))!;
+        Check(report["pages"]!.AsArray().Select(p => p!["page"]!.GetValue<int>()).SequenceEqual([1, 2, 3, 4]) && report["pages"]![1]!["file"]!.GetValue<string>() == "scan-1.jpg" && report["missing"]!.AsArray().Count == 0,
+            $"the pages in their own order: {output}");
+        Check(report["pages"]!.AsArray().Sum(p => p!["glyphs"]!.AsArray().Count) == written, $"{written} written: {output}");
+        var face = FontFormats.Read(font).Single();
+        Check(face.Family == "My Hand" && face.Glyph('a') != 0 && face.Glyph(0x628) != 0 && face.Glyph(0x64E) != 0 && face.GlyphCount >= written - 10, $"the font: {face.Family}, {face.GlyphCount} glyphs of {written} written");
+        var alternate = TextShapers.Shape(face, "aa", new TextRun(0, 2, "Latn", false), ["+salt"]);
+        Check(alternate.Length == 2 && alternate[0].Glyph != face.Glyph('a'), "the second copy of a letter is its alternate");
+        Check(output.Contains("scan-1.jpg (page 2 of 4)", StringComparison.Ordinal) && output.Contains("My Hand:", StringComparison.Ordinal) && output.Contains(font, StringComparison.Ordinal), $"what is said: {output}");
+        var drawn = ImageCodecs.Decode(proof);
+        Check(drawn is { Width: 1600, Channels: >= 3 } && drawn.Height > 1000 && Directory.GetFiles(Path.Combine(HandFontFolder(), "pages"), "page-*.png").Length == 4, $"the proof, {drawn.Width} x {drawn.Height}, and the pages");
+
+        // Read like any font.
+        string text = Path.Combine(folder, "lines.txt"), fonts = Directory.CreateDirectory(Path.Combine(folder, "fonts")).FullName;
+        File.Copy(font, Path.Combine(fonts, "my-hand.ttf"), overwrite: true);
+        File.WriteAllText(text, "\u0634\u0643\u0631\u0627 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u062A\u0643\u0645\n");
+        (code, output, error) = RedactCli("data", "fonts", fonts, "--lines", text);
+        Check(code == 0 && output.Contains("My Hand", StringComparison.Ordinal), $"data fonts: exit {code}: {error}{output}");
+        File.WriteAllText(text, "Thank you for your letter of 12 May.\nThe report is attached.\n");
+        (code, output, error) = RedactCli("data", "synth", text, "--fonts", fonts, "-o", Path.Combine(folder, "synth.jsonl"), "--limit", "1");
+        Check(code == 0 && File.Exists(Path.Combine(folder, "synth.jsonl")), $"data synth: exit {code}: {error}{output}");
+    }
+
+    // A seven-segment figure as pen strokes, each a list of places in shares of its box (x right, y down).
+    private static IEnumerable<float[]> Strokes(int digit)
+    {
+        float[][] segments = [[0, 0, 1, 0], [1, 0, 1, 0.5f], [1, 0.5f, 1, 1], [0, 1, 1, 1], [0, 0.5f, 0, 1], [0, 0, 0, 0.5f], [0, 0.5f, 1, 0.5f]];
+        int[] lit = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
+        return segments.Where((_, i) => (lit[digit] >> i & 1) != 0);
+    }
+
+    private static void CliFontFromPdf(Device device)
+    {
+        CpuOnly(device);
+        string folder = HandFontFolder();
+        var sheet = SheetOf("latin-letters,latin-digits,punctuation");
+        var labels = new[] { SubsetFace() };
+        var (filled, cells, _) = FillPage(sheet, 0, labels, SubsetFace(), 200);
+        var (width, height) = sheet.PageSize;
+
+        int Made(string pdf, string name, params string[] more)
+        {
+            string report = Path.Combine(folder, name + ".json");
+            var (code, output, error) = RedactCli(["data", "font-from", pdf, "--name", name, "-o", Path.Combine(folder, name + ".ttf"), "--report", report, "--pages", Path.Combine(folder, name), .. more]);
+            Check(code == 0, $"{name}: exit {code}: {error}{output}");
+            var glyphs = JsonNode.Parse(File.ReadAllText(report))!["pages"]![0]!["glyphs"]!.AsArray();
+            return glyphs.Count;
+        }
+
+        // A scan in a PDF: a page of one image.
+        string scanned = Path.Combine(folder, "scanned.pdf");
+        using (var pdf = DocumentWriters.Create(scanned))
+        {
+            pdf.AddPage(width, height).Image(ImageTransformPipeline.Parse("rotate=-1.1,noise=4,seed=2").Apply(filled), new DocumentBox(0, 0, width, height), DocumentImageEncoding.Auto);
+            pdf.Finish();
+        }
+
+        int found = Made(scanned, "from-scanned-pdf");
+        Check(found == cells.Count, $"a scan in a PDF: {found} of {cells.Count}");
+
+        // Written on a tablet over the sheet's own vector page: the glyphs as filled outlines.
+        string vectors = Path.Combine(folder, "vectors.pdf");
+        using (var pdf = DocumentWriters.Create(vectors))
+        {
+            var page = pdf.AddPage(width, height);
+            sheet.Write(page, 0, labels);
+            float points = 72f / 200;
+            foreach (var cell in cells)
+            {
+                foreach (var (outline, scale, x, y) in cell.Parts)
+                {
+                    float[] at = outline.Points.ToArray();
+                    for (int i = 0; i < at.Length; i += 2)
+                    {
+                        (at[i], at[i + 1]) = ((x + at[i] * scale) * points, (y - at[i + 1] * scale) * points);
+                    }
+
+                    page.Path(new DocumentPath(outline.Verbs.ToArray(), at) { FillColour = DocumentColour.Rgb(0.1f, 0.2f, 0.6f) });
+                }
+            }
+
+            pdf.Finish();
+        }
+
+        found = Made(vectors, "from-vector-pdf");
+        Check(found == cells.Count, $"a tablet's vector page: {found} of {cells.Count}");
+
+        // Pen strokes kept as ink annotations over the page: digits as strokes.
+        var digits = SheetOf("latin-digits");
+        string inked = Path.Combine(folder, "inked.pdf");
+        using (var pdf = DocumentWriters.Create(inked))
+        {
+            var page = pdf.AddPage(width, height);
+            digits.Write(page, 0, labels);
+            var layout = digits.Layout;
+            for (int i = 0; i < 10; i++)
+            {
+                var (_, column, row) = digits.Place(i);
+                var (cx, cy) = layout.CellCorner(column, row);
+                var strokes = Strokes(i).Select(s =>
+                {
+                    var (x0, y0) = digits.ToPixels(cx + layout.CellWidth * (0.35f + 0.3f * s[0]), cy + layout.Baseline - layout.Ascender * layout.Size * (1 - s[1]), 72);
+                    var (x1, y1) = digits.ToPixels(cx + layout.CellWidth * (0.35f + 0.3f * s[2]), cy + layout.Baseline - layout.Ascender * layout.Size * (1 - s[3]), 72);
+                    return new DocumentPath([OutlineVerb.Move, OutlineVerb.Line], [x0, y0, x1, y1]);
+                }).ToList();
+                var (left, top) = digits.ToPixels(cx, cy, 72);
+                page.AddAnnotation(new DocumentAnnotation("ink", 0, new DocumentBox(left, top, 60, 60)) { Ink = strokes, Colour = DocumentColour.Rgb(0, 0, 0.5f), BorderWidth = 1.6f });
+            }
+
+            pdf.Finish();
+        }
+
+        found = Made(inked, "from-ink-annotations", "--dpi", "250");
+        Check(found == 10, $"ink annotations: {found} of 10");
+    }
+
+    private static void CliFontFromChoices(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateDirectory(Path.Combine(HandFontFolder(), "choices")).FullName;
+        var sheet = SheetOf("latin-letters*3");
+        var labels = new[] { SubsetFace() };
+        var (one, _, _) = FillPage(sheet, 0, labels, SubsetFace(), 150, skip: i => i == 34, also: Crossed(34, 150));
+        string page = Path.Combine(folder, "one.png"), again = Path.Combine(folder, "again.png"), font = Path.Combine(folder, "part.woff"), report = Path.Combine(folder, "part.json");
+        ImageEncoders.Save(page, one);
+        ImageEncoders.Save(again, ImageTransformPipeline.Parse("noise=3,seed=4").Apply(one));
+        var (code, output, error) = RedactCli("data", "font-from", page, again, "--name", "Part", "-o", font, "--leave-out", "ab", "--report", report);
+        Check(code == 0 && output.Contains("page 2 of 2 not among the pages given", StringComparison.Ordinal) && output.Contains("page 1 was read 2 times", StringComparison.Ordinal), $"a page missing and one twice: exit {code}: {error}{output}");
+        var face = FontFormats.Read(font).Single();
+        Check(face.Glyph('a') == 0 && face.Glyph('b') == 0 && face.Glyph('c') != 0, "the characters left out by name");
+        Check(output.Contains("--leave-out names it", StringComparison.Ordinal), $"said: {output}");
+        (code, output, error) = RedactCli("data", "font-from", page, "--name", "Part", "-o", font, "--confidence", "0.9");
+        Check(code == 0 && output.Contains("under --confidence 0.9", StringComparison.Ordinal), $"--confidence: exit {code}: {error}{output}");
+    }
+
+    private static void CliHandFontUsage(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateDirectory(Path.Combine(HandFontFolder(), "usage")).FullName, png = Path.Combine(folder, "x.png"), blank = Path.Combine(folder, "blank.png");
+        ImageEncoders.Save(blank, new ImageData(Enumerable.Repeat(1f, 200 * 300).ToArray(), 1, 300, 200));
+        string fonts = FontData("dejavu-sans-subset.ttf");
+        void Refused(string[] args, params string[] says)
+        {
+            var (code, output, error) = RedactCli(args);
+            Check(code == 2 && says.All(s => error.Contains(s, StringComparison.Ordinal)), $"{string.Join(' ', args)}: exit {code}: {error}{output}");
+        }
+
+        Refused(["data", "font-sheet", "-c", "latin-digits", "--fonts", fonts], "--out");
+        Refused(["data", "font-sheet", "-o", png, "--fonts", fonts], "Name the characters", "latin-digits");
+        Refused(["data", "font-sheet", "-o", png, "-c", "latin-digits"], "--fonts", ".ttf");
+        Refused(["data", "font-sheet", "-o", png, "-c", "latin-digit", "--fonts", fonts], "'latin-digit' is not registered", "latin-digits");
+        Refused(["data", "font-sheet", "-o", png, "-c", "latin-digits", "--fonts", fonts, "--sheet", "colour=red"], "'colour'", "guides");
+        Refused(["data", "font-sheet", "-o", Path.Combine(folder, "x.docx"), "-c", "latin-digits", "--fonts", fonts], ".pdf", ".png");
+        Refused(["data", "font-from", blank, "-o", "x.ttf"], "--name");
+        Refused(["data", "font-from", blank, "--name", "X"], "--out");
+        Refused(["data", "font-from", "--name", "X", "-o", "x.ttf"], "written pages");
+        Refused(["data", "font-from", blank, "--name", "X", "-o", Path.Combine(folder, "x.pfb")], ".pfb", ".ttf");
+        Refused(["data", "font-from", blank, "--name", "X", "-o", "x.ttf", "--source", "dream"], "'dream' is not registered", "sheet");
+        Refused(["data", "font-from", blank, "--name", "X", "-o", "x.ttf", "--source-options", "colour=red"], "'colour'", "speck");
+        Refused(["data", "font-from", blank, "--name", "X", "-o", "x.ttf", "--maker-options", "colour=red"], "colour");
+        Refused(["data", "font-from", fonts, "--name", "X", "-o", "x.ttf"], "neither an image nor a document");
+        Refused(["data", "font-from", Path.Combine(folder, "none.png"), "--name", "X", "-o", "x.ttf"], "is not there");
+        Refused(["data", "font-from", blank, "--name", "X", "-o", Path.Combine(folder, "x.ttf")], "No glyph was found", "no corner mark");
+        Check(!File.Exists(Path.Combine(folder, "x.ttf")), "no font is written of a page that is no sheet");
+    }
+}

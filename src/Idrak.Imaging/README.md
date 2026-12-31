@@ -70,6 +70,34 @@ FontWriters.Save(face, "out/sans-subset.ttf", new FontWriteOptions { Glyphs = [0
   font, its map and the drawing settings, written only where the drive has room. `FontFormats.Read` then opens it as a
   plain TrueType face: a few milliseconds instead of mapping and drawing again, and the same outlines and pages either way.
 
+## A sheet to write a font on
+
+`GlyphSheet` draws a blank sheet with a cell for each character of a list, to print and write on by hand: faint guides
+(baseline, x-height, ascender, descender), a small label of what to write, the thicker ends of the baseline where a joined
+form's stroke runs on, a faint letter under each mark so its place is known, four corner marks, a dot at every cell's
+corner, and a machine-readable page mark. The mark holds the sheet's layout, the page's number and the character sets it
+asks for (51 bytes, up to 12 damaged bytes mended), so filled pages are read back in any order and any way up without
+being told what is on them; the glyph source "sheet" (Idrak.Vision) reads them.
+
+```csharp
+var sheet = new GlyphSheet(CharacterList.Parse("latin-letters*2,latin-digits*3,punctuation"));
+IFontFace[] labels = [FontFormats.Read("fonts/sans.ttf")[0]];
+for (int page = 0; page < sheet.PageCount; page++) ImageEncoders.Save($"out/sheet-{page + 1}.png", sheet.Draw(page, labels, 300));
+sheet.Write(document.AddPage(sheet.PageSize.Width, sheet.PageSize.Height), 0, labels);   // a page as vectors, its labels real text
+```
+
+- **What to write is data.** `CharacterSets` holds the sets by name: `latin-digits`, `arabic-indic-digits`,
+  `extended-arabic-indic-digits`, `latin-letters`, `arabic-letters` (every joining form, and the lam-alef ligatures),
+  `arabic-marks` (each vowel mark, and the shadda with each), `punctuation` and `arabic-punctuation`; each is a JSON file
+  among this package's resources, and nothing in the code names a script. A set of your own is a JSON file in the same
+  form (characters or ranges, forms with their labels and joins, notes, the carrier drawn under marks) or plain text
+  (every different character of it), read by `CharacterSet.Read` and registered with `CharacterSets.Register`.
+- **Settings** (`GlyphSheetOptions`): the page (A4, Letter, A5 or a size in millimetres), margin, cell, writing size,
+  label strip, the guides' heights, darkness and thickness, the title and the instructions. The frame is at most 186 x
+  253 mm, so a sheet made for A4 prints on Letter at its own size too.
+- `PerspectiveWarp` is the shared helper that straightens a page (and that the "perspective" and "desk" transforms use):
+  a homography from four corners or fitted to many points, and planes warped by any map of rows.
+
 ## Documents
 
 **Pages drawn to pixels.** The page drawer "coverage" (registered in `DocumentPageDrawers`, used by
@@ -135,5 +163,5 @@ page's image (`WriteText`); `idrak data synth --format pdf` and `pdf-vector` wri
 ## Contracts
 
 Every contract this package serves is shared, in Idrak.Abstraction (`ImageCodecs`, `ImageEncoders`, `ImageTransforms`,
-`Augmentations`, `SampleSources`, `ImageData`, `FontFormats`, `FontWriters`, `FontCache`, `OutlineRasterizers`,
+`Augmentations`, `SampleSources`, `ImageData`, `CharacterSets`, `FontFormats`, `FontWriters`, `FontCache`, `OutlineRasterizers`,
 `TextShapers`, `PageLayouts`, `ScanProfiles`, `DocumentPageDrawers`, `DocumentTextSetters`), and this package registers its built-ins into them.

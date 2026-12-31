@@ -1,0 +1,14 @@
+{
+  "name": "punctuation",
+  "code": 7,
+  "summary": "punctuation, brackets and common symbols",
+  "notes": {
+    ".": "full stop", ",": "comma", ":": "colon", ";": "semicolon", "'": "apostrophe", "\"": "quotes", "-": "hyphen", "_": "underscore",
+    "|": "bar", "`": "grave", "^": "caret", "~": "tilde", "*": "star", "/": "slash", "\\": "backslash", "U+2013": "dash", "U+2014": "long dash",
+    "U+00B0": "degree", "U+00D7": "times", "U+00F7": "divide", "U+2022": "bullet", "U+2018": "opening", "U+2019": "closing", "U+201C": "opening", "U+201D": "closing"
+  },
+  "groups": [
+    { "characters": [".", ",", ":", ";", "!", "?", "'", "\"", "(", ")", "[", "]", "{", "}", "<", ">", "-", "_", "/", "\\", "|", "@", "#", "$", "%", "&", "*", "+", "=", "~", "^", "`"] },
+    { "characters": ["U+2013", "U+2014", "U+2018", "U+2019", "U+201C", "U+201D", "U+2022", "U+00B0", "U+00D7", "U+00F7", "U+00B1", "U+20AC", "U+00A3", "U+00A9"] }
+  ]
+}

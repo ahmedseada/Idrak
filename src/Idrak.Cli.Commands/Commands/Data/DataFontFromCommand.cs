@@ -1,0 +1,399 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Nodes;
+using Idrak.Cli.Shared;
+
+namespace Idrak.Cli.Commands.Data;
+
+/// <summary>
+/// <c>idrak data font-from PAGES... --name FAMILY -o FONT.ttf</c>: a font made of handwriting. Each page (a scan, a photo, a
+/// document's page) goes to a glyph source (<see cref="GlyphSources"/>), what it finds to a font maker
+/// (<see cref="FontMakers"/>), and the font to the writer of its extension (<see cref="FontWriters"/>); a report says what
+/// became of every character, and a proof shows each glyph beside the ink it was made from.
+/// </summary>
+internal sealed class DataFontFromCommand : Command
+{
+    public override string Name => "data font-from";
+
+    public override string Summary => "Make a font of handwriting: a filled sheet (data font-sheet), or scans with their text";
+
+    public override string Usage => $$"""
+        PAGES... --name FAMILY -o FONT.ttf|.woff [options]
+
+        Reads written pages (images, PDFs, folders of them; in any order), finds each character's ink, traces it and makes
+        a font of the glyphs: the characters' joining forms, ligatures and marks, and a character's further copies as
+        alternates that drawn text picks from. The font is then one like any other: idrak data synth --fonts and
+        idrak data fonts read it.
+
+        Options:
+          -o, --out FILE        the font: its extension picks the writer ({{string.Join(", ", FontExtensions())}})
+          -n, --name FAMILY     the font's family name
+              --style NAME      its style name (Regular)
+              --source NAME     how the glyphs are found (sheet): {{Sources()}}
+              --source-options S  that source's settings, KEY=VALUE,... (a list inside a value between ':')
+          -c, --chars SET,...   sheet: the characters the sheet was made from, when it does not name its sets itself
+              --chars-file F    sheet: the file of characters the sheet was made from, again for more
+              --times N         sheet: the --times it was made with (1)
+              --text FILE       the pages' text (UTF-8), for sources that need it: a page's text up to a line of ---, again
+                                for more files; one text for each page, in the pages' order
+              --confidence N    keep only glyphs the source is at least this sure of, 0 to 1 (0: all it gives)
+              --leave-out CHARS characters not to make, though found (their glyphs came out badly)
+              --maker NAME      how the font is made (traced)
+              --maker-options S  the maker's settings, KEY=VALUE,... (units, side-bearing, line-gap, space, alternates, ...)
+              --tracer NAME     how ink becomes outlines (contour), and --tracer-options S its settings
+              --dpi N           the resolution document pages without a scan are drawn at (300)
+              --password PW     the password of encrypted documents
+              --report FILE     what became of every page and character, as JSON
+              --proof FILE      an image: each glyph's ink from the page beside the font's glyph, and a text in the font
+              --proof-text T    the text the proof sets (the font's own characters unless given)
+              --pages DIR       each page as it was read (straightened), as images to look at
+
+        Shows its progress page by page (glyphs found, left out), then says for each reason how many characters were left
+        out and names them; the report lists every one with its cell.
+
+        Examples:
+          idrak data font-from scan-1.jpg scan-2.jpg --name "My Hand" -o my-hand.ttf --proof proof.png
+          idrak data font-from filled.pdf --name "My Hand" -o my-hand.woff --report report.json
+          idrak data font-from photos/ --name "My Hand" -o my-hand.ttf --source-options ink=coloured
+        """;
+
+    // The font writers' extensions, the tool's plug-in packages' among them.
+    private static IEnumerable<string> FontExtensions()
+    {
+        _ = FontMapSettings.FontFiles();                                       // registers the plug-in packages first
+        return FontWriters.Extensions;
+    }
+
+    private static string Sources() => string.Join("; ", GlyphSources.Names.Select(n => $"{n} ({GlyphSources.Get(n).Summary})"));
+
+    public override IReadOnlyCollection<string> ValueOptions { get; } =
+    [
+        "--out", "--name", "--style", "--source", "--source-options", "--chars", "--chars-file", "--times", "--text", "--confidence", "--leave-out", "--maker", "--maker-options", "--tracer",
+        "--tracer-options", "--dpi", "--password", "--report", "--proof", "--proof-text", "--pages",
+    ];
+
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-n"] = "--name", ["-c"] = "--chars" };
+
+    // A page as it was read.
+    private sealed record PageRead(string Name, FoundGlyphs Found, double Seconds);
+
+    public override int Run(CommandContext context)
+    {
+        if (context.Positional.Count == 0)
+        {
+            throw new UsageException("Give the written pages: images, PDFs or a folder of them.");
+        }
+
+        string output = context.Option("--out") ?? throw new UsageException("Give -o, --out FILE for the font (.ttf).");
+        string family = context.Option("--name") is { } given && given.Trim().Length > 0 ? given.Trim() : throw new UsageException("Give -n, --name FAMILY, the font's name.");
+        IFontMaker maker;
+        FontMakerSettings making;
+        IGlyphSource source;
+        GlyphSourceSettings finding;
+        IReadOnlyDictionary<string, string> tracing;
+        float least;
+        List<string>? texts;
+        try
+        {
+            _ = FontExtensions();
+            _ = FontWriters.For(output);
+            source = GlyphSources.Get(context.Option("--source") ?? GlyphSources.Sheet);
+            finding = source.Read(SourceOptions(context, source));
+            maker = FontMakers.Get(context.Option("--maker") ?? FontMakers.Traced);
+            making = maker.Read(new Dictionary<string, string>(PageOptions.Split(context.Option("--maker-options"))));
+            tracing = new Dictionary<string, string>(PageOptions.Split(context.Option("--tracer-options")));
+            var tracer = OutlineTracers.Get(context.Option("--tracer") ?? OutlineTracers.Contour);
+            _ = tracer.Read(tracing);
+            least = context.Option("--confidence") is { } text ? PageOptions.Number("--confidence", text, 0, 1) : 0;
+            texts = Texts(context.Options("--text"));
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException or NotRegisteredException)
+        {
+            throw new UsageException(e.Message);
+        }
+
+        var leaveOut = (context.Option("--leave-out") ?? "").EnumerateRunes().Where(r => !Rune.IsWhiteSpace(r)).Select(r => r.ToString()).ToHashSet(StringComparer.Ordinal);
+        using var pages = FontPages.Open(context.Positional, context.IntOption("--dpi", 300), context.Option("--password"));
+        if (texts is not null && texts.Count != pages.Count)
+        {
+            throw new UsageException($"--text holds {texts.Count} pages' text and {pages.Count} pages were given: one text for each page, a line of --- between them.");
+        }
+
+        var read = new List<PageRead>();
+        MadeFont font;
+        double makeSeconds;
+        using (var line = new ProgressLine(context, $"reading {source.Name} pages", pages.Count))
+        {
+            line.Detail = () => string.Create(CultureInfo.InvariantCulture, $"{read.Sum(p => p.Found.Glyphs.Count):N0} glyphs found, {read.Sum(p => p.Found.LeftOut.Count):N0} left out");
+            for (int i = 0; i < pages.Count; i++)
+            {
+                context.Cancellation.ThrowIfCancellationRequested();
+                long start = Stopwatch.GetTimestamp();
+                read.Add(new PageRead(pages.Name(i), Kept(Find(source, finding, pages, i, texts?[i]), least, leaveOut), Stopwatch.GetElapsedTime(start).TotalSeconds));
+                line.Advance();
+            }
+
+            // A sheet's pages in their own order, whichever way they were given; pages without a number stay as given.
+            read = [.. read.OrderBy(p => p.Found.Page ?? int.MaxValue)];
+            Save(context, read);
+            var found = new FoundGlyphs([.. read.SelectMany(p => p.Found.Glyphs)], [.. read.SelectMany(p => p.Found.LeftOut)]);
+            if (found.Glyphs.Count == 0)
+            {
+                line.Clear();
+                Report(context, read, null, 0, output);
+                throw new UsageException($"No glyph was found. {string.Join(" ", read.Select(p => $"{p.Name}: {Said(p.Found)}."))}");
+            }
+
+            making = Joined(found, maker, making);
+            line.NextStage(string.Create(CultureInfo.InvariantCulture, $"making {family} of {found.Glyphs.Count:N0} glyphs"), null, ProgressUnit.Items);
+            long making0 = Stopwatch.GetTimestamp();
+            try
+            {
+                font = maker.Make(new FontMakerRequest(found, family, making) { Style = context.Option("--style"), Tracer = context.Option("--tracer") ?? OutlineTracers.Contour, TracerOptions = tracing });
+                makeSeconds = Stopwatch.GetElapsedTime(making0).TotalSeconds;
+                FontWriters.Save(font.Face, output);
+                if (context.Option("--proof") is { } proof)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(proof))!);
+                    ImageEncoders.Save(proof, FontProof.Draw(font, found.Glyphs, context.Option("--proof-text")));
+                }
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
+            {
+                throw new UsageException(e.Message);
+            }
+
+            line.Finish();
+        }
+
+        Tell(context, read, font, output);
+        Report(context, read, font, makeSeconds, output);
+        return ExitCodes.Ok;
+    }
+
+    // A ligature written in a joining form (two joined letters that always make one shape) is no ornament a text may turn
+    // off: such ligatures go under the feature every shaper applies, unless --maker-options says otherwise.
+    private static FontMakerSettings Joined(FoundGlyphs found, IFontMaker maker, FontMakerSettings making)
+    {
+        const string Feature = "ligature-feature";
+        return !maker.Keys.Contains(Feature) || making.Options.ContainsKey(Feature) || !found.Glyphs.Any(g => g.Form is not null && g.Text.EnumerateRunes().Skip(1).Any()) ? making
+            : maker.Read(new Dictionary<string, string>(making.Options, StringComparer.OrdinalIgnoreCase) { [Feature] = "rlig" });
+    }
+
+    // The source's settings: its own list, with the characters given by their own options and the straightened page when it is wanted.
+    private static Dictionary<string, string> SourceOptions(CommandContext context, IGlyphSource source)
+    {
+        var options = new Dictionary<string, string>(PageOptions.Split(context.Option("--source-options")), StringComparer.OrdinalIgnoreCase);
+        foreach (string key in (ReadOnlySpan<string>)["chars", "chars-file", "times"])
+        {
+            var values = context.Options("--" + key);
+            if (values.Count > 0)
+            {
+                options[key] = source.Keys.Contains(key) ? key == "times" ? values[^1] : string.Join(key == "chars" ? ':' : '|', values) : throw new UsageException($"--{key} is for a source with a list of characters; the source {source.Name} takes none (its settings: {string.Join(", ", source.Keys)}).");
+            }
+        }
+
+        if (context.Option("--pages") is not null && source.Keys.Contains("straightened"))
+        {
+            options["straightened"] = "on";
+        }
+
+        return options;
+    }
+
+    // The pages' texts: the files' parts between lines of ---.
+    private static List<string>? Texts(IReadOnlyList<string> files)
+    {
+        if (files.Count == 0)
+        {
+            return null;
+        }
+
+        var texts = new List<string>();
+        foreach (string file in files)
+        {
+            var part = new StringBuilder();
+            foreach (string line in File.ReadLines(file, Encoding.UTF8))
+            {
+                if (line.Trim() == "---")
+                {
+                    texts.Add(part.ToString());
+                    part.Clear();
+                    continue;
+                }
+
+                part.Append(line).Append('\n');
+            }
+
+            if (!string.IsNullOrWhiteSpace(part.ToString()))
+            {
+                texts.Add(part.ToString());
+            }
+        }
+
+        return texts;
+    }
+
+    private static FoundGlyphs Find(IGlyphSource source, GlyphSourceSettings settings, FontPages pages, int index, string? text)
+    {
+        try
+        {
+            return source.Find(new GlyphSourceRequest(pages.Read(index), text, settings));
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            throw new UsageException($"{pages.Name(index)}: {e.Message}");
+        }
+    }
+
+    // The glyphs sure enough and wanted, the others among the left out.
+    private static FoundGlyphs Kept(FoundGlyphs found, float least, HashSet<string> leaveOut)
+    {
+        string? Why(LabelledGlyph g) => leaveOut.Contains(g.Text) ? "--leave-out names it"
+            : g.Confidence < least ? string.Create(CultureInfo.InvariantCulture, $"sure to {g.Confidence:0.00}, under --confidence {least:0.##}{(g.Doubt is null ? "" : ": " + g.Doubt)}") : null;
+        var dropped = found.Glyphs.Where(g => Why(g) is not null).ToHashSet();
+        return dropped.Count == 0 ? found
+            : found with { Glyphs = [.. found.Glyphs.Where(g => !dropped.Contains(g))], LeftOut = [.. found.LeftOut, .. dropped.Select(g => new GlyphLeftOut(g.Text, g.Form, Why(g)!))] };
+    }
+
+    // --pages: each page as the source straightened it.
+    private static void Save(CommandContext context, List<PageRead> read)
+    {
+        if (context.Option("--pages") is not { } folder)
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(folder);
+        for (int i = 0; i < read.Count; i++)
+        {
+            if (read[i].Found.Straightened is { } page)
+            {
+                ImageEncoders.Save(Path.Combine(folder, string.Create(CultureInfo.InvariantCulture, $"page-{i + 1}.png")), page);
+            }
+        }
+    }
+
+    private static string Said(FoundGlyphs found) => found.Notes.Count > 0 ? string.Join("; ", found.Notes) : string.Create(CultureInfo.InvariantCulture, $"{found.Glyphs.Count} glyphs, {found.LeftOut.Count} left out");
+
+    // What the user reads: each page, what was left out by its reason, the doubts, and the font.
+    private static void Tell(CommandContext context, List<PageRead> read, MadeFont font, string output)
+    {
+        foreach (var page in read)
+        {
+            string number = page.Found.Page is { } n ? string.Create(CultureInfo.InvariantCulture, $" (page {n}{(page.Found.Pages is { } of ? $" of {of}" : "")})") : "";
+            string notes = page.Found.Notes.Count > 0 ? "; " + string.Join("; ", page.Found.Notes) : "";
+            context.Write(string.Create(CultureInfo.InvariantCulture, $"{page.Name}{number}: {page.Found.Glyphs.Count:N0} glyphs, {page.Found.LeftOut.Count:N0} left out in {page.Seconds:0.00} s{notes}"));
+        }
+
+        foreach (string note in Missing(read))
+        {
+            context.Write(note);
+        }
+
+        var have = read.SelectMany(p => p.Found.Glyphs).Select(g => (g.Text, g.Form)).ToHashSet();
+        foreach (var reason in font.LeftOut.GroupBy(l => Reason(l.Reason)))
+        {
+            var names = reason.Select(l => l.Text + (l.Form is null ? "" : $" {l.Form}")).Distinct(StringComparer.Ordinal).ToList();
+            context.Write(string.Create(CultureInfo.InvariantCulture, $"left out, {reason.Key}: {reason.Count():N0}: {string.Join(", ", names.Take(24))}{(names.Count > 24 ? ", ..." : "")}"));
+        }
+
+        foreach (var doubt in read.SelectMany(p => p.Found.Glyphs).Where(g => g.Doubt is not null).GroupBy(g => Reason(g.Doubt!)))
+        {
+            context.Write(string.Create(CultureInfo.InvariantCulture, $"doubtful, {doubt.Key}: {string.Join(", ", doubt.Select(g => g.Text + (g.Form is null ? "" : $" {g.Form}")).Take(24))}"));
+        }
+
+        int none = font.LeftOut.Where(l => !have.Contains((l.Text, l.Form))).Select(l => (l.Text, l.Form)).Distinct().Count();
+        context.Write(string.Create(CultureInfo.InvariantCulture,
+            $"{font.Face.Family}: {font.Glyphs.Count:N0} glyphs of {font.Glyphs.Select(g => (g.Text, g.Form)).Distinct().Count():N0} characters and forms, {none:N0} without a glyph; {font.Metrics}; written to {output}"));
+    }
+
+    // A reason without the place in brackets a source adds to it, so equal reasons count together.
+    private static string Reason(string reason) => reason.EndsWith(')') && reason.LastIndexOf(" (", StringComparison.Ordinal) is > 0 and var at ? reason[..at] : reason;
+
+    // The numbered pages that are not there, and those given more than once.
+    private static IEnumerable<string> Missing(List<PageRead> read)
+    {
+        var numbered = read.Where(p => p.Found.Page is not null).GroupBy(p => p.Found.Page!.Value).ToDictionary(g => g.Key, g => g.Count());
+        int pages = read.Max(p => p.Found.Pages ?? 0);
+        var missing = Enumerable.Range(1, pages).Where(p => !numbered.ContainsKey(p)).ToList();
+        if (missing.Count > 0)
+        {
+            yield return string.Create(CultureInfo.InvariantCulture, $"page{(missing.Count == 1 ? "" : "s")} {string.Join(", ", missing)} of {pages} not among the pages given: the characters asked for there are not in the font");
+        }
+
+        foreach (var (page, count) in numbered.Where(p => p.Value > 1).OrderBy(p => p.Key))
+        {
+            yield return string.Create(CultureInfo.InvariantCulture, $"page {page} was read {count} times: its further copies became alternates");
+        }
+    }
+
+    private static JsonObject Item(string text, string? form)
+    {
+        var item = new JsonObject { ["text"] = text, ["codes"] = string.Join(' ', text.EnumerateRunes().Select(r => $"U+{r.Value:X4}")) };
+        if (form is not null)
+        {
+            item["form"] = form;
+        }
+
+        return item;
+    }
+
+    // The report: the pages, each glyph and each character left out, and the font's metrics (null when none was made).
+    private static void Report(CommandContext context, List<PageRead> read, MadeFont? font, double makeSeconds, string output)
+    {
+        static JsonArray Left(IEnumerable<GlyphLeftOut> left) => new([.. left.Select(l =>
+        {
+            var item = Item(l.Text, l.Form);
+            item["reason"] = l.Reason;
+            return (JsonNode)item;
+        })]);
+        static JsonArray Box(PixelBox b) => new(b.X, b.Y, b.Width, b.Height);
+        var report = new JsonObject
+        {
+            ["pages"] = new JsonArray([.. read.Select(p => (JsonNode)new JsonObject
+            {
+                ["file"] = p.Name, ["page"] = p.Found.Page, ["pages"] = p.Found.Pages, ["seconds"] = Math.Round(p.Seconds, 3), ["notes"] = new JsonArray([.. p.Found.Notes.Select(n => (JsonNode)n)]),
+                ["glyphs"] = new JsonArray([.. p.Found.Glyphs.Select(g =>
+                {
+                    var item = Item(g.Text, g.Form);
+                    (item["box"], item["baseline"], item["size"], item["confidence"]) = (Box(g.Box), Math.Round(g.Baseline, 2), Math.Round(g.Size, 2), Math.Round(g.Confidence, 3));
+                    if (g.Doubt is { } doubt)
+                    {
+                        item["doubt"] = doubt;
+                    }
+
+                    return (JsonNode)item;
+                })]),
+                ["leftOut"] = Left(p.Found.LeftOut),
+            })]),
+            ["missing"] = new JsonArray([.. Missing(read).Select(m => (JsonNode)m)]),
+        };
+        if (font is not null)
+        {
+            var m = font.Metrics;
+            report["font"] = new JsonObject
+            {
+                ["file"] = output, ["family"] = font.Face.Family, ["glyphs"] = font.Glyphs.Count, ["seconds"] = Math.Round(makeSeconds, 3), ["measured"] = m.Measured,
+                ["metrics"] = new JsonObject
+                {
+                    ["unitsPerEm"] = m.UnitsPerEm, ["ascender"] = m.Ascender, ["descender"] = m.Descender, ["lineGap"] = m.LineGap, ["xHeight"] = m.XHeight, ["capHeight"] = m.CapHeight, ["pen"] = m.Pen,
+                    ["sideBearing"] = m.SideBearing, ["space"] = m.Space,
+                },
+                ["leftOut"] = Left(font.LeftOut),
+            };
+        }
+
+        if (context.Option("--report") is { } file)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
+            File.WriteAllText(file, report.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n");
+        }
+
+        context.WriteJson(report);
+    }
+}

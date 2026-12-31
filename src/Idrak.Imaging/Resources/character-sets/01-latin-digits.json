@@ -1,0 +1,7 @@
+{
+  "name": "latin-digits",
+  "code": 1,
+  "summary": "the digits 0 to 9",
+  "notes": { "0": "zero", "1": "one" },
+  "groups": [{ "characters": ["U+0030..U+0039"] }]
+}
