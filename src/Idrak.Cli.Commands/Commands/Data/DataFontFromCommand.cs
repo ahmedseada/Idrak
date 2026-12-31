@@ -32,7 +32,7 @@ internal sealed class DataFontFromCommand : Command
 
         Options:
           -o, --out FILE        the font: its extension picks the writer ({{string.Join(", ", FontExtensions())}})
-          -n, --name FAMILY     the font's family name
+              --name FAMILY     the font's family name
               --style NAME      its style name (Regular)
               --source NAME     how the glyphs are found (sheet): {{Sources()}}
               --source-options S  that source's settings, KEY=VALUE,... (a list inside a value between ':')
@@ -72,7 +72,7 @@ internal sealed class DataFontFromCommand : Command
           idrak data font-from photos/ --name "My Hand" -o my-hand.ttf --source-options ink=coloured
           idrak data font-from page-1.jpg page-2.jpg page-2-again.jpg --name "My Hand" -o my-hand.ttf
           idrak data font-from table.png --source cells --text table.txt --name "My Digits" -o my-digits.ttf
-          idrak data font-from letter.png --source words --text letter.txt --reference amiri.ttf -n "My Hand" -o my-hand.ttf
+          idrak data font-from letter.png --source words --text letter.txt --reference amiri.ttf --name "My Hand" -o my-hand.ttf
         """;
 
     // The font writers' extensions, the tool's plug-in packages' among them.
@@ -90,7 +90,7 @@ internal sealed class DataFontFromCommand : Command
         "--tracer-options", "--dpi", "--password", "--report", "--proof", "--proof-text", "--pages",
     ];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-n"] = "--name", ["-c"] = "--chars" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-c"] = "--chars" };
 
     // A page as it was read.
     private sealed record PageRead(string Name, FoundGlyphs Found, double Seconds);
