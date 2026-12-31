@@ -19,7 +19,8 @@ namespace Idrak.Abstraction.Data;
 /// <c>jpeg</c>; and scan degradations for pages made to look scanned (Idrak.Imaging): <c>rotate</c>, <c>perspective</c>,
 /// <c>noise</c>, <c>speckle</c>, <c>dropout</c>, <c>fade</c>, <c>tint</c>, <c>stain</c>, <c>lowres</c>, <c>bleed</c>, and what
 /// happens to a paper: <c>wrinkle</c>, <c>fold</c>, <c>smudge</c>, <c>blot</c>, <c>strike</c>, <c>underline</c>, <c>cross</c>, <c>scribble</c>,
-/// <c>highlight</c>, <c>tear</c>, <c>holes</c>, <c>scratch</c>, <c>shadow</c>, <c>streak</c>, <c>light</c>, <c>curl</c> (mixed by
+/// <c>highlight</c>, <c>tear</c>, <c>holes</c>, <c>scratch</c>, <c>shadow</c>, <c>streak</c>, <c>light</c>, <c>curl</c>, and to its
+/// letters: <c>ink-weight</c>, <c>stretch</c>, <c>glyph-ink</c>, <c>glyph-jitter</c>, <c>dot-loss</c>, <c>char-loss</c> (mixed by
 /// <see cref="ScanProfiles"/>). Each describes its inputs (<see cref="Parameters"/>), so a program can offer them without knowing the
 /// transform. A transform knows nothing of
 /// models: a fine-tune that wants its scans prepared a certain way is given a pipeline by the application.

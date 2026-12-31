@@ -103,7 +103,54 @@ internal sealed class SyntheticDocuments : IDisposable
         }
 
         target.Image(image, new DocumentBox(0, 0, width, height), DocumentImageEncoding.Auto);
-        vectors.WriteText(target, scale * image.Width / Math.Max(1, page.Drawn.Width), page.Drawn.X, page.Drawn.Y, DocumentTextMode.Hidden);
+        float across = (float)image.Width / Math.Max(1, page.Drawn.Width), down = (float)image.Height / Math.Max(1, page.Drawn.Height);
+        bool alike = MathF.Abs(across * page.Drawn.Height - image.Height) <= 1f;   // both ways the same, to the pixel sizes are rounded to
+        vectors.WriteText(alike ? target : new WidenedPage(target, across / down), scale * (alike ? across : down), page.Drawn.X, page.Drawn.Y, DocumentTextMode.Hidden);
+    }
+
+    // A page whose text is written wider or narrower than it is tall, by `factor`: a page drawn, then changed in width
+    // alone (the look "stretch"), has its text where its image shows it.
+    private sealed class WidenedPage(IDocumentPageBuilder page, float factor) : IDocumentPageBuilder
+    {
+        public int Index => page.Index;
+
+        public float Width => page.Width;
+
+        public float Height => page.Height;
+
+        public void Image(ImageData image, DocumentBox box, DocumentImageEncoding encoding) => page.Image(image, box, encoding);
+
+        public void Path(DocumentPath path) => page.Path(path);
+
+        public void Glyphs(IFontFace face, float size, ReadOnlySpan<DocumentGlyph> glyphs, string text, DocumentTextMode mode, DocumentColour colour) =>
+            Glyphs(face, glyphs, [new DocumentMatrix(size, 0f, 0f, -size, 0f, 0f)], text, mode, colour);
+
+        public void Glyphs(IFontFace face, ReadOnlySpan<DocumentGlyph> glyphs, ReadOnlySpan<DocumentMatrix> matrices, string text, DocumentTextMode mode, DocumentColour colour)
+        {
+            var widened = new DocumentGlyph[glyphs.Length];
+            for (int i = 0; i < widened.Length; i++)
+            {
+                widened[i] = glyphs[i] with { X = glyphs[i].X * factor, Advance = glyphs[i].Advance * factor };
+            }
+
+            var maps = new DocumentMatrix[matrices.Length];
+            for (int i = 0; i < maps.Length; i++)
+            {
+                maps[i] = matrices[i] with { A = matrices[i].A * factor, C = matrices[i].C * factor };
+            }
+
+            page.Glyphs(face, widened, maps, text, mode, colour);
+        }
+
+        public void Save() => page.Save();
+
+        public void Restore() => page.Restore();
+
+        public void Clip(DocumentPath path) => page.Clip(path);
+
+        public void AddAnnotation(DocumentAnnotation annotation) => page.AddAnnotation(annotation);
+
+        public void AddLink(DocumentLink link) => page.AddLink(link);
     }
 
     /// <summary>Finishes the open document (the last one, holding what was left).</summary>

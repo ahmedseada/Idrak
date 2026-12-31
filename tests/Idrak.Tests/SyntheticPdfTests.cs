@@ -20,6 +20,7 @@ internal abstract partial class DesktopTests
     private static readonly (string Name, Action<Device> Run)[] SyntheticPdfGroup =
     [
         ("synthetic data pdf: --format pdf on letter, plain and shapes pages and two seeds: a page each its pixels at the dpi in points, its image stored as Auto chose and decoding to the page's pixels (exact, or the JPEG codec's round trip), the label's text hidden over the lines as drawn (its glyphs read back in order where they were written, each run inside the box it was drawn in within a pixel, a page cut to its parts placed by the cut, the text where the ink is on a page with no look), the text the label's; every record's document and page open with the library's reader", SyntheticPdfScanned),
+        ("synthetic data pdf: a look that changes the width alone (stretch, narrower and wider): the hidden text stands on the ink of the page's image, its glyphs widened with it, and reads as the label", SyntheticPdfStretched),
         ("synthetic data pdf: --format pdf-vector on letter, plain and shapes pages with emblems and stamps: no look; every glyph written (the label's and the ornaments' turned onto their paths) read back in order with its text, its fonts embedded as subsets; the label's text read back in reading order, the emblems' and stamps' words beside it; the page drawn by the library's drawer close to the page drawn before its look", SyntheticPdfVector),
         ("synthetic data pdf: several pages a document (pages per document): files named after their first page, pages in order, each record's page index; the same seed writes the same bytes twice, on one worker or many and into a zip; another seed other bytes", SyntheticPdfFiles),
         ("synthetic data pdf: memory does not grow with the page count: three hundred pages into one document, sampled per page after a full collection, scan-like and vector, with the time and allocation a page, cold and warm", SyntheticPdfMemory),
@@ -144,6 +145,63 @@ internal abstract partial class DesktopTests
             }
 
             Check(problems.Count == 0 && pages == 12 && cut > 0 && jpeg > 0, $"{pages} pages ({cut} cut, {jpeg} JPEG, {exact} exact):\n  " + string.Join("\n  ", problems.Take(20)));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static void SyntheticPdfStretched(Device device)
+    {
+        _ = device;
+        string folder = SyntheticFolder("pdf-stretch");
+        try
+        {
+            string input = PdfSynthInput(folder);
+            var problems = new List<string>();
+            int pages = 0, runs = 0;
+            foreach (string look in (string[])["stretch=0.8", "stretch=1.3"])
+            {
+                var options = PdfSynthOptions(folder, SyntheticPageOutput.ScannedDocuments) with { Scans = [look] };
+                var result = SyntheticPages.Write(input, Path.Combine(folder, look.Replace('=', '-'), "pages.jsonl"), options);
+                foreach (var (record, variant, file, index, _, about) in PdfSynthRecords(result))
+                {
+                    pages++;
+                    string where = $"{look} record {record}-{variant} ({about["layout"]})";
+                    var made = SyntheticPages.Make(PdfSynthAnswer(input, record), options, record, variant);
+                    using var document = DocumentFormats.Open(file, PdfSynthContent);
+                    var page = document.ReadPage(index, DocumentParts.All);
+                    float scale = 72f / options.Dpi, across = (float)made.Image.Width / made.Drawn.Width;
+                    var capture = new PdfSynthCapture();
+                    made.Vectors!.WriteText(capture, scale, made.Drawn.X, made.Drawn.Y, DocumentTextMode.Hidden);
+                    var hidden = page.Runs.Where(r => r.Hidden).ToList();
+                    var expected = capture.Runs.SelectMany(r => r.Glyphs).ToList();
+                    var got = hidden.SelectMany(r => r.Glyphs.ToArray()).ToList();
+                    if (got.Count != expected.Count || got.Zip(expected).Any(p => p.First.Glyph != p.Second.Glyph || MathF.Abs(p.First.X - p.Second.X * across) > 0.02f || MathF.Abs(p.First.Y - p.Second.Y) > 0.02f))
+                    {
+                        problems.Add($"{where}: {got.Count} glyphs of {expected.Count}, not each at its width's place");
+                    }
+
+                    if (Regex.Replace(string.Concat(hidden.Select(r => r.Text)), @"\s+", "") != Regex.Replace(made.Text, @"\s+", ""))
+                    {
+                        problems.Add($"{where}: the hidden text is not the label");
+                    }
+
+                    var image = SyntheticPages.EightBit(made.Image);
+                    foreach (var run in hidden.Where(r => r.Text.Trim().Length > 0))
+                    {
+                        runs++;
+                        if (PdfSynthInk(image, run.Box, scale, 0.75f) is { } paper)   // a thin stroke made narrower is paler
+                        {
+                            problems.Add($"{where}: no ink under '{run.Text}' at {run.Box} ({paper:F2})");
+                            break;
+                        }
+                    }
+                }
+            }
+
+            Check(problems.Count == 0 && pages == 12 && runs > 50, $"{pages} pages, {runs} runs:\n  " + string.Join("\n  ", problems.Take(20)));
         }
         finally
         {
@@ -491,7 +549,7 @@ internal abstract partial class DesktopTests
 
     // Null when the darkest pixel under the middle of `box` (points; the page's pixels at `scale` points a pixel) is ink,
     // else that darkest value.
-    private static float? PdfSynthInk(ImageData image, DocumentBox box, float scale)
+    private static float? PdfSynthInk(ImageData image, DocumentBox box, float scale, float ink = 0.5f)
     {
         int x0 = Math.Clamp((int)(box.X / scale), 0, image.Width - 1), x1 = Math.Clamp((int)MathF.Ceiling(box.Right / scale), x0 + 1, image.Width);
         int y0 = Math.Clamp((int)((box.Y + box.Height * 0.25f) / scale), 0, image.Height - 1), y1 = Math.Clamp((int)MathF.Ceiling((box.Bottom - box.Height * 0.25f) / scale), y0 + 1, image.Height);
@@ -505,7 +563,7 @@ internal abstract partial class DesktopTests
             }
         }
 
-        return darkest < 0.5f ? null : darkest;
+        return darkest < ink ? null : darkest;
     }
 
     // A page builder that keeps the text runs it is given (their faces, sizes, glyphs, matrices and text) and counts the rest.

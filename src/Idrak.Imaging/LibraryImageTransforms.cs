@@ -148,7 +148,7 @@ internal static class LibraryImageTransforms
         return n;
     }
 
-    private static ImageResampling Resampling(ImageTransformStep step) => step.Option("resample", "lanczos")!.ToLowerInvariant() switch
+    internal static ImageResampling Resampling(ImageTransformStep step) => step.Option("resample", "lanczos")!.ToLowerInvariant() switch
     {
         "lanczos" or "antialias" or "1" => ImageResampling.Lanczos,
         "bilinear" or "linear" or "2" => ImageResampling.Bilinear,
@@ -208,7 +208,7 @@ internal static class LibraryImageTransforms
         return image is null ? null! : PillowImageOps.JpegRoundTrip(image, quality, subsampling);
     }
 
-    private static readonly ImageTransformParameter ResampleInput = new("resample", "Resampling", ImageTransformInput.Choice)
+    internal static readonly ImageTransformParameter ResampleInput = new("resample", "Resampling", ImageTransformInput.Choice)
     {
         Choices = ["lanczos", "bicubic", "bilinear", "box", "hamming"], Optional = true,
     };

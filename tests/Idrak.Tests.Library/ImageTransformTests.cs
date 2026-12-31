@@ -303,6 +303,7 @@ internal abstract partial class Tests
         [
             "grayscale", "max_width", "max_height", "scale", "pad", "contrast", "brightness", "sharpness", "autocontrast", "equalize", "gamma", "blur",
             "unsharp", "median", "min_filter", "max_filter", "binarize", "invert", "jpeg",
+            "ink-weight", "stretch", "glyph-ink", "glyph-jitter", "dot-loss", "char-loss",
         ];
         Check(library.All(n => ImageTransforms.Origin(n) == Overrides.Library && ImageTransforms.Default(n) is not null), $"library defaults: {string.Join(", ", ImageTransforms.Names)}");
         foreach (string name in library)

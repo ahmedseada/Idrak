@@ -81,6 +81,7 @@ internal static class ScanTransforms
         }
 
         PaperTransforms.RegisterDefaults();   // what happens to a paper: handled, marked, damaged, scanned
+        InkTransforms.RegisterDefaults();     // what happens to the letters: weight, width, uneven ink, off their line, lost
     }
 
     /// <summary>The library's scan profiles (<see cref="ScanProfiles"/>).</summary>
