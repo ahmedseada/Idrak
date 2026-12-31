@@ -86,7 +86,7 @@ public sealed record BoxMatchRequest(ReadOnlyMemory<float> Quality, int Predicti
 
 /// <summary>A box matcher's answer for one image (<see cref="IBoxMatcher.Assign"/>).</summary>
 /// <param name="Matches">For each prediction the index of its truth, <see cref="BoxMatchers.Negative"/> or <see cref="BoxMatchers.Ignored"/>.</param>
-/// <param name="Targets">What each matched prediction's confidence learns, in [0, 1] (0 where nothing is matched); null: 1 for each.</param>
+/// <param name="Targets">What each matched prediction's objectness learns, in [0, 1] (0 where nothing is matched); null: 1 for each. A head without an objectness learns the classes of its matches with 1.</param>
 public sealed record BoxAssignment(int[] Matches, float[]? Targets = null);
 
 /// <summary>

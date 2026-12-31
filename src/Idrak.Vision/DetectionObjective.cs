@@ -24,28 +24,41 @@ public enum DetectionMatchBoxes
     Anchors,
 }
 
-/// <summary>What the objectness term's sum is divided by (<see cref="DetectionObjectiveOptions.ObjectnessBalance"/>).</summary>
+/// <summary>
+/// What the objectness term's sum is divided by (<see cref="DetectionObjectiveOptions.ObjectnessBalance"/>); of a head without
+/// one, <see cref="Separate"/> divides the class term, which then scores the background, and the others leave it to the matched.
+/// </summary>
 public enum ObjectnessBalance
 {
     /// <summary>The candidates scored, matched and background: a gentle pull, the confidences rising slowly when an image has thousands of candidates.</summary>
     Candidates,
 
-    /// <summary>The matched candidates, as the box and class terms.</summary>
+    /// <summary>The matched candidates, as the box and class terms: the background pulls with its whole number, which can keep a small network from starting.</summary>
     Matched,
+
+    /// <summary>
+    /// Each side by its own number, the matched candidates' part by the matched and the background's by all candidates: an object
+    /// pulls as much as in the box and class terms however many candidates an image has, so large faint objects are kept too.
+    /// </summary>
+    Separate,
+
+    /// <summary>What suits the matcher: <see cref="Separate"/> for one that reads the scores ("task-aligned"), <see cref="Candidates"/> for the others.</summary>
+    Auto,
 }
 
 /// <summary>How <see cref="DetectionObjective"/> matches and scores a detector's candidates; every name is a registry's.</summary>
 public sealed record DetectionObjectiveOptions
 {
     /// <summary>
-    /// The <see cref="BoxMatchers"/> entry that assigns candidates to true objects (default "iou-threshold", which reads the
-    /// IoU). With thousands of candidates an image and no anchors, that one gives the large objects most of them and small ones
-    /// few or none: "top-k" and "task-aligned" give each object the same number. "hungarian" reads the set-prediction quality,
-    /// <see cref="BoxMatching.SetPredictionQuality"/>.
+    /// The <see cref="BoxMatchers"/> entry that assigns candidates to true objects. The default, "task-aligned", gives each
+    /// object, small or large, the same number of its best candidates, for any head: with or without an objectness or anchors.
+    /// "iou-threshold" (the default before) gives an object every candidate that overlaps it enough: with thousands of candidates
+    /// an image and no anchors, the large objects take most of them and small ones few or none. "top-k" gives each its nearest,
+    /// "hungarian" one, by the set-prediction quality (<see cref="BoxMatching.SetPredictionQuality"/>).
     /// </summary>
-    public string Matcher { get; init; } = BoxMatchers.Threshold;
+    public string Matcher { get; init; } = BoxMatchers.TaskAligned;
 
-    /// <summary>The matcher's settings (default: thresholds 0.5 and 0.4, every truth keeping its best candidates; 10 candidates a truth for the matchers by count).</summary>
+    /// <summary>The matcher's settings (default: 10 candidates a truth for the matchers by count; for "iou-threshold" 0.5 and 0.4, every truth keeping its best candidates).</summary>
     public BoxMatchOptions Match { get; init; } = new() { AllowLowQuality = true };
 
     /// <summary>Which boxes the matcher compares with the true ones (default <see cref="DetectionMatchBoxes.Auto"/>: what suits the matcher).</summary>
@@ -69,8 +82,8 @@ public sealed record DetectionObjectiveOptions
     /// <summary>The weight of the objectness term, when the head has one (default 1).</summary>
     public float ObjectnessWeight { get; init; } = 1f;
 
-    /// <summary>What the objectness term is divided by (default <see cref="ObjectnessBalance.Candidates"/>).</summary>
-    public ObjectnessBalance ObjectnessBalance { get; init; } = ObjectnessBalance.Candidates;
+    /// <summary>What the objectness term is divided by (default <see cref="ObjectnessBalance.Auto"/>: what suits the matcher).</summary>
+    public ObjectnessBalance ObjectnessBalance { get; init; } = ObjectnessBalance.Auto;
 
     /// <summary>The objectness term's focal α, a matched candidate's share against a background one's 1 - α; below 0 (the default) both weigh 1.</summary>
     public float ObjectnessAlpha { get; init; } = -1f;
@@ -91,7 +104,8 @@ public sealed record DetectionObjectiveOptions
 /// candidates and divided by the matched count (at least 1). With an objectness logit the class loss reads the matched
 /// candidates only, and a binary cross-entropy (focal with <see cref="DetectionObjectiveOptions.ObjectnessGamma"/>) teaches the
 /// objectness (background 0, matched 1 or the matcher's own target), divided as <see cref="DetectionObjectiveOptions.ObjectnessBalance"/>
-/// says; without one, every candidate not ignored learns its class scores. Candidates the matcher ignores count nowhere.
+/// says; without one, every candidate not ignored learns its class scores, a match its class with 1. Candidates the matcher
+/// ignores count nowhere.
 /// </summary>
 public static class DetectionObjective
 {
@@ -172,9 +186,13 @@ public static class DetectionObjective
             : Total(VisionLosses.Get(options.BoxLoss).Compute(boxRows.EmbeddingLookup(picked), Tensor.From(boxTargets, [matched, 4], device), lossOptions), matched)
               * (options.BoxWeight / normalizer);
         var classLoss = VisionLosses.Get(options.ClassLoss);
+        float scored = Math.Max(1, rows - ignored);
+        bool separate = options.ObjectnessBalance == ObjectnessBalance.Separate
+            || options.ObjectnessBalance == ObjectnessBalance.Auto && (BoxMatchers.Get(options.Matcher).Reads & BoxMatchInputs.Scores) != 0;
         if (candidates.Objectness is not { } logits)
         {
-            return total + AllClasses(classLoss, classRows, assignments, labels, p, c, ignored, lossOptions) * (options.ClassWeight / normalizer);
+            return total + (separate ? AllClasses(classLoss, classRows, assignments, labels, p, c, ignored, lossOptions, scored / normalizer) * (options.ClassWeight / scored)
+                : AllClasses(classLoss, classRows, assignments, labels, p, c, ignored, lossOptions) * (options.ClassWeight / normalizer));
         }
 
         if (picked is null)
@@ -205,9 +223,14 @@ public static class DetectionObjective
             }
 
             var objectLoss = DetectionLosses.Focal(logits, Tensor.From(values, [n, p], device), options.ObjectnessAlpha, options.ObjectnessGamma, LossReduction.None);
-            if (ignored > 0)
+            if (separate || ignored > 0)
             {
                 values.Fill(1f);
+                foreach (int row in separate ? index : [])
+                {
+                    values[row] = scored / normalizer;                          // divided by `scored` below: 1 / the matched
+                }
+
                 for (int i = 0; i < n; i++)
                 {
                     var matches = assignments[i]?.Matches ?? [];
@@ -223,7 +246,7 @@ public static class DetectionObjective
                 objectLoss *= Tensor.From(values, [n, p], device);
             }
 
-            float over = options.ObjectnessBalance == ObjectnessBalance.Matched ? normalizer : Math.Max(1, rows - ignored);
+            float over = options.ObjectnessBalance == ObjectnessBalance.Matched ? normalizer : scored;
             return total + objectLoss.Sum() * (options.ObjectnessWeight / over);
         }
         finally
@@ -387,7 +410,7 @@ public static class DetectionObjective
     // The class loss of a head without an objectness: every candidate not ignored against its truth's class (one-hot, or the
     // matcher's target for it), the background against none.
     private static Tensor AllClasses(IVisionLoss loss, Tensor classRows, BoxAssignment?[] assignments, IReadOnlyList<IReadOnlyList<int>> labels, int p, int c, int ignored,
-        VisionLossOptions options)
+        VisionLossOptions options, float matchedWeight = 1f)
     {
         int kept = assignments.Length * p - ignored;
         if (kept == 0)
@@ -414,7 +437,7 @@ public static class DetectionObjective
 
                     if (m >= 0)
                     {
-                        targets[at * c + labels[i][m]] = assignment!.Targets?[k] ?? 1f;
+                        targets[at * c + labels[i][m]] = 1f;                    // not the matcher's own target: a focal loss learns little from a share of 1
                     }
 
                     if (index is not null)
@@ -427,7 +450,27 @@ public static class DetectionObjective
             }
 
             var logits = index is null ? classRows : classRows.EmbeddingLookup(Tensor.Indices(index, classRows.Device));
-            return Total(loss.Compute(logits, Tensor.From(targets, [kept, c], classRows.Device), options), kept);
+            var losses = loss.Compute(logits, Tensor.From(targets, [kept, c], classRows.Device), options);
+            if (matchedWeight != 1f && losses.Size % kept == 0)
+            {
+                var weights = rented.AsSpan(0, kept);
+                weights.Fill(1f);
+                for (int i = 0, at = 0; i < assignments.Length; i++)
+                {
+                    for (int k = 0; k < p; k++)
+                    {
+                        int m = assignments[i]?.Matches[k] ?? BoxMatchers.Negative;
+                        if (m != BoxMatchers.Ignored)
+                        {
+                            weights[at++] = m >= 0 ? matchedWeight : 1f;
+                        }
+                    }
+                }
+
+                losses = losses.Reshape(kept, losses.Size / kept).Sum(1) * Tensor.From(weights, [kept], classRows.Device);
+            }
+
+            return Total(losses, kept);
         }
         finally
         {

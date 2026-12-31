@@ -136,7 +136,7 @@ def main():
     kinds = ["threshold", "threshold_predicted", "top_k", "task_aligned", "task_aligned_free", "task_aligned_centers"]
     assignments = {k: [dict(zip(("matches", "targets"), assign(k, i))) for i in range(2)] for k in kinds}
 
-    def objective(kind, matched_balance=False, alpha=-1.0, gamma=0.0, weights=(1.0, 1.0, 1.0)):
+    def objective(kind, balance="candidates", alpha=-1.0, gamma=0.0, weights=(1.0, 1.0, 1.0), objectness_head=True):
         b, c, o = (x.clone().requires_grad_() for x in (predicted, logits, objectness))
         boxes, classes, target, used = [], [], torch.zeros(2, p), torch.ones(2, p)
         for i, a in enumerate(assignments[kind]):
@@ -151,10 +151,25 @@ def main():
         box = generalized_box_iou_loss(chosen, torch.stack([truths[i][m] for i, _, m in boxes]), reduction="sum", eps=1e-7) / n
         onehot = F.one_hot(torch.tensor([labels[i][m] for i, _, m in boxes]), CLASSES).float()
         cls = sigmoid_focal_loss(torch.stack([c[i, k] for i, k, _ in boxes]), onehot, alpha=0.25, gamma=2.0, reduction="sum") / n
-        obj = (sigmoid_focal_loss(o, target, alpha=alpha, gamma=gamma, reduction="none") * used).sum() / (n if matched_balance else max(1.0, float(used.sum())))
+        obj = (sigmoid_focal_loss(o, target, alpha=alpha, gamma=gamma, reduction="none") * used)
+        scored = max(1.0, float(used.sum()))
+        hit = torch.zeros(2, p)
+        for i, k, _ in boxes:
+            hit[i, k] = 1
+        if not objectness_head:                                                # every candidate learns its classes, a match its own with 1
+            aim = torch.zeros(2, p, CLASSES)
+            for i, k, m in boxes:
+                aim[i, k, labels[i][m]] = 1
+            each = sigmoid_focal_loss(c, aim, alpha=0.25, gamma=2.0, reduction="none").sum(-1) * used
+            cls = (each * hit).sum() / n + (each * (1 - hit)).sum() / (scored if balance == "separate" else n)
+            obj = 0 * o.sum()
+        elif balance == "separate":                                            # each side by its own number: the matched by the matched
+            obj = (obj * hit).sum() / n + (obj * (1 - hit)).sum() / scored
+        else:
+            obj = obj.sum() / (n if balance == "matched" else scored)
         loss = weights[0] * box + weights[1] * cls + weights[2] * obj
         loss.backward()
-        return {"matcher": kind, "matched_balance": matched_balance, "alpha": alpha, "gamma": gamma, "weights": list(weights), "loss": values(loss)[0],
+        return {"matcher": kind, "balance": balance, "objectness": objectness_head, "alpha": alpha, "gamma": gamma, "weights": list(weights), "loss": values(loss)[0],
                 "matched": len(boxes), "grad_boxes": values(b.grad), "grad_logits": values(c.grad), "grad_objectness": values(o.grad)}
 
     reference = {
@@ -162,7 +177,9 @@ def main():
         "classes": CLASSES, "anchors": values(anchors), "predicted": values(predicted), "logits": values(logits), "objectness": values(objectness),
         "truths": [values(t) for t in truths], "labels": labels, "iou": values(box_iou(anchors, truths[0])),
         "assignments": {k: [{"matches": a["matches"], "targets": None if a["targets"] is None else values(torch.tensor(a["targets"]))} for a in v] for k, v in assignments.items()},
-        "objectives": [objective("threshold"), objective("threshold_predicted"), objective("top_k", True, 0.25, 2.0, (2.0, 0.5, 1.5)), objective("task_aligned", True)],
+        "objectives": [objective("threshold"), objective("threshold_predicted"), objective("top_k", "matched", 0.25, 2.0, (2.0, 0.5, 1.5)),
+                       objective("task_aligned", "matched"), objective("task_aligned", "separate"), objective("threshold", "separate"),
+                       objective("task_aligned", "separate", objectness_head=False), objective("threshold", objectness_head=False)],
     }
     with open(os.path.join(OUT, "assignment.json"), "w", newline="\n") as f:
         f.write("{\n" + ",\n".join(f" {json.dumps(k)}: {json.dumps(reference[k], sort_keys=True, separators=(',', ':'))}" for k in sorted(reference)) + "\n}\n")

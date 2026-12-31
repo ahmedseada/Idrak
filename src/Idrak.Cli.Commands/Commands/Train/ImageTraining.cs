@@ -41,7 +41,7 @@ internal sealed record ImageRunOptions
     /// <summary>A VisionLosses name (or cross-entropy), or null for the task's default.</summary>
     public string? Loss { get; init; }
 
-    /// <summary>A BoxMatchers name, or null for iou-threshold.</summary>
+    /// <summary>A BoxMatchers name; null: the library's default, which the run then records (a run without one is from before task-aligned was it).</summary>
     public string? Matcher { get; init; }
 
     /// <summary>A VisionMetrics name (or accuracy), or null for the task's default.</summary>
@@ -323,6 +323,16 @@ internal static class ImageTraining
             throw new UsageException("--matcher is for detectors (it assigns candidates to true boxes).");
         }
 
+        // The rule in use, recorded with the run. A resumed run without one was started when iou-threshold was the default, and goes on with it.
+        string? matcherFrom = null;
+        if (task == ImageTask.Detection && matcherName is null)
+        {
+            (matcherName, matcherFrom) = resume is not null ? (BoxMatchers.Threshold, "the run names none: the default when it was started")
+                : ObjectiveSettings.ByThreshold(options.Objective) ? (BoxMatchers.Threshold, "whose settings --objective gives") : (new DetectionObjectiveOptions().Matcher, "the default");
+            options = options with { Matcher = matcherName };
+            settings = settings with { Image = options.ToJson() };
+        }
+
         string metricName = CheckName(options.Metric, "--metric", task == ImageTask.Classification ? [Accuracy] : VisionMetrics.Names)
                             ?? (task switch { ImageTask.Classification => Accuracy, ImageTask.Segmentation => "miou", _ => "coco" });
         var (scale, shift) = Normalization(family?.Preprocessor, channels);
@@ -344,7 +354,7 @@ internal static class ImageTraining
         DetectionDecoder? decoder = decoderName is null ? null : DetectionDecoders.Create(decoderName, decoderContext);
         var objective = ObjectiveSettings.Read(options.Objective, new DetectionObjectiveOptions
         {
-            Matcher = matcherName ?? new DetectionObjectiveOptions().Matcher, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width),
+            Matcher = matcherName ?? BoxMatchers.TaskAligned, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width),
         });
         string? bestBy = options.Best is null || options.Best.Equals("loss", StringComparison.OrdinalIgnoreCase) ? null : options.Best;
         if (bestBy is not null && evaluation is null)
@@ -455,12 +465,17 @@ internal static class ImageTraining
                       + (pipeline.Count > 0 ? $" · augment {string.Join(", ", pipeline.Select(a => a.Name))}" : "")
                       + (scale is null ? "" : " · the family's normalization"));
         context.Write($"Training  {network.ParameterCount:N0} parameters on {device} · {optimizerName} {settings.LearningRate.ToString("G", CultureInfo.InvariantCulture)} · batch {settings.Batch} · "
-                      + $"loss {lossName ?? (task == ImageTask.Detection ? "giou" : CrossEntropy)}{(task == ImageTask.Detection ? $" · matcher {objective.Matcher} · head {decoderName}" : "")} · "
+                      + $"loss {lossName ?? (task == ImageTask.Detection ? "giou" : CrossEntropy)}{(task == ImageTask.Detection ? $" · matcher {objective.Matcher}{(matcherFrom is null ? "" : $" ({matcherFrom})")} · head {decoderName}" : "")} · "
                       + $"{(scheduler is null ? "" : $"rate {options.Schedule ?? LearningRateSchedules.Constant} · ")}{(bestBy is null ? "" : $"best by {bestBy} · ")}"
                       + $"{(resume is null ? "" : $"from epoch {epochsDone + 1}, ")}up to {total} epochs");
 
         var started = new TrainingStarted(network.Name ?? options.Model ?? "network", optimizerName, device, total + epochsDone, train.Count, evaluation?.Count,
-            settings.Batch, trainLoader.BatchCount, network.ParameterCount, settings.LearningRate, ComputeResources.MaxCpuThreads);
+            settings.Batch, trainLoader.BatchCount, network.ParameterCount, settings.LearningRate, ComputeResources.MaxCpuThreads)
+        {
+            Settings = task != ImageTask.Detection ? null
+                : new Dictionary<string, string> { ["matcher"] = objective.Matcher, ["loss"] = objective.BoxLoss, ["decoder"] = decoderName!, ["objective"] = options.Objective ?? "" }
+                    .Where(s => s.Value.Length > 0).ToDictionary(),
+        };
         string log = Path.Combine(folder, "log.jsonl");
         var kept = resume is null ? null : RunLog.Read(log).Kept;                // what best.ikw holds already: a resumed run's epochs are to be better than it
         var writer = new RunLogWriter(log, started, epochsDone);
@@ -629,6 +644,7 @@ internal static class ImageTraining
             ["augment"] = options.Augment,
             ["decoder"] = decoderName,
             ["decoderSettings"] = decoderName is null ? null : decoderSettings.DeepClone(),
+            ["matcher"] = task == ImageTask.Detection ? objective.Matcher : null,
             ["model"] = options.Model,
         };
         File.WriteAllText(Path.Combine(folder, "training.json"), meta.ToJsonString(CommandContext.JsonOutput));

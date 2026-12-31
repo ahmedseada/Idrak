@@ -26,7 +26,11 @@ public readonly record struct TrainingStarted(
     int BatchesPerEpoch,
     long ParameterCount,
     float LearningRate,
-    int CpuThreads);
+    int CpuThreads)
+{
+    /// <summary>What else made the model, by name: the settings in use of a run that chooses some itself (a detector's matcher and losses); null when there is nothing to say.</summary>
+    public IReadOnlyDictionary<string, string>? Settings { get; init; }
+}
 
 /// <summary>Published after every optimizer step when <c>TelemetryLevel.Batches</c> is enabled.</summary>
 /// <param name="Epoch">1-based epoch number.</param>

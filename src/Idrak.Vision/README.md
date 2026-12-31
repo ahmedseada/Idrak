@@ -9,11 +9,12 @@ they build on (foreground extraction, connected components, non-maximum suppress
 Training detectors and segmenters: box losses (IoU, GIoU, DIoU, CIoU as one fused operation each way; L1 and smooth L1),
 the sigmoid focal loss and soft dice (`DetectionLosses`, `SegmentationLosses`, by name in `VisionLosses`); matching
 predictions to objects by IoU thresholds, by each object's best few candidates, by score and overlap together, or one to one
-by the Hungarian algorithm (`BoxMatching`, `BoxMatchers`), on a head's anchors or its predictions (`DetectionObjective`); COCO and
-Pascal VOC mean average precision and mean IoU (`CocoAveragePrecision`, `VocAveragePrecision`, `SegmentationMetrics`, by
-name in `VisionMetrics`); augmentations that move boxes and masks with the pixels (resized crop, rotation, affine, colour
-jitter, cutout, mosaic, mixup, resize; Idrak.Imaging's flip and shift; by name in `Augmentations`), and `AugmentedImageLoader`,
-which batches augmented samples on worker threads while the model trains.
+by the Hungarian algorithm (`BoxMatching`, `BoxMatchers`), on a head's anchors or its predictions (`DetectionObjective`,
+by score and overlap unless its options name another); COCO and Pascal VOC mean average precision and mean IoU
+(`CocoAveragePrecision`, `VocAveragePrecision`, `SegmentationMetrics`, by name in `VisionMetrics`); augmentations that move
+boxes and masks with the pixels (resized crop, rotation, affine, colour jitter, cutout, mosaic, mixup, resize;
+Idrak.Imaging's flip and shift; by name in `Augmentations`), and `AugmentedImageLoader`, which batches augmented samples on
+worker threads while the model trains.
 
 ## Layers
 

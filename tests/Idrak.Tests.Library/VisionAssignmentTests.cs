@@ -144,18 +144,65 @@ internal abstract partial class Tests
                 Matcher = kind switch { "top_k" => BoxMatchers.TopK, "task_aligned" => BoxMatchers.TaskAligned, _ => BoxMatchers.Threshold },
                 Match = new BoxMatchOptions { AllowLowQuality = true, Candidates = kind == "top_k" ? 5 : 6 },
                 MatchOn = kind switch { "threshold_predicted" => DetectionMatchBoxes.Predicted, "top_k" => DetectionMatchBoxes.Anchors, _ => DetectionMatchBoxes.Auto },
-                ObjectnessBalance = (bool)o["matched_balance"]! ? ObjectnessBalance.Matched : ObjectnessBalance.Candidates,
+                ObjectnessBalance = Enum.Parse<ObjectnessBalance>((string)o["balance"]!, ignoreCase: true),
                 ObjectnessAlpha = (float)o["alpha"]!, ObjectnessGamma = (float)o["gamma"]!, BoxWeight = weights[0], ClassWeight = weights[1], ObjectnessWeight = weights[2],
             };
             using var scope = new TensorScope();
             var candidates = Candidates(gradients: true);
+            candidates = (bool)o["objectness"]! ? candidates : new(candidates.Boxes, candidates.ClassLogits, null) { Anchors = anchors };
             var loss = DetectionObjective.Loss(candidates, truths, labels, options);
             float expected = (float)o["loss"]!;
             Check(MathF.Abs(loss.Item() - expected) <= 1e-5f * Math.Max(1, expected), $"{kind}: loss {loss.Item()}, PyTorch {expected}");
             loss.Backward();
             AssertClose(FloatArray(o["grad_boxes"]), candidates.Boxes.Grad!.ToArray(), 1e-5f, $"{kind}: the boxes' gradient");
             AssertClose(FloatArray(o["grad_logits"]), candidates.ClassLogits.Grad!.ToArray(), 1e-5f, $"{kind}: the class logits' gradient");
-            AssertClose(FloatArray(o["grad_objectness"]), candidates.Objectness!.Grad!.ToArray(), 1e-5f, $"{kind}: the objectness' gradient");
+            if (candidates.Objectness is { } scores)
+            {
+                AssertClose(FloatArray(o["grad_objectness"]), scores.Grad!.ToArray(), 1e-5f, $"{kind}: the objectness' gradient");
+            }
+        }
+
+        // The default matcher trains every kind of head: with and without an objectness and anchors, with few candidates or many,
+        // more objects than candidates, an image without any. The boxes, the scores and the objectness all get gradients.
+        var draw = new Random(4);
+        foreach (int count in new[] { 1, 3, 60 })
+        {
+            float[] Boxes() => [.. Enumerable.Range(0, count).SelectMany(_ => { float x = draw.Next(80), y = draw.Next(80); return new[] { x, y, x + draw.Next(4, 60), y + draw.Next(4, 60) }; })];
+            for (int kind = 0; kind < 4; kind++)
+            {
+                using var scope = new TensorScope();
+                float[] rest = (kind & 1) != 0 ? Boxes() : [];
+                var head = new DetectionCandidates(Tensor.From([.. Boxes(), .. Boxes()], [2, count, 4], device, requiresGrad: true),
+                    Tensor.From([.. Enumerable.Range(0, 2 * count * 3).Select(_ => draw.NextSingle() * 4 - 2)], [2, count, 3], device, requiresGrad: true),
+                    (kind & 2) != 0 ? Tensor.From([.. Enumerable.Range(0, 2 * count).Select(_ => draw.NextSingle() * 4 - 2)], [2, count], device, requiresGrad: true) : null) { Anchors = rest };
+                IReadOnlyList<IReadOnlyList<BoundingBox>> objects = [[.. Enumerable.Range(0, 5).Select(_ => new BoundingBox(draw.Next(90), draw.Next(90), draw.Next(3, 50), draw.Next(3, 50)))], []];
+                IReadOnlyList<IReadOnlyList<int>> kinds = [[0, 1, 2, 0, 1], []];
+                var learned = DetectionObjective.Loss(head, objects, kinds);
+                string which = $"{count} candidates{((kind & 1) != 0 ? ", anchors" : "")}{((kind & 2) != 0 ? ", objectness" : "")}";
+                Check(float.IsFinite(learned.Item()) && learned.Item() == DetectionObjective.Loss(head, objects, kinds, new() { Matcher = BoxMatchers.TaskAligned }).Item(), $"{which}: the default is task-aligned, {learned.Item()}");
+                learned.Backward();
+                foreach (var gradient in new[] { head.Boxes.Grad, head.ClassLogits.Grad, (kind & 2) != 0 ? head.Objectness!.Grad : head.Boxes.Grad })
+                {
+                    float[] values = gradient!.ToArray();
+                    Check(values.All(float.IsFinite) && values.Any(v => v != 0), $"{which}: an output learns nothing");
+                }
+            }
+        }
+
+        // A head without an objectness learns its matches' classes with 1, not with the shares the matcher gives an objectness.
+        using (var scope = new TensorScope())
+        {
+            var bare = new DetectionCandidates(Tensor.From(predicted, [2, p, 4], device), Tensor.From(logits, [2, p, classes], device), null) { Anchors = anchors };
+            BoxMatchers.Register(new RequestMatcher("test-whole", BoxMatchInputs.PredictedBoxes | BoxMatchInputs.Scores, r => BoxMatching.AssignAligned(r) with { Targets = null }));
+            try
+            {
+                float shares = DetectionObjective.Loss(bare, truths, labels).Item(), whole = DetectionObjective.Loss(bare, truths, labels, new() { Matcher = "test-whole" }).Item();
+                Check(shares == whole, $"without an objectness: {shares}, with targets of 1 {whole}");
+            }
+            finally
+            {
+                BoxMatchers.Unregister("test-whole");
+            }
         }
 
         // No objects at all: only the objectness learns, and the other outputs stay in the graph with gradients of 0.
@@ -179,8 +226,9 @@ internal abstract partial class Tests
             foreach (string matcher in new[] { BoxMatchers.TaskAligned, BoxMatchers.Threshold })
             {
                 float Balanced(DetectionObjectiveOptions options) => DetectionObjective.Loss(full, truths, labels, options with { Matcher = matcher }).Item();
-                Check(Balanced(new()) == Balanced(new() { ObjectnessBalance = ObjectnessBalance.Candidates }) && Balanced(new()) != Balanced(new() { ObjectnessBalance = ObjectnessBalance.Matched }),
-                    $"{matcher}: the objectness divided by the candidates unless asked by the matched");
+                var suits = matcher == BoxMatchers.TaskAligned ? ObjectnessBalance.Separate : ObjectnessBalance.Candidates;
+                Check(Balanced(new()) == Balanced(new() { ObjectnessBalance = suits }) && new[] { ObjectnessBalance.Candidates, ObjectnessBalance.Matched, ObjectnessBalance.Separate }.Select(b => Balanced(new() { ObjectnessBalance = b })).Distinct().Count() == 3,
+                    $"{matcher}: the objectness divided as {suits} unless asked otherwise");
             }
 
             // Auto: the anchors for threshold matching, the predictions for a matcher that gives each truth a set number; what is asked for is done.

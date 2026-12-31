@@ -52,18 +52,21 @@ internal sealed class TrainCommand : Command
                                  thread: "flip, rotation(degrees=10), resized-crop(width=64, height=64, scale=0.5:1)"
               --loss NAME        image models: a VisionLosses name (focal, dice, giou, ...); default cross-entropy for
                                  classes and pixels, giou for a detector's boxes
-              --matcher NAME     detection: a BoxMatchers name: which candidates learn each true box. iou-threshold (the
-                                 default: every one that overlaps it enough; small objects need a head that gives its
-                                 anchors), top-k (its best few), task-aligned (its best few in score and overlap
-                                 together) or hungarian (one)
+              --matcher NAME     detection: a BoxMatchers name: which candidates learn each true box. task-aligned (the
+                                 default: its best few in score and overlap together, small objects as many as large),
+                                 top-k (its best few by overlap), hungarian (one) or iou-threshold (every one that
+                                 overlaps it enough: the default before, and of a run resumed from then; small objects
+                                 need a head that gives its anchors)
               --objective "K=V, ..."  detection: the matcher's and the losses' settings: match-on=auto|predicted|anchors
                                  (auto: the predictions; for iou-threshold the head's anchors when it gives them),
                                  candidates=10, score-power=0.5, overlap-power=6, center-inside=true (task-aligned:
                                  only those with their centre in the box), quality-share=0.5 (top-k), positive=0.5,
                                  negative=0.4, low-quality=true, class-loss=focal, class-alpha=0.25, class-gamma=2,
-                                 box-weight=1, class-weight=1, objectness-weight=1, objectness-balance=candidates|matched
-                                 (what its sum is divided by; matched: higher confidences sooner, less stable),
-                                 objectness-alpha=-1 (none), objectness-gamma=0
+                                 box-weight=1, class-weight=1, objectness-weight=1, objectness-balance=auto|candidates|
+                                 matched|separate (what its sum is divided by; separate: the objects' part by their
+                                 number and the background's by the candidates, auto's choice for task-aligned: it keeps
+                                 large faint objects; auto is candidates for the others), objectness-alpha=-1 (none),
+                                 objectness-gamma=0
               --metric NAME      image models: scored on the evaluation data at the end: accuracy (classification), or a
                                  VisionMetrics name (miou for segmentation, coco, voc or voc07 for detection; the defaults)
               --metric-every N   image models: compute the metric every N epochs too, into the log (default 0: at the end)
@@ -84,7 +87,8 @@ internal sealed class TrainCommand : Command
                                  for is split into micro-batches whose gradients add up
               --schedule NAME    image models: the learning rate over the run's steps: constant, cosine, linear or wsd
                                  (default: the rate as given); --warmup F: the share of steps it warms up over (0.03);
-                                 --min-lr F: the rate at the end (0)
+                                 --min-lr F: the rate at the end (0). Measured on a detector trained from the start:
+                                 --lr 0.003 --schedule cosine --warmup 0.03 did better than the default rate
               --optimizer NAME   adamw (default), adam, sgd, adamw8bit, or KIND/TYPE with the moments in an element
                                  type (adamw/bfloat16, sgd/int4; under 8 bits coarser); --weight-decay F
               --validation F     the fraction held out for validation (default 0.2, 0: none); --seed N (default 1)
@@ -115,7 +119,7 @@ internal sealed class TrainCommand : Command
           idrak train unet.json --data ./scans --data-format masks --loss dice -o scans.ikm
           idrak train -P MyFamilies.dll ./detector --data ./coco/train.json --eval ./coco/val.json --metric coco -o tuned.ikw
           idrak train detector.json -P MyHeads.dll --decoder my-head --data ./train.json --eval ./val.json \
-                --matcher task-aligned --objective "candidates=13" --schedule cosine --best map50
+                --objective "candidates=13" --lr 0.003 --schedule cosine --warmup 0.03 --best map50
           idrak train crnn.json --task line-recognition --data ./lines --eval ./lines-test --direction rtl -o lines.ikm
           idrak train network.json --data houses.csv --run run --cluster lan.json
         """;
@@ -335,9 +339,11 @@ internal sealed class ResumeCommand : Command
                           continue the run as one rank of a real cluster (as idrak train and pretrain take them)
 
         The run's data, split, scalers and settings are reused and its log continues; its best epoch so far stays the
-        best (best.ikw) until a later one is better. The checkpoint holds the weights only: the optimizer's moments and the learning-rate schedule start again (an image run's --schedule goes on from
-        where it stopped). An image run that fine-tunes a model needs its family's plug-in again (-P). A pretraining run (idrak pretrain) goes on from its latest checkpoint with
-        its optimizer's state, data order and rate, as if it had not stopped.
+        best (best.ikw) until a later one is better, and a detector keeps its matcher (iou-threshold for a run that
+        names none: it was the default then). The checkpoint holds the weights only: the optimizer's moments and the
+        learning-rate schedule start again (an image run's --schedule goes on from where it stopped). An image run that
+        fine-tunes a model needs its family's plug-in again (-P). A pretraining run (idrak pretrain) goes on from its
+        latest checkpoint with its optimizer's state, data order and rate, as if it had not stopped.
 
         Examples:
           idrak resume 20261003-101500-houses
@@ -519,6 +525,11 @@ internal sealed class RunsShowCommand : Command
         {
             context.Write($"Model     {started["model"]} · {started["parameters"]:N0} parameters · {started["optimizer"]} on {started["device"]} · {started["training_samples"]} training"
                           + (started["validation_samples"] is { } v ? $" / {v} validation samples" : " samples"));
+        }
+
+        if (started?["settings"] is JsonObject used)
+        {
+            context.Write($"Learned   {string.Join(" · ", used.Select(u => $"{u.Key} {u.Value}"))}");
         }
 
         string unit = run.Unit;

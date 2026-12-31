@@ -28,6 +28,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli vision: train a classifier on class folders with --augment (accuracy, run.json, log, the package predicted), fine-tune the plug-in's classifier (.ikw read by predict --weights); a segmenter on image and mask folders (--metric miou, --loss dice, mask PNGs predicted from the package)", CliVisionTrainClassesMasks),
         ("cli vision: fine-tune the plug-in's grid detector on a tiny COCO set evaluated on YOLO files (--metric coco reported, --matcher hungarian with --loss ciou, predict --weights); an unregistered family, head or loss refused", CliVisionTrainDetector),
         ("cli vision: train a small detector from builder JSON with the head's anchors: --decoder-settings, --matcher top-k and task-aligned, --objective, --schedule, --metric-every and --best map50 (log, run.json, the package predicted), idrak resume going on along the schedule; wrong keys, values and names refused before training", CliVisionTrainAssignment),
+        ("cli vision: a detector trains with task-aligned matching unless --matcher names another, and its run, log, package and runs show name it; iou-threshold gives the weights it gave as the default, bit for bit, and a run from then resumes with it", CliVisionDefaultMatcher),
     ];
 
     private static string ImagePluginPath => typeof(ImageFamilyPlugin).Assembly.Location;
@@ -427,6 +428,75 @@ internal abstract partial class DesktopTests : Tests
 
         ImageEncoders.Save(path, new ImageData(pixels, 3, 64, 64));
         return new ImageAnnotations(Path.GetFileName(path), 64, 64, objects);
+    }
+
+    // The matcher a detector trains with: task-aligned unless named otherwise, said and recorded; iou-threshold, the default before it, to the
+    // bit what it was (weights the tool wrote before the change, tests/Idrak.Tests/data/vision-detection/before-task-aligned), also for a run
+    // started then, which names none.
+    private static void CliVisionDefaultMatcher(Device device)
+    {
+        string d = device.ToString(), folder = TempFolder("cli-vision-matcher"), cache = Path.Combine(folder, "cache"), data = TestData("vision-detection/before-task-aligned");
+        try
+        {
+            string shapes = Path.Combine(data, "shapes.json");
+            (string Out, string Run) Train(string name, params string[] options)
+            {
+                string run = Path.Combine(folder, name);
+                var trained = TrainCli(["train", "-P", ImagePluginPath, Path.Combine(data, "network.json"), "--data", shapes, "--eval", shapes, "--decoder", "outside-grid", "--batch", "4", "--lr", "0.01",
+                    "--epochs", "8", "--patience", "0", "--seed", "1", "--cache", cache, "-d", d, "--run", run, "-o", run + ".ikm", .. options]);
+                Check(trained.Code == 0, $"{name}: {trained.Out} {trained.Err}");
+                return (trained.Out, run);
+            }
+
+            string Resume(string run)
+            {
+                var resumed = TrainCli("resume", run, "-P", ImagePluginPath, "--epochs", "2", "-d", d);
+                Check(resumed.Code == 0, $"resume {run}: {resumed.Out} {resumed.Err}");
+                return resumed.Out;
+            }
+
+            static byte[] Weights(string run) => File.ReadAllBytes(Path.Combine(run, "last.ikw"));
+            static string? Recorded(string run) => (string?)JsonNode.Parse(File.ReadAllText(Path.Combine(run, "run.json")))!["image"]!["matcher"];
+            static string? Logged(string run) => (string?)JsonNode.Parse(File.ReadLines(Path.Combine(run, "log.jsonl")).Last(l => l.Contains("training_started", StringComparison.Ordinal)))!["settings"]?["matcher"];
+            static string? Packaged(string run) => (string?)JsonNode.Parse(File.ReadAllText(Path.Combine(run, "training.json")))!["matcher"];
+
+            var usual = Train("usual");
+            Check(usual.Out.Contains("matcher task-aligned (the default)", StringComparison.Ordinal) && Recorded(usual.Run) == "task-aligned" && Logged(usual.Run) == "task-aligned" && Packaged(usual.Run) == "task-aligned",
+                $"the default is said and recorded: {usual.Out}");
+            var shown = TrainCli("runs", "show", usual.Run);
+            Check(shown.Out.Contains("matcher task-aligned", StringComparison.Ordinal), $"runs show names the matcher: {shown.Out}");
+            var named = Train("named", "--matcher", "task-aligned");
+            Check(Weights(named.Run).AsSpan().SequenceEqual(Weights(usual.Run)) && !named.Out.Contains("(the default)", StringComparison.Ordinal), "task-aligned by name is the default");
+            Check(Resume(usual.Run) is var goes && goes.Contains("matcher task-aligned ·", StringComparison.Ordinal) && Recorded(usual.Run) == "task-aligned", $"a resumed run keeps its matcher: {goes}");
+
+            // The default before, by name.
+            var before = Train("before", "--matcher", "iou-threshold");
+            Check(Recorded(before.Run) == "iou-threshold" && !Weights(before.Run).AsSpan().SequenceEqual(Weights(named.Run)), "iou-threshold by name");
+            if (device == Device.Cpu)
+            {
+                Check(Weights(before.Run).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(data, "iou-threshold.ikw"))), "iou-threshold trains other weights than the default before did");
+            }
+
+            // A run started when it was the default names no matcher: it goes on with it, and says so.
+            string settingsFile = Path.Combine(before.Run, "run.json");
+            var older = JsonNode.Parse(File.ReadAllText(settingsFile))!;
+            older["image"]!["matcher"] = null;
+            File.WriteAllText(settingsFile, older.ToJsonString());
+            string resumed = Resume(before.Run);
+            Check(resumed.Contains("matcher iou-threshold (the run names none: the default when it was started)", StringComparison.Ordinal) && Recorded(before.Run) == "iou-threshold" && Logged(before.Run) == "iou-threshold", $"an older run: {resumed}");
+            if (device == Device.Cpu)
+            {
+                Check(Weights(before.Run).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(data, "iou-threshold-resumed.ikw"))), "an older run goes on to other weights than before");
+            }
+
+            // Its thresholds alone mean it, as they did.
+            var thresholds = Train("thresholds", "--objective", "positive=0.6, negative=0.3");
+            Check(thresholds.Out.Contains("matcher iou-threshold (whose settings --objective gives)", StringComparison.Ordinal) && Recorded(thresholds.Run) == "iou-threshold", $"thresholds without a matcher: {thresholds.Out}");
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
     }
 
     // A network that must learn twelve images by heart, trained by the head's anchors and by its best candidates, the best epoch by the metric.

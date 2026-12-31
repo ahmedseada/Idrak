@@ -453,8 +453,8 @@ internal abstract partial class Tests
         float[] objectness = [0.5f, -0.25f, 2f];
         IReadOnlyList<IReadOnlyList<BoundingBox>> truths = [[BoundingBox.FromCorners(0, 0, 10, 10)]];
         IReadOnlyList<IReadOnlyList<int>> labels = [[1]];
-        var threshold = new DetectionObjectiveOptions();
-        Check(threshold is { Matcher: BoxMatchers.Threshold, MatchOn: DetectionMatchBoxes.Auto, ObjectnessBalance: ObjectnessBalance.Candidates }, "threshold matching by default");
+        var threshold = new DetectionObjectiveOptions { Matcher = BoxMatchers.Threshold };
+        Check(new DetectionObjectiveOptions() is { Matcher: BoxMatchers.TaskAligned, MatchOn: DetectionMatchBoxes.Auto }, "task-aligned matching by default");
         static double Bce(float x, float target) => target > 0 ? Math.Log(1 + Math.Exp(-x)) : Math.Log(1 + Math.Exp(x));
         double FocalRow(int row, bool background = false)
         {

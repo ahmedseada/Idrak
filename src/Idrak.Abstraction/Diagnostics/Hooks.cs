@@ -771,6 +771,17 @@ public static class TelemetryJson
                 w.WriteNumber("learning_rate", e.LearningRate);
                 w.WriteNumber("cpu_threads", e.CpuThreads);
                 w.WriteString("model", e.Model);
+                if (e.Settings is { Count: > 0 } settings)
+                {
+                    w.WriteStartObject("settings");
+                    foreach (var (name, value) in settings)
+                    {
+                        w.WriteString(name, value);
+                    }
+
+                    w.WriteEndObject();
+                }
+
                 break;
             case BatchCompleted e:
                 w.WriteString("event", "batch");

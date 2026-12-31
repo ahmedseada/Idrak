@@ -511,8 +511,10 @@ public static class Idrak.Vision.NonMaxSuppression
   public static System.Collections.Generic.List<Idrak.Vision.Abstractions.Detection> Apply(System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.Detection> detections, float iouThreshold = 0.5f, float minScore = 0f, bool perClass = true, int maxDetections = 2147483647)
 
 public enum Idrak.Vision.ObjectnessBalance : int
+  Auto = 3
   Candidates = 0
   Matched = 1
+  Separate = 2
 
 public static class Idrak.Vision.PatchGrid
   public static Idrak.Abstraction.Tensor AveragePool(Idrak.Abstraction.Tensor x, int poolSize)

@@ -41,6 +41,10 @@ internal static class ObjectiveSettings
         ("objectness-gamma", (o, v) => o with { ObjectnessGamma = Weight("objectness-gamma", v) }),
     ];
 
+    /// <summary>Whether <paramref name="text"/> sets what only the "iou-threshold" matcher reads: it then means that one.</summary>
+    public static bool ByThreshold(string? text) => (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Any(part => part.Split('=')[0].TrimEnd().ToLowerInvariant() is "positive" or "negative" or "low-quality");
+
     /// <summary><paramref name="start"/> with the settings <paramref name="text"/> gives (null: none).</summary>
     /// <exception cref="UsageException">A key that is none, or a value it does not take.</exception>
     public static DetectionObjectiveOptions Read(string? text, DetectionObjectiveOptions start)

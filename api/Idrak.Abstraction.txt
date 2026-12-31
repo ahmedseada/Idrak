@@ -5932,6 +5932,7 @@ public readonly record struct Idrak.Abstraction.Diagnostics.TrainingCompleted : 
 
 public readonly record struct Idrak.Abstraction.Diagnostics.TrainingStarted : System.IEquatable<Idrak.Abstraction.Diagnostics.TrainingStarted>
   public Idrak.Abstraction.Device Device { get; init; }
+  public System.Collections.Generic.IReadOnlyDictionary<string, string>? Settings { get; init; }
   public TrainingStarted(string Model, string Optimizer, Idrak.Abstraction.Device Device, int Epochs, int TrainingSamples, int? ValidationSamples, int BatchSize, int BatchesPerEpoch, long ParameterCount, float LearningRate, int CpuThreads)
   public float LearningRate { get; init; }
   public int BatchSize { get; init; }

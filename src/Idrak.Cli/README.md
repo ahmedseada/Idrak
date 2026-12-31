@@ -467,18 +467,36 @@ stored turned is read upright by its EXIF orientation, in training and in predic
 annotations give. `idrak resume` keeps the run's best epoch (`best.ikw`) until a later one is better.
 
 What a detector learns from is settable. `--matcher` picks the rule that gives each true box its candidates:
-`iou-threshold` (the default: every candidate that overlaps it enough; small objects among large ones need a head that
-gives its anchors), `top-k` or `task-aligned` (every object, small or large, the same number of its best candidates) or
-`hungarian`; `--objective "KEY=VALUE, ..."` sets the rule and the losses (`match-on` the head's anchors or its
-predictions, the candidates a box gets, the thresholds, the weights, what the objectness is divided by);
+`task-aligned` (the default, for any head: every object, small or large, the same number of its best candidates in score
+and overlap together), `top-k` (by overlap), `hungarian` (one) or `iou-threshold` (every candidate that overlaps it enough;
+small objects among large ones need a head that gives its anchors). A run records its matcher in `run.json`, its log and
+its package, and `idrak runs show` prints it; `iou-threshold` was the default before, so a run from then goes on with it
+when it is resumed, and `--matcher iou-threshold` gives the same weights as then. `--objective "KEY=VALUE, ..."` sets the
+rule and the losses (`match-on` the head's anchors or its predictions, the candidates a box gets, the thresholds, the
+weights, what the objectness is divided by; the thresholds alone mean `iou-threshold`);
 `--decoder-settings` gives the decoder its own keys. `--schedule cosine --warmup 0.03` changes the learning rate over the
 run, `--metric-every N` logs the metric while it trains, and `--best map50` keeps the epoch of the best metric instead of
 the lowest loss:
 
 ```bash
 idrak train detector.json -P MyHeads.dll --decoder my-head --data ./coco/train.json --eval ./coco/val.json \
-    --matcher task-aligned --objective "candidates=13" --schedule cosine --best map50
+    --objective "candidates=13" --lr 0.003 --schedule cosine --warmup 0.03 --best map50
 ```
+
+Measured on one detector (1.9 M parameters, 26,496 candidates an image, 32 kinds of shape, the same 2,796 images and 24
+epochs, one seed each; map50 on made-up images like the training ones): `iou-threshold` 0.25 at the default rate (0.001,
+constant), `task-aligned` 0.85 with `--lr 0.003 --schedule cosine --warmup 0.03`. At 0.001 with that schedule `task-aligned`
+did less well than at 0.003 (0.58 against 0.74, both with `objectness-balance=candidates`). The default rate stays the tool's
+for every network; for a detector trained from the start try 0.003 with the schedule.
+
+`objectness-balance` says what the confidences' loss is divided by. `task-aligned` divides the objects' part by their number
+and the background's by all candidates (`separate`, `auto`'s choice for it), also in the class loss of a head without an
+objectness. Dividing both by all candidates (`candidates`) loses large faint objects behind sharp small ones: on made-up
+shapes, four seeds, such an object's average precision was 0.07 with `candidates`, 0.60 with `separate` and 0.70 with
+`iou-threshold`, and that of all shapes together 0.74, 0.92 and 0.74. Dividing both by the objects (`matched`) keeps them too
+(0.43, two seeds) but did worst on images unlike the training ones, and a small network learned badly or not at all with
+it on two seeds of five. What is lost against `iou-threshold` is part of the large faint objects' precision; name that one
+when they are all a detector looks for.
 
 #### Fine-tuning with `idrak tune`
 
