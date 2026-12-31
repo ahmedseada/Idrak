@@ -246,6 +246,41 @@ public sealed class Idrak.Imaging.OpenTypeFormat : Idrak.Abstraction.Data.IFontF
   public const string FormatName = "opentype"
   public string Name { get; }
 
+public static class Idrak.Imaging.PageMeasurer
+  public static Idrak.Abstraction.Data.MeasuredPage Page(Idrak.Abstraction.Data.IDocument document, int index, Idrak.Imaging.PageMeasurerOptions? options = null)
+  public static Idrak.Abstraction.Data.MeasuredPage Page(Idrak.Abstraction.Data.ImageData image, Idrak.Abstraction.Data.StoredPageImage? stored = null)
+  public static Idrak.Abstraction.Data.MeasuredRows Measure(Idrak.Abstraction.Data.MeasuredPage page, string measure, System.Collections.Generic.IReadOnlyDictionary<string, string>? settings = null)
+  public static Idrak.Imaging.PageMeasurerResult Measure(System.Collections.Generic.IReadOnlyList<string> inputs, Idrak.Imaging.PageMeasurerOptions? options = null, System.IProgress<Idrak.Imaging.PageMeasurerProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default)
+  public static System.Collections.Generic.IReadOnlyList<string> Files(System.Collections.Generic.IReadOnlyList<string> inputs)
+
+public sealed record Idrak.Imaging.PageMeasurerOptions : System.IEquatable<Idrak.Imaging.PageMeasurerOptions>
+  public Idrak.Abstraction.Data.PageStatisticsOptions Statistics { get; init; }
+  public PageMeasurerOptions()
+  public System.Collections.Generic.IReadOnlyDictionary<string, System.Collections.Generic.IReadOnlyDictionary<string, string>> Settings { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Measures { get; init; }
+  public bool NameFiles { get; init; }
+  public double ImageShare { get; init; }
+  public float Dpi { get; init; }
+  public float MostDpi { get; init; }
+  public int Pages { get; init; }
+  public int Workers { get; init; }
+  public long MemoryBytes { get; init; }
+  public string? Password { get; init; }
+
+public readonly record struct Idrak.Imaging.PageMeasurerProgress : System.IEquatable<Idrak.Imaging.PageMeasurerProgress>
+  public PageMeasurerProgress(bool Counting, long Done, long Total, int Skipped, System.TimeSpan Elapsed)
+  public System.TimeSpan Elapsed { get; init; }
+  public bool Counting { get; init; }
+  public int Skipped { get; init; }
+  public long Done { get; init; }
+  public long Total { get; init; }
+
+public sealed record Idrak.Imaging.PageMeasurerResult : System.IEquatable<Idrak.Imaging.PageMeasurerResult>
+  public Idrak.Abstraction.Data.PageStatistics Statistics { get; init; }
+  public PageMeasurerResult(Idrak.Abstraction.Data.PageStatistics Statistics, System.Collections.Generic.IReadOnlyList<string> Skips, System.TimeSpan Elapsed)
+  public System.Collections.Generic.IReadOnlyList<string> Skips { get; init; }
+  public System.TimeSpan Elapsed { get; init; }
+
 public static class Idrak.Imaging.PerspectiveWarp
   public static (double, double) Apply(double[] homography, double x, double y)
   public static double[] Fit(System.ReadOnlySpan<double> from, System.ReadOnlySpan<double> to, double[] start)

@@ -83,6 +83,11 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             Pens.Register(new BallpointPen());
         },
         [typeof(TextBindings)] = () => TextBindings.Register(new SequenceBinding()),
+        [typeof(PageMeasures)] = () =>                                           // page, fonts: what pages are like
+        {
+            PageMeasures.Register(new Measures.PageSizeMeasure());
+            PageMeasures.Register(new Measures.FontsMeasure());
+        },
         [typeof(GlyphPoses)] = () =>                                             // none, drift
         {
             GlyphPoses.Register(new NonePose());

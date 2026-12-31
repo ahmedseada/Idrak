@@ -31,6 +31,7 @@ internal sealed class DataCommand : Command
           idrak data font-from PAGES -o FONT.ttf        a font made of handwriting: filled sheets, or scans with their text
           idrak data font-complete FONTS --chars SETS -o OUT  give fonts the characters they lack, in their own look
           idrak data redact IN.pdf --text T -o OUT.pdf  remove what lies under areas of a PDF for real (text, drawings, pixels)
+          idrak data measure PAGES -o STATS.json        what real pages are like: fonts, sizes, colours, page sizes
           idrak data synth IN -o OUT --fonts DIR        tuning pages drawn from text, made to look scanned
           idrak data code REPO -o OUT                   a code repository as pretraining rows and proven coding tasks
 

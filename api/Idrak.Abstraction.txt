@@ -1268,6 +1268,22 @@ public static class Idrak.Abstraction.Data.ColourProfiles
   public static void Register(Idrak.Abstraction.Data.IColourProfileReader reader)
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
+public sealed class Idrak.Abstraction.Data.ColumnStatistics
+  public Idrak.Abstraction.Data.MeasuredColumn Column { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredBin> Bins { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredWord> Unknown { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredWord> Words { get; }
+  public double Deviation { get; }
+  public double Least { get; }
+  public double Mean { get; }
+  public double Most { get; }
+  public double Others { get; }
+  public double Quantile(double share)
+  public double Share(string word)
+  public double Total { get; }
+  public double Weight { get; }
+  public double Without { get; }
+
 public sealed record Idrak.Abstraction.Data.CompletedCharacter : System.IEquatable<Idrak.Abstraction.Data.CompletedCharacter>
   public CompletedCharacter(string Text, Idrak.Abstraction.Data.FontCompletionWay Way, int Glyph, string How)
   public Idrak.Abstraction.Data.FontCompletionWay Way { get; init; }
@@ -2915,6 +2931,15 @@ public interface Idrak.Abstraction.Data.IPageLayout
   public string Name { get; }
   public string Summary { get; }
 
+public interface Idrak.Abstraction.Data.IPageMeasure : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind
+  public (default) System.Collections.Generic.IReadOnlyList<string> Sets { get; }
+  public (default) void Set(Idrak.Abstraction.Data.MeasuredRows rows, Idrak.Abstraction.Data.PageLikeness page)
+  public Idrak.Abstraction.Data.PageMeasureReads Reads { get; }
+  public Idrak.Abstraction.Data.PageMeasureSettings Read(System.Collections.Generic.IReadOnlyDictionary<string, string> options)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredColumn> Columns { get; }
+  public string Of { get; }
+  public void Measure(Idrak.Abstraction.Data.MeasuredPage page, Idrak.Abstraction.Data.PageMeasureSettings settings, Idrak.Abstraction.Data.MeasuredRows rows)
+
 public interface Idrak.Abstraction.Data.IPageVectors
   public int Height { get; }
   public int Width { get; }
@@ -3174,6 +3199,96 @@ public readonly record struct Idrak.Abstraction.Data.MadeGlyph : System.IEquatab
   public string Text { get; init; }
   public string? Form { get; init; }
 
+public sealed class Idrak.Abstraction.Data.MeasureStatistics
+  public Idrak.Abstraction.Data.ColumnStatistics Rows { get; }
+  public Idrak.Abstraction.Data.ColumnStatistics? Column(string name)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ColumnStatistics> Columns { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredWord> Unknown { get; }
+  public double Weight { get; }
+  public long Pages { get; }
+  public string Name { get; }
+  public string Of { get; }
+
+public readonly record struct Idrak.Abstraction.Data.MeasuredBin : System.IEquatable<Idrak.Abstraction.Data.MeasuredBin>
+  public MeasuredBin(double Value, double Weight)
+  public double Value { get; init; }
+  public double Weight { get; init; }
+
+public sealed record Idrak.Abstraction.Data.MeasuredColumn : System.IEquatable<Idrak.Abstraction.Data.MeasuredColumn>
+  public Idrak.Abstraction.Data.MeasuredValueKind Kind { get; }
+  public MeasuredColumn(string name, Idrak.Abstraction.Data.MeasuredValueKind kind, string summary)
+  public bool Splits { get; init; }
+  public double Step { get; init; }
+  public double Tolerance { get; init; }
+  public static Idrak.Abstraction.Data.MeasuredColumn Number(string name, string unit, double step, string summary)
+  public static Idrak.Abstraction.Data.MeasuredColumn Word(string name, string summary, bool splits = false)
+  public string Name { get; }
+  public string Summary { get; }
+  public string Unit { get; init; }
+
+public sealed class Idrak.Abstraction.Data.MeasuredPage
+  public Idrak.Abstraction.Data.DocumentPage? Content { get; }
+  public Idrak.Abstraction.Data.ImageData Pixels { get; }
+  public Idrak.Abstraction.Data.MeasuredPageSource Source { get; }
+  public Idrak.Abstraction.Data.StoredPageImage? Stored { get; init; }
+  public MeasuredPage(Idrak.Abstraction.Data.MeasuredPageSource source, Idrak.Abstraction.Data.DocumentPage? content, System.Func<Idrak.Abstraction.Data.ImageData>? pixels = null)
+  public System.ReadOnlyMemory<byte> Grey { get; }
+  public T Shared<T>(System.Func<Idrak.Abstraction.Data.MeasuredPage, T> make) where T : class
+  public bool HasPixels { get; }
+  public float PixelsPerPoint { get; init; }
+  public int PaintedFrom { get; init; }
+
+public enum Idrak.Abstraction.Data.MeasuredPageSource : byte
+  Blank = 4
+  Drawn = 2
+  Image = 0
+  Mixed = 3
+  Scan = 1
+
+public sealed class Idrak.Abstraction.Data.MeasuredRows
+  public Idrak.Abstraction.Data.MeasuredValue Value(int row, string column)
+  public Idrak.Abstraction.Data.MeasuredValue this[int row, int column] { get; }
+  public MeasuredRows(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredColumn> columns)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredColumn> Columns { get; }
+  public double TotalWeight { get; }
+  public double Weight(int row)
+  public int Count { get; }
+  public int IndexOf(string column)
+  public override string ToString()
+  public string? Why { get; }
+  public void Add(double weight, scoped params System.ReadOnlySpan<Idrak.Abstraction.Data.MeasuredValue> values)
+  public void Unknown(string why)
+
+public readonly struct Idrak.Abstraction.Data.MeasuredValue : System.IEquatable<Idrak.Abstraction.Data.MeasuredValue>
+  public bool Equals(Idrak.Abstraction.Data.MeasuredValue other)
+  public bool IsNone { get; }
+  public bool IsNumber { get; }
+  public bool IsUnknown { get; }
+  public bool IsWord { get; }
+  public double Number { get; }
+  public double Or(double fallback)
+  public override bool Equals(object? obj)
+  public override int GetHashCode()
+  public override string ToString()
+  public static Idrak.Abstraction.Data.MeasuredValue None { get; }
+  public static Idrak.Abstraction.Data.MeasuredValue Unknown(string why)
+  public static Idrak.Abstraction.Data.MeasuredValue op_Implicit(double number)
+  public static Idrak.Abstraction.Data.MeasuredValue op_Implicit(string word)
+  public static bool op_Equality(Idrak.Abstraction.Data.MeasuredValue left, Idrak.Abstraction.Data.MeasuredValue right)
+  public static bool op_Inequality(Idrak.Abstraction.Data.MeasuredValue left, Idrak.Abstraction.Data.MeasuredValue right)
+  public string Or(string fallback)
+  public string Word { get; }
+  public string? Why { get; }
+
+public enum Idrak.Abstraction.Data.MeasuredValueKind : byte
+  Number = 0
+  Word = 1
+
+public readonly record struct Idrak.Abstraction.Data.MeasuredWord : System.IEquatable<Idrak.Abstraction.Data.MeasuredWord>
+  public MeasuredWord(string Word, double Weight)
+  public double Weight { get; init; }
+  public string Word { get; init; }
+
 public sealed record Idrak.Abstraction.Data.ObjectAnnotation : System.IEquatable<Idrak.Abstraction.Data.ObjectAnnotation>
   public Idrak.Abstraction.Data.BoundingBox Box { get; init; }
   public Idrak.Abstraction.Data.ObjectMask? Mask { get; init; }
@@ -3286,6 +3401,54 @@ public static class Idrak.Abstraction.Data.PageLayouts
   public static void Register(Idrak.Abstraction.Data.IPageLayout layout)
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
+public sealed class Idrak.Abstraction.Data.PageLikeness
+  public Idrak.Abstraction.Data.PageSample Sample { get; }
+  public PageLikeness(Idrak.Abstraction.Data.PageSample sample, System.Random random, float pixelsPerPoint)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageLikenessFont> Fonts { get; }
+  public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> PageSettings { get; }
+  public System.Collections.Generic.IReadOnlyList<string> ScanSteps { get; }
+  public System.Collections.Generic.IReadOnlyList<string> ShapeSteps { get; }
+  public System.Random Random { get; }
+  public bool? Grey { get; set; }
+  public float PixelsPerPoint { get; }
+  public string? Layout { get; set; }
+  public void Font(Idrak.Abstraction.Data.PageLikenessFont font)
+  public void Page(string key, double value)
+  public void Page(string key, string value)
+  public void Scan(string step)
+  public void Shape(string step)
+
+public sealed record Idrak.Abstraction.Data.PageLikenessFont : System.IEquatable<Idrak.Abstraction.Data.PageLikenessFont>
+  public PageLikenessFont(string? Family, int? Weight, bool? Slanted, double Share)
+  public bool? Slanted { get; init; }
+  public double Share { get; init; }
+  public int? Weight { get; init; }
+  public string? Family { get; init; }
+
+[Flags] public enum Idrak.Abstraction.Data.PageMeasureReads : int
+  Content = 1
+  Images = 2
+  Pixels = 6
+
+public class Idrak.Abstraction.Data.PageMeasureSettings
+  public PageMeasureSettings(System.Collections.Generic.IReadOnlyDictionary<string, string>? options = null)
+  public System.Collections.Generic.IReadOnlyDictionary<string, string> Options { get; }
+
+public static class Idrak.Abstraction.Data.PageMeasures
+  public const string Fonts = "fonts"
+  public const string Page = "page"
+  public const string SettingsVariable = "IDRAK_PAGE_MEASURES"
+  public static Idrak.Abstraction.Data.IPageMeasure Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.IPageMeasure? Default(string name)
+  public static Idrak.Abstraction.Data.IPageMeasure? Find(System.ReadOnlySpan<char> name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static System.Collections.Generic.IReadOnlyDictionary<string, System.Collections.Generic.IReadOnlyDictionary<string, string>> ParseSettings(string? settings)
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Data.IPageMeasure measure)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
+
 public static class Idrak.Abstraction.Data.PageOptions
   public static (float, float) Range(string what, string value, float least, float most)
   public static System.Collections.Generic.IReadOnlyDictionary<string, string> None { get; }
@@ -3299,6 +3462,47 @@ public static class Idrak.Abstraction.Data.PageOptions
   public static float[] Numbers(string what, string value, float least, float most)
   public static int Integer(string what, string value, int least, int most)
   public static string Choice(string what, string value, scoped params System.ReadOnlySpan<string> choices)
+
+public sealed class Idrak.Abstraction.Data.PageSample
+  public Idrak.Abstraction.Data.MeasuredRows? Of(string name)
+  public PageSample(double weight, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, Idrak.Abstraction.Data.MeasuredRows>> rows)
+  public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, Idrak.Abstraction.Data.MeasuredRows>> Rows { get; }
+  public double Weight { get; }
+
+public sealed class Idrak.Abstraction.Data.PageStatistics
+  public Idrak.Abstraction.Data.MeasureStatistics? Measure(string name)
+  public Idrak.Abstraction.Data.PageSample Pick(System.Random random)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasureStatistics> Measures { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredWord> Skipped { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageSample> Samples { get; }
+  public System.Collections.Generic.IReadOnlyList<string> Sources { get; }
+  public const int FileVersion = 1
+  public const string FileKind = "idrak page statistics"
+  public int Seed { get; }
+  public long Files { get; }
+  public long Found { get; }
+  public long Groups { get; }
+  public long Pages { get; }
+  public static Idrak.Abstraction.Data.PageStatistics Read(System.ReadOnlyMemory<byte> json, string name)
+  public static Idrak.Abstraction.Data.PageStatistics Read(string path)
+  public void Write(System.IO.Stream stream)
+  public void Write(string path)
+
+public sealed class Idrak.Abstraction.Data.PageStatisticsBuilder
+  public Idrak.Abstraction.Data.PageStatistics Build(long files = 0, long found = 0, System.Collections.Generic.IReadOnlyList<string>? sources = null)
+  public PageStatisticsBuilder(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IPageMeasure> measures, Idrak.Abstraction.Data.PageStatisticsOptions? options = null)
+  public long Pages { get; }
+  public static ulong Order(int seed, long page)
+  public void Add(long page, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredRows> rows)
+  public void Skip(string why, long count = 1)
+
+public sealed record Idrak.Abstraction.Data.PageStatisticsOptions : System.IEquatable<Idrak.Abstraction.Data.PageStatisticsOptions>
+  public PageStatisticsOptions()
+  public int Bins { get; init; }
+  public int SampleRows { get; init; }
+  public int Samples { get; init; }
+  public int Seed { get; init; }
+  public int Words { get; init; }
 
 public sealed record Idrak.Abstraction.Data.PageStyle : System.IEquatable<Idrak.Abstraction.Data.PageStyle>
   [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public PageStyle()
@@ -3682,6 +3886,13 @@ public sealed record Idrak.Abstraction.Data.SigningOptions : System.IEquatable<I
   public string? AppearanceText { get; init; }
   public string? Location { get; init; }
   public string? Reason { get; init; }
+
+public sealed record Idrak.Abstraction.Data.StoredPageImage : System.IEquatable<Idrak.Abstraction.Data.StoredPageImage>
+  public StoredPageImage(string Encoding, int Width, int Height, System.Func<System.ReadOnlyMemory<byte>> Bytes)
+  public System.Func<System.ReadOnlyMemory<byte>> Bytes { get; init; }
+  public int Height { get; init; }
+  public int Width { get; init; }
+  public string Encoding { get; init; }
 
 public class Idrak.Abstraction.Data.TextBindingSettings
   public System.Collections.Generic.IReadOnlyDictionary<string, string> Options { get; }

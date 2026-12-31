@@ -565,6 +565,7 @@ subcommands work on local files.
 | `idrak data font-extract` | List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them |
 | `idrak data audio` | Convert, resample and split sound files into a folder of WAV files with a manifest.jsonl |
 | `idrak data mel` | Log-mel features of sound files as .npy (a model's input features), with the options used |
+| `idrak data measure` | What real pages are like (PDFs, images, folders of them): fonts, sizes, colours, page sizes, as a summary and a statistics file |
 | `idrak data synth` (`idrak synth`) | Tuning pages drawn from text: each record's answer set as scanned-looking pages (images, or PDFs with `--format pdf` or `pdf-vector`) |
 
 ```bash
@@ -581,12 +582,23 @@ idrak data font-from scan-1.jpg scan-2.jpg --name "My Hand" -o my-hand.ttf --pro
 idrak data redact report.pdf --text "Project Falcon" -o report-shared.pdf             # every place the words stand, removed
 idrak data redact newsletter.pdf --boxes areas.json -o newsletter-public.pdf           # [{"page": 1, "box": [x, y, w, h]}]
 idrak data font-extract newsletter.pdf -o newsletter-fonts                             # its embedded fonts as font files
+idrak data measure letters/ scans/report.pdf -o letters.json                          # what those pages are like, as a statistics file
 idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office  # page images, text hidden over them
 idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
 idrak data fonts fonts --sets latin,arabic,punctuation                                 # what each font lacks of each set
 idrak data font-complete MyHand.ttf --chars latin,arabic -o MyHand-whole.ttf --proof hand.png --report hand.json
 idrak data synth letters.txt -o pages.jsonl --fonts fonts --complete latin-digits,arabic-marks   # completed as they are read
 ```
+
+`idrak data measure` reads every page of the PDFs, images and folders given and says what they are like, so that pages
+can be drawn like them. Each measure is a table (`--list` shows them and their columns): `page` says what a page is (an
+image, a scan, drawn by software, a mixed page), its size, way and resolution; `fonts` the families, weights, sizes and
+colours a document's text is set in, by the characters set in each. What cannot be measured is said to be unknown, with
+why and on how many pages; nothing is guessed. The JSON file holds each column's distribution and a number of pages kept
+whole (`--keep`), each with how many pages it stands for: what belongs together on a page stays together, and every kind
+of page keeps at least one, so a rare kind stays. The file holds numbers and font names only: no text, no picture, and no
+file's name unless `--name-files` asks. `--sample 2000` measures that many pages of a large set, chosen by `--seed`; a
+damaged file is left out, counted and named on the screen.
 
 `idrak data font-complete` gives any font (modern, a hand's, an old one with its own encoding, regular or bold) the
 characters asked for that it lacks: `--chars` names character sets (`--list`), characters and ranges, with `-` before
@@ -931,6 +943,7 @@ stored by `idrak login`, not here. The most used:
 | `IDRAK_FONT_MAP_ALTERNATES` | The chance (0 to 1; `1`) a page drawn in a font with a hand's alternates (a made font's several fills of a glyph, under its `ALTS` feature) picks among them, one per glyph from the page's seed (`0` or `off`: never; `--font-maps alternates=` wins) |
 | `IDRAK_FONT_MAP_SHORT_MARKS` | Which bases take a mapped legacy font's lower marks drawn for short letters: `auto` (the default: bases under the height the font's own lower marks clear, measured per font), a share (0 to 1) of the tall letters' height, or `0` or `off`: never (`--font-maps short-marks=` wins) |
 | `IDRAK_FONT_COMPLETION` | Settings of the font completer wherever fonts are completed (a document's own font its pages are drawn with too), `KEY=VALUE,...`: `found`, `composed`, `taken`, `drawn`, `symbol`, `anchors`, `rights`, `notdef`, `ends`, `slant`, `pen`, `gap`, `tolerance`, `data`, `threads` (`--set` of `data font-complete` and `--complete-set` of `data synth` win, key by key) |
+| `IDRAK_PAGE_MEASURES` | Settings of the page measures `data measure` runs, `MEASURE.KEY=VALUE,...` (`fonts.grey=0.2`; `--list` names them; `--set` wins) |
 | `HF_TOKEN`, `HF_ENDPOINT`, `HF_HOME` | The Hugging Face token, hub address and folder |
 | `IDRAK_API_KEY` | The key `serve` requires and the client commands send |
 | `IDRAK_PORT` | The port `serve` and `ui` listen on and the client commands call (`--port` wins; default 7317) |

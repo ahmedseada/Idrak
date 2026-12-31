@@ -143,6 +143,34 @@ ImageEncoders.Save("out/hand-whole.png", FontProof.Draw(made));            // lo
   `complete` option what a sheet lacks; both are off unless set. Another completer registers in `FontCompleters` and is
   checked by `Conformance.CheckFontCompleter`.
 
+## What pages are like
+
+`PageMeasurer.Measure` reads images, documents and folders of them and gathers what every registered measure
+(`PageMeasures`) says of their pages into `PageStatistics`, a JSON file of numbers and font names (no text, no picture, no
+file's name):
+
+```csharp
+PageStatistics letters = PageMeasurer.Measure(["letters/"]).Statistics;
+letters.Write("letters.json");
+double body = letters.Measure("fonts")!.Column("size")!.Quantile(0.5);      // the size the middle character is set at, in points
+double scans = letters.Measure("page")!.Column("source")!.Share("scan");    // the share of the pages that are scans
+PageSample page = letters.Pick(new Random(1));                              // one page as it was measured, every measure's rows
+```
+
+A measure is a table: `IPageMeasure.Columns` (numbers with a unit and a step, or words) and the weighted rows it adds for
+each page (`fonts`: a row for each font, size and colour, weighted by its characters). What it cannot measure it says is
+unknown, and why; a page is never given a default. Pages kept whole (`PageStatistics.Samples`) hold every measure's rows of
+the same page, each with the number of pages it stands for; they come from every kind of page, told apart by the words of
+the columns that split them, so a rare kind stays. In a measure of your own:
+
+1. implement `IPageMeasure`: the columns, what it reads (`PageMeasureReads.Content`, `Images` or `Pixels`), and
+   `Measure(page, settings, rows)`, reading `page.Content` (the document's runs, paths and images), `page.Pixels` or
+   `page.Grey`; what another measure needs too goes through `page.Shared`, worked out once a page;
+2. write in `Set(rows, like)` the settings that draw such a page (`like.Page("size", 28)`, `like.Scan("rotate=0.4")`,
+   `like.Shape("box")`, `like.Font(...)`), and name them in `Sets`;
+3. register it with `PageMeasures.Register`; every run then measures it, `idrak data measure` too, and
+   `Conformance.CheckPageMeasure` checks it (Idrak.Abstraction.Testing).
+
 ## Documents
 
 **Pages drawn to pixels.** The page drawer "coverage" (registered in `DocumentPageDrawers`, used by

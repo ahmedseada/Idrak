@@ -118,7 +118,7 @@ internal static class InkImageOps
 
     // Ink is darker than this share of the paper; what is lighter within Soft pixels of it is its soft edge (a drawn
     // glyph's antialiasing, a scan's blur) and goes where the ink goes, so nothing leaves an outline behind.
-    private const double InkShare = 0.7;
+    internal const double InkShare = 0.7;
 
     private const int Soft = 2;
 

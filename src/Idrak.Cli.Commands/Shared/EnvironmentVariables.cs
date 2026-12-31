@@ -82,7 +82,7 @@ internal static class EnvironmentVariables
     // Read by the document options (DocumentOptions, DocumentWriteOptions, DocumentDrawOptions, SignatureCheckOptions)
     // and FontWriteOptions in Idrak.Abstraction, wherever documents are read, written or drawn and fonts written: idrak data
     // redact reads and writes documents, idrak bench documents measures all of it.
-    private static readonly string[] DocumentCommands = ["data redact", "bench documents", "data font-from", "data font-extract"];
+    private static readonly string[] DocumentCommands = ["data redact", "bench documents", "data font-from", "data font-extract", "data measure"];
 
     // idrak data synth writes its pages as PDFs (--format pdf, pdf-vector) through DocumentWriteOptions,
     // and gives them their size from the resolution DocumentDrawOptions reads; its options win.
@@ -559,6 +559,7 @@ internal static class EnvironmentVariables
         new("IDRAK_FONT_MAP_SHORT_MARKS", Fonts, "auto", "Which bases take a mapped font's lower marks drawn for short letters: auto (bases under the height the font's own lower marks clear), a share (0 to 1) of the tall letters' height, or 0 or off: never (--font-maps short-marks=off)", FontCommands),
         new("IDRAK_FONT_MAP_LETTERS", Fonts, "on", "0, off, false or no: letters mapped fonts lack are not composed from their own glyphs (--font-maps letters=off)", FontCommands),
         new("IDRAK_FONT_COMPLETION", Fonts, "none", "Settings of the font completer, KEY=VALUE,... (found, composed, taken, drawn, symbol, anchors, rights, notdef, ends, slant, pen, gap, tolerance, data, threads), wherever fonts are completed: the commands', and a document's own font its pages are drawn with (FontCompletionOptions.Settings, DocumentDrawOptions.FontCompletion; --set of data font-complete and --complete-set of data synth win, key by key)", [.. DocumentCommands, "data font-complete", "data synth"]),
+        new("IDRAK_PAGE_MEASURES", Documents, "none", "Settings of the page measures, MEASURE.KEY=VALUE,... (fonts.grey=0.2; idrak data measure --list names them; PageMeasurerOptions.Settings, --set wins)", ["data measure"]),
         new("IDRAK_FONT_CACHE", Fonts, "<cache>/fonts", "The folder legacy fonts converted to TrueType (their map's characters, drawn glyphs and layout tables) are kept in, so each is mapped and drawn once; 0, off, false or no: not kept, mapped and drawn at every read (FontCache; --font-maps cache=off)", FontCommands),
         new("IDRAK_WOFF_MAX_BYTES", Fonts, "a quarter of the memory free when a WOFF font is read", "The most bytes the font inside a WOFF file may take once unpacked (bytes, or with k, m or g); a file whose tables claim more is refused before anything is inflated, naming the limit (Idrak.Imaging.Plugins' WoffFormat.MaxFontBytes)", FontCommands),
         new("IDRAK_WOFF_COMPRESSION", Fonts, "9", "The zlib level, 0 to 9, the woff font writer compresses each table at (0: every table stored); a table stays stored when compressing does not make it smaller (Idrak.Imaging.Plugins' WoffWriter.CompressionLevel)", DocumentCommands),

@@ -361,6 +361,22 @@ public static class Conformance
     }
 
     /// <summary>
+    /// Checks a page measure (<see cref="PageMeasureSuite"/>) on pages of its own choosing, a blank page and an empty image:
+    /// rows of its columns or a reason, the same again and from several threads, none of the page's text among its words,
+    /// through a statistics file and back, an option it does not take refused. Two pages more unless
+    /// <paramref name="options"/> says otherwise.
+    /// </summary>
+    /// <param name="measure">The measure.</param>
+    /// <param name="pages">Pages, each made anew when asked, with a name for reports (at least one).</param>
+    /// <param name="settings">The options the measure is read with; null for its defaults.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckPageMeasure(IPageMeasure measure, IReadOnlyList<(string Name, Func<MeasuredPage> Page)> pages, IReadOnlyDictionary<string, string>? settings = null, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(measure);
+        return Check(measure, new PageMeasureSuite(pages, settings), options ?? new ContractCheckOptions { RandomCases = 2 });
+    }
+
+    /// <summary>
     /// Checks a shape (<see cref="ShapeSuite"/>): the same plan for the same step and context, regions inside the box
     /// asked for and not overlapping, widths honoured from the start side, paths inside the box give or take their
     /// stroke, and an option it does not take refused; on <paramref name="steps"/> (its name alone when none: give steps
