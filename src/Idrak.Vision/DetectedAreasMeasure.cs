@@ -22,7 +22,7 @@ internal sealed class DetectedAreasMeasure : IPageMeasure
 
     public string Name => PageMeasures.Areas;
 
-    public string Summary => "the areas a detector you give names on a page, each with its score, place and size (--detector MODEL; none by default)";
+    public string Summary => "the areas a detector you give names on a page, each with its score, place and size (run with --detector MODEL; without one only when asked for by name)";
 
     public string Of => "areas";
 
@@ -59,6 +59,9 @@ internal sealed class DetectedAreasMeasure : IPageMeasure
             }
         }
     }
+
+    /// <summary>Only with a detector: without one it has nothing to say of any page.</summary>
+    public bool Runs(PageMeasureSettings settings) => settings is Settings { HasDetector: true };
 
     public PageMeasureSettings Read(IReadOnlyDictionary<string, string> options)
     {

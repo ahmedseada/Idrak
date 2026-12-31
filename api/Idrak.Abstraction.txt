@@ -2962,6 +2962,7 @@ public interface Idrak.Abstraction.Data.IPageLayout
 
 public interface Idrak.Abstraction.Data.IPageMeasure : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind
   public (default) System.Collections.Generic.IReadOnlyList<string> Sets { get; }
+  public (default) bool Runs(Idrak.Abstraction.Data.PageMeasureSettings settings)
   public (default) void Set(Idrak.Abstraction.Data.MeasuredRows rows, Idrak.Abstraction.Data.PageLikeness page)
   public Idrak.Abstraction.Data.PageMeasureReads Reads { get; }
   public Idrak.Abstraction.Data.PageMeasureSettings Read(System.Collections.Generic.IReadOnlyDictionary<string, string> options)

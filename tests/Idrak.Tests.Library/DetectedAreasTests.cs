@@ -70,6 +70,19 @@ internal abstract partial class Tests
             bool drawn = false;
             var none = PageMeasurer.Measure(new MeasuredPage(MeasuredPageSource.Image, null, () => throw new InvalidOperationException($"drawn {drawn = true}")), "areas");
             Check(none.Why == "no detector was given" && !drawn, $"without a detector: {none}");
+
+            // A run that names no measure has it only with a detector (or settings of its own); asked for by name it always runs.
+            string file = Path.Combine(folder, "page.pdf");
+            File.WriteAllBytes(file, stream.ToArray());
+            PageStatistics Run(string[] measures, Dictionary<string, string>? settings) => PageMeasurer.Measure([file], new PageMeasurerOptions
+            {
+                Measures = measures, Settings = settings is null ? new Dictionary<string, IReadOnlyDictionary<string, string>>() : new Dictionary<string, IReadOnlyDictionary<string, string>> { ["areas"] = settings },
+            }).Statistics;
+            var plain = Run([], null);
+            Check(plain.Measure("areas") is null && plain.Measure("page") is not null && plain.Measure("shapes") is not null, $"no measure named and no detector: {string.Join(", ", plain.Measures.Select(m => m.Name))}");
+            Check(Run([], given).Measure("areas") is { Unknown.Count: 0, Weight: 2 }, "no measure named, with a detector: it runs");
+            Check(Run(["areas"], null).Measure("areas") is { Unknown: [{ Word: "no detector was given" }] }, "asked for by name without a detector: it runs and says unknown");
+            Check(Run([], new Dictionary<string, string> { ["score"] = "0.5" }).Measure("areas") is { Unknown.Count: 1 }, "given a setting and no detector: it runs and says what is missing");
         }
         finally
         {

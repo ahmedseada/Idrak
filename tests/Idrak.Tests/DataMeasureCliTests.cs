@@ -119,6 +119,11 @@ internal abstract partial class DesktopTests : Tests
             Check(json.Code == 0 && (int)said["pages"]! == 3 && (int)said["found"]! == 8 && said["measures"]!.AsObject().Select(m => m.Key).SequenceEqual(["fonts"]) && (double)said["measures"]!["fonts"]!["columns"]!["size"]!["median"]! > 8
                   && (int)said["kept"]! == 2 && PageStatistics.Read(stats).Sources.Count == 9, $"exit {json.Code}: {json.Out} {json.Err}");
 
+            // Nobody gave a detector: the measure of one is left out, unless it is asked for; the list shows it all the same.
+            Check(statistics.Measure("areas") is null && !output.Contains("areas", StringComparison.Ordinal), $"without a detector: {output}");
+            var asked = SynthCli("data", "measure", documents, "--measures", "areas");
+            Check(asked.Code == 0 && asked.Out.StartsWith("areas not known on 8 of 8 pages (100%): no detector was given", StringComparison.Ordinal), $"asked for by name: exit {asked.Code}: {asked.Out}");
+
             // A detector's model is for the measure "areas": refused when it is not there, given to it as it is written (a path may hold a comma).
             string model = Path.Combine(folder, "a, b=c", "model.bin");
             var refusedModel = SynthCli("data", "measure", documents, "--detector", model);

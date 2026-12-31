@@ -589,7 +589,7 @@ internal abstract partial class Tests
             try
             {
                 var own = PageMeasurer.Measure([folder]).Statistics;
-                Check(own.Measures.Select(m => m.Name).SequenceEqual(PageMeasures.Names) && own.Measure("toy")!.Column("word")!.Share("seen") == 1, "a registered measure is run on every page");
+                Check(own.Measures.Select(m => m.Name).SequenceEqual(PageMeasures.Names.Where(n => PageMeasures.Get(n) is var kind && kind.Runs(kind.Read(PageOptions.None)))) && own.Measure("toy")!.Column("word")!.Share("seen") == 1, "a registered measure that has what it needs is run on every page");
             }
             finally
             {

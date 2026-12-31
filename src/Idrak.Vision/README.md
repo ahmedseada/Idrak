@@ -109,8 +109,8 @@ var detections = model.Detector(new DetectorOptions { MinScore = 0.4f }).Detect(
 
 The page measure `areas` runs a trained detector of yours over pages (`PageMeasurer`, `idrak data measure --detector
 MODEL`): a row for each area with its class's name as the model gives it, its score, its place and its size. The model is a
-folder or a file whose family is registered in `ImageModelFamilies`; without one the measure says the pages are unknown and
-draws none. Its settings (`--set areas.KEY=VALUE`): `model`, `score` (the least score, 0.25), `overlap` (areas over a better
+folder or a file whose family is registered in `ImageModelFamilies`; without one a run leaves the measure out, and asked for
+by name (`--measures areas`) it says the pages are unknown and draws none. Its settings (`--set areas.KEY=VALUE`): `model`, `score` (the least score, 0.25), `overlap` (areas over a better
 one by more than this are left out, 0.5), `most` (areas a page, 300), `device` and `architecture`.
 
 ## Install

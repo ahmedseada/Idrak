@@ -674,6 +674,13 @@ public interface IPageMeasure : IConfigurableKind
     PageMeasureSettings Read(IReadOnlyDictionary<string, string> options);
 
     /// <summary>
+    /// Whether it has what it needs to say anything with <paramref name="settings"/>; yes unless given. One that has not (a
+    /// measure of a model nobody gave) is left out of a run that names no measures; asked for by name, or given settings, it
+    /// runs all the same and says what is unknown.
+    /// </summary>
+    bool Runs(PageMeasureSettings settings) => true;
+
+    /// <summary>
     /// Adds to <paramref name="rows"/> what <paramref name="page"/> has: no row when it has none of it, and
     /// <see cref="MeasuredRows.Unknown"/> (or <see cref="MeasuredValue.Unknown"/> for one value) for what cannot be
     /// measured on it, never a guess or a default. The same page gives the same rows.
@@ -849,6 +856,8 @@ public static class PageMeasures
 
             return new Settings(own, theirs, options);
         }
+
+        public bool Runs(PageMeasureSettings settings) => app.Runs(settings is Settings own ? own.App : settings);
 
         public void Measure(MeasuredPage page, PageMeasureSettings settings, MeasuredRows rows)
         {

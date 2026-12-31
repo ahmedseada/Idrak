@@ -178,7 +178,8 @@ the columns that split them, so a rare kind stays. In a measure of your own:
 2. write in `Set(rows, like)` the settings that draw such a page (`like.Page("size", 28)`, `like.Scan("rotate=0.4")`,
    `like.Shape("box")`, `like.Font(...)`), and name them in `Sets`;
 3. register it with `PageMeasures.Register`; every run then measures it, `idrak data measure` too, and
-   `Conformance.CheckPageMeasure` checks it (Idrak.Abstraction.Testing).
+   `Conformance.CheckPageMeasure` checks it (Idrak.Abstraction.Testing). One that needs something to be given first (a model)
+   says so in `Runs(settings)`: without it a run leaves the measure out unless it is asked for by name.
 
 **The shapes on a page.** The measure `shapes` has a row for each: its kind, its place and size (shares of the page), its
 line's width (thousandths of the page's width) and kind, its colours, its turn, whether it is filled, a grid's rows and

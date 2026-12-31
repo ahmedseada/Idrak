@@ -15,7 +15,7 @@ public sealed record PageMeasurerOptions
     private readonly long _memory;
     private readonly int _workers, _pages;
 
-    /// <summary>The measures run (<see cref="PageMeasures"/> names), in order; none given: every registered one.</summary>
+    /// <summary>The measures run (<see cref="PageMeasures"/> names), in order; none given: every registered one that has what it needs (<see cref="IPageMeasure.Runs"/>) or is given settings.</summary>
     public IReadOnlyList<string> Measures { get; init; } = [];
 
     /// <summary>Each measure's own settings, by its name (<see cref="PageMeasures.ParseSettings"/>; the variable <see cref="PageMeasures.SettingsVariable"/>'s unless set).</summary>
@@ -200,7 +200,18 @@ public static class PageMeasurer
             throw new ArgumentException($"Settings are given for the page measure {unused}, which is not run (run: {string.Join(", ", measures.Select(m => m.Name))}).");
         }
 
-        return [.. measures.Select(m => (m, m.Read(options.Settings.FirstOrDefault(s => m.Name.Equals(s.Key, StringComparison.OrdinalIgnoreCase)).Value ?? PageOptions.None)))];
+        var run = new List<(IPageMeasure, PageMeasureSettings)>(measures.Length);
+        foreach (var measure in measures)
+        {
+            var given = options.Settings.FirstOrDefault(s => measure.Name.Equals(s.Key, StringComparison.OrdinalIgnoreCase)).Value;
+            var settings = measure.Read(given ?? PageOptions.None);
+            if (options.Measures.Count > 0 || given is { Count: > 0 } || measure.Runs(settings))
+            {
+                run.Add((measure, settings));
+            }
+        }
+
+        return [.. run];
     }
 
     // One run: the files and their pages, the workers that measure them, and the statistics they are added to in order.
