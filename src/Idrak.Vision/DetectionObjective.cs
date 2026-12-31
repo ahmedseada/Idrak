@@ -27,10 +27,7 @@ public enum DetectionMatchBoxes
 /// <summary>What the objectness term's sum is divided by (<see cref="DetectionObjectiveOptions.ObjectnessBalance"/>).</summary>
 public enum ObjectnessBalance
 {
-    /// <summary><see cref="Matched"/> for a matcher that reads the scores (<see cref="BoxMatchInputs.Scores"/>: "task-aligned"), <see cref="Candidates"/> for the others.</summary>
-    Auto,
-
-    /// <summary>The candidates scored, matched and background: with thousands of candidates an image, each object weighs next to nothing.</summary>
+    /// <summary>The candidates scored, matched and background: a gentle pull, the confidences rising slowly when an image has thousands of candidates.</summary>
     Candidates,
 
     /// <summary>The matched candidates, as the box and class terms.</summary>
@@ -72,8 +69,8 @@ public sealed record DetectionObjectiveOptions
     /// <summary>The weight of the objectness term, when the head has one (default 1).</summary>
     public float ObjectnessWeight { get; init; } = 1f;
 
-    /// <summary>What the objectness term is divided by (default <see cref="ObjectnessBalance.Auto"/>: what suits the matcher).</summary>
-    public ObjectnessBalance ObjectnessBalance { get; init; } = ObjectnessBalance.Auto;
+    /// <summary>What the objectness term is divided by (default <see cref="ObjectnessBalance.Candidates"/>).</summary>
+    public ObjectnessBalance ObjectnessBalance { get; init; } = ObjectnessBalance.Candidates;
 
     /// <summary>The objectness term's focal α, a matched candidate's share against a background one's 1 - α; below 0 (the default) both weigh 1.</summary>
     public float ObjectnessAlpha { get; init; } = -1f;
@@ -226,9 +223,7 @@ public static class DetectionObjective
                 objectLoss *= Tensor.From(values, [n, p], device);
             }
 
-            bool byMatched = options.ObjectnessBalance == ObjectnessBalance.Matched
-                || options.ObjectnessBalance == ObjectnessBalance.Auto && (BoxMatchers.Get(options.Matcher).Reads & BoxMatchInputs.Scores) != 0;
-            float over = byMatched ? normalizer : Math.Max(1, rows - ignored);
+            float over = options.ObjectnessBalance == ObjectnessBalance.Matched ? normalizer : Math.Max(1, rows - ignored);
             return total + objectLoss.Sum() * (options.ObjectnessWeight / over);
         }
         finally

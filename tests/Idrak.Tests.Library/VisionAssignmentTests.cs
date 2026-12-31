@@ -176,12 +176,11 @@ internal abstract partial class Tests
             Check(auto == asked, $"a head without anchors: {auto} by default, {asked} on the predicted boxes");
             ExpectRefusal<ArgumentException>(() => DetectionObjective.Loss(bare, truths, labels, new() { MatchOn = DetectionMatchBoxes.Anchors }), "gives its anchors", "anchors a head does not give");
             var full = Candidates(gradients: false);
-            // The objectness balance follows the matcher too: the matched for task-aligned, the candidates for the others.
             foreach (string matcher in new[] { BoxMatchers.TaskAligned, BoxMatchers.Threshold })
             {
-                float Balanced(ObjectnessBalance balance) => DetectionObjective.Loss(full, truths, labels, new() { Matcher = matcher, ObjectnessBalance = balance }).Item();
-                var suits = matcher == BoxMatchers.TaskAligned ? ObjectnessBalance.Matched : ObjectnessBalance.Candidates;
-                Check(Balanced(ObjectnessBalance.Auto) == Balanced(suits) && Balanced(ObjectnessBalance.Matched) != Balanced(ObjectnessBalance.Candidates), $"{matcher}: the objectness divided by the {suits}");
+                float Balanced(DetectionObjectiveOptions options) => DetectionObjective.Loss(full, truths, labels, options with { Matcher = matcher }).Item();
+                Check(Balanced(new()) == Balanced(new() { ObjectnessBalance = ObjectnessBalance.Candidates }) && Balanced(new()) != Balanced(new() { ObjectnessBalance = ObjectnessBalance.Matched }),
+                    $"{matcher}: the objectness divided by the candidates unless asked by the matched");
             }
 
             // Auto: the anchors for threshold matching, the predictions for a matcher that gives each truth a set number; what is asked for is done.

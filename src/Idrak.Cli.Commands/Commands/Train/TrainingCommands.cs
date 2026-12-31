@@ -59,9 +59,9 @@ internal sealed class TrainCommand : Command
                                  candidates=10, score-power=0.5, overlap-power=6, center-inside=true (task-aligned:
                                  only those with their centre in the box), quality-share=0.5 (top-k), positive=0.5,
                                  negative=0.4, low-quality=true, class-loss=focal, class-alpha=0.25, class-gamma=2,
-                                 box-weight=1, class-weight=1, objectness-weight=1, objectness-balance=auto|candidates|
-                                 matched (auto: matched for task-aligned), objectness-alpha=-1 (none),
-                                 objectness-gamma=0
+                                 box-weight=1, class-weight=1, objectness-weight=1, objectness-balance=candidates|matched
+                                 (what its sum is divided by; matched: higher confidences sooner, less stable),
+                                 objectness-alpha=-1 (none), objectness-gamma=0
               --metric NAME      image models: scored on the evaluation data at the end: accuracy (classification), or a
                                  VisionMetrics name (miou for segmentation, coco, voc or voc07 for detection; the defaults)
               --metric-every N   image models: compute the metric every N epochs too, into the log (default 0: at the end)

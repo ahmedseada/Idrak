@@ -434,11 +434,11 @@ internal abstract partial class DesktopTests : Tests
                 .Conv2d(8, 1).Named("shapes").ToJson().ToJsonString());
             string[] common = ["train", "-P", ImagePluginPath, spec, "--data", data, "--eval", data, "--decoder", "outside-grid", "--batch", "4", "--lr", "0.01", "--cache", cache, "-d", d];
             string package = Path.Combine(folder, "shapes.ikm"), run = Path.Combine(folder, "run");
-            var aligned = TrainCliJson([.. common, "--decoder-settings", "{\"stride\": 8, \"anchor\": 16}", "--matcher", "task-aligned", "--objective", "candidates=6, objectness-balance=matched",
+            var aligned = TrainCliJson([.. common, "--decoder-settings", "{\"stride\": 8, \"anchor\": 16}", "--matcher", "task-aligned", "--objective", "candidates=6, objectness-balance=candidates",
                 "--schedule", "cosine", "--warmup", "0.1", "--min-lr", "0.0001", "--best", "MAP50", "--patience", "0", "--epochs", "60", "-o", package, "--run", run]);
             Check((double)aligned["metrics"]!["map50"]! >= 0.9, $"twelve images by heart, task-aligned: {aligned}");
             var runJson = JsonNode.Parse(File.ReadAllText(Path.Combine(run, "run.json")))!["image"]!;
-            Check((string?)runJson["objective"] == "candidates=6, objectness-balance=matched" && (int?)runJson["decoder_settings"]?["anchor"] == 16 && (string?)runJson["schedule"] == "cosine"
+            Check((string?)runJson["objective"] == "candidates=6, objectness-balance=candidates" && (int?)runJson["decoder_settings"]?["anchor"] == 16 && (string?)runJson["schedule"] == "cosine"
                   && (string?)runJson["best"] == "MAP50", $"run.json keeps the settings: {runJson}");
             JsonNode[] Epochs() => [.. File.ReadAllLines(Path.Combine(run, "log.jsonl")).Select(l => JsonNode.Parse(l)!).Where(l => l["val_metrics"] is not null)];
             var epochs = Epochs();
