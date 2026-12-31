@@ -22,6 +22,9 @@ internal sealed class PageLines
     /// <param name="Column">The part of the page it stands in (<see cref="Parts"/>): lines of one follow each other down the page.</param>
     internal readonly record struct Line(float Left, float Right, float Top, float Base, float Size, int Column)
     {
+        /// <summary>The run of a document most of the line is (<see cref="Runs"/>), or -1.</summary>
+        public int Run { get; init; } = -1;
+
         public float Width => Right - Left;
     }
 
@@ -88,6 +91,16 @@ internal sealed class PageLines
     /// <summary>The page's parts, each a column of lines or lines that stand beside none, with the edges most of its lines keep.</summary>
     public IReadOnlyList<(float Left, float Right)> Parts { get; private set; } = [];
 
+    /// <summary>
+    /// Where each part stands among the others, by the cuts that made it, the first cut first: 'a' above, 'l' left, 'r' right,
+    /// 'u' under; "" for a page of one part. Sorted by it the parts come from the top down, those side by side from the left; with
+    /// 'l' and 'r' changed over, from the right.
+    /// </summary>
+    public IReadOnlyList<string> Cuts { get; private set; } = [];
+
+    /// <summary>A document's runs the lines are made of; none for an image's.</summary>
+    public IReadOnlyList<DocumentTextRun> Runs { get; private init; } = [];
+
     /// <summary>The most columns of lines that stand beside each other in any part of the page.</summary>
     public int Columns { get; private set; } = 1;
 
@@ -148,12 +161,13 @@ internal sealed class PageLines
     }
 
     // A piece of a line before lines are made: a run, or a letter.
-    private readonly record struct Piece(float Left, float Right, float Top, float Base, float Size);
+    private readonly record struct Piece(float Left, float Right, float Top, float Base, float Size, int Run = -1);
 
     private static PageLines FromRuns(MeasuredPage page)
     {
         var content = page.Content!;
-        var lines = new PageLines(content.Width, content.Height, exact: true);
+        var runs = new List<DocumentTextRun>(content.Runs.Count);
+        var lines = new PageLines(content.Width, content.Height, exact: true) { Runs = runs };
         var pieces = new List<Piece>(content.Runs.Count);
         foreach (var run in DocumentPagePixels.Shown(page))
         {
@@ -172,7 +186,8 @@ internal sealed class PageLines
             float at = run.Baseline ?? run.Box.Bottom;
             if (size > 0 && run.Box.Width > 0)
             {
-                pieces.Add(new Piece(run.Box.X, run.Box.Right, at - 0.7f * size, at, size));
+                pieces.Add(new Piece(run.Box.X, run.Box.Right, at - 0.7f * size, at, size, runs.Count));
+                runs.Add(run);
             }
         }
 
@@ -388,7 +403,7 @@ internal sealed class PageLines
             var bases = chain.Select(p => ((double)p.Base, (double)(p.Right - p.Left + 1e-3f))).ToList();
             var sizes = chain.Select(p => ((double)p.Size, (double)(p.Right - p.Left + 1e-3f))).ToList();
             var tops = chain.Select(p => ((double)p.Top, (double)(p.Right - p.Left + 1e-3f))).ToList();
-            lines.Add(new Line(chain.Min(p => p.Left), chain.Max(p => p.Right), (float)Middle(tops), (float)Middle(bases), (float)Middle(sizes), 0));
+            lines.Add(new Line(chain.Min(p => p.Left), chain.Max(p => p.Right), (float)Middle(tops), (float)Middle(bases), (float)Middle(sizes), 0) { Run = chain.MaxBy(p => p.Right - p.Left).Run });
         }
 
         // What is narrower than a letter is high is no line (a speck, the dark edge of a scan), where there are real ones.
@@ -402,8 +417,10 @@ internal sealed class PageLines
         lines.Sort((a, b) => a.Base != b.Base ? a.Base.CompareTo(b.Base) : a.Left.CompareTo(b.Left));
         Edges = (Edge(lines.Select(l => l.Left), 0.05), Edge(lines.Select(l => l.Right), 0.95));
         var parts = new List<List<Line>>();
+        var cuts = new List<string>();
         double beside = 0;
-        Columns = Split(lines, parts, ref beside);
+        Columns = Split(lines, parts, cuts, "", ref beside);
+        Cuts = cuts;
         InColumns = beside / Math.Max(1e-6, lines.Sum(l => (double)l.Width));
         Lines = [.. parts.SelectMany((p, k) => Joined(p, k))];
         Parts = [.. Enumerable.Range(0, parts.Count).Select(k => Lines.Where(l => l.Column == k).ToList()).Select(p => (Most(p, l => l.Left), Most(p, l => l.Right)))];
@@ -414,7 +431,7 @@ internal sealed class PageLines
 
     // The parts of a stretch of the page, in order, and the most columns side by side in it: it is cut where a gap runs down
     // between lines on both sides, into what is above, each side, and what is below, and each of those again.
-    private int Split(List<Line> lines, List<List<Line>> parts, ref double beside)
+    private int Split(List<Line> lines, List<List<Line>> parts, List<string> cuts, string cut, ref double beside)
     {
         if (lines.Count == 0)
         {
@@ -424,6 +441,7 @@ internal sealed class PageLines
         if (Gap(lines) is not var (at, top, bottom))
         {
             parts.Add(lines);
+            cuts.Add(cut);
             return 1;
         }
 
@@ -433,11 +451,11 @@ internal sealed class PageLines
             (line.Base <= top ? above : line.Top >= bottom ? below : (line.Left + line.Right) / 2 < at ? left : right).Add(line);
         }
 
-        int most = Split(above, parts, ref beside);
+        int most = Split(above, parts, cuts, cut + 'a', ref beside);
         double inside = 0;
-        int side = Split(left, parts, ref inside) + Split(right, parts, ref inside);
+        int side = Split(left, parts, cuts, cut + 'l', ref inside) + Split(right, parts, cuts, cut + 'r', ref inside);
         beside += left.Concat(right).Sum(l => (double)l.Width);
-        return Math.Max(Math.Max(most, side), Split(below, parts, ref beside));
+        return Math.Max(Math.Max(most, side), Split(below, parts, cuts, cut + 'u', ref beside));
     }
 
     // The gap down a stretch of the page with the most lines beside it on both sides: its place across, and from where to
@@ -555,7 +573,7 @@ internal sealed class PageLines
             if (joined.Count > 0 && joined[^1] is var on && Math.Abs(on.Base - line.Base) <= SameBase * Math.Max(on.Size, line.Size))
             {
                 bool wider = on.Width >= line.Width;
-                joined[^1] = new Line(Math.Min(on.Left, line.Left), Math.Max(on.Right, line.Right), wider ? on.Top : line.Top, wider ? on.Base : line.Base, wider ? on.Size : line.Size, number);
+                joined[^1] = new Line(Math.Min(on.Left, line.Left), Math.Max(on.Right, line.Right), wider ? on.Top : line.Top, wider ? on.Base : line.Base, wider ? on.Size : line.Size, number) { Run = wider ? on.Run : line.Run };
             }
             else
             {
@@ -691,6 +709,21 @@ internal sealed class PageLines
 
         var most = kinds.MaxBy(k => k.Value);
         return most.Value >= 0.5 * kinds.Values.Sum() ? most.Key : "mixed";
+    }
+
+    /// <summary>How a paragraph lies between the edges of its part: as <see cref="Alignment"/> says a page's do; a line alone by the edge it keeps, "centred" where it keeps neither and stands in the middle; null where it is not told.</summary>
+    public string? Lies(int paragraph, float near)
+    {
+        var (first, count) = Paragraphs[paragraph];
+        if (count >= 2)
+        {
+            return Kind(first, count, near);
+        }
+
+        var line = Lines[first];
+        var (from, to) = Parts[line.Column];
+        float left = Math.Abs(line.Left - from), right = Math.Abs(line.Right - to);
+        return left <= near && right <= near ? "justified" : left <= near ? "left" : right <= near ? "right" : Math.Abs(line.Left + line.Right - Edges.Left - Edges.Right) <= 3 * near ? "centred" : left < right ? "left" : "right";
     }
 
     private string? Kind(int first, int count, float near)

@@ -167,10 +167,10 @@ internal sealed class LetterShapes
         return count;
     }
 
-    /// <summary>The letters of <paramref name="text"/> drawn in <paramref name="face"/> at <paramref name="size"/> pixels an em; null when the face shows none of it.</summary>
-    public static LetterShapes? Drawn(IFontFace face, string text, float size)
+    /// <summary>The letters of <paramref name="text"/> drawn in <paramref name="face"/> at <paramref name="size"/> pixels an em, its lines <paramref name="apart"/> line heights from each other; null when the face shows none of it.</summary>
+    public static LetterShapes? Drawn(IFontFace face, string text, float size, float apart = 1)
     {
-        var block = TextLayout.Layout(text, new TextStyle(face, size), 40 * size);
+        var block = TextLayout.Layout(text, new TextStyle(face, size) { LineSpacing = apart }, 40 * size);
         int width = (int)Math.Ceiling(block.Lines.Select(l => l.Width).DefaultIfEmpty(0).Max() + size), height = (int)Math.Ceiling(block.Height + size);
         if (block.Lines.Count == 0 || width <= size)
         {

@@ -97,6 +97,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             PageMeasures.Register(new Measures.CharactersMeasure());
             PageMeasures.Register(new Measures.LettersMeasure());
             PageMeasures.Register(new Measures.LayoutMeasure());                 // after those that name the font: its spacing is in that font's line heights
+            PageMeasures.Register(new Measures.ParagraphsMeasure());             // paragraphs: a row each, where it stands
             PageMeasures.Register(new Measures.ShapesMeasure());                       // shapes: a row a shape
             PageMeasures.Register(new Measures.ShapeCountsMeasure());                  // shape-counts: a column a kind
             PageMeasures.Register(new Measures.ScanLookMeasure());

@@ -137,8 +137,20 @@ internal sealed class LettersMeasure : IPageMeasure
     private static double? LetterHeight(IFontFace face, string text)
     {
         const int Letters = 240;
-        const float Size = 48;
+        const float Size = 48, Apart = 2;                                      // lines this far apart do not touch, however far their letters hang
         string some = text.Length > Letters ? text[..(text.LastIndexOf(' ', Letters) is > 0 and var word ? word : Letters)] : text;
-        return string.IsNullOrWhiteSpace(some) || LetterShapes.Drawn(face, some, Size) is not { } drawn ? null : drawn.Height / Size;
+        if (string.IsNullOrWhiteSpace(some))
+        {
+            return null;
+        }
+
+        // One text, and enough of it: a few short lines close under each other show too few letters apart to tell how tall they are.
+        some = string.Join(' ', some.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        while (some.Length < Letters)
+        {
+            some += " " + some;
+        }
+
+        return LetterShapes.Drawn(face, some, Size, Apart) is not { } drawn ? null : drawn.Height / Size;
     }
 }

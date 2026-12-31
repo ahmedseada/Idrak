@@ -49,6 +49,7 @@ internal sealed class SyntheticComposer
     private readonly TextStyle _style;
     private readonly double _width, _height, _line;
     private readonly ComposedKind _body;
+    private readonly IReadOnlyList<ComposedKind> _all;
     private readonly List<ComposedKind> _headings = [], _alike = [];
     private readonly ComposedKind? _small;
     private readonly Dictionary<IFontFace, double> _advances = [];
@@ -80,7 +81,7 @@ internal sealed class SyntheticComposer
     /// <param name="characters">The characters the measured page shows, or 0 when it does not say.</param>
     public SyntheticComposer(PageLikeness like, TextFlow text, TextStyle style, double width, double height, IReadOnlyList<ComposedKind> kinds, double characters)
     {
-        (_like, _text, _style, _width, _height, _body) = (like, text, style, width, height, kinds[0]);
+        (_like, _text, _style, _width, _height, _body, _all) = (like, text, style, width, height, kinds[0], kinds);
         _line = TextColumn.LineDistance(style);
         _some = text.Ahead(Compared);
         _some = _some.Length > Compared ? _some[..Compared] : _some;
@@ -127,6 +128,18 @@ internal sealed class SyntheticComposer
 
     /// <summary>How paragraphs lie, where that is not as the measured page's; null: as those.</summary>
     public PageAlignment? Alignment { get; init; }
+
+    /// <summary>Whether the text stands where the measured page's paragraphs do, where they are told and the text runs on.</summary>
+    public bool InPlaces { get; init; }
+
+    /// <summary>Whether a paragraph has the measured one's colour, and not the page's ink.</summary>
+    public bool OwnColours { get; init; } = true;
+
+    /// <summary>The smallest a cell's text is set, a share of the body's: a lower cell holds none.</summary>
+    public double LeastSize { get; init; } = Readable;
+
+    /// <summary>That share unless a setting says: what is read as well as the text around it.</summary>
+    public const double Readable = 0.7;
 
     // Whether a kind of the body's size looks unlike it: another weight, another colour.
     private bool IsOther(ComposedKind kind)
@@ -222,6 +235,135 @@ internal sealed class SyntheticComposer
     /// <summary>The page: the text taken from the flow, and where it stands.</summary>
     public ComposedPage Compose()
     {
+        // Text of whole paragraphs that stay as they are fits no other page's lines: it flows down the page.
+        if (InPlaces && !_text.IsWhole && Enumerable.Range(0, 3).All(k => _text.Peek(k) is not { Closed: true }))
+        {
+            foreach (var paragraph in _like.Paragraphs)
+            {
+                FillPlace(paragraph);
+            }
+        }
+
+        double page = _said.Count > 0 ? _height : Flow();
+
+        // The layout keeps an edge clear, and places its steps inside it. The measured shapes hold no text by themselves: what
+        // stands in them has places of its own.
+        var shapes = new StringBuilder();
+        void Add(string step) => shapes.Append(shapes.Length > 0 ? "," : "").Append(step);
+        foreach (string step in _like.ShapeSteps)
+        {
+            Add(ShapeProfiles.Resolve(step).Sample(0).Steps is [var one, ..] ? one.With("lines", "0").ToString() : step);
+        }
+
+        double Across(double at) => Math.Clamp((at - Edge) / (_width - 2 * Edge), 0, 1);
+        double Down(double at) => Math.Clamp((at - Edge) / (page - 2 * Edge), 0, 1);
+        int underlined = 0;
+        foreach (var (x, y, w, tone) in Underlines())
+        {
+            Add(string.Create(CultureInfo.InvariantCulture, $"line,{_like.Place(Across(x), Down(y), Across(x + w) - Across(x), 0)},width=1{(tone < 0.97 ? $",tone={tone:0.##}" : "")},lines=0,as=underline-{++underlined}"));
+        }
+
+        foreach (var (x, y, w, h, lines) in _places)
+        {
+            double over = Down(y), aside = Across(x);
+            Add(string.Create(CultureInfo.InvariantCulture, $"text,{_like.Place(aside, over, Across(x + w) - aside, Math.Max(Down(y + Math.Max(h, 2 * _style.Size)) - over, 0.001))},lines={lines},valign=top"));
+        }
+
+        return new ComposedPage(_said, _styles, shapes.ToString(), page, [_body, .. _headings, .. _alike, .. _small is null ? [] : new[] { _small }], _from);
+    }
+
+    // A paragraph where the measured page has one: as many lines as wide, the last one running as far, in the kind of text most
+    // like it. What the flow has more of stays for the next place.
+    private void FillPlace(PageLikenessParagraph place)
+    {
+        double size = _style.Size * place.Scale, width = place.Width * _width, x = place.X * _width, on = place.Base * _height;
+        if (width < 1.5 * size || _text.Take() is not { } piece)
+        {
+            return;
+        }
+
+        var kind = KindOf(place);
+        var style = kind.Style with { Size = (float)size, Alignment = place.Lines == 1 && place.Alignment == PageAlignment.Justify ? PageAlignment.Start : place.Alignment };
+        double light = LightAt(x + width / 2, on - 0.3 * size), own = Light(style.Colour);
+        if (OwnColours && place.Colour is { } colour && Math.Abs(Light(colour) - light) >= LeastContrast)
+        {
+            // (The ink's own black is the page's, however dark that is.)
+            style = Math.Abs(Light(colour) - own) < SameInk && Spread(colour) < SameInk && Spread(style.Colour) < SameInk ? style : style with { Colour = colour };
+        }
+        else if (Math.Abs(light - own) < 0.35 || (light < Math.Min(Ground, 0.75) && _bright))
+        {
+            style = style with { Colour = light < 0.5 || (_bright && light < 0.75) ? (1, 1, 1) : (0, 0, 0) };
+        }
+
+        // As much of the text as its lines hold and a little more; then where its last line starts, and how far that runs.
+        double per = PerLine(kind, width) * (kind.Style.Size ?? _style.Size) / size;
+        var words = new StringBuilder(piece.Text);
+        while (words.Length < (place.Lines + 1) * 1.15 * per && _text.Peek() is { Closed: false })
+        {
+            piece = _text.Take()!.Value;
+            words.Append(' ').Append(piece.Text);
+        }
+
+        string text = words.ToString();
+        TextColumn Set(string of, int lines) => TextColumn.Set([of], [style], _style, (float)width, rightToLeft: _like.RightToLeft, lines: lines);
+        int Held(int lines) => lines == 0 ? 0 : Set(text, lines) is { Paragraphs: 0 } column ? column.Characters : text.Length;
+        int from = Held(place.Lines - 1), to = Held(place.Lines), end = from + (int)Math.Round((to - from) * (place.Lines == 1 ? 1 : place.Last));
+        if (end < text.Length)
+        {
+            int cut = end <= from ? from : text.LastIndexOf(' ', Math.Min(end, text.Length - 1)) is > 0 and var space && space > from ? space : to;
+            if (cut <= 0)
+            {
+                _text.Return(piece with { Text = text });                      // not one word has room here
+                return;
+            }
+
+            _text.Return(piece with { Text = text[cut..].Trim() });
+            text = text[..cut].Trim();
+        }
+
+        // The place is a little wider than its lines, at the side they end at, so that none breaks into one more there.
+        var set = Set(text, int.MaxValue);
+        double top = on - 0.7 * size, more = Math.Max(2, Wider * _width);
+        x -= style.Alignment == PageAlignment.Center ? more / 2 : _like.RightToLeft != (style.Alignment == PageAlignment.End) ? more : 0;
+        width += more;
+        Say(text, kind, style, piece.From);
+        foreach (var block in set.Blocks)
+        {
+            if (block.Block.Lines is [var alone])
+            {
+                _alones.Add((x + block.X + alone.Left, top + block.Y + alone.Baseline, alone.Width, block.Block.Style.Size));
+            }
+        }
+
+        _places.Add((x, top, width, Math.Max(set.Height, size), 1));
+    }
+
+    // Text this near its ground in lightness is not read; and a colour this near the ink's is the ink.
+    private const double LeastContrast = 0.22, SameInk = 0.15;
+
+    // How much wider than its lines a paragraph's place is made, a share of the page's width.
+    private const double Wider = 0.003;
+
+    private static double Light((float Red, float Green, float Blue)? colour) => colour is { } c ? 0.299 * c.Red + 0.587 * c.Green + 0.114 * c.Blue : 0;
+
+    private static double Spread((float Red, float Green, float Blue)? colour) => colour is { } c ? Math.Max(c.Red, Math.Max(c.Green, c.Blue)) - Math.Min(c.Red, Math.Min(c.Green, c.Blue)) : 0;
+
+    // The page's kind of text most like a paragraph's: as large, as heavy and of its colour, as far as that is known.
+    private ComposedKind KindOf(PageLikenessParagraph place)
+    {
+        double Apart(ComposedKind kind)
+        {
+            double apart = 4 * Math.Abs(Math.Log((kind.Style.Size ?? _style.Size) / _style.Size / place.Scale)) - 0.2 * (kind.Measured?.Share ?? 0);
+            apart += place.Weight is { } weight && kind.Measured?.Weight is { } heavy ? Math.Abs(weight - heavy) / 600.0 : 0;
+            return apart + (place.Colour is { } colour && kind.Style.Colour is { } own ? Math.Max(Math.Abs(colour.Red - own.Red), Math.Max(Math.Abs(colour.Green - own.Green), Math.Abs(colour.Blue - own.Blue))) : 0);
+        }
+
+        return _all.MinBy(Apart)!;
+    }
+
+    // The page's text flowing down it: laid as the measured page's lies on the mean. How high the page then is.
+    private double Flow()
+    {
         double left = Margin ?? Clamped("left", 0.1), right = Margin ?? Clamped("right", 0.1), top = Math.Clamp(Number("top", 0.08), 0, 0.9), bottom = Math.Clamp(Number("bottom", 0.08), 0, 0.95 - top);
         if (left + right > 0.9)
         {
@@ -236,9 +378,10 @@ internal sealed class SyntheticComposer
         bool pieces = Enumerable.Range(0, 30).Any(k => _text.Peek(k) is { } p && (!p.Closed || IsShort(p.Text, apart, wide)));
 
         // The line at the head, and the room the one at the foot will take.
-        if (head > 0 && _text.Peek(2) is not null && TakeShort(apart, wide) is { } title)
+        var (titleAt, titleWide) = Free(from, wide, start, start + apartSize);
+        if (head > 0 && _text.Peek(2) is not null && titleWide > 0 && TakeShort(apart, titleWide) is { } title)
         {
-            Put(from, start, wide, apartSize, title, apart);
+            Put(titleAt, start, titleWide, apartSize, title, apart);
             start += 0.7 * apartSize + head - 0.7 * _style.Size;
         }
 
@@ -290,35 +433,14 @@ internal sealed class SyntheticComposer
 
         // A text that stays whole and needs more makes the page taller.
         double page = _height + (flows ? 0 : Math.Max(0, grown));
-        if (lowest < last && TakeShort(apart, wide) is { } line)
+        double footTop = last + page - _height - 0.7 * apartSize;
+        var (lineAt, lineWide) = Free(from, wide, footTop, footTop + apartSize);
+        if (lowest < last && lineWide > 0 && TakeShort(apart, lineWide) is { } line)
         {
-            Put(from, last + page - _height - 0.7 * apartSize, wide, apartSize, line, apart);
+            Put(lineAt, footTop, lineWide, apartSize, line, apart);
         }
 
-        // The layout keeps an edge clear, and places its steps inside it. The measured shapes hold no text by themselves: what
-        // stands in them has places of its own.
-        var shapes = new StringBuilder();
-        void Add(string step) => shapes.Append(shapes.Length > 0 ? "," : "").Append(step);
-        foreach (string step in _like.ShapeSteps)
-        {
-            Add(ShapeProfiles.Resolve(step).Sample(0).Steps is [var one, ..] ? one.With("lines", "0").ToString() : step);
-        }
-
-        double Across(double at) => Math.Clamp((at - Edge) / (_width - 2 * Edge), 0, 1);
-        double Down(double at) => Math.Clamp((at - Edge) / (page - 2 * Edge), 0, 1);
-        int underlined = 0;
-        foreach (var (x, y, w, tone) in Underlines())
-        {
-            Add(string.Create(CultureInfo.InvariantCulture, $"line,{_like.Place(Across(x), Down(y), Across(x + w) - Across(x), 0)},width=1{(tone < 0.97 ? $",tone={tone:0.##}" : "")},lines=0,as=underline-{++underlined}"));
-        }
-
-        foreach (var (x, y, w, h, lines) in _places)
-        {
-            double over = Down(y), aside = Across(x);
-            Add(string.Create(CultureInfo.InvariantCulture, $"text,{_like.Place(aside, over, Across(x + w) - aside, Math.Max(Down(y + Math.Max(h, 2 * _style.Size)) - over, 0.001))},lines={lines},valign=top"));
-        }
-
-        return new ComposedPage(_said, _styles, shapes.ToString(), page, [_body, .. _headings, .. _alike, .. _small is null ? [] : new[] { _small }], _from);
+        return page;
     }
 
     // A place in a shape for text: a table's cell, a box, a dark bar; how many lines it takes, and how light what is under them is.
@@ -341,22 +463,6 @@ internal sealed class SyntheticComposer
         }
 
         double Of(int row, string column) => rows.Value(row, column).Or(0);
-        // How light a place is as it is drawn: the page's ground, or that darkened by the last filling over it (the drawer has
-        // no filling lighter than the paper).
-        double Light(double x, double y)
-        {
-            double light = Ground;
-            for (int k = 0; k < rows.Count; k++)
-            {
-                if (rows.Value(k, "filled").Or("no") == "yes" && rows.Value(k, "fill") is { IsNumber: true } fill && x >= Of(k, "x") * _width && x <= (Of(k, "x") + Of(k, "width")) * _width && y >= Of(k, "y") * _height && y <= (Of(k, "y") + Of(k, "height")) * _height)
-                {
-                    light = Ground * (1 - fill.Number);
-                }
-            }
-
-            return light;
-        }
-
         foreach (int row in Enumerable.Range(0, rows.Count).OrderBy(k => rows.Value(k, "line").Or("none") == "none" ? 1 : 0))
         {
             string kind = rows.Value(row, "kind").Or("");
@@ -381,8 +487,8 @@ internal sealed class SyntheticComposer
                     for (int c = 0; c < widths.Length; c++)
                     {
                         double part = widths[c];
-                        bool own = some && (filled.Contains($"R{r + 1}") || filled.Contains($"C{c + 1}") || filled.Contains($"{r + 1}.{c + 1}"));
-                        line.Add(new Cell(across, down, part * w, high * h, (int)Math.Max(1, Math.Round(a * (0.4 + 0.7 * _like.Random.NextDouble()))), own ? Ground * (1 - Of(row, "fill")) : Light(across + part * w / 2, down + high * h / 2)));
+                        bool own = some && IsFilled(filled, r, c);
+                        line.Add(new Cell(across, down, part * w, high * h, (int)Math.Max(1, Math.Round(a * (0.4 + 0.7 * _like.Random.NextDouble()))), own ? Ground * (1 - Of(row, "fill")) : LightAt(across + part * w / 2, down + high * h / 2)));
                         across += part * w;
                     }
 
@@ -392,7 +498,7 @@ internal sealed class SyntheticComposer
             }
             else if (kind == "box" && lines > 0 && h <= Frame * _height)
             {
-                cells.Add(new Cell(x, y, w, h, (int)lines, Light(x + w / 2, y + h / 2)));
+                cells.Add(new Cell(x, y, w, h, (int)lines, LightAt(x + w / 2, y + h / 2)));
             }
             else if (kind == "fill" && Ground * (1 - Of(row, "fill")) is var light && Math.Abs(light - TextLight) < DarkBar && h >= 1.1 * _style.Size && w >= 0.15 * _width && h <= Frame * _height)
             {
@@ -412,7 +518,7 @@ internal sealed class SyntheticComposer
             for (int k = 0; k < cells.Count; k++)
             {
                 double size = CellSize(cells[k]);
-                cells[k] = cells[k] with { Lines = size < LeastCellText ? 0 : Math.Min(cells[k].Lines, (int)Math.Max(1, (cells[k].Height - 0.5 * size) / (_line * size / _style.Size))) };
+                cells[k] = cells[k] with { Lines = size < LeastSize * _style.Size ? 0 : Math.Min(cells[k].Lines, (int)Math.Max(1, (cells[k].Height - 0.5 * size) / (_line * size / _style.Size))) };
             }
 
             held.Add(new HeldShape(y, y + h, cells));
@@ -421,8 +527,56 @@ internal sealed class SyntheticComposer
         return [.. held.OrderBy(h => h.Top)];
     }
 
-    // The least size text in a cell is set at, in pixels, and the paper kept at its sides, in sizes.
-    private const double LeastCellText = 6, CellSide = 0.35;
+    // How light a place is as it is drawn: the page's ground, or that darkened by the last filling over it (the drawer has no
+    // filling lighter than the paper), a table's filled cells too.
+    private double LightAt(double x, double y)
+    {
+        double light = Ground;
+        if (ShapeRows is not { } rows)
+        {
+            return light;
+        }
+
+        for (int k = 0; k < rows.Count; k++)
+        {
+            double Of(string column) => rows.Value(k, column).Or(0);
+            double left = Of("x") * _width, top = Of("y") * _height, wide = Of("width") * _width, high = Of("height") * _height;
+            string filled = rows.Value(k, "filled").Or("no");
+            if (filled == "no" || rows.Value(k, "fill") is not { IsNumber: true } fill || x < left || x > left + wide || y < top || y > top + high)
+            {
+                continue;
+            }
+
+            if (filled == "part")
+            {
+                int row = At(Sizes(rows.Value(k, "heights").Or("even"), (int)Of("rows")), (y - top) / Math.Max(1e-6, high)), column = At(Sizes(rows.Value(k, "widths").Or("even"), (int)Of("columns")), (x - left) / Math.Max(1e-6, wide));
+                if (!IsFilled(rows.Value(k, "filled-cells").Or("R1").Split(':'), row, column))
+                {
+                    continue;
+                }
+            }
+
+            light = Ground * (1 - fill.Number);
+        }
+
+        return light;
+
+        static int At(double[] sizes, double share)
+        {
+            int k = 0;
+            for (double end = sizes[0]; k + 1 < sizes.Length && share > end; end += sizes[++k])
+            {
+            }
+
+            return k;
+        }
+    }
+
+    // Whether a table's cell (counted from 0) is among those said to be filled.
+    private static bool IsFilled(string[] cells, int row, int column) => cells.Contains($"R{row + 1}") || cells.Contains($"C{column + 1}") || cells.Contains($"{row + 1}.{column + 1}");
+
+    // The paper kept at the sides of a cell's text, in sizes.
+    private const double CellSide = 0.35;
 
     // How light the body's text is.
     private double TextLight => _body.Style.Colour is { } colour ? 0.299 * colour.Red + 0.587 * colour.Green + 0.114 * colour.Blue : 0;
@@ -558,6 +712,30 @@ internal sealed class SyntheticComposer
 
         return bands;
     }
+
+    // The widest part of a line's place that no emblem, picture or code stands in; of no width where what is left holds no words.
+    private (double X, double Width) Free(double x, double width, double top, double bottom)
+    {
+        var free = new List<(double From, double To)> { (x, x + width) };
+        double side = 0.5 * _style.Size;
+        for (int k = 0; ShapeRows is { } rows && k < rows.Count; k++)
+        {
+            double Of(string column) => rows.Value(k, column).Or(0);
+            if (rows.Value(k, "kind").Or("") is not ("emblem" or "picture" or "bars") || Of("y") * _height > bottom || (Of("y") + Of("height")) * _height < top)
+            {
+                continue;
+            }
+
+            double left = Of("x") * _width - side, right = (Of("x") + Of("width")) * _width + side;
+            free = [.. free.SelectMany(f => new[] { (f.From, To: Math.Min(f.To, left)), (From: Math.Max(f.From, right), f.To) }).Where(f => f.To > f.From)];
+        }
+
+        var most = free.Count == 0 ? (From: x, To: x) : free.MaxBy(f => f.To - f.From);
+        return most.To - most.From >= LeastLine * _style.Size ? (most.From, most.To - most.From) : (x, 0);
+    }
+
+    // A line of words is this many sizes wide at least.
+    private const double LeastLine = 5;
 
     // One line in a place of its own.
     private void Put(double x, double y, double width, double size, TextFlow.Piece piece, ComposedKind kind)

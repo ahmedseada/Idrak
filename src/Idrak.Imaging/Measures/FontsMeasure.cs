@@ -254,6 +254,9 @@ internal sealed class FontsMeasure : IPageMeasure
         return (size, turn <= -180 ? 180 : turn == 0 ? 0 : turn, Math.Abs(lean) >= Leaning);
     }
 
+    /// <summary>How heavy the letters of a run are, as its font says: 400 regular, 700 bold.</summary>
+    internal static MeasuredValue WeightOf(DocumentTextRun run) => Describe(run.FontInfo, run.Font ?? run.FontInfo?.Name).Weight;
+
     private static Described Describe(DocumentFont? font, string? name)
     {
         var (own, why) = FontNames.Of(font, name);

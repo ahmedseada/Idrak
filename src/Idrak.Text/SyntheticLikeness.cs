@@ -116,8 +116,18 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
         {
             // The kinds of text, the body first: the one of its size that most is set in.
             float Between((float Min, float Max) range) => range.Min + (float)random.NextDouble() * (range.Max - range.Min);
-            double size = Setting("size") ?? Between(style.BodySize), spacing = Setting("spacing") ?? Between(style.LineSpacing);
+            // A style's sizes are meant for a page of its own width: on one of more pixels, a finer scan's, they are as much larger.
+            double finer = !Given.Contains("size") && Setting("width") is { } pixels ? pixels / style.Width : 1;
+            double size = Setting("size") ?? Between(style.BodySize) * finer, spacing = Setting("spacing") ?? Between(style.LineSpacing);
             double was = like.Setting("size") ?? size;                         // a size given by hand scales every kind of text
+            foreach (var (key, chosen) in new[] { ("size", Math.Clamp(size, 4, 400)), ("spacing", spacing) })
+            {
+                if (like.Setting(key) is null && !Given.Contains(key))
+                {
+                    like.Page(key, chosen);                                    // what nothing measured says is drawn as it was worked out here
+                }
+            }
+
             float ground = Lightness(Colour(Given.Contains("paper") && style.Options.TryGetValue("paper", out var asked) ? asked : like.PageSettings.FirstOrDefault(p => p.Key == "paper").Value));
             foreach (var kind in like.Fonts)
             {
@@ -167,6 +177,8 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
                 Edge = edge, Ground = ground,
                 Margin = Given.Contains("margin") || sample.Of(PageMeasures.Layout) is null ? Between(style.Margin) : null,
                 Alignment = Given.Contains("justify") ? random.NextDouble() < style.Justify ? PageAlignment.Justify : PageAlignment.Start : null,
+                InPlaces = !Given.Overlaps(["size", "spacing", "margin", "justify"]), OwnColours = !Given.Contains("ink"),
+                LeastSize = style.Options.TryGetValue("least-size", out string? least) ? PageOptions.Number("Page setting least-size", least, 0, 1) : SyntheticComposer.Readable,
             }.Compose();
             (layout, shapes) = (ShapesLayout, composed.Shapes);
             like.Page("margin", 0);

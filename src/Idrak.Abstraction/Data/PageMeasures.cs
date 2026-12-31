@@ -542,6 +542,7 @@ public sealed class PageLikeness
     private readonly List<KeyValuePair<string, string>> _page = [];
     private readonly List<string> _scan = [], _shapes = [];
     private readonly List<PageLikenessFont> _fonts = [];
+    private readonly List<PageLikenessParagraph> _paragraphs = [];
     private readonly SortedSet<string> _left = new(StringComparer.Ordinal);
 
     /// <summary>Settings for a page like <paramref name="sample"/>.</summary>
@@ -667,6 +668,19 @@ public sealed class PageLikeness
         _left.Add(what);
     }
 
+    /// <summary>
+    /// Where the page's paragraphs stand, in the order they are read; empty where no measure says it. A page whose text runs on
+    /// has its text in these places, as many lines in each.
+    /// </summary>
+    public IReadOnlyList<PageLikenessParagraph> Paragraphs => _paragraphs;
+
+    /// <summary>A paragraph's place, read after those before it.</summary>
+    public void Paragraph(PageLikenessParagraph paragraph)
+    {
+        ArgumentNullException.ThrowIfNull(paragraph);
+        _paragraphs.Add(paragraph);
+    }
+
     /// <summary>A font the page is set in: the run's font most like it is taken.</summary>
     public void Font(PageLikenessFont font)
     {
@@ -674,6 +688,28 @@ public sealed class PageLikeness
         _fonts.Add(font);
         _fonts.Sort((a, b) => b.Share.CompareTo(a.Share));
     }
+}
+
+/// <summary>Where a paragraph stands on a measured page (<see cref="PageLikeness.Paragraphs"/>), in shares of the page's width and height.</summary>
+/// <param name="X">Its left edge.</param>
+/// <param name="Base">Where its first line stands: its letters' foot.</param>
+/// <param name="Width">How wide its longest line is.</param>
+/// <param name="End">Where its last line stands.</param>
+/// <param name="Lines">How many lines it has.</param>
+/// <param name="Last">How far its last line runs, a share of its longest.</param>
+public sealed record PageLikenessParagraph(double X, double Base, double Width, double End, int Lines, double Last)
+{
+    /// <summary>How it lies.</summary>
+    public PageAlignment Alignment { get; init; }
+
+    /// <summary>How large it is set, over the page's body.</summary>
+    public double Scale { get; init; } = 1;
+
+    /// <summary>Its weight (400 regular, 700 bold), or null when it is not known.</summary>
+    public int? Weight { get; init; }
+
+    /// <summary>Its colour, red, green and blue in [0, 1], or null when it is not known.</summary>
+    public (float Red, float Green, float Blue)? Colour { get; init; }
 }
 
 /// <summary>A kind of text a measured page has: its font, with the size and the colour it is set in there.</summary>
@@ -746,7 +782,8 @@ public interface IPageMeasure : IConfigurableKind
 /// The page measures, by name (ignoring case). Built in (Idrak.Imaging): "page" (<see cref="Page"/>: what pages are, their
 /// size and turn), "fonts" (<see cref="Fonts"/>: the fonts, sizes and colours a document's text is set in), "characters"
 /// (<see cref="Characters"/>: its scripts, digits and marks), "letters" (<see cref="Letters"/>: what an image's letters look
-/// like) and "layout" (<see cref="Layout"/>: margins, columns, lines and spacing). A package or
+/// like), "layout" (<see cref="Layout"/>: margins, columns, lines and spacing) and "paragraphs" (<see cref="Paragraphs"/>:
+/// where each paragraph stands, so that a page drawn like a measured one has its text in the same places). A package or
 /// an app adds its own with <see cref="Register"/>, and every run measures it (<c>idrak data measure</c>); one registered
 /// under a library name shadows the library's, which <see cref="Unregister"/> brings back, guarded by its
 /// <see cref="SetPolicy">policy</see>.
@@ -765,6 +802,9 @@ public static class PageMeasures
 
     /// <summary>"layout": how a page's text lies on it: margins, columns, lines, spacing, alignment.</summary>
     public const string Layout = "layout";
+
+    /// <summary>"paragraphs": where each paragraph of a page stands, a row each: its box, its lines, how it lies, its size and, as a document says them, its weight and colour.</summary>
+    public const string Paragraphs = "paragraphs";
 
     /// <summary>"characters": what a document's text is written with: scripts, digits, marks.</summary>
     public const string Characters = "characters";

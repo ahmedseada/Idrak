@@ -619,7 +619,8 @@ can be drawn like them. Each measure is a table (`--list` shows them and their c
 image, a scan, drawn by software, a mixed page), its size, way and resolution; `fonts` the families, weights, sizes,
 colours and widths a document's text is set in, by the characters set in each (its annotations' and form fields' too);
 `layout` the margins, columns, lines, the distances between lines and paragraphs, the alignment and which way the text
-runs; `characters` the scripts, digits and marks; `letters` how tall, heavy, wide and slanted the letters of an image are,
+runs; `paragraphs` where each paragraph stands, its lines and how far the last one runs, its size, weight and colour;
+`characters` the scripts, digits and marks; `letters` how tall, heavy, wide and slanted the letters of an image are,
 and with `--fonts DIR` which of those fonts they look most like and how sure that is (an image names no font). What cannot
 be measured is said to be unknown, with
 why and on how many pages; nothing is guessed. The JSON file holds each column's distribution and a number of pages kept
@@ -641,9 +642,10 @@ lines, small ones), each in its size and colour and by its share of the text; it
 each in its colours, with text in the cells, light on the dark ones, and none across a rule; its watermarks, as large, as pale and
 where they were. The words are the input's, in its order.
 
-- **How the text comes to the pages** (`--flow`): plain text runs on from page to page, each as full as the measured one
-  (`joined`; `auto` for a .txt input), its lines joined to paragraphs as long as that page's; empty lines part paragraphs that
-  stay as they are. `lines` keeps every line a paragraph; `off` gives each text a page of its own. `-n` is how often the text is
+- **How the text comes to the pages** (`--flow`): plain text runs on from page to page (`joined`; `auto` for a .txt input) and
+  stands where the measured page's paragraphs do: as many lines in each, as wide and as large, the short lines at the head and
+  the foot, the full paragraphs between, blocks beside each other, a table's cells. A statistics file without `paragraphs` (an
+  older one) gives pages as full, their paragraphs as long on the mean. Empty lines part paragraphs that stay as they are. `lines` keeps every line a paragraph; `off` gives each text a page of its own. `-n` is how often the text is
   gone through. A record's answer (ShareGPT, messages) stays whole on its page, so how full that is follows from it.
 - **What is given by hand wins:** `--page size=30`, `--scan`, `--layout`, `--shapes`.
 - **What the pages do not have is said, with its share of them:** a font the pages name that is not in `--fonts`, and the one

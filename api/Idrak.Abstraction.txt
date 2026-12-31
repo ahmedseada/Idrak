@@ -3481,6 +3481,7 @@ public sealed class Idrak.Abstraction.Data.PageLikeness
   public PageLikeness(Idrak.Abstraction.Data.PageSample sample, System.Random random, float pixelsPerPoint)
   public System.Collections.Generic.IReadOnlyCollection<string> Left { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageLikenessFont> Fonts { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageLikenessParagraph> Paragraphs { get; }
   public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> PageSettings { get; }
   public System.Collections.Generic.IReadOnlyList<string> ScanSteps { get; }
   public System.Collections.Generic.IReadOnlyList<string> ShapeSteps { get; }
@@ -3497,6 +3498,7 @@ public sealed class Idrak.Abstraction.Data.PageLikeness
   public void Leave(string what)
   public void Page(string key, double value)
   public void Page(string key, string value)
+  public void Paragraph(Idrak.Abstraction.Data.PageLikenessParagraph paragraph)
   public void Scan(string step)
   public void Shape(string step)
 
@@ -3510,6 +3512,19 @@ public sealed record Idrak.Abstraction.Data.PageLikenessFont : System.IEquatable
   public int? Weight { get; init; }
   public string? Family { get; init; }
   public string? Look { get; init; }
+
+public sealed record Idrak.Abstraction.Data.PageLikenessParagraph : System.IEquatable<Idrak.Abstraction.Data.PageLikenessParagraph>
+  public (float, float, float)? Colour { get; init; }
+  public Idrak.Abstraction.Data.PageAlignment Alignment { get; init; }
+  public PageLikenessParagraph(double X, double Base, double Width, double End, int Lines, double Last)
+  public double Base { get; init; }
+  public double End { get; init; }
+  public double Last { get; init; }
+  public double Scale { get; init; }
+  public double Width { get; init; }
+  public double X { get; init; }
+  public int Lines { get; init; }
+  public int? Weight { get; init; }
 
 [Flags] public enum Idrak.Abstraction.Data.PageMeasureReads : int
   Content = 1
@@ -3528,6 +3543,7 @@ public static class Idrak.Abstraction.Data.PageMeasures
   public const string Letters = "letters"
   public const string Look = "look"
   public const string Page = "page"
+  public const string Paragraphs = "paragraphs"
   public const string SettingsVariable = "IDRAK_PAGE_MEASURES"
   public const string ShapeCounts = "shape-counts"
   public const string Shapes = "shapes"

@@ -167,8 +167,9 @@ PageSample page = letters.Pick(new Random(1));                              // o
 ```
 
 This package registers `page` (what a page is, its size), `fonts`, `characters`, `layout` (margins, columns, lines, spacing,
-alignment, direction) and `letters` (an image's letters: height, stroke, slant, width, and the nearest of the fonts in
-`letters.fonts`). `PageStatisticsComparison.Of(one, other)` holds two statistics against each other, a number from 0 (the
+alignment, direction), `paragraphs` (a row each: where it stands, its lines and how far the last one runs, how it lies, its
+size, weight and colour, and by which cuts its part of the page stands apart from the others) and `letters` (an image's
+letters: height, stroke, slant, width, and the nearest of the fonts in `letters.fonts`). `PageStatisticsComparison.Of(one, other)` holds two statistics against each other, a number from 0 (the
 same) to 1 a column, a measure and over all; `SyntheticPageOptions.Like` (Idrak.Text) draws pages like the measured ones, in
 the font `FontLikeness.Choose` finds nearest to the one they name.
 
@@ -182,7 +183,7 @@ the columns that split them, so a rare kind stays. In a measure of your own:
    `Measure(page, settings, rows)`, reading `page.Content` (the document's runs, paths and images), `page.Pixels` or
    `page.Grey`; what another measure needs too goes through `page.Shared`, worked out once a page;
 2. write in `Set(rows, like)` the settings that draw such a page (`like.Page("size", 28)`, `like.Scan("rotate=0.4")`,
-   `like.Shape("box")`, `like.Font(...)`), and name them in `Sets`; say with `like.Leave("pictures")` what the page has that none
+   `like.Shape("box")`, `like.Font(...)`, `like.Paragraph(...)` for a place its text stands in), and name them in `Sets`; say with `like.Leave("pictures")` what the page has that none
    draws;
 3. register it with `PageMeasures.Register`; every run then measures it, `idrak data measure` too, and
    `Conformance.CheckPageMeasure` checks it (Idrak.Abstraction.Testing). One that needs something to be given first (a model)
