@@ -11,13 +11,18 @@ namespace Idrak.Data.Pdf;
 /// character; else faces that show it: <see cref="DocumentFormOptions.Faces"/> and the faces of the fonts folder
 /// (<see cref="DocumentFormOptions.Fonts"/>, read once when first needed), and the field's embedded font program, those named
 /// as the field's font first, the first that shows every character leading and the others behind it for what it lacks. A
-/// character none of them has is made to look like the one with the most of the text (<see cref="Completed"/>).
+/// character none of them has is made to look like the one with the most of the text, or is a plain letter of Idrak's own
+/// when there is no font to match (<see cref="Completed"/>).
 /// Nothing here names a script or a language: a font shows a text or it does not.
 /// </summary>
 internal sealed class PdfFieldFonts(DocumentFormOptions options)
 {
     private IReadOnlyList<IFontFace>? _folder;
     private readonly List<DocumentIssue> _issues = [];
+    private readonly HashSet<IFontFace> _plain = new(ReferenceEqualityComparer.Instance);   // the faces made with no font to match
+
+    /// <summary>Whether a field's font has letters made with no font to match.</summary>
+    public bool IsPlain(PdfFieldFont font) => _plain.Count > 0 && font.Faces is { } faces && faces.Any(_plain.Contains);
 
     /// <summary>The characters made for the fields' texts, a field each.</summary>
     public IReadOnlyList<DocumentIssue> Issues => _issues;
@@ -59,27 +64,40 @@ internal sealed class PdfFieldFonts(DocumentFormOptions options)
     }
 
     /// <summary>
-    /// Faces that show <paramref name="text"/> with the characters none of them has made (<see cref="FontCompleters.ForText"/>),
-    /// the completed one first, said in <see cref="Issues"/>; null when they cannot be made, and <paramref name="why"/>, a
-    /// sentence or "".
+    /// Faces that show <paramref name="text"/> with the characters none of them has made (<see cref="FontCompleters.ForText"/>):
+    /// like the one with the most of it, or, when there is none or none may be changed, plain letters in the weight and lean
+    /// the font's name says. Each is said in <see cref="Issues"/>; null when they cannot be made, and <paramref name="why"/>,
+    /// a sentence or "".
     /// </summary>
     public IReadOnlyList<IFontFace>? Completed(string text, string? name, IFontFace? own, string field, out string why)
     {
-        var given = FontCompleters.ForText(Asked(name, own), text, options.FontCompleter, options.FontCompletion);
+        bool leans = name is not null && (name.Contains("italic", StringComparison.OrdinalIgnoreCase) || name.Contains("oblique", StringComparison.OrdinalIgnoreCase));
+        var plain = FontCompleters.Plain(name, italic: leans);
+        var given = FontCompleters.ForText([.. Asked(name, own), plain], text, options.FontCompleter, options.FontCompletion);
         why = given.Refused.Count > 0 ? " " + string.Join(" ", given.Refused) : "";
         if (given.Completed is not { } completed || given.Left.Count > 0)
         {
             return null;
         }
 
-        string said = string.Create(CultureInfo.InvariantCulture,
-            $"field '{field}': {given.Made.Count} of its characters, which no font has, {(given.Made.Count == 1 ? "was" : "were")} made to look like {completed.Family} {completed.Style}: {string.Join(", ", given.Made.Select(c => $"U+{c:X4}"))}");
-        if (given.Made.Count > 0 && !_issues.Exists(i => i.Detail == said))
+        bool alone = ReferenceEquals(given.From, plain);
+        if (alone)
         {
-            _issues.Add(new DocumentIssue(DocumentIssue.MadeCharacters, said, given.Made.Count));
+            _plain.Add(completed);
         }
 
-        return [completed, .. given.Fonts.Where(f => !ReferenceEquals(f, completed))];
+        if (given.Made.Count > 0)
+        {
+            string said = string.Create(CultureInfo.InvariantCulture,
+                $"field '{field}': {given.Made.Count} of its characters, which no font has, {(given.Made.Count == 1 ? "was" : "were")} made {(alone ? "without a font to match" : $"to look like {completed.Family} {completed.Style}")}: {string.Join(", ", given.Made.Select(c => $"U+{c:X4}"))}{(why.Length > 0 ? "." : "")}{why}");
+            if (!_issues.Exists(i => i.Detail == said))
+            {
+                _issues.Add(new DocumentIssue(DocumentIssue.MadeCharacters, said, given.Made.Count));
+            }
+        }
+
+        var others = given.Fonts.Where(f => !ReferenceEquals(f, completed) && !ReferenceEquals(f, plain));
+        return alone ? [.. others, completed] : [completed, .. others];        // a real letter before a plain one
     }
 
     // The faces a field's text may be set in, those named as its font first.

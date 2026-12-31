@@ -23,6 +23,12 @@ internal sealed record MeasureRule(string Name, MeasureKind Kind, int[] Characte
 
     /// <summary>The least and the most a value worked out from other measures may be, as shares of the em.</summary>
     public (double Least, double Most)? Range { get; init; }
+
+    /// <summary>
+    /// Where nothing in the font says it: how much higher it is for a pen heavier than the usual one, a share of what the
+    /// named pen's level strokes are thicker by, so that small letters keep their counters open.
+    /// </summary>
+    public (string Pen, double Share)? Grows { get; init; }
 }
 
 /// <summary>
@@ -42,6 +48,9 @@ internal sealed record PenRule(string Name, int[] Stem, int[] Bar, string? Form,
 
     /// <summary>The characters its upright strokes are read from where the font has none of <see cref="Stem"/>: the first of these the font has any of.</summary>
     public PenCharacters[] StemElse { get; init; } = [];
+
+    /// <summary>The thickest its strokes are drawn, shares of the em, where the font has nothing to read them from: heavier ones close the letters' counters.</summary>
+    public (double Stem, double Bar) Most { get; init; } = (1, 1);
 
     /// <summary>The same for its level strokes.</summary>
     public PenCharacters[] BarElse { get; init; } = [];
@@ -544,7 +553,8 @@ internal sealed class CompletionData
                 "em" => rule with { Em = Number(p.Value, where) },
                 "pen" => rule with { Pen = Text(p.Value, where) },
                 "range" => rule with { Range = List(p.Value, where) is [var least, var most] ? (Number(least, where), Number(most, where)) : throw Bad(where, "gives a range as [least, most]") },
-                _ => throw Bad(where, $"has '{p.Name}' (valid: of, characters, form, else, em, pen, range)"),
+                "grows" => rule with { Grows = List(p.Value, where) is [var with, var share] ? (Text(with, where), Number(share, where)) : throw Bad(where, "gives grows as [pen, share]") },
+                _ => throw Bad(where, $"has '{p.Name}' (valid: of, characters, form, else, em, pen, range, grows)"),
             };
         }
 
@@ -571,7 +581,8 @@ internal sealed class CompletionData
                 "even" => rule with { Even = [.. List(p.Value, where).Select(o => Text(o, where))] },
                 "broad" => rule with { Broad = Others(p.Value, where) },
                 "em" => List(p.Value, where) is [var stem, var bar] ? rule with { StemEm = Number(stem, where), BarEm = Number(bar, where) } : throw Bad(where, "gives em as [stem, bar]"),
-                _ => throw Bad(where, $"has '{p.Name}' (valid: stem, bar, stem-else, bar-else, form, slant, follow, ends, else, even, broad, em)"),
+                "most" => List(p.Value, where) is [var most1, var most2] ? rule with { Most = (Number(most1, where), Number(most2, where)) } : throw Bad(where, "gives most as [stem, bar]"),
+                _ => throw Bad(where, $"has '{p.Name}' (valid: stem, bar, stem-else, bar-else, form, slant, follow, ends, else, even, broad, em, most)"),
             };
         }
 

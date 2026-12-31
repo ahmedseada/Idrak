@@ -718,7 +718,7 @@ public readonly record struct DocumentIssue(string Kind, string Detail, int Coun
     /// </summary>
     public const string SubstitutedFont = "substituted-font";
 
-    /// <summary>Characters none of the fonts text was set in has, whose shapes were made to look like one of them (the detail names them and the font).</summary>
+    /// <summary>Characters none of the fonts text was set in has, whose shapes were made: to look like one of them, or without a font to match (the detail names them, and the font).</summary>
     public const string MadeCharacters = "made-characters";
 
     /// <summary>A part a drawer does not draw (named in the detail).</summary>

@@ -447,6 +447,8 @@ internal sealed class CompletedFontSource(bool like) : IDocumentFontSource
 
     public string Summary => (like ? "the font that stands in" : "the document's own font") + ", with the characters it lacks made to look like it by a font completer";
 
+    public bool HoldsBack => like;                                             // letters that join
+
     public string? Place(DocumentDrawOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);

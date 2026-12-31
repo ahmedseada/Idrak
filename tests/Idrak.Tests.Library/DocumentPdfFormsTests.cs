@@ -464,9 +464,9 @@ internal abstract partial class Tests
         Check(Enumerable.Range(left, 300).Any(x => withWidgets.Pixels[(box + 10) * withWidgets.Width + x] < 0.5f), "the Arabic value is drawn in its box");
         PdfFormsSave("forms-three-scripts-flattened", flat, text: false);
 
-        // No font shows the text: refused naming the options.
+        // No font shows the text and none is made: refused naming the options. (Made: TextWrittenWhole.)
         using (var plain = PdfEditOpen(source, "forms-empty"))
-        using (var editor = DocumentWriters.Get("pdf").Edit(plain, new MemoryStream(), PdfWriteDefaults with { Forms = new DocumentFormOptions { Fonts = null } }))
+        using (var editor = DocumentWriters.Get("pdf").Edit(plain, new MemoryStream(), PdfWriteDefaults with { Forms = new DocumentFormOptions { Fonts = null, FontCompletion = FontCompletionOptions.Off } }))
         {
             ExpectRefusal<InvalidOperationException>(() => editor.SetField("name", Arabic), "DocumentWriteOptions.Forms.Faces", "a text no font shows");
         }

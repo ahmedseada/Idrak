@@ -218,6 +218,10 @@ The font itself is looked for in every place first, then one like it:
    the one most like it (fixed pitch, serifs, weight, slant) that has its characters.
 8. "document-like": any other font the document embeds, the most like it first, for the characters its program names.
 9. "machine-like": what the matcher finds most like it among the machine's own, only when asked.
+10. "plain": for a character no place has, when there is no font to complete either: a plain letter of Idrak's own, drawn
+    from strokes alone. Its weight is the one the document states or the font's name says, it leans where the document
+    says so, and it is as wide as the document's own; Arabic is joined, its marks in place. The issue counts and names
+    each as made without a font to match. A glyph the document gives no character for is never guessed.
 
 An embedded font whose glyphs are not the letters its codes say (an old font that keeps another script's letters at them, a
 subset numbered from "A") stands in for no letter: its letters are compared with letters. Letters that join and that no

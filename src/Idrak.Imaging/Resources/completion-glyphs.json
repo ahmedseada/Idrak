@@ -23,8 +23,8 @@
     "bearing": {"of": "bearing", "pen": "latin", "characters": ["U+0048", "U+0049", "U+0045", "U+006E", "U+0069", "U+006C", "U+0068"], "else": [["arabic-bearing", 1]], "em": 0.07, "range": [0.045, 0.09]},
     "latin-gap": {"of": "gap", "characters": ["U+00E9", "U+00E1", "U+00F3", "U+00FA", "U+00E8", "U+00E0", "U+00EB", "U+00E4", "U+00F6", "U+00FC", "U+00F1", "U+00F4", "U+00EA", "U+00E2"], "em": 0.05},
     "alef-height": {"of": "top", "characters": ["U+0627", "U+0644", "U+0643"], "else": [["cap-height", 1], ["digit-height", 1]], "em": 0.68},
-    "tooth": {"of": "top", "characters": ["U+0628", "U+0633", "U+067E"], "form": "init", "else": [["tooth-alone", 0.8], ["alef-height", 0.38]], "em": 0.26},
-    "tooth-alone": {"of": "top", "characters": ["U+0633", "U+0635", "U+0628"], "form": "isol", "em": 0.32},
+    "tooth": {"of": "top", "characters": ["U+0628", "U+0633", "U+067E"], "form": "init", "else": [["tooth-alone", 0.8], ["alef-height", 0.38]], "em": 0.26, "grows": ["arabic", 1.1]},
+    "tooth-alone": {"of": "top", "characters": ["U+0633", "U+0635", "U+0628"], "form": "isol", "em": 0.32, "grows": ["arabic", 1.1]},
     "join": {"of": "edge", "characters": ["U+0628", "U+0633", "U+0641", "U+0644", "U+0645"], "form": "init", "else": [["tatweel", 1]], "em": 0.045},
     "tatweel": {"of": "center", "characters": ["U+0640"], "em": 0.045},
     "bowl": {"of": "bottom", "characters": ["U+0646", "U+0633", "U+0635", "U+0642", "U+0649"], "form": "isol", "else": [["descender", 1]], "em": -0.2},
@@ -36,25 +36,26 @@
   // or the one at the share given), the middle value over 220 upright fonts, light to heavy, with serifs and without. "broad"
   // names a script whose broadest stroke, level or upright, is as thick as an upright one here.
   "pens": {
-    "sign": {"stem": ["U+002B"], "bar": ["U+003D", "U+2212", "U+002B"], "slant": ["U+006C", "U+0049", "U+0048", "U+0069", "U+0031"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "ends": ["U+002B", "U+003D", "U+002D", "U+2013", "U+2014", "U+005F"], "else": [["latin", 0.95], ["digit", 0.95], ["arabic", 1]], "even": ["latin", "digit", "arabic"], "em": [0.075, 0.075]},
-    "latin": {"stem": ["U+006C", "U+0069", "U+0068", "U+006E", "U+0048", "U+0049", "U+0045"], "bar": ["U+0054", "U+0045", "U+007A", "U+0048"], "slant": ["U+006C", "U+0049", "U+0048", "U+0069", "U+0031"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "ends": ["U+002D", "U+2013", "U+2014", "U+005F"], "else": [["digit", 1], ["arabic", 0.98], ["bracket", 1], ["dash", 1.05], ["point", 1]], "broad": [["arabic", 0.7]], "em": [0.082, 0.076],
+    "sign": {"stem": ["U+002B"], "bar": ["U+003D", "U+2212", "U+002B"], "slant": ["U+006C", "U+0049", "U+0048", "U+0069", "U+0031"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "ends": ["U+002B", "U+003D", "U+002D", "U+2013", "U+2014", "U+005F"], "else": [["latin", 0.95], ["digit", 0.95], ["arabic", 1]], "even": ["latin", "digit", "arabic"], "em": [0.075, 0.075], "most": [0.14, 0.13]},
+    "latin": {"stem": ["U+006C", "U+0069", "U+0068", "U+006E", "U+0048", "U+0049", "U+0045"], "bar": ["U+0054", "U+0045", "U+007A", "U+0048"], "slant": ["U+006C", "U+0049", "U+0048", "U+0069", "U+0031"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "ends": ["U+002D", "U+2013", "U+2014", "U+005F"], "else": [["digit", 1], ["arabic", 0.98], ["bracket", 1], ["dash", 1.05], ["point", 1]], "broad": [["arabic", 0.7]], "em": [0.082, 0.076], "most": [0.2, 0.13],
       "stem-else": [[["b", "d", "f", "j", "k", "m", "p", "q", "r", "t", "u"], 1.01], [["B", "D", "F", "J", "K", "L", "P", "R", "T"], 1.08], [["a", "c", "e", "g", "o"], 1.04], [["M", "U", "v", "w"], 1.02], [["A", "C", "G", "O", "Q", "V", "W", "Y"], 1.1], [["S", "X", "Z", "s", "x"], 1.13], [["y"], 1.05, 0.75], [["N"], 1.25, 0.75],
         [["U+0430..U+0442", "U+0444", "U+0446..U+044F", "U+0456", "U+0458", "U+03B1..U+03C9"], 1.02],
         [["U+0410..U+0416", "U+0418..U+0420", "U+0422", "U+0426..U+042C", "U+042E", "U+042F", "U+0391..U+0395", "U+0397", "U+0399..U+039C", "U+03A0", "U+03A1", "U+03A4..U+03A6", "U+03A8", "U+03A9"], 1.07]],
       "bar-else": [[["B", "C", "D", "F", "G", "L", "O", "P", "Q", "R", "S", "U", "Z"], 0.98, 0.25], [["a", "b", "c", "d", "e", "f", "g", "h", "m", "n", "o", "p", "q", "r", "s", "t", "u"], 0.9, 0.25]]},
-    "digit": {"stem": ["U+0030", "U+0031", "U+0034", "U+0038"], "slant": ["U+0031"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "ends": ["U+002D", "U+0661"], "else": [["arabic", 0.98]], "broad": [["arabic", 0.7]], "em": [0.082, 0.076],
+    "digit": {"stem": ["U+0030", "U+0031", "U+0034", "U+0038"], "slant": ["U+0031"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "ends": ["U+002D", "U+0661"], "else": [["arabic", 0.98]], "broad": [["arabic", 0.7]], "em": [0.082, 0.076], "most": [0.2, 0.13],
       "stem-else": [[["3", "5", "6", "9"], 1.06], [["2"], 1.2, 0.75], [["7"], 1.05, 0.9]],
       "bar-else": [[["0", "3", "6", "8", "9"], 0.97, 0.25], [["2", "5"], 0.95, 0.1], [["7"], 1, 0.1]]},
-    "accent": {"stem": [], "else": [["latin", 0.84]], "em": [0.068, 0.064]},
-    "arabic": {"stem": ["U+0627", "U+0644"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "bar": ["U+0640", "U+0628", "U+0641"], "ends": ["U+0627", "U+0623"], "else": [["latin", 0.96]], "even": ["latin"], "em": [0.08, 0.08],
+    "accent": {"stem": [], "else": [["latin", 0.84]], "em": [0.068, 0.064], "most": [0.12, 0.1]},
+    "arabic": {"stem": ["U+0627", "U+0644"], "follow": [["U+0627", "U+0623"], 0.15, 0.27], "bar": ["U+0640", "U+0628", "U+0641"], "ends": ["U+0627", "U+0623"], "else": [["latin", 0.96]], "even": ["latin"], "em": [0.08, 0.08], "most": [0.14, 0.14],
       "bar-else": [[["U+062A", "U+062B", "U+062C", "U+062D", "U+062E", "U+062F", "U+0630", "U+0633", "U+0634", "U+0635", "U+0636", "U+0637", "U+0638", "U+0639", "U+063A", "U+0643", "U+067E", "U+0686", "U+06A9", "U+06AF"], 1], [["U+0629", "U+0631", "U+0632", "U+0642", "U+0645", "U+0646", "U+0648", "U+0649", "U+064A", "U+06CC"], 1.03], [["U+0644", "U+0647"], 1.1]]},
-    "arabic-mark": {"stem": [], "bar": ["U+064E", "U+0650"], "ends": ["U+0627"], "else": [["arabic", 0.66]], "em": [0.052, 0.052]},
+    "arabic-mark": {"stem": [], "bar": ["U+064E", "U+0650"], "ends": ["U+0627"], "else": [["arabic", 0.66]], "em": [0.052, 0.052], "most": [0.08, 0.08]},
     "bracket": {"stem-else": [[["(", ")", "[", "]"], 0.94]]},
     "dash": {"bar": ["U+002D", "U+2013", "U+2014"], "else": [["latin", 0.95], ["digit", 0.95], ["arabic", 0.93]], "broad": [["latin", 1], ["digit", 1], ["arabic", 1]]},
     "point": {"stem-else": [[[".", ":"], 1.2]]}
   },
   // A font with nothing to read its pen from: how many times "em" its strokes are by the weight it says it has (its OS/2
-  // table's, or 700 for a bold name), straight between these: the middle values over the same fonts.
+  // table's, or 700 for a bold name), straight between these: the middle values over the same fonts. No thicker than a
+  // pen's "most", which leaves the letters' counters open; small letters rise as the pen does (a measure's "grows").
   "weights": [[300, 0.73], [400, 1], [700, 1.65], [900, 2.5]],
   "dots": {
     "period": {"characters": ["U+002E"], "else": ["latin-dot"], "pen": ["latin", 1.2]},

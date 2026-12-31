@@ -6,7 +6,11 @@ using Idrak.Imaging.Shaping;
 namespace Idrak.Imaging.Completion;
 
 /// <summary>A font's pen for a group of characters, in font units: how wide its upright and level strokes are, how far it leans (units across a unit of height), whether its strokes end round, and whether any of it was read from the font.</summary>
-internal sealed record FontPen(double Stem, double Bar, double Slope, bool Round, bool Measured);
+internal sealed record FontPen(double Stem, double Bar, double Slope, bool Round, bool Measured)
+{
+    /// <summary>How many times the usual pen it is, where only the weight the font says it has tells (1 for one read from the font).</summary>
+    public double Times { get; init; } = 1;
+}
 
 /// <summary>A font's dot: its shape around (0, 0), and whether it is the font's own.</summary>
 internal sealed record FontDot(GlyphShape Shape, double Width, double Height, bool Measured);
@@ -245,6 +249,11 @@ internal sealed class FontStyle
             }
         }
 
+        if (!result.Item2 && result.Item1 == rule.Em * Font.Units && rule.Grows is var (pen, share) && Pen(pen) is { Times: > 1 } heavy)
+        {
+            result.Item1 += Math.Max(0, heavy.Bar - (_data.Pens[pen].BarEm * Font.Units)) * share;
+        }
+
         if (depth == 0)
         {
             _measures[name] = result;
@@ -357,11 +366,13 @@ internal sealed class FontStyle
             slope = Math.Min(with, most);
         }
 
+        bool said = stem <= 0 && bar <= 0;                                     // nothing read, of any script: the weight the font says it has
+
         // One of the two alone: strokes as wide both ways, as a pen without contrast draws them.
-        stem = stem > 0 ? stem : bar > 0 ? bar : rule.StemEm * Font.Units * _heavy;
-        bar = bar > 0 ? bar : stem > 0 && measured ? stem : rule.BarEm * Font.Units * _heavy;
+        stem = stem > 0 ? stem : bar > 0 ? bar : Math.Min(rule.StemEm * _heavy, rule.Most.Stem) * Font.Units;
+        bar = bar > 0 ? bar : stem > 0 && measured ? stem : Math.Min(rule.BarEm * _heavy, rule.Most.Bar) * Font.Units;
         double scale = depth == 0 ? _choice.Pen : 1;
-        return new FontPen(stem * scale, bar * scale, _choice.Slant ?? slope, _choice.Round ?? round ?? false, measured);
+        return new FontPen(stem * scale, bar * scale, _choice.Slant ?? slope, _choice.Round ?? round ?? false, measured) { Times = said ? stem / (rule.StemEm * Font.Units) : 1 };
     }
 
     // How many times the usual pen a font's is, by the weight its OS/2 table says, no less than bold for a bold name.

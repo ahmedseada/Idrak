@@ -175,7 +175,8 @@ using (var editor = DocumentWriters.Get("pdf").Edit(document, output, new Docume
   choices and bindings, each linked to the data's value and the field holding it).
 - **Filled and added** with appearances made, so a reader shows the values without making its own: text laid out in
   the field's font, or, when it lacks a character, in faces given (`DocumentFormOptions.Faces`, the fonts folder) through
-  the text setter, embedded (the field's `/DA` then names that face's font, added to the form's resources); rich text
+  the text setter, embedded (a character none of them has is made to match them, or, with no font to match, a plain
+  letter of Idrak's own, each named in the editor's or builder's `Issues`; the field's `/DA` then names that face's font, added to the form's resources); rich text
   (`SetRichText`) in each run's font, size and colour; turned (`/MK /R`) and bordered (solid, dashed, beveled, inset,
   underlined) as each widget says; check and radio marks drawn as paths. A field held inside another object (written
   in its parent's `/Kids`, or in an object stream) is filled too: moved to an object of its own.
@@ -285,7 +286,8 @@ document says which glyph each code shows. A font a file does not embed, or whos
 by the font itself where there is one: embedded elsewhere in the document (with the characters it lacks made to look like
 it), then in a folder (`DocumentDrawOptions.Fonts`, `IDRAK_DOCUMENT_FONTS`), then among the machine's own fonts, only when
 asked (`MachineFonts`, `IDRAK_DOCUMENT_MACHINE_FONTS=on`); then by one like it from the same places, completed the same
-way so that no letter is missing from a word (`FontCompletion` "off", or `IDRAK_FONT_COMPLETION=off`, makes none).
+way so that no letter is missing from a word (`FontCompletion` "off", or `IDRAK_FONT_COMPLETION=off`, makes none); and,
+where there is no font at all, by plain letters of Idrak's own in the weight, lean and widths the document gives.
 `FontSources` (`IDRAK_DOCUMENT_FONT_SOURCES`) holds the order. Each stand-in is counted (`substituted-font`: which font, what stands in,
 where it is from, why it was chosen and how many characters were made, not found), and text nothing can draw is left out and counted
 (`missing-font`), never drawn as boxes. Stamps, notes and form fields are drawn as a viewer shows them, their

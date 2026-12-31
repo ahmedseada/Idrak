@@ -223,6 +223,9 @@ public sealed record DocumentStandIn(IFontFace Face, bool SameFont)
     /// </summary>
     public IReadOnlySet<int>? Made { get; init; }
 
+    /// <summary>Whether what was made (<see cref="Made"/>) was made with no font to look like: a drawing says so.</summary>
+    public bool Unmatched { get; init; }
+
     /// <summary>Why this face was chosen, as a drawing's issue says it ("its family in another style"); "" when there is nothing to add to <see cref="SameFont"/>.</summary>
     public string Why { get; init; } = "";
 

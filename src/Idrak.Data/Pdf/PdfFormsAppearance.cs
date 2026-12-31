@@ -1253,7 +1253,15 @@ internal static class PdfFieldAppearances
                     text = text.TrimEnd(' ');                                  // a line's last spaces neither shown nor aligned
                 }
 
-                segments.Add(new Segment(line[k].Piece, line[k].Size, Set(text, line[k].Piece.Font, line[k].Size, options)));
+                var laid = Set(text, line[k].Piece.Font, line[k].Size, options);
+                int spaces = text.Length - text.AsSpan().TrimEnd(' ').Length;
+                if (spaces > 0 && line[k].Piece.Font.Faces is { } faces && faces.FirstOrDefault(f => f.Glyph(' ') > 0) is { } face)
+                {
+                    // The text setter leaves a text's last spaces out of its width: here another run comes after them.
+                    laid = laid with { Width = laid.Width + (spaces * line[k].Size * face.Advance(face.Glyph(' ')) / Math.Max(1, face.Metrics.UnitsPerEm)) };
+                }
+
+                segments.Add(new Segment(line[k].Piece, line[k].Size, laid));
             }
 
             set.Add(segments);

@@ -59,6 +59,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             DocumentFontSources.Register(new MatchedFontSource(machine: true, like: false));
             DocumentFontSources.Register(new MatchedFontSource(machine: false, like: true));
             DocumentFontSources.Register(new MatchedFontSource(machine: true, like: true));
+            DocumentFontSources.Register(new PlainFontSource());               // last of all: letters drawn from strokes alone
         },
         [typeof(DocumentTextSetters)] = () => DocumentTextSetters.Register(new ShapedTextSetter()),        // "shaped": a form field's text set in any script
         [typeof(OutlineTracers)] = () => OutlineTracers.Register(new ContourTracer()),     // contour

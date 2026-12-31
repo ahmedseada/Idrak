@@ -542,8 +542,8 @@ internal static class PdfRichText
 /// The font a run of rich text is shown in: the field's own when the run asks nothing of it (no family, not bold, not
 /// italic); else the standard font of its family in its style (Helvetica, Times and Courier, by their names or the CSS
 /// generic families) when that has a code for every character; else faces of that family and style that show it
-/// (<see cref="PdfFieldFonts"/>), else any that do; else the field's own; else a face given the characters it lacks. Nothing
-/// here names a script.
+/// (<see cref="PdfFieldFonts"/>), else any that do; else the field's own; else a face given the characters it lacks, or plain
+/// letters when there is none. Nothing here names a script.
 /// </summary>
 internal static class PdfRichFonts
 {
@@ -576,7 +576,8 @@ internal static class PdfRichFonts
             return PdfFieldFont.OfFaces(faces);
         }
 
-        if (!own.IsSimple || own.Encodes(text))
+        bool plain = fonts.IsPlain(own);                                       // letters with no font to match are made in the run's own style
+        if (!plain && (!own.IsSimple || own.Encodes(text)))
         {
             return own;
         }
@@ -584,6 +585,11 @@ internal static class PdfRichFonts
         if (fonts.Completed(text, wanted.Length > 0 ? wanted : null, null, field, out string why) is { } completed)
         {
             return PdfFieldFont.OfFaces(completed);
+        }
+
+        if (plain)
+        {
+            return own;
         }
 
         throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,

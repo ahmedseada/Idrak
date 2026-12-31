@@ -235,15 +235,53 @@ internal abstract partial class Tests
             "fields that lack nothing give the same file with completion off"));
         Check(asked == 0, $"a completer was asked {asked} times for fields that lack nothing");
 
-        // Off, and a font that may not be changed: refused as before, the second saying why.
+        // Off: refused as before.
         using (var editor = DocumentWriters.Get("pdf").Edit(form, new MemoryStream(), With(bare, FontCompletionOptions.Off)))
         {
             ExpectRefusal<InvalidOperationException>(() => editor.SetField("name", Said), "U+2713", "completion off");
         }
 
-        using (var editor = DocumentWriters.Get("pdf").Edit(form, new MemoryStream(), With(closed, null)))
+        // A font that may not be changed keeps its letters, the lacking one is plain, and the reason is said.
+        byte[] kept = PdfEditSave(form, e =>
         {
-            ExpectRefusal<InvalidOperationException>(() => editor.SetField("name", Said), "may not be changed", "a font that may not be changed");
+            e.SetField("name", Said);
+            Check(e.Issues.Count == 1 && e.Issues[0].Detail.Contains("made without a font to match: U+2713", StringComparison.Ordinal) && e.Issues[0].Detail.Contains("may not be changed", StringComparison.Ordinal), $"a restricted font: {string.Join(" | ", e.Issues.Select(i => i.Detail))}");
+        }, DocumentSaveMode.Rewrite, With(closed, null));
+        using (var back = PdfEditOpen(kept, "a field in a restricted font and a plain letter"))
+        {
+            var shown = back.ReadPage(0, DocumentParts.Annotations | DocumentParts.Glyphs).Annotations;
+            var runs = shown.FirstOrDefault(a => a.Appearance?.Text == Said)?.Appearance?.Runs ?? [];
+            PdfFormsSaveDrawing("restricted-and-plain-form", PdfFormsDraw(back, 0, 100));
+            Check(runs.Count > 0, $"it shows: {string.Join(" | ", shown.Select(a => a.Appearance?.Text))}");
+            Check(runs.Select(r => r.Font?.Split('+')[^1]).Distinct().Count() == 2, $"two fonts: {string.Join(", ", runs.Select(r => $"{r.Text}: {r.Font}"))}");
+        }
+
+        // No font at all: filled in plain letters, joined where letters join, bold and leaning where a run asks.
+        const string Arabic = "\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u0641\u0631\u064A\u0642";
+        var none = PdfWriteDefaults with { Forms = new DocumentFormOptions { Fonts = null } };
+        byte[] alone = PdfEditSave(form, e =>
+        {
+            e.SetField("name", Arabic);
+            e.SetField("comments", "First line\nSecond line " + Tick);
+            e.SetField("country", "Japan");
+            Check(e.Issues.Count == 2 && e.Issues.All(i => i.Detail.Contains("made without a font to match", StringComparison.Ordinal)) && e.Issues[0].Count == Arabic.EnumerateRunes().Distinct().Count() - 1, $"fields with no font: {string.Join(" | ", e.Issues.Select(i => i.Detail))}");
+        }, DocumentSaveMode.Rewrite, none);
+        using (var back = PdfEditOpen(alone, "fields with no font"))
+        {
+            var shown = back.ReadPage(0, DocumentParts.Annotations | DocumentParts.Glyphs).Annotations.Select(a => a.Appearance?.Text ?? "").ToList();
+            Check(back.Fields.Single(f => f.Name == "name").Value == Arabic && shown.Contains(Arabic) && shown.Contains("First line\nSecond line " + Tick), $"they show: {string.Join(" | ", shown)}");
+            PdfFormsSaveDrawing("plain-letters-form", PdfFormsDraw(back, 0, 150));
+        }
+
+        using (var rich = PdfEditOpen(File.ReadAllBytes(PdfEditSample("forms-rich").Path), "forms-rich"))
+        {
+            byte[] styled = PdfEditSave(rich, e => e.SetRichText("note", [new DocumentFieldRun("bold " + Tick + " ") { Bold = true }, new DocumentFieldRun("leaning " + Tick + " ") { Italic = true }, new DocumentFieldRun(Arabic)]), DocumentSaveMode.Rewrite, none);
+            using var back = PdfEditOpen(styled, "a rich text with no font");
+            var note = back.ReadPage(0, DocumentParts.Annotations | DocumentParts.Glyphs).Annotations.FirstOrDefault(a => a.Appearance?.Text.Contains("leaning", StringComparison.Ordinal) == true)?.Appearance;
+            var runs = note?.Runs ?? [];
+            Check(note?.Text.Contains("bold " + Tick + " leaning " + Tick, StringComparison.Ordinal) == true, $"a space at a run's end stands before the next run: '{note?.Text}'");
+            Check(runs.Select(r => r.Font?.Split('+')[^1]).Distinct().Count() == 3, $"three plain fonts: {string.Join(", ", runs.Select(r => $"{r.Text}: {r.Font}"))}");
+            PdfFormsSaveDrawing("plain-letters-rich", PdfFormsDraw(back, 0, 150));
         }
     }
 }

@@ -1680,7 +1680,8 @@ public static class Idrak.Abstraction.Data.DocumentFontSources
   public const string FoldersLike = "folders-like"
   public const string Machine = "machine"
   public const string MachineLike = "machine-like"
-  public const string Order = "document, completed, folders, machine, completed-like, document-family, folders-like, document-like, machine-like"
+  public const string Order = "document, completed, folders, machine, completed-like, document-family, folders-like, document-like, machine-like, plain"
+  public const string Plain = "plain"
   public static Idrak.Abstraction.Data.IDocumentFontSource Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Default(string name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Find(System.ReadOnlySpan<char> name)
@@ -2153,6 +2154,7 @@ public sealed record Idrak.Abstraction.Data.DocumentStandIn : System.IEquatable<
   public Idrak.Abstraction.Data.IFontFace Face { get; init; }
   public System.Collections.Generic.IReadOnlySet<int>? Made { get; init; }
   public bool SameFont { get; init; }
+  public bool Unmatched { get; init; }
   public string Why { get; init; }
   public string? From { get; init; }
 
@@ -2324,6 +2326,7 @@ public static class Idrak.Abstraction.Data.FontCompleters
   public static Idrak.Abstraction.Data.IFontCompleter Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IFontCompleter? Default(string name)
   public static Idrak.Abstraction.Data.IFontCompleter? Find(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.IFontFace Plain(string? name = null, int weight = 0, bool italic = false)
   public static Idrak.Abstraction.Data.TextFonts ForText(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts, string text, string? completer = null, string? settings = null, string? whole = null)
   public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
   public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Complete(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> faces, Idrak.Abstraction.Data.FontCompletionOptions options)
@@ -2820,6 +2823,7 @@ public interface Idrak.Abstraction.Data.IDocumentFontMatcher : Idrak.Abstraction
 
 public interface Idrak.Abstraction.Data.IDocumentFontSource : Idrak.Abstraction.IKind
   public (default) System.Collections.Generic.IReadOnlyList<string> Unread(Idrak.Abstraction.Data.DocumentDrawOptions options)
+  public (default) bool HoldsBack { get; }
   public Idrak.Abstraction.Data.DocumentStandIn? Find(Idrak.Abstraction.Data.DocumentFontRequest request)
   public string? Place(Idrak.Abstraction.Data.DocumentDrawOptions options)
 
@@ -3962,6 +3966,7 @@ public enum Idrak.Abstraction.Data.TextClusters : int
 
 public sealed record Idrak.Abstraction.Data.TextFonts : System.IEquatable<Idrak.Abstraction.Data.TextFonts>
   public Idrak.Abstraction.Data.IFontFace? Completed { get; init; }
+  public Idrak.Abstraction.Data.IFontFace? From { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts { get; init; }
   public System.Collections.Generic.IReadOnlyList<int> Left { get; init; }
   public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }

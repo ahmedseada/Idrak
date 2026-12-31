@@ -244,6 +244,9 @@ public sealed record FontCompletionOptions(string Characters)
 /// <param name="Fonts">The fonts given, in their order, then <see cref="Completed"/> when there is one.</param>
 public sealed record TextFonts(IReadOnlyList<IFontFace> Fonts)
 {
+    /// <summary>The font of <see cref="Fonts"/> that <see cref="Completed"/> was made from; null when nothing was made.</summary>
+    public IFontFace? From { get; init; }
+
     /// <summary>The one of them with the most of the text's characters (the first of equals), with those no font has made to look like it; null when nothing was made.</summary>
     public IFontFace? Completed { get; init; }
 
@@ -366,11 +369,11 @@ public static class FontCompleters
                 }
 
                 var done = kept.GetOrAdd((completer.ToLowerInvariant(), settings, characters), key => new Lazy<FontCompletion>(
-                    () => maker.Complete(new FontCompletionRequest(font, [.. wanted], maker.Read(FontCompletionOptions.Parse(key.Settings)))), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                    () => maker.Complete(new FontCompletionRequest(font, [.. wanted], maker.Read(Leaning(font, maker, FontCompletionOptions.Parse(key.Settings))))), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                 int[] left = [.. done.Characters.Where(c => c.Way == FontCompletionWay.LeftOut && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)];
                 return left.Length == lacking.Count ? new TextFonts(fonts) { Left = left, Refused = refused } : new TextFonts([.. fonts, done.Face])
                 {
-                    Completed = done.Face, Left = left, Refused = refused,
+                    Completed = done.Face, From = font, Left = left, Refused = refused,
                     Made = [.. done.Characters.Where(c => c.Way is FontCompletionWay.Composed or FontCompletionWay.Taken or FontCompletionWay.Drawn && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)],
                 };
             }
@@ -382,6 +385,20 @@ public static class FontCompleters
 
         return new TextFonts(fonts) { Left = [.. lacking], Refused = refused };
     }
+
+    /// <summary>
+    /// A face with no glyph, only a weight and a lean, for letters made with no font to match: completed, or among the fonts
+    /// of <see cref="ForText"/> (last: a font with something to match is taken before it), it has plain letters of Idrak's own.
+    /// </summary>
+    /// <param name="name">The name of the font it stands in for, whose end may say its weight ("Sans-Light"), or null.</param>
+    /// <param name="weight">Its weight where it is known (400 regular, 700 bold), or 0: by the name.</param>
+    /// <param name="italic">Whether its letters lean.</param>
+    public static IFontFace Plain(string? name = null, int weight = 0, bool italic = false) => PlainFace.Of(PlainFace.WeightOf(name, weight), italic);
+
+    // A plain face that leans says so to a completer that takes a lean, unless the settings give one.
+    private static IReadOnlyDictionary<string, string> Leaning(IFontFace font, IFontCompleter completer, IReadOnlyDictionary<string, string> settings) =>
+        font is not PlainFace { Leans: true } || !completer.Keys.Contains("slant") || settings.ContainsKey("slant") ? settings
+            : new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase) { ["slant"] = "12" };
 
     // The characters of a text no font has, ascending; those it needs go into `needed`.
     private static SortedSet<int> Lacking(IReadOnlyList<IFontFace> fonts, string text, HashSet<int> needed)

@@ -768,16 +768,19 @@ internal abstract partial class Tests
             Check(inked > 100 && textOnly.Issues.All(i => i.Kind != DocumentIssue.MissingFont), $"its hidden text drawn when asked: {inked} dark values; issues {string.Join("; ", textOnly.Issues.Select(i => i.Detail))}");
         }
 
-        // A standard font with no fonts folder: its runs left out and counted, nothing thrown.
+        // A standard font with no fonts folder and no letters of Idrak's own: its runs left out and counted, nothing thrown.
         var standard = PdfSamples().Single(s => s.Name == "standard14");
         using (var document = DocumentFormats.Open(standard.Path))
         {
             int runs = document.ReadPage(0, DocumentParts.Text).Runs.Count;
-            var drawing = document.DrawPage(0, new DocumentDrawOptions { Dpi = 72, Fonts = null });
+            var drawing = document.DrawPage(0, new DocumentDrawOptions { Dpi = 72, Fonts = null, FontSources = WithoutPlain });
             int missing = drawing.Issues.Where(i => i.Kind == DocumentIssue.MissingFont).Sum(i => i.Count);
             Check(missing == runs && PdfInterleaved(drawing.Image).All(v => v == 255), $"standard14 without fonts: {missing} runs counted missing of {runs}, the page {(PdfInterleaved(drawing.Image).All(v => v == 255) ? "blank" : "inked")}");
-            var empty = document.DrawPage(0, new DocumentDrawOptions { Dpi = 72, Fonts = Directory.CreateDirectory(RepositoryPath("test-output", "documents", "no-fonts")).FullName });
+            var empty = document.DrawPage(0, new DocumentDrawOptions { Dpi = 72, FontSources = WithoutPlain, Fonts = Directory.CreateDirectory(RepositoryPath("test-output", "documents", "no-fonts")).FullName });
             Check(empty.Issues.Where(i => i.Kind == DocumentIssue.MissingFont).Sum(i => i.Count) == runs, "an empty fonts folder: every run counted");
+            var plain = document.DrawPage(0, new DocumentDrawOptions { Dpi = 72, Fonts = null });
+            Check(plain.Issues.Where(i => i.Kind == DocumentIssue.SubstitutedFont && i.Detail.Contains(FromPlain, StringComparison.Ordinal)).Sum(i => i.Count) >= runs - 2, $"standard14 in plain letters: {string.Join("; ", plain.Issues.Select(i => $"{i.Kind} x{i.Count}: {i.Detail[..Math.Min(120, i.Detail.Length)]}"))}");
+            File.WriteAllBytes(Path.Combine(RepositoryPath("test-output", "documents"), "standard14-plain.png"), ImageEncoders.Get("png").Encode(document.DrawPage(0, new DocumentDrawOptions { Dpi = 144, Fonts = null }).Image));
         }
     }
 

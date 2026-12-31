@@ -6,6 +6,7 @@ using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Idrak.Imaging.Completion;
+using Idrak.Imaging.Shaping;
 
 namespace Idrak.Imaging;
 
@@ -96,7 +97,10 @@ internal sealed class StandInCompletion
 
             // An embedded font's glyph for a letter that joins is one of its forms, nobody says which: such letters are all made.
             var look = _way.Joining && !_whole ? new EmbeddedFace(_look, c => asked.Contains(c) && !EmbeddedFonts.OneShape(c) ? 0 : _look.Glyph(c), _own) : _look;
-            var request = new FontCompletionRequest(look, [.. asked.Order()], _settings);
+            // Letters made with no font to match have the document's places: the stroke that fills what is left between them.
+            const int Tatweel = 0x640;
+            var wanted = _standIn.Unmatched && asked.Any(c => UnicodeText.Joining(c) == JoiningType.D) ? asked.Append(Tatweel).Distinct() : asked;
+            var request = new FontCompletionRequest(look, [.. wanted.Order()], _settings);
             var kin = (_standIn.Face as EmbeddedFace)?.Kin?.Invoke() ?? [];
             try
             {
@@ -148,7 +152,7 @@ internal sealed class StandInCompletion
         _made = _standIn with
         {
             Face = new EmbeddedFace(face, c => glyphs.TryGetValue(c, out int glyph) ? glyph : whole ? face.Glyph(c) : 0, _own) { Named = _standIn.Face },
-            Made = made.Count > 0 ? made.ToFrozenSet() : null, Why = made.Count > 0 ? why + ", completed" : _standIn.Why,
+            Made = made.Count > 0 ? made.ToFrozenSet() : null, Why = made.Count > 0 && !_standIn.Unmatched ? why + ", completed" : _standIn.Why,
         };
     }
 

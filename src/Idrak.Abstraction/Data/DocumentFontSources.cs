@@ -58,6 +58,12 @@ public interface IDocumentFontSource : IKind
     /// <exception cref="NotSupportedException">It may not give a face for this font (a licence that forbids it): the drawing says why, once, and asks the next.</exception>
     DocumentStandIn? Find(DocumentFontRequest request);
 
+    /// <summary>
+    /// Whether it holds back something it can give (made without a font that has it), so that every place's own glyphs come
+    /// first: it is asked again, in the order's order, when none has any of the characters, with <see cref="DocumentFontRequest.LastResort"/>.
+    /// </summary>
+    bool HoldsBack => false;
+
     /// <summary>What it could not read where it looked under <paramref name="options"/> (font files), each with why.</summary>
     IReadOnlyList<string> Unread(DocumentDrawOptions options) => [];
 }
@@ -66,7 +72,8 @@ public interface IDocumentFontSource : IKind
 /// The sources of fonts for a document's text whose font has no face, by name (ignoring case). Built in (Idrak.Imaging):
 /// for the font itself <see cref="Document"/>, <see cref="Completed"/>, <see cref="Folders"/> and <see cref="Machine"/>; for
 /// one like it <see cref="DocumentFamily"/>, <see cref="FoldersLike"/>, <see cref="DocumentLike"/> and
-/// <see cref="MachineLike"/>; and <see cref="CompletedLike"/>, whichever of them stands in, completed. A drawing asks those <see cref="DocumentDrawOptions.FontSources"/> names, in its order. Register another with <see cref="Register"/>; one
+/// <see cref="MachineLike"/>; <see cref="CompletedLike"/>, whichever of them stands in, completed; and last
+/// <see cref="Plain"/>, letters of Idrak's own. A drawing asks those <see cref="DocumentDrawOptions.FontSources"/> names, in its order. Register another with <see cref="Register"/>; one
 /// registered under a library name takes its place, which stays behind it (see <see cref="SetPolicy"/>).
 /// </summary>
 public static class DocumentFontSources
@@ -104,11 +111,18 @@ public static class DocumentFontSources
     public const string MachineLike = "machine-like";
 
     /// <summary>
-    /// The order a drawing asks in unless it is told another: the font itself in every place, then one like it, completed,
-    /// the machine's last: "document, completed, folders, machine, completed-like, document-family, folders-like,
-    /// document-like, machine-like".
+    /// "plain": plain letters of Idrak's own, drawn from strokes alone by the font completer in the weight, lean and widths
+    /// the document says its font has, joined where letters join: only for characters no other place has, wherever the order
+    /// names it, and never for a glyph the document gives no character. Each is counted as made without a font to match.
     /// </summary>
-    public const string Order = $"{Document}, {Completed}, {Folders}, {Machine}, {CompletedLike}, {DocumentFamily}, {FoldersLike}, {DocumentLike}, {MachineLike}";
+    public const string Plain = "plain";
+
+    /// <summary>
+    /// The order a drawing asks in unless it is told another: the font itself in every place, then one like it, completed,
+    /// the machine's last, then letters of Idrak's own: "document, completed, folders, machine, completed-like,
+    /// document-family, folders-like, document-like, machine-like, plain".
+    /// </summary>
+    public const string Order = $"{Document}, {Completed}, {Folders}, {Machine}, {CompletedLike}, {DocumentFamily}, {FoldersLike}, {DocumentLike}, {MachineLike}, {Plain}";
 
     private static readonly KindTable<IDocumentFontSource> Table = new(nameof(DocumentFontSources), "Document font source",
         "add it with DocumentFontSources.Register, or reference a package that registers one (DocumentDrawOptions.FontSources or IDRAK_DOCUMENT_FONT_SOURCES names those asked)",
@@ -159,6 +173,8 @@ public static class DocumentFontSources
         public string Name => app.Name;
 
         public string Summary => app.Summary;
+
+        public bool HoldsBack => app.HoldsBack || library.HoldsBack;
 
         public string? Place(DocumentDrawOptions options) => slot.Call(() => app.Place(options), () => library.Place(options), static (a, b) => Comparisons.Exact(a ?? "none", b ?? "none"));
 

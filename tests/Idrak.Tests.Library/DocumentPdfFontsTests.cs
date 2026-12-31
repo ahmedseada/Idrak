@@ -402,7 +402,7 @@ internal abstract partial class Tests
         Check(off == 0 && ink == 0 && issues.Count == 1 && issues[0] is { Kind: DocumentIssue.NotDrawn, Count: 1 } && issues[0].Detail.Contains("could not be read", StringComparison.Ordinal),
             $"a damaged 'p': {off} pixels of the other letters differ, {ink} dark pixels where it was; {FontIssues(issues)}");
 
-        // A program that is no font: stood in for from the folder, or left out.
+        // A program that is no font: stood in for from the folder, or by plain letters as bold as its name says; left out without them.
         byte[] pdf = FontPage("(Report) Tj 0 -10 Td (2026) Tj",
             "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Sample-Bold /FirstChar 32 /LastChar 126 /Widths [" + string.Join(' ', Enumerable.Repeat("600", 95)) + "] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
             "<< /Type /FontDescriptor /FontName /ABCDEF+Sample-Bold /Flags 32 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /StemV 80 /FontFile2 7 0 R >>",
@@ -411,9 +411,18 @@ internal abstract partial class Tests
         Check(standIn.Count(v => v < 128) > 200 && said.Count == 1 && said[0] is { Kind: DocumentIssue.SubstitutedFont, Count: 2 } && said[0].Detail.Contains("Sample-Bold", StringComparison.Ordinal)
               && said[0].Detail.Contains("embedded, but its program cannot be read", StringComparison.Ordinal) && said[0].Detail.Contains("DejaVu Sans", StringComparison.Ordinal),
             $"a program that is no font, with a folder of fonts: {FontIssues(said)}");
-        var (blank, left) = FontDrawn(pdf);
+        var (plain, made) = FontDrawn(pdf);
+        Check(plain.Count(v => v < 128) > 200 && made.Count == 1 && made[0] is { Kind: DocumentIssue.SubstitutedFont, Count: 2 } && made[0].Detail.Contains("Idrak Plain Bold", StringComparison.Ordinal), $"with none, plain letters: {FontIssues(made)}");
+        IReadOnlyList<DocumentIssue> left;
+        byte[] blank;
+        using (var document = DocumentFormats.Open(pdf.AsMemory(), "no-font.pdf"))
+        {
+            var drawing = document.DrawPage(0, new DocumentDrawOptions { Dpi = 144, FontSources = WithoutPlain });
+            (blank, left) = (PdfInterleaved(drawing.Image), drawing.Issues);
+        }
+
         Check(blank.All(v => v == 255) && left.Count == 1 && left[0] is { Kind: DocumentIssue.MissingFont, Count: 2 } && left[0].Detail.Contains(DocumentDrawOptions.FontsVariable, StringComparison.Ordinal)
-              && left[0].Detail.Contains(DocumentDrawOptions.MachineFontsVariable, StringComparison.Ordinal), $"and with none: {FontIssues(left)}");
+              && left[0].Detail.Contains(DocumentDrawOptions.MachineFontsVariable, StringComparison.Ordinal), $"and with those off: {FontIssues(left)}");
     }
 
     private static void PdfFontsType3Identity(Device device)

@@ -23,6 +23,8 @@ internal abstract partial class Tests
         ("documents font sources: the font itself is looked for in every place first, then one like it: its family in the document, the folder's, any other of the document's, each saying why it was chosen; the order without them leaves the text out", FontSourcesLike),
         ("documents font sources: whichever font stands in is completed with the characters the page needs and it lacks, so a word is of one font without a gap: one of its family, any other, though it has none of them, a folder's; a real letter of the next font comes first where the order says so; off leaves the letter to the next place; text that lacks nothing asks no completer", FontSourcesOneFace),
         ("documents font sources: letters that join, which no font has, are made and joined as a last resort; a font that has them comes first", FontSourcesJoining),
+        ("documents font sources: a character no place has a font for is drawn last of all in plain letters of Idrak's own, counted and each named as made without a font to match: as heavy as the font's name or the document says, leaning where it does, each in its own place; never where another font has it; not when completion or the place is off; a font that may not be changed keeps its letters and says why; a glyph without a character is left out", FontSourcesPlain),
+        ("documents font sources: plain letters that join are joined over places wider than they are, stored as letters or as their joined forms, in one font or two, a mark over its letter", FontSourcesPlainJoined),
         ("documents font sources: a font whose codes are not the letters they say, by its program and its document alike, stands in for no letter and is not completed; the font itself, with the same codes, still does", FontSourcesOtherCodes),
         ("documents font sources: a page whose fonts are all embedded never looks at the document's other fonts, one that misses a font looks once a document, and a page drawn after its document is closed is drawn with what is left, saying so", FontSourcesCost),
         ("documents font sources: the order is the options': reversed, shortened, turned off, with an app's own place in it or in the library's place; a name that is not registered is passed over and said once", FontSourcesOrder),
@@ -105,6 +107,10 @@ internal abstract partial class Tests
     }
 
     private static DocumentDrawOptions SourceOptions => new() { PixelsPerPoint = 2f, Colour = DocumentDrawColour.Grey, Fonts = null, MachineFonts = false, FontSources = DocumentFontSources.Order };
+
+    // The order without letters of Idrak's own, and what an issue says of those.
+    private const string WithoutPlain = "document, completed, folders, machine, completed-like, document-family, folders-like, document-like, machine-like",
+        FromPlain = "(from Idrak's own plain letters: drawn from strokes, with no font to match)";
 
     private static void FontSourcesDocument(Device device)
     {
@@ -502,6 +508,153 @@ internal abstract partial class Tests
         Check(off.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal) && !off.Contains("made to look", StringComparison.Ordinal), $"completion off: {off}");
     }
 
+    // The columns and rows a drawing has ink in.
+    private static (int Left, int Top, int Right, int Bottom, int Dark) Inked(DocumentDrawing drawn, int from = 0, int to = int.MaxValue)
+    {
+        byte[] pixels = PdfInterleaved(drawn.Image);
+        int width = drawn.Image.Width;
+        var box = (Left: int.MaxValue, Top: int.MaxValue, Right: -1, Bottom: -1, Dark: 0);
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            int x = i % width, y = i / width;
+            if (pixels[i] < 128 && x >= from && x < to)
+            {
+                box = (Math.Min(box.Left, x), Math.Min(box.Top, y), Math.Max(box.Right, x), Math.Max(box.Bottom, y), box.Dark + 1);
+            }
+        }
+
+        return box;
+    }
+
+    private static void FontSourcesPlain(Device device)
+    {
+        CpuOnly(device);
+        string folder = FontFolder();
+        var mono = FontFormats.Read(Path.Combine(folder, "JetBrainsMono-Regular.ttf")).Single();
+        Check(DocumentFontSources.Listed(DocumentFontSources.Order)[^1] == DocumentFontSources.Plain && WithoutPlain + ", plain" == DocumentFontSources.Order, $"last in the order: {DocumentFontSources.Order}");
+
+        // Each letter in its own place (12 points, 24 pixels), and every one named.
+        const string Text = "Report 7";
+        var drawn = FontLine(Text, "Helvetica", SourceOptions);
+        string said = FontIssues(drawn.Issues);
+        Check(drawn.Issues.Count == 1 && drawn.Issues[0].Kind == DocumentIssue.SubstitutedFont && said.Contains($"Idrak Plain Regular {FromPlain}", StringComparison.Ordinal)
+              && said.Contains("7 of its characters were made without a font to match: U+0037, U+0052, U+0065, U+006F, U+0070, U+0072, U+0074 (", StringComparison.Ordinal) && said.Contains(DocumentDrawOptions.FontsVariable, StringComparison.Ordinal), $"plain letters: {said}");
+        for (int i = 0; i < Text.Length; i++)
+        {
+            var place = Inked(drawn, 20 + (24 * i), 44 + (24 * i));
+            Check((place.Dark > 20) == (Text[i] != ' '), $"'{Text[i]}' has {place.Dark} dark pixels in its place");
+        }
+
+        Check(Inked(drawn).Right < 20 + (24 * Text.Length), "the line is as long as the document's");
+
+        // As heavy as the name says, and leaning where it says so.
+        int[] dark = [.. new[] { "Sample-Light", "Sample", "Sample-SemiBold", "Sample-BoldMT", "Sample-Black" }.Select(name => Inked(FontLine(Text, name, SourceOptions)).Dark)];
+        Check(dark.Zip(dark.Skip(1)).All(p => p.Second > p.First * 1.04), $"heavier by the name: {string.Join(", ", dark)}");
+        static double Lean(DocumentDrawing line)
+        {
+            byte[] pixels = PdfInterleaved(line.Image);
+            var box = Inked(line);
+            double Middle(int y) => Enumerable.Range(0, line.Image.Width).Where(x => pixels[(y * line.Image.Width) + x] < 128).DefaultIfEmpty().Average();
+            return Middle(box.Top + 2) - Middle(box.Bottom - 2);
+        }
+
+        Check(Math.Abs(Lean(FontLine("l", "Sample", SourceOptions))) < 1 && Lean(FontLine("l", "Sample-Italic", SourceOptions)) > 2, "an italic leans");
+        foreach (var (name, stated, weight) in new[]
+        {
+            ("Helvetica", 0, 400), ("ABCDEF+Sample-Light", 0, 300), ("Sample-LightItalic", 0, 300), ("Sample-ExtraLight", 0, 200), ("Sample,BoldItalic", 0, 700), ("SamplePS-BoldItalicMT", 0, 700), ("Sample-SemiBold", 0, 600),
+            ("Sample-Heavy", 0, 800), ("Sample-Black", 0, 900), ("Sample-BoldCondensed", 0, 700), ("Sample", 500, 500), ("Sample-Bold", 400, 700), ("Sample-Light", 350, 350), ("Black", 0, 400), ("", 0, 400), (null!, 0, 400),
+        })
+        {
+            Check(PlainFace.WeightOf(name, stated) == weight, $"{name} ({stated}) weighs {PlainFace.WeightOf(name, stated)}, not {weight}");
+        }
+
+        // Never where another font has the letter, nor where it is turned off.
+        foreach (var (what, options, others) in new (string, DocumentDrawOptions, DocumentFont[])[]
+        {
+            ("another font of the document", SourceOptions, [FontWith("Specimen", mono, "Report 7")]), ("one with a few of them, completed", SourceOptions, [FontWith("Specimen", mono, "Rep")]),
+            ("the folder's", SourceOptions with { Fonts = folder }, []), ("the place first in the order", SourceOptions with { FontSources = "plain, document-like" }, [FontWith("Specimen", mono, "Report 7")]),
+        })
+        {
+            string issues = FontIssues(FontLine(Text, "Helvetica", options, others).Issues);
+            Check(!issues.Contains("Idrak Plain", StringComparison.Ordinal) && !issues.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal), $"{what}: {issues}");
+        }
+
+        foreach (var (what, options) in new[]
+        {
+            ("the place left out", SourceOptions with { FontSources = WithoutPlain }), ("completion off", SourceOptions with { FontCompletion = FontCompletionOptions.Off }),
+            ("no way of making", SourceOptions with { FontCompletion = "found=off,composed=off,drawn=off" }),
+        })
+        {
+            var left = FontLine(Text, "Helvetica", options);
+            Check(Inked(left).Dark == 0 && left.Issues.Count == 1 && left.Issues[0].Kind == DocumentIssue.MissingFont, $"{what}: {FontIssues(left.Issues)}");
+        }
+
+        // A font that may not be changed is used as it is, and the rest is plain; the reason is said.
+        var few = new Faced(mono) { Hidden = mono.Characters!.Where(c => c > 0xFFFF || !"Rep".Contains((char)c)).ToHashSet(), Tables = Restricted(mono).Tables };
+        var restricted = new DocumentFont("ABCDEF+Specimen", () => (few, null), () => [.. "Rep".Select(c => new DocumentFontGlyph(few.Glyph(c), c.ToString(), 0.6f))]) { Embedded = true };
+        string closed = FontIssues(FontLine("Report", "Helvetica", SourceOptions, restricted).Issues);
+        Check(closed.Contains("may not be changed", StringComparison.Ordinal) && closed.Contains("Specimen", StringComparison.Ordinal) && closed.Contains("3 of its characters were made without a font to match: U+006F, U+0072, U+0074", StringComparison.Ordinal), $"a restricted font: {closed}");
+
+        // A glyph the document gives no character is not guessed; one no way makes is not drawn.
+        var says = new DocumentFont("Helvetica", null, () => [new DocumentFontGlyph(1, "A", 0.6f), new DocumentFontGlyph(2, "", 0.6f), new DocumentFontGlyph(3, "B", 0.6f), new DocumentFontGlyph(4, "\u4E00", 0.6f)]);
+        var unknown = DocumentPageDrawers.Draw(new DocumentPage(0, 200f, 40f)
+        {
+            Runs = [FontRun("A\uFFFDB\u4E00", says, 10f, 30f, 20f, 0.6f) with { GlyphTexts = ["A", "", "B", "\u4E00"] }], DocumentFonts = () => [says],
+        }, SourceOptions);
+        string counted = FontIssues(unknown.Issues);
+        Check(Inked(unknown, 44, 68).Dark == 0 && Inked(unknown, 92, 116).Dark == 0 && counted.Contains("2 of its characters were made without", StringComparison.Ordinal) && counted.Contains("gives no characters for some of its glyphs", StringComparison.Ordinal)
+              && counted.Contains("U+4E00", StringComparison.Ordinal), $"glyphs that say nothing: {counted}");
+    }
+
+    private static void FontSourcesPlainJoined(Device device)
+    {
+        CpuOnly(device);
+
+        // Three letters read from the right, each in a place wider than it is drawn (24 points: 48 pixels).
+        static int Longest(DocumentDrawing drawn)
+        {
+            byte[] pixels = PdfInterleaved(drawn.Image);
+            int width = drawn.Image.Width, most = 0;
+            for (int i = 0, run = 0; i < pixels.Length; i++)
+            {
+                run = i % width == 0 ? 0 : run;
+                run = pixels[i] < 128 ? run + 1 : 0;
+                most = Math.Max(most, run);
+            }
+
+            return most;
+        }
+
+        const string Letters = "\u062A\u064A\u0628", Forms = "\uFE96\uFEF4\uFE91";
+        foreach (string name in (string[])["Sample", "Sample-Bold"])
+        {
+            var word = FontLine(Letters, name, 1.2f, SourceOptions);
+            var forms = FontLine(Forms, name, 1.2f, SourceOptions);
+            Check(Longest(word) > 100 && Longest(forms) > 100, $"{name}: the word's stroke runs {Longest(word)} pixels, that of its stored forms {Longest(forms)}; {FontIssues(word.Issues)} {FontIssues(forms.Issues)}");
+            Check(word.Issues.Count == 1 && word.Issues[0].Detail.Contains("3 of its characters were made without a font to match: U+0628, U+062A, U+064A", StringComparison.Ordinal), $"{name}: {FontIssues(word.Issues)}");
+            Check(Longest(FontLine("\u062F\u062F\u062F", name, 1.2f, SourceOptions)) < 60, $"{name}: letters that do not join stay apart");
+        }
+
+        // One word whose letters are in two fonts of the document.
+        DocumentFont Part(string name, string text) => new(name, null, () => [.. text.Select((c, i) => new DocumentFontGlyph(i + 1, c.ToString(), 1.2f))]);
+        DocumentFont one = Part("Sample", Letters[..2]), two = Part("Sample", Letters[2..]);
+        var split = DocumentPageDrawers.Draw(new DocumentPage(0, 200f, 40f)
+        {
+            Runs = [FontRun(Letters[..2], one, 10f, 30f, 20f, 1.2f), FontRun(Letters[2..], two, 58f, 30f, 20f, 1.2f)], DocumentFonts = () => [one, two],
+        }, SourceOptions);
+        Check(Longest(split) > 100, $"a word of two fonts: its stroke runs {Longest(split)} pixels");
+
+        // A letter that joins nothing after one that would (a hamza) stands in the middle of its place, as alone.
+        var before = Inked(FontLine("\u0621\u0628", "Sample", 1.2f, SourceOptions), 0, 68);
+        var single = Inked(FontLine("\u0621", "Sample", 1.2f, SourceOptions));
+        Check(before.Left == single.Left && before.Right == single.Right, $"a hamza after a letter: {before} against {single}");
+
+        // A mark stands over its letter.
+        var bare = Inked(FontLine("\u0628", "Sample", 0.9f, SourceOptions));
+        var marked = Inked(FontLine("\u0628\u064E", "Sample", 0.9f, SourceOptions));
+        Check(marked.Top < bare.Top - 2 && marked.Right <= bare.Right + 2 && marked.Bottom == bare.Bottom, $"the mark over its letter: {marked} against {bare}");
+    }
+
     private static void FontSourcesOtherCodes(Device device)
     {
         CpuOnly(device);
@@ -513,8 +666,10 @@ internal abstract partial class Tests
         var coded = new Recoded(new Faced(sample) { Hidden = sample.Characters!.Where(c => c is >= 'a' and <= 'z').ToHashSet() }, codes);
         DocumentFontGlyph[] glyphs = [.. Letters.Select(c => new DocumentFontGlyph(codes[c], c.ToString(), sample.Advance(codes[c]) / (float)sample.Metrics.UnitsPerEm))];
         DocumentFont Coded(string name) => new("ABCDEF+" + name, () => (coded, null), () => glyphs) { Embedded = true };
-        string alone = FontIssues(FontLine("word", "Verdana", SourceOptions, Coded("Specimen")).Issues);
+        string alone = FontIssues(FontLine("word", "Verdana", SourceOptions with { FontSources = WithoutPlain }, Coded("Specimen")).Issues);
         Check(alone.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal) && !alone.Contains(DocumentIssue.SubstitutedFont, StringComparison.Ordinal), $"a font of other codes alone: {alone}");
+        string plain = FontIssues(FontLine("word", "Verdana", SourceOptions, Coded("Specimen")).Issues);
+        Check(plain.Contains(FromPlain, StringComparison.Ordinal) && !plain.Contains("Specimen", StringComparison.Ordinal), $"plain letters rather than its own: {plain}");
         string beside = FontIssues(FontLine("word", "Verdana", SourceOptions, Coded("Specimen"), FontWith("Sample", sample, "word")).Issues);
         Check(beside.Contains("Sample Book", StringComparison.Ordinal) && !beside.Contains("Specimen", StringComparison.Ordinal) && !beside.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal), $"beside another: {beside}");
 
@@ -605,7 +760,8 @@ internal abstract partial class Tests
         Expect("one like it in the folder, before any other of the document's", Bold, folder, Order, [other], "DejaVu Sans Book", $"(from {folder}: its family in another style)");
         Expect("any other of the document's", Bold, null, Order, [other], "Specimen", "(from the document's other fonts: the most like it)");
         Expect("the order without fonts like it", Bold, folder, "document, completed, folders, machine", [other, family], DocumentIssue.MissingFont, "no font in the places looked in");
-        Expect("a font whose program names no character", Bold, null, Order, [Embedded("ABCDEF+Specimen", new FaceWithNoMap(mono), mono)], DocumentIssue.MissingFont, "no font in the places looked in");
+        Expect("a font whose program names no character", Bold, null, Order, [Embedded("ABCDEF+Specimen", new FaceWithNoMap(mono), mono)], "Idrak Plain Bold", FromPlain);
+        Expect("the same, without letters of Idrak's own", Bold, null, WithoutPlain, [Embedded("ABCDEF+Specimen", new FaceWithNoMap(mono), mono)], DocumentIssue.MissingFont, "no font in the places looked in");
         Expect("the font itself, of other widths: its program names its letters", Plain, null, Order, [family], "DejaVuSans Book", FromDocument);
         Expect("the same, looked for among its family alone", Plain, null, DocumentFontSources.DocumentFamily, [family], "DejaVuSans Book", "(from the document's other fonts: its family)");
 
@@ -647,14 +803,16 @@ internal abstract partial class Tests
         _ = DocumentPageDrawers.Draw(new DocumentPage(0, 200f, 40f) { Runs = [FontRun("Report", new DocumentFont("Other"), 10f, 30f, 20f, 0.6f)], DocumentFonts = fonts }, SourceOptions with { FontSources = "folders" });
         Check(asked == 1, "the step left out of the order still looks at the document's fonts");
 
-        // Read, closed, then drawn: the letters are left out and the reason is given.
+        // Read, closed, then drawn: the reason is given, and the letters are plain ones, or left out without those.
         DocumentPage page;
         using (var document = DocumentFormats.Open(FontElsewherePdf("Report", "Report").AsMemory(), "closed.pdf"))
         {
             page = document.ReadPage(0, DocumentPageDrawers.PartsFor(SourceOptions));
         }
 
-        var closed = DocumentPageDrawers.Draw(page, SourceOptions).Issues;
+        string plain = FontIssues(DocumentPageDrawers.Draw(page, SourceOptions).Issues);
+        Check(plain.Contains("in the document's other fonts:", StringComparison.Ordinal) && plain.Contains(FromPlain, StringComparison.Ordinal) && !plain.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal), $"a page of a closed document, in plain letters: {plain}");
+        var closed = DocumentPageDrawers.Draw(page, SourceOptions with { FontSources = WithoutPlain }).Issues;
         Check(closed.Count(i => i.Kind == DocumentIssue.NotSupported && i.Detail.Contains("in the document's other fonts:", StringComparison.Ordinal)) == 1 && closed.Any(i => i.Kind == DocumentIssue.MissingFont),
             $"a page of a closed document: {FontIssues(closed)}");
     }

@@ -22,6 +22,9 @@ internal sealed record StandInRun(IFontFace? Primary, IReadOnlyList<StandInGlyph
     /// <summary>The characters drawn with a shape made to look like the font, not found (<see cref="DocumentStandIn.Made"/>).</summary>
     public IReadOnlyList<int> Made { get; init; } = [];
 
+    /// <summary>The characters drawn with a shape made with no font to look like (<see cref="DocumentStandIn.Unmatched"/>).</summary>
+    public IReadOnlyList<int> Unmatched { get; init; } = [];
+
     /// <summary>Nothing can stand in (a font of signs of its own): the run is left out.</summary>
     public static StandInRun None { get; } = new(null, [], [], 0);
 
@@ -58,6 +61,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     public StandInRun Of(DocumentTextRun run)
     {
         _made.Clear();
+        _unmatched.Clear();
         var font = context.FontOf(run);
         var glyphs = run.Glyphs.Span;
         if (glyphs.IsEmpty)
@@ -107,10 +111,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 {
                     foreach (var rune in texts[i].Normalize(NormalizationForm.FormKC).EnumerateRunes())
                     {
-                        if (context.IsMade(shaped[0].Face, rune.Value))
-                        {
-                            _made.Add(rune.Value);
-                        }
+                        Count(shaped[0].Face, rune.Value);
                     }
                 }
             }
@@ -124,10 +125,18 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             }
         }
 
-        return new StandInRun(Main(primary, placed), placed, lost, unknown) { Made = [.. _made] };
+        return new StandInRun(Main(primary, placed), placed, lost, unknown) { Made = [.. _made], Unmatched = [.. _unmatched] };
     }
 
-    private readonly List<int> _made = [];                                     // what the run being placed shows with a made shape
+    private readonly List<int> _made = [], _unmatched = [];                    // what the run being placed shows with a made shape: like a font's, like none
+
+    private void Count(IFontFace face, int character)
+    {
+        if (context.IsMade(face, character))
+        {
+            (context.IsUnmatched(face) ? _unmatched : _made).Add(character);
+        }
+    }
 
     // The face the first place gives for a font's text, and every character the page shows in the font, worked out once.
     private DrawContext.FoundFace? Found(DocumentFont font, string text) => context.Found(font, text, PageText(font));
@@ -302,18 +311,14 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 continue;
             }
 
-            if (context.IsMade(face, rune.Value))
-            {
-                _made.Add(rune.Value);
-            }
-
+            Count(face, rune.Value);
             placed.Add(new StandInGlyph(face, glyph, x, y, 1f, 0));
             float advance = face.Advance(glyph) / (float)Units(face);
             x += m.A * advance;
             y += m.B * advance;
         }
 
-        return new StandInRun(primary, placed, lost, 0) { Made = [.. _made] };
+        return new StandInRun(primary, placed, lost, 0) { Made = [.. _made], Unmatched = [.. _unmatched] };
     }
 
     // The characters of glyph `i` drawn one after another from its origin, fitted to its width.
@@ -337,11 +342,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 continue;
             }
 
-            if (context.IsMade(face, rune.Value))
-            {
-                _made.Add(rune.Value);
-            }
-
+            Count(face, rune.Value);
             sign &= !Rune.IsLetterOrDigit(rune) && !UnicodeText.IsMark(rune.Value);
             placed.Add(new StandInGlyph(face, glyph, own, 0f, 1f, i));           // where it stands in the glyph's own text, for now
             float advance = face.Advance(glyph) / (float)Units(face);
@@ -648,11 +649,12 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     // cluster's glyphs placed over the document's glyphs it stands for.
     private void Word(List<Cell> cells)
     {
-        // Letters stored as their joined forms are drawn as they are when the face has those forms.
+        // Letters stored as their joined forms are drawn as they are when the face has those forms (its own: letters made
+        // with no font to match are joined over the places the document gives them, below).
         string stored = string.Concat(cells.Select(c => c.Text));
         bool forms = Array.Exists(stored.ToCharArray(), Form);
         if (forms && cells.All(c => Mark(c.Text) || c.Text.All(Form))
-            && StandIn(cells[0].Piece.Font, stored)?.Face is { } holds && stored.EnumerateRunes().All(r => holds.Glyph(r.Value) > 0))
+            && StandIn(cells[0].Piece.Font, stored)?.Face is { } holds && !context.IsUnmatched(holds) && stored.EnumerateRunes().All(r => holds.Glyph(r.Value) > 0))
         {
             return;
         }
@@ -693,6 +695,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
 
         // One font at a time, the rest of the word its context.
         string word = text.ToString();
+        var placed = new Dictionary<int, PlacedLetter>();                      // by where each is in the word
         for (int start = 0; start < word.Length;)
         {
             var font = cells[cellOf[start]].Piece.Font;
@@ -704,11 +707,66 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
 
             if (StandIn(font, word[start..end])?.Face is { } face)
             {
-                Shape(cells, cellOf, word, start, end - start, face);
+                Shape(cells, cellOf, word, start, end - start, face, placed);
             }
 
             start = end;
         }
+
+        Fill(cells, word, placed);
+    }
+
+    // A letter of a word as it is drawn: its cell, where its glyphs begin and end (in ems, from the left of its place), and their face.
+    private readonly record struct PlacedLetter(int Cell, float Left, float End, IFontFace Face);
+
+    // Letters made with no font to match keep their shape in the place the document gives them: the stroke that joins two of
+    // them runs on over what is left between them.
+    private void Fill(List<Cell> cells, string word, Dictionary<int, PlacedLetter> placed)
+    {
+        foreach (var (at, right) in placed)
+        {
+            if (!context.IsUnmatched(right.Face) || !JoinsNext(word, at, out int next) || !placed.TryGetValue(next, out var left) || !context.IsUnmatched(left.Face)
+                || left.Face.Glyph(Tatweel) is not (> 0 and var tatweel) || left.Face.Advance(tatweel) is not (> 0 and var advance))
+            {
+                continue;
+            }
+
+            var (a, b) = (cells[right.Cell], cells[left.Cell]);
+            float gap = (a.Start + right.Left * a.Piece.Size - b.Start) / b.Piece.Size - left.End;
+            if (gap is > EmbeddedFonts.Tolerance and < MostFill && b.Piece.Shaped[b.Glyph] is { } glyphs)
+            {
+                var m = Map(b.Piece.Run);
+                var origin = b.Piece.Run.Glyphs.Span[b.Glyph];
+                float dx = left.End - FillOverlap;
+                b.Piece.Shaped[b.Glyph] = [.. glyphs, new StandInGlyph(left.Face, tatweel, origin.X + m.A * dx, origin.Y + m.B * dx, (gap + 2 * FillOverlap) * Units(left.Face) / advance, b.Glyph)];
+            }
+        }
+    }
+
+    // The stroke that joins two letters, how far it may run on between them and how far it goes into each, in ems.
+    private const int Tatweel = 0x640;
+    private const float MostFill = 2f, FillOverlap = 0.01f;
+
+    // Whether the letter at `at` joins the one read after it, and where that one is (-1 when it joins none): marks may stand between them.
+    private static bool JoinsNext(string word, int at, out int next)
+    {
+        next = -1;
+        if (UnicodeText.Joining(UnicodeText.CodePointAt(word, at, out int width)) is not (JoiningType.D or JoiningType.C or JoiningType.L))
+        {
+            return false;
+        }
+
+        for (int after = at + width; after < word.Length; after += width)
+        {
+            var joining = UnicodeText.Joining(UnicodeText.CodePointAt(word, after, out width));
+            if (joining != JoiningType.T)
+            {
+                next = joining is JoiningType.D or JoiningType.C or JoiningType.R ? after : -1;
+                break;
+            }
+        }
+
+        return next >= 0;
     }
 
     private static bool Form(char c) => c is >= '\uFB1D' and <= '\uFDFF' or >= '\uFE70' and <= '\uFEFC';
@@ -734,7 +792,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         return best;
     }
 
-    private void Shape(List<Cell> cells, List<int> cellOf, string word, int start, int length, IFontFace face)
+    private void Shape(List<Cell> cells, List<int> cellOf, string word, int start, int length, IFontFace face, Dictionary<int, PlacedLetter> placed)
     {
         string script = "Arab";
         foreach (var rune in word.AsSpan(start, length).EnumerateRunes())
@@ -770,7 +828,8 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         int[] starts = [.. clusters];
         var placement = new Dictionary<int, (int Cell, float Stretch, float Left, int Origin)>();     // each letter's cluster, as placed
         var drawn = new Dictionary<int, List<StandInGlyph>>();
-        int units = Units(face);
+        int units = Units(face), joined = -1;                                  // the letter the one before joins
+        bool alone = context.IsUnmatched(face);
         for (int c = 0; c < starts.Length; c++)
         {
             int from = starts[c], to = c + 1 < starts.Length ? starts[c + 1] : start + length, leftmost = -1;
@@ -816,7 +875,15 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             if (leftmost >= 0)
             {
                 var (stretch, shift) = Fit(total / (float)units, (right - left) / cells[leftmost].Piece.Size, null);
+                if (alone)
+                {
+                    // Joined on one side only: what is left of its place is all there, where the stroke fills it.
+                    bool before = joined == from, after = JoinsNext(word, from, out joined);
+                    shift = before == after ? shift : after ? 2 * shift : 0f;
+                }
+
                 placement[from] = (leftmost, stretch, shift, origin);
+                placed[from] = new PlacedLetter(leftmost, shift, shift + total * stretch / units, face);
             }
         }
 

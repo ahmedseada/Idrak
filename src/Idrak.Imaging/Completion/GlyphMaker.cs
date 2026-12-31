@@ -444,6 +444,7 @@ internal sealed class GlyphMaker(SourceFont font, FontStyle style, CompletionDat
             }
 
             double wanted = part.Pen > 0 ? part.Pen : 1 - (1 - part.Size) * 0.45;
+            wanted = page.Pen.Times > 1 ? Math.Max(Math.Min(part.Size, wanted), wanted / page.Pen.Times) : wanted;    // heavy already: no thicker than it grew small
             if (part.Size != 1 || part.Pen > 0)
             {
                 // Smaller, its strokes thinner than the font writes: brought back part of the way.

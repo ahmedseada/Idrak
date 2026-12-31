@@ -83,7 +83,7 @@ public sealed partial record DocumentDrawOptions
 
     /// <summary>
     /// Where a face is looked for when text has a font with no face of its own: <see cref="DocumentFontSources"/> names
-    /// separated by commas, in order ("document, completed, folders, machine" unless <see cref="FontSourcesVariable"/> sets it; "none"
+    /// separated by commas, in order (<see cref="DocumentFontSources.Order"/> unless <see cref="FontSourcesVariable"/> sets it; "none"
     /// or "": nowhere). Each is asked only for the characters those before it could not give, so a name left out turns that
     /// step off; one that is not registered is passed over and counted once in the drawing's issues.
     /// </summary>

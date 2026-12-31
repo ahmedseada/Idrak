@@ -383,8 +383,8 @@ internal abstract partial class Tests
             {
                 foreach (var (resolution, at) in new (string, DocumentDrawOptions)[]
                          {
-                             ("150 dpi", new DocumentDrawOptions { Dpi = 150, Fonts = null }),
-                             ("2 pixels a point, grey", new DocumentDrawOptions { PixelsPerPoint = 2f, Colour = DocumentDrawColour.Grey, Fonts = null }),
+                             ("150 dpi", new DocumentDrawOptions { Dpi = 150, FontSources = "none" }),
+                             ("2 pixels a point, grey", new DocumentDrawOptions { PixelsPerPoint = 2f, Colour = DocumentDrawColour.Grey, FontSources = "none" }),
                          })
                 {
                     var expected = DocumentPageDrawers.Draw(lifted, at);

@@ -377,6 +377,7 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
     // A face may be the font itself for one font and only like another.
     private readonly Dictionary<(DocumentFont? Font, IFontFace Face), string> _chosen = [];
     private readonly Dictionary<IFontFace, IReadOnlySet<int>> _madeOf = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IFontFace> _unmatched = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<(int Place, DocumentFont Font)> _refused = [];
 
     /// <summary>Whether a face that stands in draws <paramref name="codePoint"/> with a shape made to look like the font, not found.</summary>
@@ -385,6 +386,15 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
         lock (_gate)
         {
             return _madeOf.Count > 0 && _madeOf.TryGetValue(face, out var made) && made.Contains(codePoint);
+        }
+    }
+
+    /// <summary>Whether what was made in a face that stands in was made with no font to look like (<see cref="DocumentStandIn.Unmatched"/>).</summary>
+    public bool IsUnmatched(IFontFace face)
+    {
+        lock (_gate)
+        {
+            return _unmatched.Contains(face);
         }
     }
 
@@ -420,9 +430,9 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
         }
 
         // Nowhere: what a place held back for the others.
-        if (found is null && text.Length > 0 && Array.FindIndex(places, p => Is(p, DocumentFontSources.CompletedLike)) is >= 0 and var last && Ask(places, last, request with { LastResort = true }) is { } made)
+        for (int i = 0; i < places.Length && found is null && text.Length > 0; i++)
         {
-            found = new FoundFace(made, last);
+            found = places[i].Source.HoldsBack && Ask(places, i, request with { LastResort = true }) is { } made ? new FoundFace(made, i) : null;
         }
 
         lock (_gate)
@@ -437,6 +447,7 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
                 if (found.StandIn.Made is { Count: > 0 } characters)
                 {
                     _madeOf.TryAdd(found.StandIn.Face, characters);
+                    _ = found.StandIn.Unmatched && _unmatched.Add(found.StandIn.Face);
                 }
             }
         }

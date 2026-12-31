@@ -16,7 +16,7 @@ namespace Idrak.Abstraction.Testing;
 /// difference within <see cref="Tolerance"/>); an even-odd ring leaves its hole, a nonzero one fills it; a stroke inks
 /// its line and nothing far from it; an image fills its box with its colour;</item>
 /// <item>parts left out when asked (paths, images, text), hidden text drawn only when asked;</item>
-/// <item>a run whose font is not there is left out and counted in the issues, never thrown;</item>
+/// <item>a run whose font is not there, with nowhere to look for another, is left out and counted in the issues, never thrown;</item>
 /// <item>the same drawing again and from several threads.</item>
 /// </list>
 /// The random cases draw rectangles of random colours on a grid: each rectangle's middle has its colour.
@@ -151,7 +151,7 @@ public sealed class DocumentPageDrawerSuite(IFontFace? face = null, float tolera
                 };
                 try
                 {
-                    var drawing = implementation.Draw(new DocumentPage(0, Width, Height) { Runs = [run] }, options);
+                    var drawing = implementation.Draw(new DocumentPage(0, Width, Height) { Runs = [run] }, options with { FontSources = "none" });
                     checks.Check("a missing font is counted, not thrown", drawing.Issues.Any(i => i.Kind == DocumentIssue.MissingFont && i.Count >= 1),
                         $"issues: {string.Join(", ", drawing.Issues.Select(i => $"{i.Kind} {i.Count}"))}");
                     checks.Check("its run is left out", drawing.Image.Pixels.All(v => v >= 1f - Ink), "something was drawn for a run with no font");
