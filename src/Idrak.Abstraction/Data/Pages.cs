@@ -84,13 +84,19 @@ public sealed record PageStyle
     /// <summary>How often a letter has a rule under its header (0 to 1).</summary>
     public float Rule { get; init; } = 0.7f;
 
-    /// <summary>How often a letter with no centre header lines has an emblem's ring there (0 to 1).</summary>
+    /// <summary>
+    /// How often a letter with no centre header lines has an emblem there (0 to 1): one of the shape profiles its
+    /// <c>emblem-shapes</c> option names (<see cref="Options"/>; the library's emblems by default).
+    /// </summary>
     public float Emblem { get; init; } = 0.5f;
 
-    /// <summary>How often a letter with a signature has a stamp's ring over it (0 to 1).</summary>
+    /// <summary>
+    /// How often a letter with a signature has a stamp over it (0 to 1): one of the shape profiles its <c>stamp-shapes</c>
+    /// option names (<see cref="Options"/>; the library's stamps by default), slightly turned, its ink uneven.
+    /// </summary>
     public float Stamp { get; init; } = 0.3f;
 
-    /// <summary>How often a colour letter's signature is in blue ink (0 to 1).</summary>
+    /// <summary>How often a colour letter's signature (the pen-drawn one over the name, or the name itself when none is drawn) is in blue ink (0 to 1).</summary>
     public float BlueSignature { get; init; } = 0.4f;
 
     /// <summary>The ink's darkness range (0 paper, 1 black).</summary>
@@ -112,8 +118,14 @@ public sealed record PageStyle
     /// <summary>
     /// Settings a layout reads by key (keys ignore case), values as text: the "shapes" layout's <c>shapes</c> (a shape
     /// profile's name or text), <c>pen</c>, <c>bind</c>, <c>blue-pen</c>, <c>cell-align</c>, <c>stroke</c>, <c>least-size</c> and the chosen
-    /// pen's and text binding's own keys; every built-in layout's <c>pose</c> (a glyph pose, <see cref="GlyphPoses"/>; none by
-    /// default) and that pose's own keys. A layout reads its own keys and leaves the others; none by default.
+    /// pen's and text binding's own keys; the "letter" layout's <c>emblem-shapes</c>, <c>stamp-shapes</c> and
+    /// <c>signature-shapes</c> (shape profiles between '|', one drawn per page, <see cref="ShapeProfiles.Choices"/>),
+    /// <c>emblem-pen</c>, <c>stamp-pen</c> (ideal) and <c>signature-pen</c> (ballpoint) with the pens' own keys,
+    /// <c>stamp-turn</c> (degrees, a range; -12..12), <c>stamp-ink</c> (how uneven a stamp's ink is, 0 to 1, a range;
+    /// 0.2..0.65), <c>stamp-black</c> (the chance a colour page's stamp is black; 0.2) and <c>signature</c> (the chance a
+    /// signature is drawn over the signature block's name; 1); every built-in layout's <c>pose</c> (a glyph pose,
+    /// <see cref="GlyphPoses"/>; none by default) and that pose's own keys. A layout reads its own keys and leaves the
+    /// others; none by default.
     /// </summary>
     public IReadOnlyDictionary<string, string> Options { get; init; } = PageOptions.None;
 
@@ -131,6 +143,47 @@ public sealed record PageStyle
 
     /// <summary>What a page's label says when habits change its text: what is drawn (the default) or the source's spelling.</summary>
     public PageLabel Label { get; init; }
+
+    /// <summary>
+    /// Whether a layout also keeps the page as what it was drawn from (<see cref="RenderedPage.Vectors"/>: its text and
+    /// shapes as vectors, for a document writer: a vector page, or a hidden text layer over the page's image); false, the
+    /// default: the image alone, every page drawn as before. A layout that keeps nothing gives none.
+    /// </summary>
+    public bool Vectors { get; init; }
+}
+
+/// <summary>
+/// A drawn page kept as what it was drawn from (a layout gives it when <see cref="PageStyle.Vectors"/> asks): its paper,
+/// rules, shapes and text, before any scan look, in the page's pixels (from its top-left corner, y down), written through
+/// any document writer's page (<see cref="IDocumentPageBuilder"/>): whole, as vector content (text as glyphs in their fonts
+/// with the text they stand for, shapes as paths), or its own text alone over an image of the page (a hidden layer that a
+/// reader finds and selects where the text shows).
+/// </summary>
+public interface IPageVectors
+{
+    /// <summary>The page's width in pixels (its image's, before any cut).</summary>
+    int Width { get; }
+
+    /// <summary>The page's height in pixels.</summary>
+    int Height { get; }
+
+    /// <summary>
+    /// Writes the page as drawn: its paper, then what was drawn in its ink (rules, filled areas, shapes as ideal strokes,
+    /// the page's text and its ornaments' texts, each glyph where and as turned as it was drawn), then what was drawn in its
+    /// second ink (blue signatures and stamps), with pixel (<paramref name="x"/>, <paramref name="y"/>) at the page
+    /// builder's top-left corner and <paramref name="scale"/> points a pixel. A pen's wobble and pressure and a stamp's
+    /// uneven ink are written as the ideal stroke and the full ink they vary.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="scale"/> is not finite and above 0.</exception>
+    void Write(IDocumentPageBuilder page, float scale, float x, float y);
+
+    /// <summary>
+    /// Writes the page's own text alone (the text its label reads, none of its ornaments'), each run on the glyphs it was
+    /// drawn with, in reading order, painted as <paramref name="mode"/> says (<see cref="DocumentTextMode.Hidden"/>: a text
+    /// layer over an image of the page); placed as <see cref="Write"/> places the page.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="scale"/> is not finite and above 0.</exception>
+    void WriteText(IDocumentPageBuilder page, float scale, float x, float y, DocumentTextMode mode);
 }
 
 /// <summary>What a drawn page's label says when the text was varied for drawing (handwriting habits).</summary>
@@ -144,7 +197,7 @@ public enum PageLabel
 }
 
 /// <summary>A drawn part of a page: what it is, its text and its box (pixels).</summary>
-/// <param name="Kind">"header", "title", "subject", "body", "signature", "footer", "stamp" or "rule"; "shape" (a drawn shape's box) or "region" (a region a shape made, with its text).</param>
+/// <param name="Kind">"header", "title", "subject", "body", "signature", "footer", "emblem", "stamp", "scribble" (a pen-drawn signature, not text) or "rule"; "shape" (a drawn shape's box) or "region" (a region a shape made, with its text).</param>
 /// <param name="Text">Its text in reading order (empty for a drawing).</param>
 /// <param name="X">Its left edge.</param>
 /// <param name="Y">Its top edge.</param>
@@ -157,7 +210,11 @@ public readonly record struct PageBlock(string Kind, string Text, float X, float
 /// <param name="Text">The drawn text in reading order, one part a line (paragraphs whole, not broken as drawn).</param>
 /// <param name="Blocks">The drawn parts in reading order.</param>
 /// <param name="Description">What was chosen (font, sizes, alignment), for a data set's manifest.</param>
-public sealed record RenderedPage(ImageData Image, string Text, IReadOnlyList<PageBlock> Blocks, string Description);
+public sealed record RenderedPage(ImageData Image, string Text, IReadOnlyList<PageBlock> Blocks, string Description)
+{
+    /// <summary>The page as what it was drawn from, when its style asked (<see cref="PageStyle.Vectors"/>) and the layout keeps it; else null.</summary>
+    public IPageVectors? Vectors { get; init; }
+}
 
 /// <summary>Draws a page's content in one arrangement (a letter, a plain page); register one with <see cref="PageLayouts.Register"/>.</summary>
 public interface IPageLayout
@@ -173,8 +230,8 @@ public interface IPageLayout
 }
 
 /// <summary>
-/// The page layouts, by name. Built in (Idrak.Imaging): "letter" (an official letter: a header of three places, a rule,
-/// subject, body, signature block, an optional stamp, footer), "plain" (header lines, title, body, footer, no ornament)
+/// The page layouts, by name. Built in (Idrak.Imaging): "letter" (an official letter: a header of three places with an
+/// optional emblem, a rule, subject, body, a signature block with a pen-drawn signature, an optional stamp, footer), "plain" (header lines, title, body, footer, no ornament)
 /// and "shapes" (shapes drawn by a pen, <see cref="Shapes"/> and <see cref="Pens"/>, the body's lines set in the regions
 /// they make, <see cref="TextBindings"/>; it reads <see cref="PageStyle.Options"/>). Register another with
 /// <see cref="Register"/>.

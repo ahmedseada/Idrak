@@ -22,15 +22,19 @@ internal sealed class FontMapSettings : IDisposable
                                   digit-pen, digit-height, digit-width, mark-size, mark-pen (font units; measured unless set),
                                   mark-share (0.3), mark-pen-share (0.6), pairs, style2, words (the chances a page
                                   joins letter pairs, writes their second style, writes whole-word ligatures; 0.5 each),
+                                  alternates (the chance a page picks a hand's alternates per glyph; 1),
                                   short-marks (auto: lower marks on bases under the height they clear; a share of the
-                                  tall letters' height; off)
+                                  tall letters' height; off), cache (on: a legacy font converted to TrueType once and
+                                  kept, IDRAK_FONT_CACHE; off; or a folder)
         """;
 
     private static readonly string[] Keys =
         ["builtin", "sidecars", "digits", "marks", "letters", "blank-marks", "slant", "wobble", "seed", "digit-pen", "digit-height", "digit-width", "mark-size", "mark-pen", "mark-share", "mark-pen-share",
-         "pairs", "style2", "words", "short-marks"];
+         "pairs", "style2", "words", "alternates", "short-marks", "cache"];
 
-    private readonly bool _builtin = FontMaps.Builtin, _sidecars = FontMaps.Sidecars;
+    private readonly bool _builtin = FontMaps.Builtin, _sidecars = FontMaps.Sidecars, _cache = FontCache.Enabled;
+    private readonly string _cacheFolder = FontCache.Folder;
+    private bool _cacheFolderSet;
     private readonly FontMapDrawing _drawing = FontMaps.Drawing;
     private readonly List<string> _added = [];
 
@@ -40,6 +44,25 @@ internal sealed class FontMapSettings : IDisposable
 
     /// <summary>The value options this adds to a command.</summary>
     public static IReadOnlyCollection<string> Options => ["--font-map", "--font-maps"];
+
+    /// <summary>
+    /// The font file extensions the registered formats read, the library's first (".ttf, .otf, .ttc", then ".woff" from
+    /// Idrak.Imaging.Plugins): what the font commands' help and messages name. The tool's plug-in packages are registered
+    /// first, as every command registers them (idempotent), so a help lists what its command reads.
+    /// </summary>
+    public static string FontFiles()
+    {
+        try
+        {
+            CommandLine.RegisterPluginPackages();
+        }
+        catch (UsageException)
+        {
+            // IDRAK_PLUGIN_PACKAGES names no package: the help lists what is registered, and the command says what is wrong.
+        }
+
+        return string.Join(", ", FontFormats.Names.Reverse().SelectMany(n => FontFormats.Get(n).Extensions).Select(e => e.ToLowerInvariant()).Distinct());
+    }
 
     /// <summary>Applies the command's font map options; dispose the result to put the settings back.</summary>
     /// <exception cref="UsageException">A map file that is not valid, or a setting that is not known or not valid.</exception>
@@ -92,6 +115,19 @@ internal sealed class FontMapSettings : IDisposable
             switch (key)
             {
                 case "builtin": FontMaps.Builtin = Switch(); break;
+                case "cache":
+                    if (value is "on" or "1" or "true" or "yes" or "off" or "0" or "false" or "no")
+                    {
+                        FontCache.Enabled = Switch();
+                    }
+                    else
+                    {
+                        FontCache.Enabled = value.Length > 0 ? true : throw new ArgumentException("--font-maps cache=: on, off or a folder.");
+                        FontCache.Folder = value;
+                        _cacheFolderSet = true;
+                    }
+
+                    break;
                 case "sidecars": FontMaps.Sidecars = Switch(); break;
                 case "digits": drawing = drawing with { Digits = Switch() }; break;
                 case "marks": drawing = drawing with { Marks = Switch() }; break;
@@ -109,6 +145,8 @@ internal sealed class FontMapSettings : IDisposable
                 case "pairs": drawing = drawing with { Pairs = Number() is var chance && chance <= 1 ? chance : throw new ArgumentException($"--font-maps pairs={value}: a chance from 0 to 1.") }; break;
                 case "style2": drawing = drawing with { SecondStyle = Number() is var second && second <= 1 ? second : throw new ArgumentException($"--font-maps style2={value}: a chance from 0 to 1.") }; break;
                 case "words": drawing = drawing with { Words = Number() is var words && words <= 1 ? words : throw new ArgumentException($"--font-maps words={value}: a chance from 0 to 1.") }; break;
+                case "alternates": drawing = drawing with { Alternates = value is "off" or "false" or "no" ? 0
+                    : Number() is var alternates && alternates <= 1 ? alternates : throw new ArgumentException($"--font-maps alternates={value}: a chance from 0 to 1, or off.") }; break;
                 case "short-marks": drawing = drawing with { ShortMarks = value is "auto" or "on" ? null : value is "off" or "false" or "no" ? 0
                     : Number() is var share && share <= 1 ? share : throw new ArgumentException($"--font-maps short-marks={value}: auto, off or a share from 0 to 1.") }; break;
                 default: drawing = drawing with { MarkPenShare = Number() }; break;
@@ -130,5 +168,11 @@ internal sealed class FontMapSettings : IDisposable
         FontMaps.Builtin = _builtin;
         FontMaps.Sidecars = _sidecars;
         FontMaps.Drawing = _drawing;
+        FontCache.Enabled = _cache;
+        if (_cacheFolderSet)
+        {
+            FontCache.Folder = _cacheFolder;
+            _cacheFolderSet = false;
+        }
     }
 }

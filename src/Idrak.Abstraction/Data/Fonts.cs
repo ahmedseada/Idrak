@@ -152,8 +152,9 @@ public interface IFontFormat
 }
 
 /// <summary>
-/// The font file formats, by name (ignoring case). Built in (Idrak.Imaging): "opentype" (.ttf, .otf, .ttc: TrueType
-/// outlines, single fonts and collections). Register another with <see cref="Register"/>.
+/// The font file formats, by name (ignoring case). Built in (Idrak.Imaging): "opentype" (.ttf, .otf, .ttc: TrueType and
+/// CFF outlines, single fonts and collections), and "cff" and "type1" (bare CFF and Type 1 programs, as documents embed
+/// them: read by their first bytes, no file extension). Register another with <see cref="Register"/>.
 /// </summary>
 public static class FontFormats
 {
@@ -202,18 +203,32 @@ public static class FontFormats
     /// The faces of a font file, read by the format that accepts its first bytes, then mapped: by the map beside the file
     /// (FONT.map.json, <see cref="FontMaps.Sidecars"/>), else by the first registered map that fits a face
     /// (<see cref="FontMaps.Apply(IFontFace)"/>: a legacy font becomes usable directly); a face no map fits is the face read.
+    /// A face a map made is converted once into a complete font and kept (<see cref="FontCache"/>), and that font is the
+    /// face given back, now and on every later read.
     /// </summary>
     /// <exception cref="InvalidDataException">No registered format reads the file, it is damaged, or the map beside it is not valid.</exception>
-    public static IReadOnlyList<IFontFace> Read(string path) => FontMaps.ForFile(path, ReadFaces(File.ReadAllBytes(path), Path.GetFileNameWithoutExtension(path)));
+    public static IReadOnlyList<IFontFace> Read(string path)
+    {
+        byte[] file = File.ReadAllBytes(path);
+        string name = Path.GetFileNameWithoutExtension(path);
+        var read = ReadFaces(file, name);
+        return FontCache.Through(file, name, read, FontMaps.ForFile(path, read));
+    }
 
     /// <summary>
     /// The faces of a font file held in memory (kept by the faces, not copied), each mapped by the first registered map
-    /// that fits it (<see cref="FontMaps.Apply(IFontFace)"/>); a face no map fits is the face read.
+    /// that fits it (<see cref="FontMaps.Apply(IFontFace)"/>); a face no map fits is the face read. A face a map made is
+    /// converted once into a complete font and kept (<see cref="FontCache"/>), and that font is the face given back.
     /// </summary>
     /// <exception cref="InvalidDataException">No registered format reads the bytes, or they are damaged.</exception>
-    public static IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name = "font") => FontMaps.Apply(ReadFaces(file, name));
+    public static IReadOnlyList<IFontFace> Read(ReadOnlyMemory<byte> file, string name = "font")
+    {
+        var read = ReadFaces(file, name);
+        return FontCache.Through(file, name, read, FontMaps.Apply(read));
+    }
 
-    private static IReadOnlyList<IFontFace> ReadFaces(ReadOnlyMemory<byte> file, string name)
+    // The faces as the first format that accepts the file reads them, no map applied.
+    internal static IReadOnlyList<IFontFace> ReadFaces(ReadOnlyMemory<byte> file, string name)
     {
         var header = file.Span[..Math.Min(file.Length, HeaderBytes)];
         foreach (var format in Registry.Values)
@@ -306,6 +321,26 @@ public static class FontFormats
     }
 }
 
+/// <summary>How a rasterizer finds an outline's inside (<see cref="IOutlineRasterizer.Fill(GlyphOutline, float, float, float, Span{float}, int, int, OutlineFill)"/>).</summary>
+public enum OutlineFill : byte
+{
+    /// <summary>
+    /// The rasterizer's own glyph drawing, the default: a glyph's contours, which never wind against each other, filled by
+    /// the nonzero rule over the outline's whole box (what every glyph and page has always been drawn with).
+    /// </summary>
+    Glyph,
+
+    /// <summary>
+    /// The nonzero winding rule for contours that overlap in any direction: a point is inside when the contours wind around
+    /// it a nonzero number of times, either way. Only the target's rows and columns are worked (an outline may reach far
+    /// past them: a band of a page).
+    /// </summary>
+    NonZero,
+
+    /// <summary>The even-odd rule: a point is inside when a ray from it crosses the contours an odd number of times. Only the target is worked, as <see cref="NonZero"/>.</summary>
+    EvenOdd,
+}
+
 /// <summary>
 /// Fills outlines into coverage: how much of each pixel the shape covers, 0 to 1. Register one with
 /// <see cref="OutlineRasterizers.Register"/>.
@@ -322,9 +357,47 @@ public interface IOutlineRasterizer
     /// (the baseline at y). A pixel's coverage combines with what is there as ink over ink: 1 - (1 - a)(1 - b).
     /// </summary>
     void Fill(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height);
+
+    /// <summary>
+    /// <see cref="Fill(GlyphOutline, float, float, float, Span{float}, int, int)"/> by <paramref name="rule"/>:
+    /// <see cref="OutlineFill.Glyph"/> is that fill itself; <see cref="OutlineFill.NonZero"/> and
+    /// <see cref="OutlineFill.EvenOdd"/> find the inside of contours that overlap in any direction, working only the
+    /// target's pixels. A rasterizer that does not implement this overload fills the glyph rule alone.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The rasterizer has no such rule (the message names it).</exception>
+    void Fill(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height, OutlineFill rule)
+    {
+        if (rule != OutlineFill.Glyph)
+        {
+            throw new NotSupportedException($"The outline rasterizer '{Name}' fills glyphs by its own rule only, not by the {rule} rule; register one that implements it with OutlineRasterizers.Register.");
+        }
+
+        Fill(outline, scale, x, y, coverage, width, height);
+    }
+
+    /// <summary>
+    /// <see cref="Fill(GlyphOutline, float, float, float, Span{float}, int, int, OutlineFill)"/> with each curve flattened
+    /// into lines that stray at most <paramref name="flatness"/> pixels from it (a page drawer's
+    /// <see cref="DocumentDrawOptions.FillFlatness"/>). A rasterizer that does not implement this overload flattens by its
+    /// own measure.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="flatness"/> is not more than 0 and finite.</exception>
+    /// <exception cref="NotSupportedException">The rasterizer has no such rule (the message names it).</exception>
+    void Fill(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height, OutlineFill rule, float flatness)
+    {
+        if (!(flatness > 0f) || !float.IsFinite(flatness))
+        {
+            throw new ArgumentOutOfRangeException(nameof(flatness), flatness, "A curve's flatness is more than 0 pixels and finite.");
+        }
+
+        Fill(outline, scale, x, y, coverage, width, height, rule);
+    }
 }
 
-/// <summary>The outline rasterizers, by name. Built in (Idrak.Imaging): "coverage" (exact area coverage per pixel, nonzero winding, no hinting).</summary>
+/// <summary>
+/// The outline rasterizers, by name. Built in (Idrak.Imaging): "coverage" (exact area coverage per pixel, no hinting; the
+/// glyph rule by default, and the nonzero and even-odd rules for contours that overlap, <see cref="OutlineFill"/>).
+/// </summary>
 public static class OutlineRasterizers
 {
     /// <summary>The library's rasterizer.</summary>
@@ -370,19 +443,29 @@ public static class OutlineRasterizers
     {
         public string Name => app.Name;
 
-        public void Fill(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height)
+        public void Fill(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height) =>
+            Fill(outline, scale, x, y, coverage, width, height, OutlineFill.Glyph);
+
+        public void Fill(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height, OutlineFill rule) =>
+            Guarded(outline, scale, x, y, coverage, width, height, rule, null);
+
+        public void Fill(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height, OutlineFill rule, float flatness) =>
+            Guarded(outline, scale, x, y, coverage, width, height, rule, flatness);
+
+        // The fill by the rule, with the flatness when one was asked for (each rasterizer called the way it was).
+        private void Guarded(GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height, OutlineFill rule, float? flatness)
         {
             if (slot.Policy == SlotPolicy.Shadow)
             {
                 var run = slot.Shadow();
                 float[]? before = run is null ? null : coverage.ToArray();
-                library.Fill(outline, scale, x, y, coverage, width, height);
+                Call(library, outline, scale, x, y, coverage, width, height, rule, flatness);
                 if (run is not null)
                 {
                     run.Answered();
                     try
                     {
-                        app.Fill(outline, scale, x, y, before, width, height);
+                        Call(app, outline, scale, x, y, before, width, height, rule, flatness);
                         run.Done(Comparisons.Difference(coverage.ToArray(), before!, 1e-3f));
                     }
                     catch (Exception e) when (e is not OperationCanceledException)
@@ -397,12 +480,24 @@ public static class OutlineRasterizers
             float[]? copy = slot.Policy == SlotPolicy.FallBack ? coverage.ToArray() : null;   // only a fallback needs the coverage before
             try
             {
-                app.Fill(outline, scale, x, y, coverage, width, height);
+                Call(app, outline, scale, x, y, coverage, width, height, rule, flatness);
             }
             catch (Exception e) when (slot.Failed(e))                       // true only under FallBack, which made the copy
             {
                 copy?.CopyTo(coverage);
-                library.Fill(outline, scale, x, y, coverage, width, height);
+                Call(library, outline, scale, x, y, coverage, width, height, rule, flatness);
+            }
+        }
+
+        private static void Call(IOutlineRasterizer rasterizer, GlyphOutline outline, float scale, float x, float y, Span<float> coverage, int width, int height, OutlineFill rule, float? flatness)
+        {
+            if (flatness is { } f)
+            {
+                rasterizer.Fill(outline, scale, x, y, coverage, width, height, rule, f);
+            }
+            else
+            {
+                rasterizer.Fill(outline, scale, x, y, coverage, width, height, rule);
             }
         }
     }

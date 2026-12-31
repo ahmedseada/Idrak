@@ -319,6 +319,8 @@ internal static partial class Messages
         ["A random (or, with -t, stratified) sample of rows"] = "عينة عشوائية من الصفوف (أو عينة طبقية بالخيار -t)",
         ["Assemble a training set from several sources with weights (a dataset recipe)"] = "تجميع مجموعة تدريب من عدة مصادر بأوزان (وصفة مجموعة بيانات)",
         ["Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz"] = "فحص الخطوط لرسم الصفحات: المحارف وميزات التخطيط والتشكيل مقارنة مع HarfBuzz",
+        ["Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite"] =
+            "حذف النص والرسوم وبكسلات الصور تحت مناطق من ملف PDF حذفا فعليا، وحفظه ملفا نظيفا معادة كتابته",
         ["Random text in a language (pages, lines or words) to draw training pages from"] = "نص عشوائي بلغة ما (صفحات أو أسطر أو كلمات) لرسم صفحات تدريب منه",
         ["Learn a tokenizer from text files, for a model made from scratch"] = "تعلم مقسم رموز من ملفات نصية لنموذج يبنى من الصفر",
         ["Encode text files into a token file for pretraining (each document's ids, then a separator)"] = "ترميز ملفات نصية إلى ملف رموز للتدريب المسبق (رموز كل مستند ثم فاصل)",
@@ -397,6 +399,7 @@ internal static partial class Messages
         ["The Android (Termux) setup steps that are safe to automate, then the phone checks"] = "خطوات إعداد Android (في Termux) الآمنة للأتمتة، ثم فحوص الهاتف",
         ["Whether a newer version of the tool exists, and the command to install it"] = "هل يوجد إصدار أحدث من الأداة، والأمر الذي يثبته",
         ["Speed of a model (tokens per second, GFLOP/s, memory) or of the kernels on a device"] = "سرعة نموذج (رموز في الثانية و GFLOP/s والذاكرة) أو سرعة النوى على جهاز",
+        ["Speed and memory of reading, drawing, writing, editing and signing documents, cold and warm"] = "سرعة قراءة المستندات ورسمها وكتابتها وتحريرها وتوقيعها وذاكرتها، في أول تشغيل وبعد الإحماء",
         ["Compare token ids, chat templates, logits and greedy output with a transformers reference"] =
             "مقارنة أرقام الرموز وقوالب المحادثة والقيم اللوغاريتمية والمخرجات الجشعة بمرجع transformers",
         ["Compares a vision-language model with a transformers reference: pixels, features, logits, tokens"] =

@@ -9,9 +9,9 @@ namespace Idrak.Imaging;
 
 /// <summary>
 /// What this assembly adds to the registries of Idrak.Abstraction, which cannot name it: the image codecs (png, jpeg, bmp,
-/// netpbm) and encoders (png, netpbm), Pillow's image transforms byte for byte, the flip and shift augmentations (Idrak.Vision adds the others) and
-/// the "images" sample source, the "opentype" font format and font mapper, the library's font maps (legacy layouts, as data), the "coverage"
-/// outline rasterizer, the reading orders (bidi, runs), the page layouts (letter, plain, shapes), the shapes, shape profiles, pens and text
+/// netpbm) and encoders (png, jpeg, netpbm), Pillow's image transforms byte for byte, the flip and shift augmentations (Idrak.Vision adds the others) and
+/// the "images" sample source, the "opentype", "cff" and "type1" font formats and the font mapper, the "truetype" font writer, the library's font maps (legacy layouts, as data), the "coverage"
+/// outline rasterizer and page drawer, the "shaped" document text setter, the reading orders (bidi, runs), the page layouts (letter, plain, shapes), the shapes, shape profiles, pens and text
 /// bindings the "shapes" layout draws with, and the glyph poses every layout writes its text with. <c>LibraryDefaults.Ensure</c> (in
 /// Idrak.Abstraction) calls <see cref="RegisterFor"/> once
 /// per registry, before that registry is first used.
@@ -28,16 +28,27 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(ScanProfiles)] = ScanTransforms.RegisterProfiles,
         [typeof(Augmentations)] = LibraryAugmentations.RegisterDefaults,       // flip and shift (Idrak.Vision adds the others)
         [typeof(ImageCodecs)] = RegisterImageCodecs,
-        [typeof(ImageEncoders)] = () =>                                          // png, netpbm
+        [typeof(ImageEncoders)] = () =>                                          // png, jpeg, netpbm
         {
             ImageEncoders.Register(new PngEncoder());
+            ImageEncoders.Register(new JpegImageEncoder());
             ImageEncoders.Register(new NetpbmEncoder());
         },                            // png, jpeg, bmp, netpbm (asked newest first)
         [typeof(SampleSources)] = () => SampleSources.Register(new ImagesSource()),
-        [typeof(FontFormats)] = () => FontFormats.Register(new OpenTypeFormat()),            // TrueType outlines, single fonts and collections
+        [typeof(FontFormats)] = () =>                                            // TrueType and CFF outlines (single fonts, collections); bare CFF and Type 1 programs
+        {
+            FontFormats.Register(new OpenTypeFormat());
+            FontFormats.Register(new CffFontFormat());
+            FontFormats.Register(new Type1FontFormat());
+        },
+        [typeof(FontWriters)] = () => FontWriters.Register(new TrueTypeWriter()),            // .ttf, whole and subsets, the format Idrak works from
         [typeof(FontMappers)] = () => FontMappers.Register(new OpenTypeFontMapper()),       // a map's forms, ligatures and marks as OpenType tables
         [typeof(FontMaps)] = RegisterFontMaps,                                   // the legacy layouts the library ships, as data
         [typeof(OutlineRasterizers)] = () => OutlineRasterizers.Register(new CoverageRasterizer()),
+        [typeof(DocumentPageDrawers)] = () => DocumentPageDrawers.Register(new CoverageDocumentDrawer()),   // "coverage": any document's pages to pixels
+        [typeof(DocumentTextSetters)] = () => DocumentTextSetters.Register(new ShapedTextSetter()),        // "shaped": a form field's text set in any script
+        [typeof(OutlineTracers)] = () => OutlineTracers.Register(new ContourTracer()),     // contour
+        [typeof(FontMakers)] = () => FontMakers.Register(new TracedFontMaker()),           // traced
         [typeof(TextShapers)] = RegisterShapers,                                 // general for every script, arabic for the joining scripts
         [typeof(ReadingOrders)] = () =>                                          // bidi (UAX #9), runs
         {
@@ -50,8 +61,8 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             PageLayouts.Register(new PlainLayout());
             PageLayouts.Register(new ShapesLayout());
         },
-        [typeof(Shapes)] = RegisterShapes,                                       // line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text
-        [typeof(ShapeProfiles)] = RegisterShapeProfiles,                         // none, grid, ruled, boxed, text-grid-text, framed, circled
+        [typeof(Shapes)] = RegisterShapes,                                       // line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text; ring-text, lettering, star, shield, scribble
+        [typeof(ShapeProfiles)] = RegisterShapeProfiles,                         // none, grid, ruled, boxed, text-grid-text, framed, circled; the letter's emblems, stamps and signature
         [typeof(Pens)] = () =>                                                   // ideal, ballpoint
         {
             Pens.Register(new IdealPen());
@@ -68,7 +79,8 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
     private static void RegisterShapes()
     {
         foreach (var shape in (IShape[])[new LineShape(), new PolylineShape(), new PolygonShape(), new BoxShape(), new GridShape(), new CircleShape(), new EllipseShape(),
-                     new ArcShape(), new ArrowShape(), new FillShape(), new HatchShape(), new TextShape()])
+                     new ArcShape(), new ArrowShape(), new FillShape(), new HatchShape(), new TextShape(), new RingTextShape(), new LetteringShape(), new StarShape(), new ShieldShape(),
+                     new ScribbleShape()])
         {
             Shapes.Register(shape);
         }
@@ -85,6 +97,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             "two lines of paragraphs, a grid of the lines between (a row a line), a closing line of paragraph, stacked down the page"));
         ShapeProfiles.Register(new ShapeProfile("framed", "box,holds=paragraphs,flow=down,pad=0.6", "a box around every line of the text, set as wrapped paragraphs"));
         ShapeProfiles.Register(new ShapeProfile("circled", "circle,holds=paragraphs,flow=down,pad=0.3", "a ring with the text written inside it, its lines shortened to the ring"));
+        Ornaments.Register();
     }
 
     private static void RegisterImageCodecs()

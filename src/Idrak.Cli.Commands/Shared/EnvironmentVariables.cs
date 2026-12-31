@@ -74,10 +74,22 @@ internal static class EnvironmentVariables
 
     private const string Devices = "Devices and backends", Tuning = "Tuning and caches", Precision = "Precision and memory", Cpu = "CPU",
         Vulkan = "Vulkan", Hip = "HIP", Sources = "Model and data sources", Audio = "Audio", Tool = "The tool", Tests = "Tests and diagnostics", DotNet = ".NET",
-        Cluster = "Cluster", Code = "Code data", Fonts = "Fonts";
+        Cluster = "Cluster", Code = "Code data", Fonts = "Fonts", Documents = "Documents";
 
     // Read by FontMaps and FontMapDrawing (Idrak.Abstraction): the legacy font support, wherever fonts are read.
     private static readonly string[] FontCommands = ["data synth", "data fonts"];
+
+    // Read by the document options (DocumentOptions, DocumentWriteOptions, DocumentDrawOptions, SignatureCheckOptions)
+    // and FontWriteOptions in Idrak.Abstraction, wherever documents are read, written or drawn and fonts written: idrak data
+    // redact reads and writes documents, idrak bench documents measures all of it.
+    private static readonly string[] DocumentCommands = ["data redact", "bench documents"];
+
+    // idrak data synth writes its pages as PDFs (--format pdf, pdf-vector) through DocumentWriteOptions,
+    // and gives them their size from the resolution DocumentDrawOptions reads; its options win.
+    private static readonly string[] DocumentWriteCommands = [.. DocumentCommands, "data synth"];
+
+    // The documents bench's own settings (BenchDocumentsCommand), each under its option.
+    private static readonly string[] DocumentBenchCommands = ["bench documents"];
 
     // Read by CodeExtractorOptions.FromEnvironment (Idrak.Data); idrak data code names them in its help, its flags win.
     private static readonly string[] CodeData = ["data code"];
@@ -309,7 +321,7 @@ internal static class EnvironmentVariables
         new("IDRAK_SERVE_PRIVATE_IMAGE_URLS", Tool, "0", "1, true, on or yes: with --allow-image-urls, image downloads may reach loopback, link-local, private, multicast and reserved addresses (--allow-private-image-urls); 0: refused, a 400 naming the URL", ["serve", "ui"]),
         new("IDRAK_SERVE_ANY_CONTENT_TYPE", Tool, "0", "1, true, on or yes: serve's JSON routes read a body whatever its Content-Type says (--any-content-type); 0: another declared type is a 415", ["serve", "ui"]),
         new("IDRAK_PROGRESS", Tool, "console on a terminal, else none", "The progress reporter: console (one line redrawn in place), plain (a line at intervals), json (a JSON object a line) or quiet; also read by ProgressReporters.Start in the library (an app's choice wins)", [Every]),
-        new("IDRAK_PLUGIN_PACKAGES", Tool, "text,vision,audio,reinforcement", "The plug-in packages the tool registers at startup: none, or a comma list of text, vision, audio and reinforcement (Idrak.Text.Plugins, Idrak.Vision.Plugins, Idrak.Audio.Plugins, Idrak.Reinforcement.Plugins); -P plug-ins load either way", [Every]),
+        new("IDRAK_PLUGIN_PACKAGES", Tool, "text,vision,audio,reinforcement,imaging", "The plug-in packages the tool registers at startup: none, or a comma list of text, vision, audio, reinforcement and imaging (Idrak.Text.Plugins, Idrak.Vision.Plugins, Idrak.Audio.Plugins, Idrak.Reinforcement.Plugins, Idrak.Imaging.Plugins); -P plug-ins load either way", [Every]),
         new("IDRAK_TRACE", Tool, "not set", "1 or true: errors print the stack as well", [Every]),
         new("IDRAK_LANG", Tool, "en", "The language of the tool's messages: en or ar (--lang and the config's \"lang\" win); JSON stays English", [Every]),
         new("IDRAK_LANG_RENDER", Tool, "auto", "How Arabic reaches the terminal: auto, visual (shaped and reordered by the tool), visual-right or logical (--lang-render and the config's \"lang-render\" win)", [Every]),
@@ -328,6 +340,13 @@ internal static class EnvironmentVariables
         new("IDRAK_BENCH_SETTLE", Tests, "5", "Percent: a kernel benchmark's warm-up stops once its last rounds' medians agree within it and the last round compiled no method; --settle wins", ["bench"]),
         new("IDRAK_BENCH_SETTLE_ROUNDS", Tests, "3", "How many warm-up rounds in a row must agree before a kernel benchmark's timed calls; --settle-rounds wins", ["bench"]),
         new("IDRAK_BENCH_WARMUP_ROUND", Tests, "100ms", "The shortest warm-up round of a kernel benchmark (at least one call); --warmup-round wins", ["bench"]),
+        new("IDRAK_BENCH_DOCUMENTS_CASES", Tests, "all", "The cases idrak bench documents runs, comma-separated (open, text-lines, text-content, text-parallel, images, draw, write-image, write-vector, edit-incremental, edit-rewrite, fill, sign, check) or all; --cases wins", DocumentBenchCommands),
+        new("IDRAK_BENCH_DOCUMENTS_SETS", Tests, "samples,large", "The sets idrak bench documents runs on: samples, large (the sample generator's, under test-output/documents), or folders and PDF files, comma-separated; --sets wins", DocumentBenchCommands),
+        new("IDRAK_BENCH_DOCUMENTS_DPI", Tests, "150,300", "The resolutions idrak bench documents draws pages at, in dots per inch, comma-separated; --dpi wins", DocumentBenchCommands),
+        new("IDRAK_BENCH_DOCUMENTS_REPEAT", Tests, "3", "The warm runs of each idrak bench documents case after its cold one (the median is kept); --repeat wins", DocumentBenchCommands),
+        new("IDRAK_BENCH_DOCUMENTS_DRAW_FILES", Tests, "50", "The most files an idrak bench documents drawing case takes from a set, spread evenly (0: all); --draw-files wins", DocumentBenchCommands),
+        new("IDRAK_BENCH_DOCUMENTS_DRAW_PAGES", Tests, "10", "The most pages an idrak bench documents drawing case draws of a file (0: all); --draw-pages wins", DocumentBenchCommands),
+        new("IDRAK_BENCH_DOCUMENTS_FONT", Tests, "none (such text is left out and counted)", "A font file idrak bench documents' write-vector case writes text in whose font a file does not embed; --font wins", DocumentBenchCommands),
         new("IDRAK_DEVICES", Tests, "every listed device", "Devices the test runner uses, comma-separated (cpu, cuda:0, vulkan:0, ...)", ["test", "report"]),
         new("IDRAK_FILTER", Tests, "every test", "Run only tests whose names contain this text", ["test", "report"]),
         new("IDRAK_TIMEOUT", Tests, "300", "Seconds before a running test is reported as HANG and the run stops", ["test", "report"]),
@@ -524,8 +543,40 @@ internal static class EnvironmentVariables
         new("IDRAK_FONT_MAP_PAIRS", Fonts, "0.5", "The chance (0 to 1) a page drawn in a mapped font joins the font's letter pairs (drawn per page from its seed; 0 or off: never) (--font-maps pairs=0.3)", FontCommands),
         new("IDRAK_FONT_MAP_STYLE2", Fonts, "0.5", "The chance (0 to 1) a page drawn in a mapped font writes its second style of letter pairs (drawn per page from its seed; 0 or off: never; --font-maps style2=)", FontCommands),
         new("IDRAK_FONT_MAP_WORDS", Fonts, "0.5", "The chance (0 to 1) a page drawn in a mapped font writes the words the font draws whole as one glyph (drawn per page from its seed; 0 or off: never; --font-maps words=)", FontCommands),
+        new("IDRAK_FONT_MAP_ALTERNATES", Fonts, "1", "The chance (0 to 1) a page drawn in a font with a hand's alternates (a made font's several fills of a glyph, its ALTS feature) picks among them, one per glyph from the page's seed (0 or off: never; --font-maps alternates=)", FontCommands),
         new("IDRAK_FONT_MAP_SHORT_MARKS", Fonts, "auto", "Which bases take a mapped font's lower marks drawn for short letters: auto (bases under the height the font's own lower marks clear), a share (0 to 1) of the tall letters' height, or 0 or off: never (--font-maps short-marks=off)", FontCommands),
         new("IDRAK_FONT_MAP_LETTERS", Fonts, "on", "0, off, false or no: letters mapped fonts lack are not composed from their own glyphs (--font-maps letters=off)", FontCommands),
+        new("IDRAK_FONT_CACHE", Fonts, "<cache>/fonts", "The folder legacy fonts converted to TrueType (their map's characters, drawn glyphs and layout tables) are kept in, so each is mapped and drawn once; 0, off, false or no: not kept, mapped and drawn at every read (FontCache; --font-maps cache=off)", FontCommands),
+        new("IDRAK_WOFF_MAX_BYTES", Fonts, "a quarter of the memory free when a WOFF font is read", "The most bytes the font inside a WOFF file may take once unpacked (bytes, or with k, m or g); a file whose tables claim more is refused before anything is inflated, naming the limit (Idrak.Imaging.Plugins' WoffFormat.MaxFontBytes)", FontCommands),
+        new("IDRAK_WOFF_COMPRESSION", Fonts, "9", "The zlib level, 0 to 9, the woff font writer compresses each table at (0: every table stored); a table stays stored when compressing does not make it smaller (Idrak.Imaging.Plugins' WoffWriter.CompressionLevel)", DocumentCommands),
+        new("IDRAK_FONT_CURVE_TOLERANCE", Fonts, "1", "How far a curve a font writer converts to another kind (cubic to quadratic) may stray from the original, in font units (FontWriteOptions.CurveTolerance)", DocumentCommands),
+        new("IDRAK_DOCUMENT_MAX_OBJECTS", Documents, "one per KiB of the memory free when a document is opened", "The most objects a document file may hold; a file that claims more fails naming the limit (DocumentOptions.MaxObjects)", DocumentCommands),
+        new("IDRAK_DOCUMENT_MAX_DEPTH", Documents, "64 (and no deeper than the reading thread's stack holds, checked at each level)", "The deepest nesting a document file may hold: containers within containers, content drawn within content (DocumentOptions.MaxDepth)", DocumentCommands),
+
+        new("IDRAK_DOCUMENT_LAYOUT", Documents, "lines", "The layout that arranges a document page's text runs into lines and text: a DocumentTextLayouts name (lines, content, tagged: the order a tagged file gives, or a plug-in's; DocumentOptions.Layout)", DocumentCommands),
+        new("IDRAK_DOCUMENT_READING_ORDER", Documents, "bidi", "The reading order that puts a document line's text in logical order: a ReadingOrders name (bidi, runs; DocumentOptions.ReadingOrder)", DocumentCommands),
+        new("IDRAK_DOCUMENT_MAX_STREAM_BYTES", Documents, "a quarter of the memory free when a document is opened", "The most bytes one decoded part of a document file may take (bytes, or with k, m or g); a file that passes it fails naming the limit (DocumentOptions.MaxStreamBytes)", DocumentCommands),
+        new("IDRAK_DOCUMENT_CACHE_BYTES", Documents, "an eighth of the memory free when a document is opened", "The most bytes a document keeps decoded for reuse (fonts and other shared parts; bytes, or with k, m or g; 0: nothing kept; DocumentOptions.CacheBytes)", DocumentCommands),
+        new("IDRAK_DOCUMENT_IMAGE_ENCODING", Documents, "auto", "How a document writer stores page images: auto (JPEG for photographs and scans, exact for line art and few levels, measured per image), flate (exact) or jpeg (DocumentWriteOptions.ImageEncoding; data synth --pdf-images wins)", DocumentWriteCommands),
+        new("IDRAK_DOCUMENT_JPEG_QUALITY", Documents, "90", "The quality of the JPEG images a document writer stores, 1 to 100 (DocumentWriteOptions.JpegQuality; data synth --quality wins)", DocumentWriteCommands),
+        new("IDRAK_DOCUMENT_EMBED_FONTS", Documents, "subset", "How a document writer embeds fonts: subset (only the glyphs used) or whole (DocumentWriteOptions.EmbedFonts; data synth --pdf-fonts wins)", DocumentWriteCommands),
+        new("IDRAK_DOCUMENT_SAVE_MODE", Documents, "incremental", "How an edited document is saved: incremental (the source's bytes kept, changes appended, earlier signatures stay valid) or rewrite (one clean file; DocumentWriteOptions.SaveMode)", DocumentCommands),
+        new("IDRAK_DOCUMENT_DPI", Documents, "150", "The resolution a document page is drawn at, in dots per inch (DocumentDrawOptions.Dpi); data synth's pages are drawn at it, so a page's pixels at it give its size in a PDF (--dpi wins)", DocumentWriteCommands),
+        new("IDRAK_DOCUMENT_BAND_PIXELS", Documents, "131072 (128 Ki)", "About how many pixels a band of a document page being drawn holds, 1 to 67108864: the page is drawn a band of rows at a time, the bands spread over the cores, each band in work about 40 bytes a pixel (DocumentDrawOptions.BandPixels, its rows within MinBandRows and MaxBandRows)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SHADING_STEPS", Documents, "1024", "The steps of the table a document page's axial and radial shadings are drawn through, read between them, 2 to 1048576: fewer are quicker to make and coarser (DocumentDrawOptions.ShadingSteps)", DocumentCommands),
+        new("IDRAK_DOCUMENT_MAX_TILE_PIXELS", Documents, "1048576 (1 Mi)", "The most pixels the tile a document page's tiling pattern is drawn into may hold, 1 to 67108864: an upright tiling whose cell is larger, and any turned one, is drawn into a smaller tile and read back from it (DocumentDrawOptions.MaxTilePixels)", DocumentCommands),
+        new("IDRAK_DOCUMENT_FILL_FLATNESS", Documents, "0.03125 (1/32)", "How far, in pixels (0.001 to 16), the lines a curve of a document page's fills, glyphs and clips is flattened into may stray from it (DocumentDrawOptions.FillFlatness)", DocumentCommands),
+        new("IDRAK_DOCUMENT_STROKE_FLATNESS", Documents, "0.1", "How far, in pixels (0.001 to 16), the lines a stroked curve of a document page is flattened into, and a round join's, cap's or dot's polygon, may stray from the true curve (DocumentDrawOptions.StrokeFlatness)", DocumentCommands),
+        new("IDRAK_DOCUMENT_FONTS", Documents, "none (text whose font is not embedded is left out and counted)", "A folder of fonts for document text whose font the file does not embed, matched by name and then by the characters they cover (DocumentDrawOptions.Fonts)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_ONLINE", Documents, "off", "on: a signature check may fetch revocation data the document lacks online; off, nothing is fetched (SignatureCheckOptions.Online)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_RSA_BITS", Documents, "2048", "The fewest bits an RSA key of a signer's path may have, 0 (any size) to 16384: a path with a shorter key fails a signature check's chain step, naming its size (SignatureCheckOptions.MinimumRsaKeyBits)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_CHAIN", Documents, "12", "The most certificates a signer's path may hold, its own and the trusted one's included, 1 to 64: a longer path fails a signature check's chain step (SignatureCheckOptions.MaxChainLength)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_POLICIES", Documents, "any", "The certificate policies a signer's path must be valid for, object identifiers separated by commas (RFC 5280's initial policy set; any: every policy); a path for none fails a signature check's chain step when an explicit policy is required (SignatureCheckOptions.InitialPolicies)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_EXPLICIT_POLICY", Documents, "off", "on: a signer's path must be valid for one of the initial policies, else a signature check's chain step fails (SignatureCheckOptions.RequireExplicitPolicy)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_INHIBIT_MAPPING", Documents, "off", "on: the policy mappings of a signer's path's CAs are refused, so a mapped policy leaves the path (SignatureCheckOptions.InhibitPolicyMapping)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_INHIBIT_ANY_POLICY", Documents, "off", "on: anyPolicy in a signer's path's certificates is not taken as every policy (SignatureCheckOptions.InhibitAnyPolicy)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_GRACE", Documents, "0", "How long past its next update a revocation list or an OCSP response is still fresh, seconds or a number with s, m, h or d (0 to 3650 days); stale data is fetched again online, else a signature check's revocation step says not checked (stale) (SignatureCheckOptions.FreshnessGrace)", DocumentCommands),
+        new("IDRAK_DOCUMENT_SIGNATURE_NAME_CHECKS", Documents, "1048576", "The most name comparisons a signer's path's name constraints may ask for, 1 to 1073741824: a path asking for more fails a signature check's chain step (SignatureCheckOptions.MaxNameConstraintChecks)", DocumentCommands),
         new("IDRAK_CODE_FAMILIES", Code, "all registered", "The task families a code extraction runs (TaskFamilies names, separated by commas, or all)", CodeData),
         new("IDRAK_CODE_SKIPPED_FOLDERS", Code, ".git, .vs, .idea and the coding languages' build folders", "The folders a code extraction never reads (names separated by commas)", CodeData),
         new("IDRAK_CODE_MAX_FILE_BYTES", Code, "1048576", "The largest file a code extraction reads, in bytes (larger ones are often generated)", CodeData),

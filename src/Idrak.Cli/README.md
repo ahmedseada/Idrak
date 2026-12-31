@@ -66,7 +66,7 @@ Common options (every command):
 | Option | Meaning |
 |---|---|
 | `-d, --device NAME` | `cpu`, `cuda:0`, `vulkan:1`, `hip:0`; default: the config's device, else the default device |
-| `-P, --plugin PATH` | Load an assembly that registers formats, families, tool-call formats, ... (repeatable); the tool registers the families of `Idrak.Text.Plugins`, `Idrak.Vision.Plugins`, `Idrak.Audio.Plugins` and `Idrak.Reinforcement.Plugins` itself, before these |
+| `-P, --plugin PATH` | Load an assembly that registers formats, families, tool-call formats, ... (repeatable); the tool registers the families of `Idrak.Text.Plugins`, `Idrak.Vision.Plugins`, `Idrak.Audio.Plugins` and `Idrak.Reinforcement.Plugins` and the font formats of `Idrak.Imaging.Plugins` (WOFF) itself, before these (`IDRAK_PLUGIN_PACKAGES` chooses which) |
 | `-j, --json` | One JSON document (also `--format json`) |
 | `-q, --quiet` / `-v, --verbose` | Less or more output; `--verbose` (also `IDRAK_VERBOSE=1`) also prints the library's work as it happens, on the error stream: each prompt pass (rows, positions, pieces, time), decoding every few seconds, each kernel choice measured, the first host fallback of each operation, each device failure (once) |
 | `-C, --config FILE` | The config file (default `IDRAK_CONFIG` or `~/.idrak/config.json`) |
@@ -497,9 +497,10 @@ subcommands work on local files.
 | `idrak data mix` | Assemble a training set from several sources with weights (a dataset recipe) |
 | `idrak data text` | Random text in a language (pages, lines or words) to draw training pages from |
 | `idrak data fonts` | Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz |
+| `idrak data redact` | Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite |
 | `idrak data audio` | Convert, resample and split sound files into a folder of WAV files with a manifest.jsonl |
 | `idrak data mel` | Log-mel features of sound files as .npy (a model's input features), with the options used |
-| `idrak data synth` (`idrak synth`) | Tuning pages drawn from text: each record's answer set as scanned-looking pages |
+| `idrak data synth` (`idrak synth`) | Tuning pages drawn from text: each record's answer set as scanned-looking pages (images, or PDFs with `--format pdf` or `pdf-vector`) |
 
 ```bash
 idrak data show "hf:owner/qa-set?config=main"
@@ -510,7 +511,21 @@ idrak data convert alpaca.json chats.jsonl --as chat
 idrak data split chats.jsonl -t label --seed 2
 idrak data audio rec/ -o clips --rate 16000 --mono --split silence --min-seconds 3   # manifest.jsonl beside the pieces
 idrak data mel talk.wav -o mels --preprocessor ./whisper-small                        # NAME.npy and features.json
+idrak data redact report.pdf --text "Project Falcon" -o report-shared.pdf             # every place the words stand, removed
+idrak data redact newsletter.pdf --boxes areas.json -o newsletter-public.pdf           # [{"page": 1, "box": [x, y, w, h]}]
+idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office  # page images, text hidden over them
+idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
 ```
+
+`idrak data synth --format pdf` writes each page as a scan-like PDF page: its image, look and all, with its text as a
+hidden layer on the lines as drawn, so a PDF reader finds and selects it where it shows. `--format pdf-vector` writes
+the page as software makes it, before any look: its text as glyphs in its fonts (embedded as subsets) with the text they
+stand for, its shapes, rules, emblems and stamps as paths and their words as real text. A page of W x H pixels is
+W x H x 72 / `--dpi` points (`IDRAK_DOCUMENT_DPI`, 150). `--pdf-pages N` puts N pages in a file, named after its first
+page; each record names its file as its image and the page's index in it, from 0, in `"pages"`. `--writer` picks any
+registered document writer, `--pdf-images` and `--pdf-fonts` the image encoding and font embedding
+(`IDRAK_DOCUMENT_IMAGE_ENCODING`, `IDRAK_DOCUMENT_EMBED_FONTS`) and `--quality` the JPEG quality
+(`IDRAK_DOCUMENT_JPEG_QUALITY`).
 
 #### Data sources and recipes
 
@@ -599,10 +614,20 @@ their `IDRAK_BENCH_*` variables). Saved results record the timing method, and `-
 timed another way. When a device's own kernels are unavailable, every operation runs on the host and the numbers are the
 CPU's: the results say so, with the reason `idrak devices` gives, and name the operations each measurement ran on the
 host (`kernels_unavailable`, `host_fallbacks` and `host_operations` in the JSON and in saved results).
+`idrak bench documents` measures the library's document work (opening, text with and without the
+layout, text over the cores, images, pages drawn at chosen resolutions, image and vector PDFs written, incremental and
+rewritten saves, forms filled, signing and checking) on the sample generator's sets or any folders of PDF files: each
+case cold and warm apart, with its time, the managed bytes it allocated and the process's working set at its highest,
+the library's `IDRAK_DOCUMENT_*` settings recorded with the limits every run read under (measured from the machine's
+memory once, when the bench starts, where no variable sets them). With `--hash` each file's output is hashed: a case
+whose runs differ names its files, and `--compare` says when the saved run read under other limits and whether they
+explain a changed output. An encrypted output (a fresh random IV every save) is hashed by what it reads back to, after
+the run is measured, and each case says how many (`read back: N encrypted`).
 
 | Command | What it does |
 |---|---|
 | `idrak bench` (`b`) | Speed of a model (tokens per second, GFLOP/s, memory) or of the kernels on a device |
+| `idrak bench documents` (`b documents`) | Speed and memory of reading, drawing, writing, editing and signing documents, cold and warm |
 | `idrak eval` | Answer metrics of a chat model on held-out conversations (accuracy, exact match, F1) |
 | `idrak perplexity` | Perplexity of a text under a model (compare weight formats and fine-tunes) |
 | `idrak profile` | Time per layer, operation and kernel of one decoding step |
@@ -614,6 +639,8 @@ idrak b qwen --save laptop && idrak b qwen --compare laptop
 idrak b qwen --devices all                     # one table across every device
 idrak b --kernels matmul,gemv -d cuda:0 -j     # the kernel benchmarks, without a model
 idrak b --devices cpu --warmup 5s --settle 2   # kernels with a longer, stricter warm-up
+idrak bench documents --save laptop            # the documents bench on the samples and the large set
+idrak b documents --sets ./reports --cases open,text-lines,text-parallel --compare laptop
 idrak eval qwen held-out.jsonl --limit 100
 idrak perplexity qwen wiki.txt -w int4
 ```
@@ -781,6 +808,7 @@ stored by `idrak login`, not here. The most used:
 | `IDRAK_FONT_MAPS`, `IDRAK_FONT_MAP_SIDECARS`, `IDRAK_FONT_MAP_DIGITS`, `IDRAK_FONT_MAP_MARKS`, `IDRAK_FONT_MAP_LETTERS` | Legacy fonts (letter forms in the Private Use Area, no shaping tables) used directly: the library's font maps, a `FONT.map.json` beside a font, the digits and combining marks drawn into mapped fonts that lack them, and the letters composed from their own glyphs (each on; `0` or `off` turns it off; `--font-maps` wins in `data synth` and `data fonts`) |
 | `IDRAK_FONT_MAP_PAIRS` | The chance (0 to 1; `0.5`) a page drawn in a mapped legacy font joins the font's own letter pairs, drawn per page from its seed (`0` or `off`: never; `--font-maps pairs=` wins) |
 | `IDRAK_FONT_MAP_STYLE2`, `IDRAK_FONT_MAP_WORDS` | The chances (0 to 1; `0.5` each) a page drawn in a mapped legacy font writes the font's second style of letter pairs, and the words it draws whole as one glyph, each drawn per page from its seed (`0` or `off`: never; `--font-maps style2=` and `words=` win) |
+| `IDRAK_FONT_MAP_ALTERNATES` | The chance (0 to 1; `1`) a page drawn in a font with a hand's alternates (a made font's several fills of a glyph, under its `ALTS` feature) picks among them, one per glyph from the page's seed (`0` or `off`: never; `--font-maps alternates=` wins) |
 | `IDRAK_FONT_MAP_SHORT_MARKS` | Which bases take a mapped legacy font's lower marks drawn for short letters: `auto` (the default: bases under the height the font's own lower marks clear, measured per font), a share (0 to 1) of the tall letters' height, or `0` or `off`: never (`--font-maps short-marks=` wins) |
 | `HF_TOKEN`, `HF_ENDPOINT`, `HF_HOME` | The Hugging Face token, hub address and folder |
 | `IDRAK_API_KEY` | The key `serve` requires and the client commands send |
