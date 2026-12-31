@@ -75,7 +75,7 @@ public sealed record TextStyle(IFontFace Font, float Size)
 /// <param name="text">The page's text, read when a character is lacking.</param>
 internal sealed class PageLetters(Func<string> text)
 {
-    private readonly SortedSet<int> _made = [];
+    private readonly SortedSet<int> _made = [], _unmatched = [];
     private readonly List<string> _refused = [];
     private string? _text;
 
@@ -83,11 +83,14 @@ internal sealed class PageLetters(Func<string> text)
 
     public IReadOnlyList<int> Made => _made.Count == 0 ? [] : [.. _made];
 
+    public IReadOnlyList<int> Unmatched => _unmatched.Count == 0 ? [] : [.. _unmatched];
+
     public IReadOnlyList<string> Refused => _refused;
 
     public void Add(TextFonts given)
     {
         _made.UnionWith(given.Made);
+        _unmatched.UnionWith(given.Unmatched ? given.Made : []);
         _refused.AddRange(given.Refused.Where(r => !_refused.Contains(r)));
     }
 }
@@ -148,7 +151,10 @@ public sealed class TextBlock
     /// <summary>The characters none of the style's fonts has, whose shapes were made to look like the font of their run, ascending.</summary>
     public IReadOnlyList<int> Made { get; init; } = [];
 
-    /// <summary>Why a character no font has was not made, a sentence each (a font's licence forbids changing it).</summary>
+    /// <summary>Those of <see cref="Made"/> made without a font to match, since none of the style's may be changed: plain letters.</summary>
+    public IReadOnlyList<int> Unmatched { get; init; } = [];
+
+    /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
 }
 
@@ -210,7 +216,7 @@ public static class TextLayout
         }
 
         float height = lines.Count == 0 ? 0 : baseline - lineHeight - metrics.Descender * scale;
-        return new TextBlock { Lines = lines, Width = float.IsFinite(maxWidth) ? maxWidth : lines.Count == 0 ? 0 : lines.Max(l => l.Width), Height = height, Style = style, Text = text, Made = made.Made, Refused = made.Refused };
+        return new TextBlock { Lines = lines, Width = float.IsFinite(maxWidth) ? maxWidth : lines.Count == 0 ? 0 : lines.Max(l => l.Width), Height = height, Style = style, Text = text, Made = made.Made, Unmatched = made.Unmatched, Refused = made.Refused };
     }
 
     /// <summary>The width of <paramref name="text"/> set on one line (pixels).</summary>
@@ -256,6 +262,8 @@ public static class TextLayout
         public bool IsOff => FontCompletionOptions.IsOff(_settings ??= style.FontCompletion ?? Environment.GetEnvironmentVariable(FontCompletionOptions.SettingsVariable) ?? "");
 
         public IReadOnlyList<int> Made => _letters.Made;
+
+        public IReadOnlyList<int> Unmatched => _letters.Unmatched;
 
         public IReadOnlyList<string> Refused => _letters.Refused;
 

@@ -397,6 +397,9 @@ public sealed record SyntheticPage(ImageData Image, string Text, string Answer, 
     /// <summary>The characters no font has, whose shapes were made for the page (<see cref="RenderedPage.Made"/>), ascending.</summary>
     public IReadOnlyList<int> Made { get; init; } = [];
 
+    /// <summary>Those of <see cref="Made"/> made without a font to match, since none may be changed (<see cref="RenderedPage.Unmatched"/>).</summary>
+    public IReadOnlyList<int> Unmatched { get; init; } = [];
+
     /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
 
@@ -452,6 +455,9 @@ public sealed record SyntheticPagesResult(int Records, int Pages, IReadOnlyList<
 {
     /// <summary>The characters no font has, whose shapes were made, ascending, each with the pages it was made for.</summary>
     public IReadOnlyDictionary<int, int> Made { get; init; } = new Dictionary<int, int>();
+
+    /// <summary>Those of <see cref="Made"/> made without a font to match, since none may be changed, each with the pages it was so made for.</summary>
+    public IReadOnlyDictionary<int, int> Unmatched { get; init; } = new Dictionary<int, int>();
 
     /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
@@ -761,6 +767,7 @@ public static class SyntheticPages
         int skipped = 0, pages = 0, records = 0;
         string? firstSkip = null;
         var madeOn = new SortedDictionary<int, int>();                         // the characters made for want of a font, with their pages
+        var aloneOn = new SortedDictionary<int, int>();                        // those made with no font to match
         var refused = new SortedSet<string>(StringComparer.Ordinal);
         // "\n" between records on every machine, so the same inputs give the same bytes everywhere (rule 70).
         using var dataWriter = new StreamWriter(data, append: false, new UTF8Encoding(false)) { NewLine = "\n" };
@@ -808,6 +815,11 @@ public static class SyntheticPages
                                     foreach (int c in page.Made)
                                     {
                                         madeOn[c] = madeOn.GetValueOrDefault(c) + 1;
+                                    }
+
+                                    foreach (int c in page.Unmatched)
+                                    {
+                                        aloneOn[c] = aloneOn.GetValueOrDefault(c) + 1;
                                     }
                                 }
                             }
@@ -882,7 +894,7 @@ public static class SyntheticPages
             throw new InvalidDataException($"No page could be made from {input}: every record was left out ({skipped}); the first: {firstSkip}");
         }
 
-        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed) { Made = madeOn, Refused = [.. refused] };
+        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed) { Made = madeOn, Unmatched = aloneOn, Refused = [.. refused] };
 
         // A chunk's pages written in order: each image (or document page) with its record and manifest line; a record whose
         // page could not be made left out once, with why.
@@ -968,6 +980,11 @@ public static class SyntheticPages
         if (page.Made.Count > 0)
         {
             about["made"] = new JsonArray([.. page.Made.Select(c => (JsonNode)$"U+{c:X4}")]);
+        }
+
+        if (page.Unmatched.Count > 0)
+        {
+            about["made_unmatched"] = new JsonArray([.. page.Unmatched.Select(c => (JsonNode)$"U+{c:X4}")]);
         }
 
         return about;
@@ -1115,7 +1132,7 @@ public static class SyntheticPages
         string label = options.Style.Label == PageLabel.Source ? Unvaried(rendered.Text, body, source) : rendered.Text;
         return new SyntheticPage(image, label, answer.With(label), seed, layoutName, steps.ToString(), description, look ? scanName : "none")
         {
-            Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Made = rendered.Made, Refused = rendered.Refused,
+            Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Made = rendered.Made, Unmatched = rendered.Unmatched, Refused = rendered.Refused,
         };
     }
 

@@ -637,7 +637,8 @@ style may suit a font better. `--set` and `IDRAK_FONT_COMPLETION` hold the setti
 
 `idrak data synth` leaves no record out for a character none of its fonts has: a letter any of the fonts has comes
 first, and one none has is made to match the page's font, counted on the screen and named in the page's manifest line
-(`"made": ["U+2713"]`). A font whose licence forbids changing it is used as it is, and the command says so. `--complete`
+(`"made": ["U+2713"]`). A font whose licence forbids changing it keeps its own letters, and what it
+lacks is a plain letter of Idrak's own (`"made_unmatched"`): the command says which, and why. `--complete`
 completes every font with whole character sets before the first page instead (quicker where the pages need many of
 them); `--complete off`, or `IDRAK_FONT_COMPLETION=off`, makes none: a record no font can set is left out.
 
@@ -658,8 +659,8 @@ character, traces it and writes the font, which `idrak data synth --fonts` and `
 - What is on the sheet: `--chars latin-letters*2,latin-digits*3,arabic-letters,arabic-marks` (`--list` names the sets;
   `*N` asks for a character N times, and its copies become alternates that drawn text picks from), or `--chars-file` with
   characters of your own (JSON or plain text; give the same file to `font-from`). `--fonts` gives the fonts of the
-  labels; a character none of them has is made to look like them (a mark also shown on a letter written with it), and
-  the command says which; one that cannot be made, or any with `IDRAK_FONT_COMPLETION=off`, is labelled by its code.
+  labels; a character none of them has is made to look like them (a mark also shown on a letter written with it), or is
+  a plain letter of Idrak's own where their licences forbid changing them, and the command says which; one that cannot be made, or any with `IDRAK_FONT_COMPLETION=off`, is labelled by its code.
 - How it is printed: `--sheet page=letter,cell=22x26,size=12,guides=0.25` (page, margin, cell, writing size, guides,
   title, note); `-o sheet.pdf` writes vector pages, `-o sheet.png` one image a page (`--dpi`).
 - Photographs of the pages and a scanning app's exports, its filter on or off, are read alike, mixed as they come; keep

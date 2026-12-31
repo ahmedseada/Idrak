@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("documents font sources: letters that join, which no font has, are made and joined as a last resort; a font that has them comes first", FontSourcesJoining),
         ("documents font sources: a character no place has a font for is drawn last of all in plain letters of Idrak's own, counted and each named as made without a font to match: as heavy as the font's name or the document says, leaning where it does, each in its own place; never where another font has it; not when completion or the place is off; a font that may not be changed keeps its letters and says why; a glyph without a character is left out", FontSourcesPlain),
         ("documents font sources: plain letters that join are joined over places wider than they are, stored as letters or as their joined forms, in one font or two, a mark over its letter", FontSourcesPlainJoined),
+        ("documents font sources: a stand-in's letters that join are joined over places wider than they are by the font's own stroke, shaped or stored as joined forms; in places as wide as the letters, or for letters that do not join, nothing is added or moved", FontSourcesJoinedPlaces),
         ("documents font sources: a font whose codes are not the letters they say, by its program and its document alike, stands in for no letter and is not completed; the font itself, with the same codes, still does", FontSourcesOtherCodes),
         ("documents font sources: a page whose fonts are all embedded never looks at the document's other fonts, one that misses a font looks once a document, and a page drawn after its document is closed is drawn with what is left, saying so", FontSourcesCost),
         ("documents font sources: the order is the options': reversed, shortened, turned off, with an app's own place in it or in the library's place; a name that is not registered is passed over and said once", FontSourcesOrder),
@@ -604,6 +605,51 @@ internal abstract partial class Tests
         string counted = FontIssues(unknown.Issues);
         Check(Inked(unknown, 44, 68).Dark == 0 && Inked(unknown, 92, 116).Dark == 0 && counted.Contains("2 of its characters were made without", StringComparison.Ordinal) && counted.Contains("gives no characters for some of its glyphs", StringComparison.Ordinal)
               && counted.Contains("U+4E00", StringComparison.Ordinal), $"glyphs that say nothing: {counted}");
+    }
+
+    private static void FontSourcesJoinedPlaces(Device device)
+    {
+        CpuOnly(device);
+        string folder = FontFolder();
+        var options = SourceOptions with { Fonts = folder };
+        const string Letters = "\u062A\u064A\u0628", Forms = "\uFE96\uFEF4\uFE91", Apart = "\u062F\u0631\u0648";
+        foreach (var (name, file, text) in new[] { ("Amiri", "amiri.ttf", Letters), ("Cairo", "cairo.ttf", Letters), ("DejaVu Sans", "dejavu-sans-subset.ttf", Letters), ("DejaVu Sans", "dejavu-sans-subset.ttf", Forms) })
+        {
+            // The glyphs a run draws, its places as wide as `ems` says of each.
+            var face = FontFormats.Read(Path.Combine(folder, file)).Single();
+            StandInRun Of(string said, float[] ems)
+            {
+                string[] texts = [.. said.EnumerateRunes().Select(r => r.ToString())];
+                var font = new DocumentFont(name, null, () => [.. texts.Select((t, i) => new DocumentFontGlyph(i + 1, t, ems[i]))]);
+                float x = 10f;
+                var glyphs = ems.Select((w, i) => { var g = new DocumentGlyph(i + 1, x, 30f, w * 20f); x += w * 20f; return g; }).ToArray();
+                var run = new DocumentTextRun(said, new DocumentBox(10f, 10f, x - 10f, 20f), 20f) { Font = name, FontInfo = font, Glyphs = glyphs, GlyphTexts = texts, Baseline = 30f, Colour = DocumentColour.Black };
+                var page = new DocumentPage(0, 400f, 40f) { Runs = [run], DocumentFonts = () => [font] };
+                return new DocumentStandIns(page, new DrawContext(options)).Of(run);
+            }
+
+            // Each letter's own width, in the form it takes in the word, from the right: the word shaped by itself.
+            var shaped = TextShapers.Shape(face, text == Forms ? "\u0628\u064A\u062A" : string.Concat(text.Reverse()), new TextRun(0, 3, "Arab", RightToLeft: true));
+            float[] own = [.. shaped.Select(g => g.XAdvance / (float)face.Metrics.UnitsPerEm)];
+            int stroke = face.Glyph(0x640);
+            Check(shaped.Length == 3 && stroke > 0, $"{name}: what the case is about: {shaped.Length} glyphs");
+            var tight = Of(text, own);
+            var wide = Of(text, [.. own.Select(w => w * 2f)]);
+            Check(tight.Glyphs.Count == 3 && tight.Glyphs.All(g => g.Glyph != stroke && ReferenceEquals(g.Face, tight.Primary)), $"{name}, {(text == Forms ? "stored forms" : "letters")} in their own places: {string.Join(", ", tight.Glyphs.Select(g => g.Glyph))}");
+            Check(wide.Glyphs.Count(g => g.Glyph == stroke) == 2 && wide.Glyphs.Count == 5, $"{name}, {(text == Forms ? "stored forms" : "letters")} in places twice as wide: {string.Join(", ", wide.Glyphs.Select(g => g.Glyph))}");
+
+            // Both ends of each stroke are in a letter's ink, at the height it joins at.
+            double height = GlyphShape.Of(face.Outline(stroke)).Bounds.CenterY;
+            (double From, double To)[] Ink(StandInGlyph g) => [.. GlyphShape.Of(g.Face.Outline(g.Glyph)).Runs(height).Select(r => (g.X + (r.From * g.Stretch * 20 / face.Metrics.UnitsPerEm), g.X + (r.To * g.Stretch * 20 / face.Metrics.UnitsPerEm)))];
+            var letters = wide.Glyphs.Where(g => g.Glyph != stroke).SelectMany(Ink).ToList();
+            foreach (var (from, to) in wide.Glyphs.Where(g => g.Glyph == stroke).Select(g => Ink(g).Single()))
+            {
+                Check(letters.Exists(l => l.From <= from && l.To > from) && letters.Exists(l => l.From < to && l.To >= to), $"{name}, {(text == Forms ? "stored forms" : "letters")}: a stroke from {from:F2} to {to:F2} among {string.Join(", ", letters.Select(l => $"{l.From:F2}-{l.To:F2}"))}");
+            }
+
+            var apart = Of(Apart, [1.2f, 1.2f, 1.2f]);
+            Check(apart.Glyphs.Count == 3 && apart.Glyphs.All(g => g.Glyph != stroke), $"{name}: letters that do not join: {string.Join(", ", apart.Glyphs.Select(g => g.Glyph))}");
+        }
     }
 
     private static void FontSourcesPlainJoined(Device device)

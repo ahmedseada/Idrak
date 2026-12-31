@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text;
+using Idrak.Imaging.Completion;
 using Idrak.Imaging.Shaping;
 
 namespace Idrak.Imaging;
@@ -109,9 +110,10 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 placed.AddRange(shaped);
                 if (shaped.Length > 0)
                 {
-                    foreach (var rune in texts[i].Normalize(NormalizationForm.FormKC).EnumerateRunes())
+                    string letters = texts[i].Normalize(NormalizationForm.FormKC);
+                    foreach (var rune in (letters == texts[i] ? letters : texts[i] + letters).EnumerateRunes())
                     {
-                        Count(shaped[0].Face, rune.Value);
+                        Count(shaped[0].Face, rune.Value);                     // the form it is stored as, or its letter: what was made
                     }
                 }
             }
@@ -650,12 +652,13 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     private void Word(List<Cell> cells)
     {
         // Letters stored as their joined forms are drawn as they are when the face has those forms (its own: letters made
-        // with no font to match are joined over the places the document gives them, below).
+        // with no font to match are shaped, below).
         string stored = string.Concat(cells.Select(c => c.Text));
         bool forms = Array.Exists(stored.ToCharArray(), Form);
         if (forms && cells.All(c => Mark(c.Text) || c.Text.All(Form))
             && StandIn(cells[0].Piece.Font, stored)?.Face is { } holds && !context.IsUnmatched(holds) && stored.EnumerateRunes().All(r => holds.Glyph(r.Value) > 0))
         {
+            Forms(cells, holds);
             return;
         }
 
@@ -716,36 +719,187 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         Fill(cells, word, placed);
     }
 
-    // A letter of a word as it is drawn: its cell, where its glyphs begin and end (in ems, from the left of its place), and their face.
-    private readonly record struct PlacedLetter(int Cell, float Left, float End, IFontFace Face);
+    // A letter of a word as it is drawn: its cell, the last letter it stands for (a ligature's), where it begins and ends (in
+    // ems, from the left of its place), how far it is stretched, and its glyphs in the face, each with where it stands (null:
+    // not known to join along one line).
+    private readonly record struct PlacedLetter(int Cell, int Last, float Left, float End, float Stretch, IFontFace Face, (int Glyph, int X)[]? Glyphs);
 
-    // Letters made with no font to match keep their shape in the place the document gives them: the stroke that joins two of
-    // them runs on over what is left between them.
-    private void Fill(List<Cell> cells, string word, Dictionary<int, PlacedLetter> placed)
+    // The stroke that joins two letters, how far it may run on between them, how far it goes into each and how near a
+    // letter's edge its own stroke ends when it joins there, in ems.
+    private const int Tatweel = 0x640;
+    private const float MostFill = 2f, FillOverlap = 0.01f, Reach = 0.02f;
+
+    // A face's stroke that joins letters: its glyph, where its ink begins and ends at the middle of its height, and that height, in the font's units.
+    private readonly record struct JoinStroke(int Glyph, double From, double To, double Height);
+
+    private readonly Dictionary<IFontFace, JoinStroke?> _strokes = new(ReferenceEqualityComparer.Instance);
+
+    private JoinStroke? StrokeOf(IFontFace face)
     {
-        foreach (var (at, right) in placed)
+        if (!_strokes.TryGetValue(face, out var stroke))
         {
-            if (!context.IsUnmatched(right.Face) || !JoinsNext(word, at, out int next) || !placed.TryGetValue(next, out var left) || !context.IsUnmatched(left.Face)
-                || left.Face.Glyph(Tatweel) is not (> 0 and var tatweel) || left.Face.Advance(tatweel) is not (> 0 and var advance))
+            int glyph = face.Glyph(Tatweel);
+            if (glyph > 0 && ShapeOf(face, glyph) is { IsEmpty: false } shape && shape.Bounds.CenterY is var height && shape.Runs(height) is { Count: > 0 } runs)
             {
-                continue;
+                stroke = new JoinStroke(glyph, runs.Min(r => r.From), runs.Max(r => r.To), height);     // at that height: its ends may lean
             }
 
-            var (a, b) = (cells[right.Cell], cells[left.Cell]);
-            float gap = (a.Start + right.Left * a.Piece.Size - b.Start) / b.Piece.Size - left.End;
-            if (gap is > EmbeddedFonts.Tolerance and < MostFill && b.Piece.Shaped[b.Glyph] is { } glyphs)
+            _strokes[face] = stroke;
+        }
+
+        return stroke;
+    }
+
+    // A glyph's shape; empty for a damaged one, which the drawing counts where it draws it.
+    private static GlyphShape ShapeOf(IFontFace face, int glyph)
+    {
+        try
+        {
+            return GlyphShape.Of(face.Outline(glyph));
+        }
+        catch (Exception e) when (e is InvalidDataException or IndexOutOfRangeException or ArgumentException)
+        {
+            return GlyphShape.Of(GlyphOutline.Empty);
+        }
+    }
+
+    // Where a letter's ink begins and ends at the height its face's stroke joins at, in ems from the left of its place; null for none there.
+    private (float From, float To)? InkOf(in PlacedLetter letter)
+    {
+        if (letter.Glyphs is not { } glyphs || StrokeOf(letter.Face) is not { } stroke)
+        {
+            return null;
+        }
+
+        double from = double.PositiveInfinity, to = double.NegativeInfinity;
+        foreach (var (glyph, x) in glyphs)
+        {
+            foreach (var (low, high) in ShapeOf(letter.Face, glyph).Runs(stroke.Height))
+            {
+                (from, to) = (Math.Min(from, x + low), Math.Max(to, x + high));
+            }
+        }
+
+        double scale = letter.Stretch / Units(letter.Face);
+        return from < to ? (letter.Left + (float)(from * scale), letter.Left + (float)(to * scale)) : null;
+    }
+
+    // What is left open between two letters that join, `right` read first, in ems from the left of the other's place; null
+    // when their strokes meet, or do not run to where they would.
+    private (float From, float To)? Open(List<Cell> cells, in PlacedLetter right, in PlacedLetter left)
+    {
+        var (a, b) = (cells[right.Cell], cells[left.Cell]);
+        float Place(float x) => (a.Start + (x * a.Piece.Size) - b.Start) / b.Piece.Size;
+        float from = left.End, to = Place(right.Left);
+        if (to - from <= EmbeddedFonts.Tolerance || to - from >= MostFill)
+        {
+            return null;                                                       // side by side, as nearly every pair is: their ink is not looked at
+        }
+
+        if (!context.IsUnmatched(right.Face) || !context.IsUnmatched(left.Face))
+        {
+            if (InkOf(right) is not { } first || InkOf(left) is not { } second || first.From > right.Left + Reach || second.To < left.End - Reach)
+            {
+                return null;
+            }
+
+            (from, to) = (second.To, Place(first.From));
+        }
+
+        return to - from > EmbeddedFonts.Tolerance ? (from, to) : null;
+    }
+
+    // Letters keep their shape in the place the document gives them: the stroke that joins two of them runs on over what is
+    // left open between them.
+    private void Fill(List<Cell> cells, string word, Dictionary<int, PlacedLetter> placed)
+    {
+        foreach (var right in placed.Values)
+        {
+            if (JoinsNext(word, right.Last, out int next) && placed.TryGetValue(next, out var left) && Open(cells, right, left) is var (from, to) && StrokeOf(left.Face) is { } stroke
+                && cells[left.Cell] is var b && b.Piece.Shaped[b.Glyph] is { } glyphs)
             {
                 var m = Map(b.Piece.Run);
                 var origin = b.Piece.Run.Glyphs.Span[b.Glyph];
-                float dx = left.End - FillOverlap;
-                b.Piece.Shaped[b.Glyph] = [.. glyphs, new StandInGlyph(left.Face, tatweel, origin.X + m.A * dx, origin.Y + m.B * dx, (gap + 2 * FillOverlap) * Units(left.Face) / advance, b.Glyph)];
+                int units = Units(left.Face);
+                float stretch = (to - from + (2 * FillOverlap)) * units / (float)(stroke.To - stroke.From), dx = from - FillOverlap - ((float)stroke.From * stretch / units);
+                b.Piece.Shaped[b.Glyph] = [.. glyphs, new StandInGlyph(left.Face, stroke.Glyph, origin.X + m.A * dx, origin.Y + m.B * dx, stretch, b.Glyph)];
             }
         }
     }
 
-    // The stroke that joins two letters, how far it may run on between them and how far it goes into each, in ems.
-    private const int Tatweel = 0x640;
-    private const float MostFill = 2f, FillOverlap = 0.01f;
+    // The letters at an opening (Open), and, of those joined on one side only, where they go: to the free edge of their
+    // place, so that what is left of it is all where the stroke fills it. Each is by where it is in the word.
+    private Dictionary<int, float> Moved(List<Cell> cells, string word, Dictionary<int, PlacedLetter> placed)
+    {
+        var moved = new Dictionary<int, float>();
+        foreach (var (at, right) in placed)
+        {
+            if (JoinsNext(word, right.Last, out int next) && placed.TryGetValue(next, out var left) && Open(cells, right, left) is not null)
+            {
+                bool first = !JoinsBefore(word, at), last = !JoinsNext(word, left.Last, out _);
+                moved[at] = first && right.Left > 0f ? 2 * right.Left : right.Left;
+                moved[next] = last && left.Left > 0f ? 0f : left.Left;
+            }
+        }
+
+        return moved;
+    }
+
+    // Letters stored as their joined forms, in a face that has those forms: drawn as they are, but for those whose strokes do
+    // not meet over the places the document gives them.
+    private void Forms(List<Cell> cells, IFontFace face)
+    {
+        var word = new StringBuilder();
+        var placed = new Dictionary<int, PlacedLetter>();
+        bool marks = false;
+        for (int i = cells.Count - 1; i >= 0; i--)
+        {
+            var cell = cells[i];
+            if (Mark(cell.Text) || !Rune.TryGetRuneAt(cell.Text, 0, out var form) || form.Utf16SequenceLength != cell.Text.Length)
+            {
+                marks = true;
+                continue;
+            }
+
+            string letters = cell.Text.Normalize(NormalizationForm.FormKC);
+            int glyph = face.Glyph(form.Value), last = letters.Length - 1;
+            while (last > 0 && UnicodeText.IsMark(letters[last]))
+            {
+                last--;
+            }
+
+            float own = face.Advance(glyph) / (float)Units(face), width = context.Width(cell.Piece.Font, cell.Piece.Run.Glyphs.Span[cell.Glyph].Glyph) ?? (cell.End - cell.Start) / cell.Piece.Size;
+            var (stretch, left) = Fit(own, width, null);
+            placed[word.Length] = new PlacedLetter(i, word.Length + last, left, left + (own * stretch), stretch, face, [(glyph, 0)]);
+            word.Append(letters);
+        }
+
+        string read = word.ToString();
+        foreach (var (at, to) in Moved(cells, read, placed))
+        {
+            var letter = placed[at];
+            float left = marks ? letter.Left : to;                             // a mark stands where the document has it, over its letter
+            placed[at] = letter with { Left = left, End = letter.End + left - letter.Left };
+            var cell = cells[letter.Cell];
+            var m = Map(cell.Piece.Run);
+            var origin = cell.Piece.Run.Glyphs.Span[cell.Glyph];
+            cell.Piece.Shaped[cell.Glyph] = [new StandInGlyph(face, letter.Glyphs![0].Glyph, origin.X + m.A * left, origin.Y + m.B * left, letter.Stretch, cell.Glyph)];
+        }
+
+        Fill(cells, read, placed);
+    }
+
+    // Whether a letter read before the one at `at` joins it, marks between them or not.
+    private static bool JoinsBefore(string word, int at)
+    {
+        int before = at - 1;
+        while (before > 0 && (char.IsLowSurrogate(word[before]) || UnicodeText.Joining(UnicodeText.CodePointAt(word, before, out _)) == JoiningType.T))
+        {
+            before--;
+        }
+
+        return before >= 0 && JoinsNext(word, before, out int next) && next == at;
+    }
 
     // Whether the letter at `at` joins the one read after it, and where that one is (-1 when it joins none): marks may stand between them.
     private static bool JoinsNext(string word, int at, out int next)
@@ -828,11 +982,12 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         int[] starts = [.. clusters];
         var placement = new Dictionary<int, (int Cell, float Stretch, float Left, int Origin)>();     // each letter's cluster, as placed
         var drawn = new Dictionary<int, List<StandInGlyph>>();
-        int units = Units(face), joined = -1;                                  // the letter the one before joins
+        int units = Units(face);
         bool alone = context.IsUnmatched(face);
+        var its = new Dictionary<int, PlacedLetter>();
         for (int c = 0; c < starts.Length; c++)
         {
-            int from = starts[c], to = c + 1 < starts.Length ? starts[c + 1] : start + length, leftmost = -1;
+            int from = starts[c], to = c + 1 < starts.Length ? starts[c + 1] : start + length, leftmost = -1, last = from;
             float left = float.PositiveInfinity, right = float.NegativeInfinity;
             for (int k = from; k < to; k++)
             {
@@ -848,10 +1003,11 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 }
 
                 right = Math.Max(right, cell.End);
+                last = UnicodeText.IsMark(word[k]) || char.IsLowSurrogate(word[k]) ? last : k;
             }
 
             int total = 0, origin = int.MaxValue;
-            bool missing = false;
+            bool missing = false, level = true;                                // whether it stands on the line, where the stroke that joins letters does
             for (int g = 0; g < shaped.Length; g++)
             {
                 if (shaped[g].Cluster == from)
@@ -859,6 +1015,7 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                     total += shaped[g].XAdvance;
                     origin = Math.Min(origin, pens[g]);
                     missing |= shaped[g].Glyph == 0;
+                    level &= shaped[g].YOffset == 0 || shaped[g].XAdvance == 0;
                 }
             }
 
@@ -878,13 +1035,29 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
                 if (alone)
                 {
                     // Joined on one side only: what is left of its place is all there, where the stroke fills it.
-                    bool before = joined == from, after = JoinsNext(word, from, out joined);
+                    bool before = JoinsBefore(word, from), after = JoinsNext(word, last, out _);
                     shift = before == after ? shift : after ? 2 * shift : 0f;
                 }
 
                 placement[from] = (leftmost, stretch, shift, origin);
-                placed[from] = new PlacedLetter(leftmost, shift, shift + total * stretch / units, face);
+                its[from] = new PlacedLetter(leftmost, last, shift, shift + total * stretch / units, stretch, face,
+                    level ? [.. shaped.Select((g, i) => (Shaped: g, Pen: pens[i])).Where(g => g.Shaped.Cluster == from && g.Shaped.YOffset == 0).Select(g => (g.Shaped.Glyph, g.Pen + g.Shaped.XOffset - origin))] : null);
             }
+        }
+
+        if (!alone)
+        {
+            foreach (var (at, to) in Moved(cells, word, its))
+            {
+                var letter = its[at];
+                its[at] = letter with { Left = to, End = letter.End + to - letter.Left };
+                placement[at] = placement[at] with { Left = to };
+            }
+        }
+
+        foreach (var (at, letter) in its)
+        {
+            placed[at] = letter;
         }
 
         for (int g = 0; g < shaped.Length; g++)

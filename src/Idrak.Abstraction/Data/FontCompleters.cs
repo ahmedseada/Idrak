@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -253,6 +254,9 @@ public sealed record TextFonts(IReadOnlyList<IFontFace> Fonts)
     /// <summary>The characters made, ascending: none of the fonts has them.</summary>
     public IReadOnlyList<int> Made { get; init; } = [];
 
+    /// <summary>Whether what was made was made with no font to look like: there is none, or none may be changed (<see cref="FontCompleters.Plain"/>).</summary>
+    public bool Unmatched => From is PlainFace;
+
     /// <summary>The characters no font has that were not made (completion is off, no completer has a way, no font may be changed), ascending.</summary>
     public IReadOnlyList<int> Left { get; init; } = [];
 
@@ -322,7 +326,7 @@ public static class FontCompleters
     /// <summary>
     /// The fonts <paramref name="text"/> can be set in: <paramref name="fonts"/> themselves when each of its characters is in
     /// one of them, or completion is off; else with one of them completed behind them, with the characters none has and no
-    /// others, in memory. A mark is one with its letter: the font that has the letter must have it. The same fonts and text
+    /// others, in memory, or, when none may be changed, those characters in plain letters (<see cref="Plain"/>). A mark is one with its letter: the font that has the letter must have it. The same fonts and text
     /// give the same completed face, kept while its font is.
     /// </summary>
     /// <param name="fonts">The fonts, the preferred first.</param>
@@ -357,33 +361,75 @@ public static class FontCompleters
         var refused = new List<string>();
         var wanted = whole is null ? lacking : Lacking(fonts, whole, []);
         wanted.UnionWith(lacking);
-        string characters = string.Concat(wanted.Select(char.ConvertFromUtf32));
         foreach (var font in fonts.Distinct().OrderByDescending(f => needed.Count(c => f.Glyph(c) > 0)))
         {
-            try
+            if (Completed(fonts, font, wanted, lacking, whole ?? text, maker, completer, settings, refused) is { } given)
             {
-                var kept = ForTexts.GetValue(font, static _ => new());
-                if (kept.Count >= MostKept)
-                {
-                    kept.Clear();
-                }
-
-                var done = kept.GetOrAdd((completer.ToLowerInvariant(), settings, characters), key => new Lazy<FontCompletion>(
-                    () => maker.Complete(new FontCompletionRequest(font, [.. wanted], maker.Read(Leaning(font, maker, FontCompletionOptions.Parse(key.Settings))))), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-                int[] left = [.. done.Characters.Where(c => c.Way == FontCompletionWay.LeftOut && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)];
-                return left.Length == lacking.Count ? new TextFonts(fonts) { Left = left, Refused = refused } : new TextFonts([.. fonts, done.Face])
-                {
-                    Completed = done.Face, From = font, Left = left, Refused = refused,
-                    Made = [.. done.Characters.Where(c => c.Way is FontCompletionWay.Composed or FontCompletionWay.Taken or FontCompletionWay.Drawn && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)],
-                };
-            }
-            catch (NotSupportedException e)
-            {
-                refused.Add(e.Message);
+                return given;
             }
         }
 
-        return new TextFonts(fonts) { Left = [.. lacking], Refused = refused };
+        // None may be changed: what they lack in plain letters, as heavy and leaning as the first of them.
+        return Completed(fonts, PlainLike(fonts[0]), wanted, lacking, whole ?? text, maker, completer, settings, refused) ?? new TextFonts(fonts) { Left = [.. lacking], Refused = refused };
+    }
+
+    // The fonts with `font` completed behind them with what is wanted; null, and why, when it may not be changed.
+    private static TextFonts? Completed(IReadOnlyList<IFontFace> fonts, IFontFace font, SortedSet<int> wanted, SortedSet<int> lacking, string text, IFontCompleter maker, string completer, string settings, List<string> refused)
+    {
+        // A mark is made on its letter: a face with no letters of its own needs that one too.
+        SortedSet<int> asked = font is PlainFace ? [.. wanted, .. Bases(text, wanted)] : wanted;
+        string characters = string.Concat(asked.Select(char.ConvertFromUtf32));
+        try
+        {
+            var kept = ForTexts.GetValue(font, static _ => new());
+            if (kept.Count >= MostKept)
+            {
+                kept.Clear();
+            }
+
+            var done = kept.GetOrAdd((completer.ToLowerInvariant(), settings, characters), key => new Lazy<FontCompletion>(
+                () => maker.Complete(new FontCompletionRequest(font, [.. asked], maker.Read(Leaning(font, maker, FontCompletionOptions.Parse(key.Settings))))), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+            int[] left = [.. done.Characters.Where(c => c.Way == FontCompletionWay.LeftOut && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)];
+            return left.Length == lacking.Count ? new TextFonts(fonts) { Left = left, Refused = refused } : new TextFonts([.. fonts, done.Face])
+            {
+                Completed = done.Face, From = font, Left = left, Refused = refused,
+                Made = [.. done.Characters.Where(c => c.Way is FontCompletionWay.Composed or FontCompletionWay.Taken or FontCompletionWay.Drawn && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)],
+            };
+        }
+        catch (NotSupportedException e)
+        {
+            refused.Add(e.Message);
+            return null;
+        }
+    }
+
+    // The letters the marks of `characters` stand on in a text.
+    private static HashSet<int> Bases(string text, SortedSet<int> characters)
+    {
+        var bases = new HashSet<int>();
+        int letter = -1;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.SpacingCombiningMark))
+            {
+                letter = Rune.IsControl(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format ? letter : rune.Value;
+            }
+            else if (letter >= 0 && characters.Contains(rune.Value))
+            {
+                bases.Add(letter);
+            }
+        }
+
+        return bases;
+    }
+
+    // A plain face as heavy as a font, leaning where its style does.
+    private static IFontFace PlainLike(IFontFace font)
+    {
+        string name = $"{font.Family} {font.Style}";
+        var os2 = font.Table("OS/2").Span;
+        int weight = os2.Length >= 6 && BinaryPrimitives.ReadUInt16BigEndian(os2[4..]) is >= 100 and <= 1000 and var stated ? stated : 0;
+        return Plain(name, weight, name.Contains("italic", StringComparison.OrdinalIgnoreCase) || name.Contains("oblique", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

@@ -82,9 +82,14 @@ internal abstract partial class Tests
         Check(ReferenceEquals(none.Fonts, lone) && none.Left.SequenceEqual([0x4E00]) && none.Made.Count == 0, "a character no way makes");
         var closed = Restricted(ticked);
         var refused = FontCompleters.ForText([closed], "a" + Tick);
-        Check(refused.Completed is null && refused.Left.Count == 1 && refused.Refused.Single().Contains("may not be changed", StringComparison.Ordinal), $"a restricted font: {string.Join("; ", refused.Refused)}");
+        Check(refused is { Unmatched: true, Left.Count: 0 } && refused.Made.SequenceEqual([Tick[0]]) && refused.Completed!.Family == "Idrak Plain" && ReferenceEquals(refused.Fonts[0], closed) && refused.Refused.Single().Contains("may not be changed", StringComparison.Ordinal),
+            $"a restricted font keeps its letters, the lacking one is plain: {refused.Completed?.Family}; {string.Join("; ", refused.Refused)}");
+        var heavy = FontCompleters.ForText([Restricted(FontFormats.Read(FontData("dejavu-sans-pair.ttc"))[1])], Tick);
+        Check(heavy.Unmatched && heavy.Completed!.Style.Contains("Bold", StringComparison.Ordinal), $"as heavy as the font: {heavy.Completed?.Style}");
+        var over = FontCompleters.ForText([Restricted(Without(sans, "\u0301"))], "cafe\u0301");
+        Check(over.Unmatched && over.Made.SequenceEqual([0x301]) && over.Completed!.Glyph('e') > 0 && over.Completed.Glyph(0x301) > 0 && over.Completed.Glyph('c') == 0, "a mark comes with its letter, and no other");
         var next = FontCompleters.ForText([closed, plain], "a" + Tick);
-        Check(next.Completed?.Family == plain.Family && next.Left.Count == 0 && next.Refused.Count == 1, "the next font is completed, and why is said");
+        Check(next.Completed?.Family == plain.Family && !next.Unmatched && next.Left.Count == 0 && next.Refused.Count == 1, "the next font is completed before a plain letter, and why is said");
         ThrowsNaming<ArgumentException>(() => FontCompleters.ForText(lone, "a" + Tick, settings: "weight=3"), "a setting it does not take", "weight");
 
         // The same whoever asks first.
@@ -139,7 +144,9 @@ internal abstract partial class Tests
         Check(boxed.Lines.SelectMany(l => l.Glyphs).Count(g => g.Glyph == 0) == 1 && boxed.Made.Count == 0, "off: the font's missing glyph");
         var closed = Restricted(whole);
         var kept = TextLayout.Layout(Lacking, new TextStyle(closed, 20));
-        Check(Placed(kept) == Placed(TextLayout.Layout(Lacking, new TextStyle(closed, 20) { FontCompletion = FontCompletionOptions.Off })) && kept.Refused.Count == 1, $"a font that may not be changed is used as it is: {string.Join("; ", kept.Refused)}");
+        Check(kept.Refused.Count == 1 && kept.Made.SequenceEqual([Tick[0]]) && kept.Unmatched.SequenceEqual([Tick[0]]) && kept.Lines.SelectMany(l => l.Glyphs).All(g => g.Glyph != 0)
+              && kept.Lines.SelectMany(l => l.Glyphs).Single(g => !ReferenceEquals(g.Font, closed) && g.Font.Glyph(' ') != g.Glyph).Font.Family == "Idrak Plain", $"a font that may not be changed keeps its letters, the tick is plain: {string.Join("; ", kept.Refused)}");
+        Check(TextLayout.Layout(Lacking, new TextStyle(bare, 20)).Unmatched.Count == 0, "one that may be is matched");
 
         // Letters that join beside a made character keep joining.
         const string Word = "\u062A\u0642\u0631\u064A\u0631";

@@ -97,9 +97,9 @@ internal sealed class StandInCompletion
 
             // An embedded font's glyph for a letter that joins is one of its forms, nobody says which: such letters are all made.
             var look = _way.Joining && !_whole ? new EmbeddedFace(_look, c => asked.Contains(c) && !EmbeddedFonts.OneShape(c) ? 0 : _look.Glyph(c), _own) : _look;
-            // Letters made with no font to match have the document's places: the stroke that fills what is left between them.
+            // Letters that join have the document's places: the stroke that fills what is left between them comes with them.
             const int Tatweel = 0x640;
-            var wanted = _standIn.Unmatched && asked.Any(c => UnicodeText.Joining(c) == JoiningType.D) ? asked.Append(Tatweel).Distinct() : asked;
+            var wanted = _way.Joining && asked.Any(c => UnicodeText.Joining(c) == JoiningType.D) ? asked.Append(Tatweel).Distinct() : asked;
             var request = new FontCompletionRequest(look, [.. wanted.Order()], _settings);
             var kin = (_standIn.Face as EmbeddedFace)?.Kin?.Invoke() ?? [];
             try

@@ -3642,6 +3642,7 @@ public sealed record Idrak.Abstraction.Data.RenderedPage : System.IEquatable<Idr
   public RenderedPage(Idrak.Abstraction.Data.ImageData Image, string Text, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageBlock> Blocks, string Description)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageBlock> Blocks { get; init; }
   public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Unmatched { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public string Description { get; init; }
   public string Text { get; init; }
@@ -3972,6 +3973,7 @@ public sealed record Idrak.Abstraction.Data.TextFonts : System.IEquatable<Idrak.
   public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public TextFonts(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts)
+  public bool Unmatched { get; }
 
 public readonly record struct Idrak.Abstraction.Data.TextRun : System.IEquatable<Idrak.Abstraction.Data.TextRun>
   public Idrak.Abstraction.Data.TextClusters Clusters { get; init; }

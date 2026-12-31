@@ -259,6 +259,12 @@ internal sealed class DataSynthCommand : Command
                 string.Join(", ", result.Made.Take(12).Select(m => string.Create(CultureInfo.InvariantCulture, $"U+{m.Key:X4} x{m.Value:N0}"))) + (result.Made.Count > 12 ? ", …" : "")));
         }
 
+        if (result.Unmatched.Count > 0)
+        {
+            context.Write(Messages.T("{0} of them were made without a font to match, since the fonts may not be changed: {1}", result.Unmatched.Count.ToString("N0", CultureInfo.InvariantCulture),
+                string.Join(", ", result.Unmatched.Select(m => string.Create(CultureInfo.InvariantCulture, $"U+{m.Key:X4} x{m.Value:N0}")))));
+        }
+
         foreach (string reason in result.Refused)
         {
             context.Write(reason);
@@ -286,6 +292,7 @@ internal sealed class DataSynthCommand : Command
             ["seconds"] = Math.Round(result.Elapsed.TotalSeconds, 2),
             ["skipped"] = new JsonArray([.. result.Skips.Select(s => (JsonNode)s)]),
             ["made"] = new JsonObject(result.Made.Select(m => KeyValuePair.Create<string, JsonNode?>($"U+{m.Key:X4}", m.Value))),
+            ["made_unmatched"] = new JsonObject(result.Unmatched.Select(m => KeyValuePair.Create<string, JsonNode?>($"U+{m.Key:X4}", m.Value))),
             ["refused"] = new JsonArray([.. result.Refused.Select(s => (JsonNode)s)]),
         });
         return ExitCodes.Ok;

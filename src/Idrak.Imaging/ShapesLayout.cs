@@ -219,7 +219,7 @@ internal sealed class ShapesLayout : IPageLayout
             $"shapes: {described} [{pipeline}], pen {pen.Name}, bind {binding.Name}, {Describe(body)}, spacing {spacing:F2}, stroke {strokeWidth:F1}px, margin {margin:F0}px, {drawn.Count} shapes, {usable.Count} regions, {texts.Count} with text{(blue ? ", blue pen" : "")}{Paired(body)}{Posed(glyphs)}");
         return new RenderedPage(image, string.Join("\n", label), blocks, description)
         {
-            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Refused = letters.Refused,
+            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
         };
     }
 
@@ -661,7 +661,7 @@ internal sealed class ShapesLayout : IPageLayout
             $"shapes: {described} [{p.Pipeline}], pen {p.Pen.Name}, bind {p.Binding.Name}, {Describe(p.Body)}, spacing {p.Spacing:F2}, stroke {p.StrokeWidth:F1}px, margin {p.Margin:F0}px, {drawn.Count} shapes, {usable.Count} regions, {label.Count} with text, composed{(p.Sections ? ", sections" : "")}{(p.Blue ? ", blue pen" : "")}{Paired(p.Body)}{Posed(p.Glyphs)}");
         return new RenderedPage(image, string.Join("\n", lines), blocks, description)
         {
-            Vectors = record?.Finish(width, height, p.Paper, p.Darkness, p.BlueInk, p.Style.Color), Made = p.Body.Page?.Made ?? [], Refused = p.Body.Page?.Refused ?? [],
+            Vectors = record?.Finish(width, height, p.Paper, p.Darkness, p.BlueInk, p.Style.Color), Made = p.Body.Page?.Made ?? [], Unmatched = p.Body.Page?.Unmatched ?? [], Refused = p.Body.Page?.Refused ?? [],
         };
     }
 

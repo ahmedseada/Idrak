@@ -609,6 +609,9 @@ internal abstract partial class Tests
         Check(sheet.Unlabelled([sans]).Count == 0 && labels.Made.Count > 20 && labels.Made.All(c => sans.Glyph(c) == 0) && labels.Left.Count == 0, $"labels made: {string.Join(", ", labels.Made.Select(Code))}; left {string.Join(", ", labels.Left.Select(Code))}");
         Check(sheet.MadeLabels([latin]).Made.All(c => latin.Glyph(c) == 0) && coded.MadeLabels([sans]).Made.Count == 0, "only what the font lacks is made, and nothing when off");
         ImageEncoders.Save(Path.Combine(SheetFolder(), "labels-made.png"), sheet.Draw(0, [sans], 150));
+        var closed = Restricted(sans);
+        Check(sheet.Unlabelled([closed]).Count == 0 && sheet.MadeLabels([closed]) is { Unmatched: true, Left.Count: 0 } alone && alone.Made.SequenceEqual(labels.Made) && alone.Refused.Single().Contains("may not be changed", StringComparison.Ordinal) && !labels.Unmatched, "labels a font may not be given are plain letters");
+        ImageEncoders.Save(Path.Combine(SheetFolder(), "labels-plain.png"), sheet.Draw(0, [closed], 150));
         ThrowsNaming<ArgumentException>(() => sheet.Draw(0, []), "no font", "give at least one");
         ThrowsNaming<ArgumentException>(() => sheet.Draw(0, [latin], 20), "a resolution too low", "50 to 2400");
         ThrowsNaming<ArgumentOutOfRangeException>(() => sheet.Draw(2, [latin]), "a page past the last", "page");

@@ -1569,6 +1569,7 @@ public sealed record Idrak.Text.SyntheticPage : System.IEquatable<Idrak.Text.Syn
   public Idrak.Abstraction.Data.ImageData Image { get; init; }
   public SyntheticPage(Idrak.Abstraction.Data.ImageData Image, string Text, string Answer, int Seed, string Layout, string Scan, string Description, string Profile)
   public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Unmatched { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public int Seed { get; init; }
   public string Answer { get; init; }
@@ -1653,6 +1654,7 @@ public sealed record Idrak.Text.SyntheticPagesProgress : System.IEquatable<Idrak
 public sealed record Idrak.Text.SyntheticPagesResult : System.IEquatable<Idrak.Text.SyntheticPagesResult>
   public SyntheticPagesResult(int Records, int Pages, System.Collections.Generic.IReadOnlyList<string> Skips, string Data, string Images, string Manifest, System.TimeSpan Elapsed)
   public System.Collections.Generic.IReadOnlyDictionary<int, int> Made { get; init; }
+  public System.Collections.Generic.IReadOnlyDictionary<int, int> Unmatched { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Skips { get; init; }
   public System.TimeSpan Elapsed { get; init; }

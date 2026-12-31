@@ -14,7 +14,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("font completer: idrak data font-complete completes a font and a folder of them: the file, the report, the proof picture, the table and the JSON; sets, a list, a text and donors; what it refuses and what its exit code says", FontCompleteCommand),
         ("font completer: idrak data fonts says what a font has and lacks of each character set (--sets), as text and as JSON; none is reported when off", FontSetsCommand),
-        ("font completer: synthetic pages: fonts that lack nothing draw byte for byte the pages they draw with completion off, and no completer is asked; a character no font has is made, counted and named, the same on any number of threads; off leaves the record out; a font that may not be changed says so; sets asked for complete the fonts once before (the library's options and data synth --complete)", SyntheticPagesCompleted),
+        ("font completer: synthetic pages: fonts that lack nothing draw byte for byte the pages they draw with completion off, and no completer is asked; a character no font has is made, counted and named, the same on any number of threads; off leaves the record out; a font that may not be changed keeps its letters, the rest plain ones, and says so; sets asked for complete the fonts once before (the library's options and data synth --complete)", SyntheticPagesCompleted),
     ];
 
     private static void FontCompleteCommand(Device device)
@@ -106,9 +106,18 @@ internal abstract partial class DesktopTests : Tests
         public ReadOnlyMemory<byte> Table(string tag) => tag is "cmap" or "post" ? default : face.Table(tag);
     }
 
-    // A face without one character.
-    private sealed class Few(IFontFace face, int hidden) : IFontFace
+    // A face without one character, and one whose licence forbids changing it.
+    private sealed class Few(IFontFace face, int hidden, bool closed = false) : IFontFace
     {
+        private readonly byte[] _os2 = Rights(face, closed);
+
+        private static byte[] Rights(IFontFace face, bool closed)
+        {
+            byte[] os2 = face.Table("OS/2").ToArray();
+            (os2[8], os2[9]) = closed ? ((byte)0, (byte)2) : (os2[8], os2[9]);
+            return os2;
+        }
+
         public string Family => face.Family;
 
         public string Style => face.Style;
@@ -125,7 +134,7 @@ internal abstract partial class DesktopTests : Tests
 
         public GlyphOutline Outline(int glyph) => face.Outline(glyph);
 
-        public ReadOnlyMemory<byte> Table(string tag) => tag is "cmap" or "post" ? default : face.Table(tag);
+        public ReadOnlyMemory<byte> Table(string tag) => tag is "cmap" or "post" ? default : tag == "OS/2" ? _os2 : face.Table(tag);
     }
 
     private static void SyntheticPagesCompleted(Device device)
@@ -193,6 +202,11 @@ internal abstract partial class DesktopTests : Tests
             SyntheticPagesResult Pages(string name, SyntheticPageOptions o) => SyntheticPages.Write(many, Path.Combine(folder, name, "pages.jsonl"), o);
             var (one, several, bare1) = (Pages("one", small with { Workers = 1 }), Pages("several", small with { Workers = 6 }), Pages("off", small with { Style = small.Style with { FontCompletion = FontCompletionOptions.Off } }));
             Check(one.Pages == 12 && one.Made.Count == 1 && one.Made[0x2713] == 4 && several.Made[0x2713] == 4 && bare1.Pages == 8 && bare1.Made.Count == 0, $"{one.Pages} pages, made on {string.Join(", ", one.Made)}; off: {bare1.Pages}");
+            // A font whose licence forbids changing it: no record is left out, the tick is a plain letter, named, with the reason.
+            var closed = Pages("closed", small with { Style = small.Style with { Fonts = [new Few(SubsetFace(), 0x2713, closed: true)] } });
+            Check(closed.Pages == 12 && closed.Skips.Count == 0 && closed.Made[0x2713] == 4 && closed.Unmatched.Single() is { Key: 0x2713, Value: 4 } && closed.Refused.Single().Contains("may not be changed", StringComparison.Ordinal) && one.Unmatched.Count == 0,
+                $"a restricted font: {closed.Pages} pages, left out {string.Join("; ", closed.Skips)}; {string.Join("; ", closed.Refused)}");
+            Check(File.ReadLines(closed.Manifest).Count(l => l.Contains("\"made_unmatched\":[\"U+2713\"]", StringComparison.Ordinal)) == 4 && !File.ReadAllText(one.Manifest).Contains("made_unmatched", StringComparison.Ordinal), "its pages' lines say so");
             foreach (string file in Directory.GetFiles(Path.Combine(folder, "one"), "*", SearchOption.AllDirectories))
             {
                 string at = Path.GetRelativePath(Path.Combine(folder, "one"), file), other = Path.Combine(folder, "off", at);

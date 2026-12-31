@@ -224,6 +224,9 @@ public sealed record RenderedPage(ImageData Image, string Text, IReadOnlyList<Pa
     /// <summary>The characters none of the style's fonts has, whose shapes were made for the page (<see cref="FontCompleters.ForText"/>), ascending.</summary>
     public IReadOnlyList<int> Made { get; init; } = [];
 
+    /// <summary>Those of <see cref="Made"/> made without a font to match, since none may be changed: plain letters.</summary>
+    public IReadOnlyList<int> Unmatched { get; init; } = [];
+
     /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
 }

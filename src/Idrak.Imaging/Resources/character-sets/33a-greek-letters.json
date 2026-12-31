@@ -1,0 +1,5 @@
+{
+  "name": "greek-letters",
+  "summary": "the Greek capitals and small letters, as formulas and technical text use them",
+  "groups": [{ "characters": ["U+0391..U+03A1", "U+03A3..U+03A9", "U+03B1..U+03C9"] }]
+}

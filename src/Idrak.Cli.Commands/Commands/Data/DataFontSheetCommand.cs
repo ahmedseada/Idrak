@@ -148,6 +148,11 @@ internal sealed class DataFontSheetCommand : Command
                 string.Join(", ", labels.Made.Take(12).Select(c => $"U+{c:X4}")) + (labels.Made.Count > 12 ? ", …" : "")));
         }
 
+        if (labels is { Unmatched: true, Made.Count: > 0 })
+        {
+            context.Write(Messages.T("{0} of them were made without a font to match, since the fonts may not be changed: {1}", labels.Made.Count.ToString("N0", CultureInfo.InvariantCulture), string.Join(", ", labels.Made.Select(c => $"U+{c:X4}"))));
+        }
+
         foreach (string reason in labels.Refused)
         {
             context.Write(reason);

@@ -412,6 +412,7 @@ public enum Idrak.Imaging.TextAlignment : int
 public sealed class Idrak.Imaging.TextBlock
   [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public TextBlock()
   public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Unmatched { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public required Idrak.Imaging.TextStyle Style { get; init; }
   public required System.Collections.Generic.IReadOnlyList<Idrak.Imaging.TextLine> Lines { get; init; }

@@ -1,5 +1,5 @@
 {
   "name": "all",
   "summary": "every set here",
-  "sets": ["latin", "more-punctuation", "spaces", "format", "symbols", "arabic", "arabic-extended", "arabic-presentation-forms", "specials"]
+  "sets": ["latin", "more-punctuation", "spaces", "format", "symbols", "arabic", "arabic-extended", "arabic-presentation-forms", "specials", "greek-letters"]
 }

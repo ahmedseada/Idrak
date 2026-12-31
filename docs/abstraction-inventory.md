@@ -87,7 +87,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.CommandSandboxes` | registry | public | — |  | process | Reinforcement.Plugins, Text | Abstraction |
 | `Idrak.Abstraction.CompiledBlocks` | registry | public | — |  | — | Abstraction, AspNetCore, Audio, Audio.Plugins, Cluster, Data, Gpu, Idrak, Imaging, Imaging.Plugins, Mcp, Network, Onnx.Runtime, Reinforcement, Reinforcement.Plugins, Text, Text.Plugins, Vision, Vision.Plugins | Abstraction |
 | `Idrak.Abstraction.Data.Augmentations` | registry | public | — |  | affine, color-jitter, cutout, flip, mixup, mosaic, noise, resize, +3 | Imaging, Vision | Abstraction |
-| `Idrak.Abstraction.Data.CharacterSets` | registry | public | — |  | all, arabic, arabic-extended, arabic-indic-digits, arabic-letters, arabic-marks, arabic-more-letters, arabic-more-marks, +27 | Abstraction, Data, Imaging, Text, Vision | Abstraction |
+| `Idrak.Abstraction.Data.CharacterSets` | registry | public | — |  | all, arabic, arabic-extended, arabic-indic-digits, arabic-letters, arabic-marks, arabic-more-letters, arabic-more-marks, +28 | Abstraction, Data, Imaging, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.ColourProfiles` | registry | public | — |  | icc, none | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFontMatchers` | registry | public | — |  | likeness | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFontSources` | registry | public | — |  | completed, completed-like, document, document-family, document-like, folders, folders-like, machine, +2 | Imaging | Abstraction |

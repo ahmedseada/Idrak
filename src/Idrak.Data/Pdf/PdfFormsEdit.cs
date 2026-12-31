@@ -80,7 +80,7 @@ internal sealed class PdfFieldFonts(DocumentFormOptions options)
             return null;
         }
 
-        bool alone = ReferenceEquals(given.From, plain);
+        bool alone = given.Unmatched;
         if (alone)
         {
             _plain.Add(completed);

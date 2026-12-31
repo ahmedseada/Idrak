@@ -532,7 +532,7 @@ internal sealed class LetterLayout : IPageLayout
             $"letter: body {Describe(body)}, header {Describe(header)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{(emblem ? $", emblem {emblemName}" : "")}{(rule ? ", rule" : "")}{(stamp ? $", stamp {stampName}" : "")}{(blueSignature ? ", blue signature" : "")}{(signed ? $", signed {signatureName}" : "")}{Paired(body)}{Posed(glyphs)}");
         return new RenderedPage(image, content.ReadingOrder(), blocks, description)
         {
-            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Refused = letters.Refused,
+            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
         };
     }
 
@@ -685,7 +685,7 @@ internal sealed class PlainLayout : IPageLayout
         return new RenderedPage(image, content.ReadingOrder(), blocks,
             string.Create(CultureInfo.InvariantCulture, $"plain: {Describe(body)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{Paired(body)}{Posed(glyphs)}"))
         {
-            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Refused = letters.Refused,
+            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
         };
     }
 }

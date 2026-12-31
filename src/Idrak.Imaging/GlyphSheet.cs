@@ -277,7 +277,7 @@ public sealed class GlyphSheet
     public IReadOnlyList<CharacterSetItem> Unlabelled(IReadOnlyList<IFontFace> fonts)
     {
         ArgumentNullException.ThrowIfNull(fonts);
-        var made = Labels(fonts).Completed;
+        var made = Labels(fonts);
         return [.. Characters.Entries.Select(e => e.Item).Distinct().Where(item => LabelOf(item, fonts, made) is null)];
     }
 
@@ -399,7 +399,7 @@ public sealed class GlyphSheet
         }
 
         // The cells written on this page.
-        var made = Labels(fonts).Completed;
+        var made = Labels(fonts);
         var texts = new List<(TextBlock, float, float)>();
         int rows = 0;
         float line = Math.Max(0.5f, layout.GuideWidth * unit), tone = Options.Guides;
@@ -511,19 +511,16 @@ public sealed class GlyphSheet
             Options.FontCompleter, Options.FontCompletion);
 
     // A label's text and the font it is drawn in; null when it is the code points that say it.
-    private static (string Text, IFontFace Font)? LabelOf(CharacterSetItem item, IReadOnlyList<IFontFace> fonts, IFontFace? made)
+    private static (string Text, IFontFace Font)? LabelOf(CharacterSetItem item, IReadOnlyList<IFontFace> fonts, TextFonts made)
     {
         if (FontOf(item.Label, fonts) is { } font)
         {
             return (item.Label, font);
         }
 
-        if (made is not null && FontOf(item.Label, [made]) is not null)
-        {
-            return (item.Label, made);
-        }
-
-        return IsMarks(item) ? Carrying(item.Text, fonts) : null;
+        // A mark in a letter of the fonts' own, before one drawn with no font to match.
+        (string, IFontFace)? drawn = made.Completed is { } face && FontOf(item.Label, [face]) is not null ? (item.Label, face) : null;
+        return drawn is not null && !made.Unmatched ? drawn : (IsMarks(item) ? Carrying(item.Text, fonts) : null) ?? drawn;
     }
 
     // The first letter Unicode writes as a letter and these marks that one of the fonts has.
@@ -546,7 +543,7 @@ public sealed class GlyphSheet
 
     // A cell's label at the start of its strip, on a line common to every label, smaller where it would not fit, and its
     // note beside it at the other end where there is room.
-    private static void Label(List<(TextBlock, float, float)> texts, CharacterSetItem item, bool rightToLeft, IReadOnlyList<IFontFace> fonts, IFontFace? made, float x, float y, float width, float height)
+    private static void Label(List<(TextBlock, float, float)> texts, CharacterSetItem item, bool rightToLeft, IReadOnlyList<IFontFace> fonts, TextFonts made, float x, float y, float width, float height)
     {
         float inset = 0.06f * width, line = y + 0.72f * height;
         var (text, font) = LabelOf(item, fonts, made) is { } label ? (label.Text, (IFontFace?)label.Font) : (item.Label, null);

@@ -144,8 +144,9 @@ ImageEncoders.Save("out/hand-whole.png", FontProof.Draw(made));            // lo
 - **Text set with fonts** (`TextLayout`, `DocumentTextSetters`, a PDF form's fields, `PageLayouts`): a letter any of the
   fonts given has comes first; one none has is made to look like the font with the most of the text (the first of
   equals), and only those the text needs (`FontCompleters.ForText`). Text that lacks nothing is set as before, and no
-  completer is asked. What was made is said (`TextBlock.Made`, `RenderedPage.Made`, `IDocumentEditor.Issues`,
-  `IDocumentBuilder.Issues`), and so is a font its licence keeps as it is. `FontCompletion` "off" on their options, or
+  completer is asked. Where every font's licence forbids changing it, they keep their letters and what they lack is
+  in plain letters of Idrak's own, as heavy and leaning as the first of them. What was made is said (`TextBlock.Made`,
+  `RenderedPage.Made`, `IDocumentEditor.Issues`, `IDocumentBuilder.Issues`; `Unmatched` for the plain ones), and so is why. `FontCompletion` "off" on their options, or
   `IDRAK_FONT_COMPLETION=off`, makes none.
 - **Elsewhere:** `SyntheticPageOptions.Completion` completes the fonts of training pages with whole sets before the first
   page, and the font maker's `complete` option what a sheet lacks; both are off unless set. Another completer registers in `FontCompleters` and is
@@ -229,7 +230,8 @@ font has are made last of all, and joined.
 
 The very font the document names draws its glyph ids as they are; any other draws its characters, letters that join
 shaped across the glyphs and runs they were stored in, each glyph fitted to the document's width (a dot or a dash never
-widened), slanted and emboldened as the name asks. Each stand-in is counted as `substituted-font`, with the place each
+widened), slanted and emboldened as the name asks; where joined letters stand in places wider than they are, the font's
+own joining stroke runs on between them. Each stand-in is counted as `substituted-font`, with the place each
 face is from and why it was chosen, and what nothing can draw is left out and counted as `missing-font`. An embedded font
 that can be read is drawn as the file has it, its sign for a missing glyph included. The drawer's settings are
 `DocumentDrawOptions`, each refused out of its range naming itself:
