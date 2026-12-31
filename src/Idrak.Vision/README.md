@@ -41,8 +41,8 @@ Gemma 3 (`Idrak.Vision.Plugins`) and IdrakVision plug-ins build their towers fro
   text line by line. The page is made upright, ruled lines and borders are taken out, the lines are found by a
   registered line segmenter, and each line's ink pieces are matched with its characters in the order they stand on the
   page, whichever way each part of the text reads: a character's own pieces (dots, strokes, marks) are joined, ink that
-  touches a neighbour's is left out. A line is kept only when its ink looks more like its own characters than like the
-  text's other ones, so a page given another page's text gives nothing. `reference`, a font of the script (or several
+  touches a neighbour's is left out. A page and each of its lines are kept only when the ink fits its own characters
+  better than others in their places by more than chance, so a page given another page's text gives nothing. `reference`, a font of the script (or several
   between `|`), says what the characters look like; without one they are compared with their own copies on the page, and
   marks cannot be told from dots.
 - **"words"**: joined writing, the same way, each word cut into its letters where the stroke between them is thinnest and
@@ -55,8 +55,9 @@ Gemma 3 (`Idrak.Vision.Plugins`) and IdrakVision plug-ins build their towers fro
   itself on the page too.
 
 The settings of both: `reference`, `lines` (projection), `ink`, `level`, `strong`, `speck`, `rulings` (on), `size` and
-`slant` (auto), `agreement` (0.15: how much better the ink must fit its own text than other letters), `confidence` (0.5
-for cells, 0.6 for words), `passes` (2: the second reading knows the page's own letters), `straightened`.
+`slant` (auto), `agreement` (4.5: how sure it must be that the page holds its text, in standard deviations from chance;
+pages of a dozen characters may need less), `line-agreement` (0.25: the share a line must reach of what its page leads
+one to expect), `confidence` (0.5 for cells, 0.6 for words), `passes` (2: the second reading knows the page's own letters), `straightened`.
 
 ```csharp
 var source = GlyphSources.Get("sheet");

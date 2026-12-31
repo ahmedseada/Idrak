@@ -413,6 +413,7 @@ internal abstract partial class Tests
                  {
                      ("figures", SubsetFace(), ApartFigures, sans, 0.08f, 1, 0),
                      ("figures, no font", SubsetFace(), ApartFigures, null, 0.08f, 1, 0),
+                     ("figures that each lean their own way, some touching", SubsetFace(), ApartFigures, sans, 0.7f, 0.65, 0),
                      ("letters", SubsetFace(), ApartLatin, sans, 0.05f, 0.97, 0),
                      ("letters, no font", SubsetFace(), ApartLatin, null, 0f, 0.9, 0),
                      ("letters by their own font", HandFace("extension/source-sans-3.ttf"), ApartLatin, dejavu, 0.05f, 0.97, 0),

@@ -69,7 +69,7 @@ internal sealed class ReadLetter
 internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bool cutting)
 {
     // What does not agree, in one measure: a letter that looks nothing like its ink costs about 1.
-    private const double SkipLetter = 1.3, SkipSmall = 0.35, Touching = 0.4, BrokenJoin = 0.3, AcrossSpace = 0.8;
+    private const double SkipLetter = 1.3, SkipSmall = 0.35, Touching = 0.4, BrokenJoin = 0.3, AcrossSpace = 0.3;
     private const int MostItems = 4, MostTouching = 3;
 
     // A piece of ink letters are matched with: one body, or dots that stand by themselves.
@@ -498,18 +498,18 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
                 }
 
                 double before = Boundary(i, j);
-                int touching = 0;
-                bool space = false;
+                int touching = 0, spaces = 0;
                 for (int a = 1; i + a <= n && a <= 60; a++)
                 {
                     // One more letter on the run: joined to the one before it, or touching it.
                     if (a > 1)
                     {
                         touching += row.Letters[i + a - 1].JoinsLeft ? 0 : 1;
-                        space |= row.Letters[i + a - 1].SpaceLeft;
+                        spaces += row.Letters[i + a - 1].SpaceLeft ? 1 : 0;
                     }
 
-                    if (touching > (cutting ? 24 : MostTouching) || space)
+                    // Two words may run into each other, hardly three.
+                    if (touching > (cutting ? 24 : MostTouching) || spaces > 1)
                     {
                         break;
                     }
@@ -523,7 +523,7 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
                         if (own < double.MaxValue)
                         {
                             var box = Box(j, b);
-                            Step(a, b, before + a * own + touching * Touching + (broken ? BrokenJoin : 0) + Dotted(i, a, box.X, box.Right, 0.5));
+                            Step(a, b, before + a * own + touching * Touching + spaces * AcrossSpace + (broken ? BrokenJoin : 0) + Dotted(i, a, box.X, box.Right, 0.5));
                         }
                     }
                 }

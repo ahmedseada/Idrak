@@ -62,11 +62,18 @@ internal sealed class WrittenGlyphSource : IGlyphSource
     internal const string SlantKey = "slant";
 
     /// <summary>
-    /// How much better the ink must fit its own text than other letters in the same places, 0 to 1 (0.15), for the page and
-    /// each of its lines to be kept. Measured on drawn hands, pages with their own text reach 0.27 and more, pages with
-    /// another page's text 0.09 at most.
+    /// How sure it must be that the page holds its text, in standard deviations (0 to 100; 4.5): how much better the ink fits
+    /// the text than other letters in its places, and how high each piece of ink ranks its own letter among the text's
+    /// others, against chance, the mean of the two. Measured on drawn hands and on pages of real pen characters: 5.2 and more
+    /// for pages with their own text, 3.6 at most for pages with another's.
     /// </summary>
     internal const string AgreementKey = "agreement";
+
+    /// <summary>
+    /// How much of the agreement its page leads one to expect a line must reach to be kept, 0 to 1 (0.25): measured, lines
+    /// with their own text reach 0.29 and more, a line of another text on the page 0.1.
+    /// </summary>
+    internal const string LineAgreementKey = "line-agreement";
 
     /// <summary>The least confidence a glyph is given at, 0 to 1; those under it are left out.</summary>
     internal const string ConfidenceKey = "confidence";
@@ -77,7 +84,7 @@ internal sealed class WrittenGlyphSource : IGlyphSource
     /// <summary>Whether the upright page is kept with the glyphs (off).</summary>
     internal const string StraightenedKey = "straightened";
 
-    private static readonly OptionKeys Own = new(ReferenceKey, LinesKey, InkKey, LevelKey, StrongKey, SpeckKey, RulingsKey, SizeKey, SlantKey, AgreementKey, ConfidenceKey, PassesKey, StraightenedKey);
+    private static readonly OptionKeys Own = new(ReferenceKey, LinesKey, InkKey, LevelKey, StrongKey, SpeckKey, RulingsKey, SizeKey, SlantKey, AgreementKey, LineAgreementKey, ConfidenceKey, PassesKey, StraightenedKey);
 
     // What a line without a match costs when a text and a page have different numbers of lines.
     private const double MissingRow = 0.9, ExtraInk = 0.35;
@@ -169,7 +176,8 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                     case RulingsKey: Rulings = PageOptions.Switch(what, value); break;
                     case SizeKey: Size = value.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase) ? 0 : PageOptions.Number(what, value, 4, 4000); break;
                     case SlantKey: Slant = value.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase) ? float.NaN : PageOptions.Number(what, value, -1, 1); break;
-                    case AgreementKey: Agreement = PageOptions.Number(what, value, 0, 1); break;
+                    case AgreementKey: Agreement = PageOptions.Number(what, value, 0, 100); break;
+                    case LineAgreementKey: LineAgreement = PageOptions.Number(what, value, 0, 1); break;
                     case ConfidenceKey: Confidence = PageOptions.Number(what, value, 0, 1); break;
                     case PassesKey: Passes = PageOptions.Integer(what, value, 1, 5); break;
                     case StraightenedKey: Straightened = PageOptions.Switch(what, value); break;
@@ -196,7 +204,9 @@ internal sealed class WrittenGlyphSource : IGlyphSource
 
         public float Slant { get; } = float.NaN;
 
-        public float Agreement { get; } = 0.15f;
+        public float Agreement { get; } = 4.5f;
+
+        public float LineAgreement { get; } = 0.25f;
 
         public float Confidence { get; }
 
@@ -601,11 +611,63 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             });
         }
 
-        // With a font: each row's ink matched with its own letters and with rows of other letters of the page's in their
-        // places. The text a page does not hold costs what any other letters cost.
-        private void Against(RowReader?[] readers, Dictionary<int, string> lost)
+        // Rows whose ink fits their own letters no better than others are another text's: each row and the page scored
+        // against chance, a page under the setting left out whole, a row far under what its page leads one to expect alone.
+        private void Agree(RowReader?[] readers, bool known, Dictionary<int, string> lost)
         {
-            const int Tries = 8;
+            var fits = new double[rows.Count];
+            var (whole, count) = known ? Decoys(readers, fits) : Copies(readers, fits);
+            if (count < 6)
+            {
+                notes.Add(known ? "the reference font lacks the text's letters: nothing tells whether the writing is the text"
+                    : $"too few characters are written more than once to check the text against the writing: give a font of the script ({ReferenceKey}=FONT.ttf)");
+                return;
+            }
+
+            var all = readers.OfType<RowReader>().ToList();
+            double page = (whole + Ranks(all, out _)) / 2;
+            bool agrees = page >= settings.Agreement;
+            notes.Add(string.Create(CultureInfo.InvariantCulture,
+                $"the writing {(agrees ? "agrees" : "does not agree")} with the text ({page:0.0}; {AgreementKey} asks for {settings.Agreement:0.0}){(agrees ? "" : count < 30 ? ": is it this page's text? So few letters say little: give more of them, or a lower agreement" : ": is it this page's text?")}"));
+            if (!agrees)
+            {
+                foreach (var row in rows)
+                {
+                    lost[row.Number] = "the page's writing does not agree with its text";
+                }
+
+                return;
+            }
+
+            foreach (var reader in all)
+            {
+                double own = (fits[reader.Row.Number - 1] + Ranks([reader], out int letters)) / 2;
+                if (letters > 0 && own < settings.LineAgreement * page * Math.Sqrt((double)letters / count))
+                {
+                    lost[reader.Row.Number] = "its line's writing does not agree with the text";
+                }
+            }
+        }
+
+        // How high the ink ranks its own letters among the others, in standard deviations from chance (ranks spread evenly
+        // from 0 to 1, whose deviation is 1/sqrt(12)).
+        private static double Ranks(List<RowReader> of, out int count)
+        {
+            double sum = 0;
+            count = 0;
+            foreach (var letter in of.SelectMany(r => r.Found.OfType<ReadLetter>()).Where(l => !double.IsNaN(l.Likeness)))
+            {
+                (sum, count) = (sum + letter.Rank, count + 1);
+            }
+
+            return count > 0 ? (sum / count - 0.5) * Math.Sqrt(12.0 * count) : 0;
+        }
+
+        // With a font: each row's ink matched with its own letters and with rows of other letters of the page's in their
+        // places; how far under the others' its cost is, in their standard deviations, for each row and for the page.
+        private (double Page, int Letters) Decoys(RowReader?[] readers, double[] fits)
+        {
+            const int Tries = 24;
             var pools = new Dictionary<string, List<(string Text, LetterShape Shape, IReadOnlyList<LetterPart?> Marks)>>();
             for (int r = 0; r < rows.Count; r++)
             {
@@ -624,57 +686,73 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                 }
             }
 
-            var gains = new double[readers.Length];
-            var beaten = new bool[readers.Length];                             // other letters fit the row as well as its own
+            var costs = new double[rows.Count * Tries];
             All(readers, reader =>
             {
                 int r = reader.Row.Number - 1;
-                double others = 0, least = double.MaxValue;
                 for (int k = 0; k < Tries; k++)
                 {
-                    double cost = reader.CostOf(Other(rows[r], _reference[r], pools, 31 * r + k));
-                    (others, least) = (others + cost, Math.Min(least, cost));
+                    costs[r * Tries + k] = reader.CostOf(Other(rows[r], _reference[r], pools, 31 * r + k));
                 }
 
-                gains[r] = others > 0 ? 1 - reader.Cost / (others / Tries) : 0;
-                beaten[r] = reader.Cost >= least;
+                fits[r] = Under(costs.AsSpan(r * Tries, Tries), reader.Cost);
             });
 
-            double sum = 0;
+            // The page: its rows' costs, each weighed by its letters, summed in the rows' order.
+            var page = new double[Tries];
+            double own = 0;
             int letters = 0;
             foreach (var reader in readers.OfType<RowReader>())
             {
-                int known = _reference[reader.Row.Number - 1].Shapes.Count(s => s is not null);
-                (sum, letters) = (sum + gains[reader.Row.Number - 1] * known, letters + known);
+                int r = reader.Row.Number - 1, held = _reference[r].Shapes.Count(s => s is not null);
+                (own, letters) = (own + held * reader.Cost, letters + held);
+                for (int k = 0; k < Tries; k++)
+                {
+                    page[k] += held * costs[r * Tries + k];
+                }
             }
 
-            double whole = letters > 0 ? sum / letters : 0;
-            notes.Add(Agreeing(whole));
-            if (whole < settings.Agreement)
+            return (Under(page, own), letters);
+
+            static double Under(ReadOnlySpan<double> others, double own)
             {
-                foreach (var row in rows)
+                double sum = 0, squares = 0;
+                foreach (double cost in others)
                 {
-                    lost[row.Number] = "the page's writing does not agree with its text";
+                    sum += cost;
                 }
 
-                return;
-            }
-
-            foreach (var reader in readers.OfType<RowReader>())
-            {
-                // A row's own few letters are weighed with the page's.
-                int own = _reference[reader.Row.Number - 1].Shapes.Count(s => s is not null);
-                double gain = (gains[reader.Row.Number - 1] * own + 4 * whole) / (own + 4);
-                if (gain < settings.Agreement || beaten[reader.Row.Number - 1] && gain < 2 * settings.Agreement)
+                double mean = sum / others.Length;
+                foreach (double cost in others)
                 {
-                    lost[reader.Row.Number] = "its line's writing does not agree with the text";
+                    squares += (cost - mean) * (cost - mean);
                 }
+
+                return (mean - own) / Math.Max(1e-6, Math.Sqrt(squares / others.Length));
             }
         }
 
-        // How much the page agrees with its text, for the person who gave it.
-        private string Agreeing(double by) => string.Create(CultureInfo.InvariantCulture,
-            $"the writing {(by < settings.Agreement ? "does not agree" : "agrees")} with the text ({by:0.00}; {AgreementKey} asks for {settings.Agreement:0.00}){(by < settings.Agreement ? ": is it this page's text?" : "")}");
+        // Without a font: how much more letters look like their own copies than like others, on average, in standard
+        // deviations of that average.
+        private static (double Page, int Letters) Copies(RowReader?[] readers, double[] fits)
+        {
+            static List<double> Margins(IEnumerable<RowReader> of) =>
+                [.. of.SelectMany(r => r.Found.OfType<ReadLetter>()).Where(l => !double.IsNaN(l.Likeness)).Select(l => l.Likeness - l.Others)];
+            var all = Margins(readers.OfType<RowReader>());
+            if (all.Count == 0)
+            {
+                return (0, 0);
+            }
+
+            double mean = all.Average(), spread = Math.Max(1e-6, Math.Sqrt(all.Average(m => (m - mean) * (m - mean))));
+            foreach (var reader in readers.OfType<RowReader>())
+            {
+                var own = Margins([reader]);
+                fits[reader.Row.Number - 1] = own.Count > 0 ? own.Average() / spread * Math.Sqrt(own.Count) : 0;
+            }
+
+            return (mean / spread * Math.Sqrt(all.Count), all.Count);
+        }
 
         // A row with another of the page's letters in each place, of the same joining form, as far apart as its own are.
         private static ReferenceRow Other(WrittenRow row, ReferenceRow given, Dictionary<string, List<(string Text, LetterShape Shape, IReadOnlyList<LetterPart?> Marks)>> pools, int seed)
@@ -709,48 +787,6 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             }
 
             return new ReferenceRow(shapes, at, marks);
-        }
-
-        // Rows whose ink looks no more like their own letters than like the others are another text's.
-        private void Agree(RowReader?[] readers, bool known, Dictionary<int, string> lost)
-        {
-            static List<double> Margins(IEnumerable<RowReader> of) =>
-                [.. of.SelectMany(r => r.Found.OfType<ReadLetter>()).Where(l => !double.IsNaN(l.Likeness)).Select(l => l.Likeness - l.Others)];
-            if (known)
-            {
-                Against(readers, lost);
-                return;
-            }
-
-            var all = Margins(readers.OfType<RowReader>());
-            double whole = all.Count > 0 ? all.Average() : 0;
-            if (all.Count < 6)
-            {
-                notes.Add($"too few characters are written more than once to check the text against the writing: give a font of the script ({ReferenceKey}=FONT.ttf)");
-                return;
-            }
-
-            notes.Add(Agreeing(whole));
-            if (whole < settings.Agreement)
-            {
-                foreach (var row in rows)
-                {
-                    lost[row.Number] = "the page's writing does not agree with its text";
-                }
-
-                return;
-            }
-
-            foreach (var reader in readers.OfType<RowReader>())
-            {
-                // A row's own few letters are weighed with the page's.
-                var mine = Margins([reader]);
-                double margin = (mine.Sum() + 2 * whole) / (mine.Count + 2);
-                if (margin < settings.Agreement || reader.Cost > 1.1)
-                {
-                    lost[reader.Row.Number] = "its line's writing does not agree with the text";
-                }
-            }
         }
 
         // How much a letter looks like what it is taken for, and more than like others.
