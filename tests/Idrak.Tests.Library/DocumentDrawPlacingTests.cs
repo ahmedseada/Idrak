@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Text;
 using Idrak.Imaging;
 
 // How the page drawer puts images, rules and blended parts on the page's pixels: an image's pixels weighed by how much of
@@ -12,7 +13,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] DocumentDrawPlacingGroup =
     [
         ("documents drawers: an image shrunk, at its own size, flipped or at a quarter turn is the mean of its pixels under each pixel (the sums themselves), its mask weighing its colours, the same whatever the bands; a turned one within a few levels of them", DocumentImageMeans),
-        ("documents drawers: an image magnified a little is read between its pixels, much magnified drawn as blocks, as the options say", DocumentImageMagnified),
+        ("documents drawers: an image magnified a little is read between its pixels, much magnified drawn as blocks, as the options say, and one its document asks to be smooth (a pdf's /Interpolate, an inline image's /I) however much", DocumentImageMagnified),
         ("documents drawers: upright rectangles, strokes, clips and images on whole pixels: a thin rule is one dark line, a scan's strips and cells that share an edge leave no pale line, a frame keeps its hole; off, each covers exactly its part", DocumentWholePixels),
         ("documents drawers: a page whose parts blend is a group of its own laid over the paper: a screened, lightened or excluded colour over nothing is that colour, over a part it blends with it", DocumentPageGroup),
         ("documents drawers: an image whose mask cannot be read is not drawn and says why", DocumentImageMaskLost),
@@ -148,6 +149,20 @@ internal abstract partial class Tests
         Check(blocks.SequenceEqual(new byte[] { 0, 0, 0, 0, 255, 255, 255, 255 }), $"blocks: {string.Join(' ', blocks)}");
         Check(between.SequenceEqual(new byte[] { 0, 0, 32, 96, 159, 223, 255, 255 }), $"read between: {string.Join(' ', between)}");
         Check(alone.SequenceEqual(new byte[] { 0, 0, 0, 0, 128, 255, 255, 255, 255 }), $"blocks whose edge falls within a pixel: {string.Join(' ', alone)}");
+
+        // The same from a file: an image that asks to be smooth, one that does not, and an inline one that does.
+        const string Content = "q 8 0 0 1 0 2 cm /Smooth Do Q q 8 0 0 1 0 1 cm /Blocks Do Q q 8 0 0 1 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /G /I true ID \0\u00ff EI Q";
+        static string Two(string more) => PdfHandMadeStream($"/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {more}", [0, 255]);
+        byte[] file = PdfHandMadeFile([
+            "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 3] /Contents 4 0 R /Resources << /XObject << /Smooth 5 0 R /Blocks 6 0 R >> >> >>",
+            PdfHandMadeStream("", Encoding.Latin1.GetBytes(Content)), Two("/Interpolate true"), Two("/Interpolate false"),
+        ]);
+        using var document = DocumentFormats.Open(file.AsMemory(), "smooth.pdf");
+        var page = document.ReadPage(0, DocumentParts.Images);
+        Check(page.Images.Select(i => i.Interpolate).SequenceEqual([true, false, true]), $"asked to be smooth: {string.Join(' ', page.Images.Select(i => i.Interpolate))}");
+        byte[] rows = PlacedDrawn(page, PlacedOptions with { MaxSmoothMagnification = 1f, Colour = DocumentDrawColour.Grey }, out _);
+        Check(rows.SequenceEqual((byte[])[.. between, .. blocks, .. between]), $"drawn from a file: {string.Join(' ', rows)}");
     }
 
     private static void DocumentWholePixels(Device device)

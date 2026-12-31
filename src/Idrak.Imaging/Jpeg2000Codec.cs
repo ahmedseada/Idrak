@@ -15,7 +15,8 @@ namespace Idrak.Imaging;
 /// <para>
 /// For a container's image (<see cref="DecodeSamples"/>) the container's colour space wins over the file's own: with an
 /// indexed one the samples stay the indices they are (the file's palette is not applied), any other gets them over the
-/// full range of 8 or 16 bits. The opacity the file holds is given when the parameter SMaskInData asks for it (1: as it
+/// full range of 8 or 16 bits. A profile the file gives instead of a colour space is handed over with the samples
+/// (<see cref="ImageSamples.Profile"/>), not applied. The opacity the file holds is given when the parameter SMaskInData asks for it (1: as it
 /// is; 2: the colours were multiplied by it, and are divided again).
 /// </para>
 /// </summary>
@@ -157,6 +158,7 @@ internal sealed class Jpeg2000Codec : IImageCodec
         {
             Colour = planes.Length switch { 1 => ImageSamples.Grey, 3 => ImageSamples.Rgb, 4 => ImageSamples.Cmyk, _ => null },
             Opacity = mask,
+            Profile = boxes.Profile,
             Damage = stream.Damage,
         };
     }
@@ -408,6 +410,9 @@ internal sealed class Jpeg2000Codec : IImageCodec
         /// <summary>The colours of the ICC profile given instead of one; 0 for none.</summary>
         public int ProfileColours { get; private set; }
 
+        /// <summary>That profile, a copy; empty for none.</summary>
+        public byte[] Profile { get; private set; } = [];
+
         /// <summary>The colours of the file's colour space; 0 when it says none this codec knows.</summary>
         public int Colours => Enumerated switch
         {
@@ -518,6 +523,7 @@ internal sealed class Jpeg2000Codec : IImageCodec
                             0x434D594B => 4,                          // CMYK
                             _ => 3,
                         };
+                        Profile = fields.Rest.ToArray();
                     }
 
                     break;

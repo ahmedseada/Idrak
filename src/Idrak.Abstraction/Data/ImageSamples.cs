@@ -124,6 +124,9 @@ public sealed class ImageSamples
     /// <summary>What the data says its components are (<see cref="Grey"/>, <see cref="Rgb"/>, <see cref="Cmyk"/>), or null when it does not say.</summary>
     public string? Colour { get; init; }
 
+    /// <summary>The colour profile the data says its components are given in, as it holds it (a <see cref="ColourProfiles"/> reader reads it); empty when it gives none.</summary>
+    public ReadOnlyMemory<byte> Profile { get; init; }
+
     /// <summary>The opacity the data holds with its colours: one component of the same size, 0 clear to the largest value opaque; null when it holds none or none was asked for.</summary>
     public ImageSamples? Opacity { get; init; }
 

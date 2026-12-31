@@ -55,7 +55,7 @@ internal abstract partial class Tests
         int paths = 0, clips = 0, shadings = 0, runs = 0, images = 0;
         foreach (var sample in PdfVectorSampleList())
         {
-            using var document = DocumentFormats.Open(sample.Path);
+            using var document = DocumentFormats.Open(sample.Path, new DocumentOptions { ColourProfile = ColourProfiles.None });   // the samples' JSON reads colours by their number
             foreach (var expectedPage in sample.Expected["pages"]!.AsArray())
             {
                 int index = (int)expectedPage!["index"]!;
@@ -459,7 +459,7 @@ internal abstract partial class Tests
     private static readonly Dictionary<string, (string Kind, int[] Orders, string Why)> PdfDrawGaps = new()
     {
         ["vector-colour-spaces"] = ("paths", [15], "pdfium paints a DeviceN whose tint transform is a one-input stitching function white"),
-        ["colour-spaces"] = ("images", [3, 5, 6, 11], "pdfium's own CMYK and Lab conversions, and an index past the highest painted otherwise than clamped (D4's rule)"),
+        ["colour-spaces"] = ("images", [5, 11], "pdfium's own Lab conversion, and an index past the highest painted otherwise than clamped (D4's rule)"),
         ["predictors"] = ("images", [7], "pdfium misreads the TIFF predictor on 4-bit samples (the pixels are checked exactly by the D1 and D4 groups)"),
         ["vector-groups-non-isolated"] = ("paths", [4, 5, 6, 7, 8],
             "pdfium draws a group that is not isolated as an isolated one (its parts blend with nothing under it), and a knockout group's parts over each other; the groups' probes check the rules' colours"),

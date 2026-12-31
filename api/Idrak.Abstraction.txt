@@ -1250,6 +1250,19 @@ public static class Idrak.Abstraction.Data.CharacterSets
   public static string? Origin(string name)
   public static void Register(Idrak.Abstraction.Data.CharacterSet set)
 
+public static class Idrak.Abstraction.Data.ColourProfiles
+  public const string Icc = "icc"
+  public const string None = "none"
+  public static Idrak.Abstraction.Data.IColourProfileReader Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.IColourProfileReader? Default(string name)
+  public static Idrak.Abstraction.Data.IColourProfileReader? Find(System.ReadOnlySpan<char> name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Data.IColourProfileReader reader)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
+
 public sealed record Idrak.Abstraction.Data.DocumentAnnotation : System.IEquatable<Idrak.Abstraction.Data.DocumentAnnotation>
   public DocumentAnnotation(string Kind, int Page, Idrak.Abstraction.Data.DocumentBox Box)
   public Idrak.Abstraction.Data.DocumentAnnotationFlags Flags { get; init; }
@@ -1676,6 +1689,7 @@ public sealed class Idrak.Abstraction.Data.DocumentImage
   public Idrak.Abstraction.Data.ImageData Decode()
   public Idrak.Abstraction.Data.ImageData? Mask()
   public System.ReadOnlyMemory<byte> Bytes()
+  public bool Interpolate { get; init; }
   public const string Ccitt = "ccitt"
   public const string Jbig2 = "jbig2"
   public const string Jpeg = "jpeg"
@@ -1730,6 +1744,7 @@ public static class Idrak.Abstraction.Data.DocumentInks
 
 public readonly record struct Idrak.Abstraction.Data.DocumentIssue : System.IEquatable<Idrak.Abstraction.Data.DocumentIssue>
   public DocumentIssue(string Kind, string Detail, int Count = 1)
+  public const string ColourProfile = "colour-profile"
   public const string DamagedStream = "damaged-stream"
   public const string ImageEncoding = "image-encoding"
   public const string MissingFont = "missing-font"
@@ -1786,6 +1801,7 @@ public sealed record Idrak.Abstraction.Data.DocumentOptions : System.IEquatable<
   public const int DefaultMaxDepth = 64
   public const int MostNesting = 1048576
   public const string CacheBytesVariable = "IDRAK_DOCUMENT_CACHE_BYTES"
+  public const string ColourProfileVariable = "IDRAK_DOCUMENT_COLOUR_PROFILE"
   public const string LayoutVariable = "IDRAK_DOCUMENT_LAYOUT"
   public const string MaxDepthVariable = "IDRAK_DOCUMENT_MAX_DEPTH"
   public const string MaxObjectsVariable = "IDRAK_DOCUMENT_MAX_OBJECTS"
@@ -1797,6 +1813,7 @@ public sealed record Idrak.Abstraction.Data.DocumentOptions : System.IEquatable<
   public long CacheBytes { get; init; }
   public long MaxObjects { get; init; }
   public long MaxStreamBytes { get; init; }
+  public string ColourProfile { get; init; }
   public string Layout { get; init; }
   public string ReadingOrder { get; init; }
   public string? Password { get; init; }
@@ -2564,6 +2581,15 @@ public interface Idrak.Abstraction.Data.IAugmentation
 public interface Idrak.Abstraction.Data.IAugmentationKind : Idrak.Abstraction.IKind
   public Idrak.Abstraction.Data.IAugmentation Create(Idrak.Abstraction.Data.AugmentationOptions options)
 
+public interface Idrak.Abstraction.Data.IColourProfile
+  public (default) void ToLight(System.ReadOnlySpan<byte> colours, System.Span<byte> light)
+  public bool IsLight { get; }
+  public int Components { get; }
+  public void ToLight(System.ReadOnlySpan<float> colours, System.Span<float> light)
+
+public interface Idrak.Abstraction.Data.IColourProfileReader : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Data.IColourProfile? Read(System.ReadOnlyMemory<byte> data)
+
 public interface Idrak.Abstraction.Data.IDocument : System.IDisposable
   public (default) Idrak.Abstraction.Data.DocumentFormTemplate? FormTemplate { get; }
   public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentDestination> Destinations { get; }
@@ -2883,6 +2909,7 @@ public sealed class Idrak.Abstraction.Data.ImageSamples
   public Idrak.Abstraction.Data.ImageSamples? Opacity { get; init; }
   public ImageSamples(int width, int height, int bits, System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>> planes)
   public System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>> Planes { get; }
+  public System.ReadOnlyMemory<byte> Profile { get; init; }
   public const string Cmyk = "cmyk"
   public const string Grey = "grey"
   public const string Indexed = "indexed"

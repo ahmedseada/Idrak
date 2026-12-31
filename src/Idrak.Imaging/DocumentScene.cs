@@ -2037,7 +2037,7 @@ internal sealed class ImageItem(GlyphOutline quad, bool whole, (int Left, int To
                 Tell("the mask of an image", mask?.Damage);
             }
 
-            return pixels is null && mask is null ? null : new DocumentImageSampler(pixels, mask, toUnit, context.Options.MaxSmoothMagnification, box.Left, box.Top, box.Right, box.Bottom);
+            return pixels is null && mask is null ? null : new DocumentImageSampler(pixels, mask, toUnit, image.Interpolate ? float.PositiveInfinity : context.Options.MaxSmoothMagnification, box.Left, box.Top, box.Right, box.Bottom);
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException)
         {

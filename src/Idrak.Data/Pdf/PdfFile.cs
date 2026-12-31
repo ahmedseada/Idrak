@@ -22,6 +22,7 @@ internal sealed class PdfFile : IDisposable
     private static List<(PdfFile File, int Number)>? t_reading;
 
     private readonly PdfCache _cache;
+    private readonly IColourProfileReader _profiles;
     private readonly Lock _repairGate = new();
     private volatile PdfXref _xref;
     private PdfSecurity? _security;
@@ -39,6 +40,7 @@ internal sealed class PdfFile : IDisposable
         MaxDepth = options.MaxDepth;
         _password = options.Password;
         _cache = new PdfCache(options.CacheBytes);
+        _profiles = ColourProfiles.Get(options.ColourProfile);                 // a name not registered fails here
         _xref = new PdfXref([], 0, PdfDictionary.Empty, [], 0, repaired: false);   // nothing listed while the cross-reference is read
     }
 
@@ -430,6 +432,52 @@ internal sealed class PdfFile : IDisposable
     /// <summary>The cache key of the font read from object <paramref name="number"/> (apart from objects' and object streams' keys).</summary>
     public static long FontKey(int number) => long.MinValue + number;
 
+    /// <summary>The cache key of the colour profile read from object <paramref name="number"/> (apart from the others').</summary>
+    public static long ProfileKey(int number) => long.MinValue / 2 + number;
+
+    /// <summary>The colour profile in the stream <paramref name="value"/> names, read once for the document's pages while the cache has room.</summary>
+    public PdfProfile Profile(PdfValue value)
+    {
+        if (Resolve(value).AsStream is not { } stream)
+        {
+            return Profile(default(ReadOnlyMemory<byte>)).Problem is null ? new PdfProfile(null, null) : new PdfProfile(null, "it is not in the file");
+        }
+
+        if (Part(ProfileKey(stream.Number)) is PdfProfile kept)
+        {
+            return kept;
+        }
+
+        PdfProfile read;
+        long bytes = 0;
+        try
+        {
+            using var data = Decode(stream);
+            read = Profile(data.Memory);
+            bytes = data.Length;
+        }
+        catch (InvalidDataException e) when (!PdfLimit.Is(e))
+        {
+            read = new PdfProfile(null, $"its data: {e.Message}");
+        }
+
+        KeepPart(ProfileKey(stream.Number), read, 4 * bytes + (1 << 14));      // about what its curves and tables take
+        return read;
+    }
+
+    /// <summary>The colour profile <paramref name="data"/> holds, by the reader the document was opened with.</summary>
+    public PdfProfile Profile(ReadOnlyMemory<byte> data)
+    {
+        try
+        {
+            return new PdfProfile(_profiles.Read(data), null);
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException)
+        {
+            return new PdfProfile(null, e.Message);
+        }
+    }
+
     /// <summary>A part read from the file and kept under <paramref name="key"/> (a font), or null.</summary>
     public object? Part(long key) => _cache.TryGet(key, out _, out object? kept) ? kept : null;
 
@@ -789,6 +837,9 @@ internal sealed class PdfObjectStream(int streamNumber, byte[] data, int[] numbe
         }
     }
 }
+
+/// <summary>A colour profile read (null when none is applied), or why it cannot be.</summary>
+internal sealed record PdfProfile(IColourProfile? Applied, string? Problem);
 
 /// <summary>
 /// The objects a document keeps parsed, and its decoded object streams, within a number of bytes (an estimate of each

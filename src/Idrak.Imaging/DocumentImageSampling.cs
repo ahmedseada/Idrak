@@ -12,8 +12,9 @@ namespace Idrak.Imaging;
 /// A document image's pixels as the surface's, through the map from the surface's pixels to the image's unit square. Each
 /// surface pixel is the mean of the image under it, every image pixel weighed by how much of it is there: a shrunk image
 /// loses no thin line and thickens none, and one at its own size is drawn as it is. An image magnified up to
-/// <see cref="DocumentDrawOptions.MaxSmoothMagnification"/> times is read between its pixels (the mean over one image
-/// pixel's width); past that its pixels are blocks, their edges where they fall. An image with a mask has its colours weighed
+/// <see cref="DocumentDrawOptions.MaxSmoothMagnification"/> times (or any number of times, when the document asks for it:
+/// <see cref="DocumentImage.Interpolate"/>) is read between its pixels (the mean over one image pixel's width); past that
+/// its pixels are blocks, their edges where they fall. An image with a mask has its colours weighed
 /// by the mask too, so what the mask hides does not bleed into what it shows. An upright image, and one at a quarter turn,
 /// is worked a row at a time, each row of the image read once for the surface's row it falls in; a turned one is worked
 /// pixel by pixel. The same values whatever the bands and the processor. Safe from several threads.

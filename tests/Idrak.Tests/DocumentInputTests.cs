@@ -638,7 +638,7 @@ internal abstract partial class DesktopTests
         {
             ("as", "both"), ("pages", "1-3,7"), ("dpi", "200"), ("colour", "grey"), ("format", "png"), ("fonts", "some/folder"), ("heading", "Page {page}"), ("max_pages", "12"), ("max_characters", "5000"),
             ("max_page_pixels", "1000000"), ("max_total_pixels", "9000000"), ("max_seconds", "30"), ("over_limit", "leave-out"), ("min_characters", "5"), ("max_unmapped", "0.25"), ("picture_share", "0.75"),
-            ("answer_tokens", "128"), ("max_context", "8192"), ("hidden_text", "off"), ("longest_side", "896"),
+            ("answer_tokens", "128"), ("max_context", "8192"), ("hidden_text", "off"), ("colour_profile", "none"), ("longest_side", "896"),
         })
         {
             options = DocumentInputSettings.With(options, key.Replace('_', '-').ToUpperInvariant(), value);

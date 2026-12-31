@@ -99,7 +99,8 @@ internal sealed class PdfMatte
 /// pixel's components together, or a codec's planes, a component each. Samples are mapped through tables made once from
 /// /Decode (one component of up to 8 bits straight to its pixels, a packed byte of 1, 2 or 4-bit samples at a time; a
 /// 16-bit sample on its own, as 65,536 entries a component would cost more than most such images), then into the colour
-/// space's grey or RGB. Rows the data does not hold are read as zeros (a damaged image shows what it has). Rounding
+/// space's grey or RGB; ink, and colours given through a profile, a row at a time (<see cref="DocumentInks"/>,
+/// <see cref="IColourProfile"/>). Rows the data does not hold are read as zeros (a damaged image shows what it has). Rounding
 /// follows the samples' reference: half to even, on the same arithmetic in the same order.
 /// </summary>
 internal sealed class PdfPixelConverter
@@ -125,6 +126,11 @@ internal sealed class PdfPixelConverter
     private readonly int _max;
     private readonly bool _identity;              // one 8-bit component whose samples are its pixels: the rows are copied
     private readonly bool _plainDecode;           // /Decode [0 1] for every component
+    private readonly IColourProfile? _profile;    // what the space's colours go through, or none
+    private readonly IDocumentInks? _inks;        // the same for ink without a profile
+    private readonly bool _shows;                 // whether there is either
+    private readonly bool _levels;                // 8-bit samples that are their components' levels: the rows go through it as they lie
+    private readonly byte[]? _shown;              // a grey profile's 256 levels as light, for the pixels a matte is taken back from first
 
     public PdfPixelConverter(PdfFile file, PdfImageInfo info, ReadOnlyMemory<byte> together, IReadOnlyList<ReadOnlyMemory<byte>>? apart, PdfPixelMode mode, int[]? key,
                              byte[]? palette, PdfMatte? matte)
@@ -133,7 +139,10 @@ internal sealed class PdfPixelConverter
         (_width, _height, _components, _bits, _colour) = (info.Width, info.Height, info.Components, info.Bits, info.Stencil ? PdfImageColour.Stencil : info.Space.Kind);
         _rowBytes = (int)(((long)_width * (apart is null ? _components : 1) * _bits + 7) / 8);
         _size = _width * info.Height;
-        (_decode, _max, _plainDecode) = (info.Decode, (1 << _bits) - 1, info.PlainDecode);
+        (_decode, _max, _plainDecode, _profile) = (info.Decode, (1 << _bits) - 1, info.PlainDecode, mode == PdfPixelMode.Pixels ? info.Profile : null);
+        _inks = mode == PdfPixelMode.Pixels && _colour == PdfImageColour.Cmyk && _profile is null ? DocumentInks.Current : null;
+        _shows = _profile is not null || _inks is not null;
+        _levels = _shows && _bits == 8 && _plainDecode;
 
         int channels = mode == PdfPixelMode.Pixels ? info.Channels : 1;
         Sixteen = mode == PdfPixelMode.Pixels && info.Sixteen;
@@ -168,6 +177,14 @@ internal sealed class PdfPixelConverter
         if (_components == 1 && !(matte is not null && _colour == PdfImageColour.Tint))
         {
             _single = Single(channels, values);
+            if (_profile is not null)
+            {
+                byte[] levels = matte is null ? _single[0] : [.. Enumerable.Range(0, 256).Select(v => (byte)v)], light = new byte[3 * levels.Length];
+                _profile.ToLight(levels, light);
+                byte[] shown = [.. Enumerable.Range(0, levels.Length).Select(v => light[3 * v])];
+                (_single[0], _shown) = matte is null ? (shown, null) : (_single[0], shown);
+            }
+
             _identity = _bits == 8 && channels == 1;
             for (int v = 0; _identity && v < values; v++)
             {
@@ -338,6 +355,12 @@ internal sealed class PdfPixelConverter
                     var bytes = Row(_together, y, ref padded);
                     if (!unpacked)
                     {
+                        if (_levels && gains.IsEmpty)
+                        {
+                            Light(bytes[..count], offset);
+                            continue;
+                        }
+
                         Convert(new Together8(bytes, _components), offset, gains, known);
                         continue;
                     }
@@ -465,6 +488,104 @@ internal sealed class PdfPixelConverter
                 double matte = _colour == PdfImageColour.Indexed ? _palette![(int)Math.Clamp(Math.Round(_matte!.Colour[0]), 0, _space.Highest) * Planes.Length + c] : _matte!.Colour[0] * 255;
                 TakeBack(into, gains, (float)matte);
             }
+
+            if (_shown is { } shown)
+            {
+                foreach (ref byte level in into)
+                {
+                    level = shown[level];
+                }
+            }
+        }
+    }
+
+    // A row's colours, a pixel's components together (as 8-bit levels, the matte taken back from them), into its light.
+    private void Light(ReadOnlySpan<byte> parts, int offset)
+    {
+        byte[] rented = ArrayPool<byte>.Shared.Rent(3 * _width);
+        try
+        {
+            var light = rented.AsSpan(0, 3 * _width);
+            if (_profile is { } profile)
+            {
+                profile.ToLight(parts, light);
+            }
+            else
+            {
+                _inks!.ToLight(parts, light);
+            }
+
+            Span<byte> red = Planes![0].AsSpan(offset, _width), green = Planes[1].AsSpan(offset, _width), blue = Planes[2].AsSpan(offset, _width);
+            for (int x = 0; x < red.Length; x++)
+            {
+                var pixel = light.Slice(3 * x, 3);
+                (red[x], green[x], blue[x]) = (pixel[0], pixel[1], pixel[2]);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    // A row of ink, or of colours with a profile, whose samples are not its levels as they lie: gathered, then shown.
+    private void Gathered<T>(T s, int offset, ReadOnlySpan<float> gains) where T : ISamples, allows ref struct
+    {
+        int components = _components;
+        byte[] rented = ArrayPool<byte>.Shared.Rent(components * _width);
+        try
+        {
+            var parts = rented.AsSpan(0, components * _width);
+            for (int c = 0; c < components; c++)
+            {
+                byte[]? table = _bits == 16 ? null : _bytes[c];
+                float matte = gains.IsEmpty ? 0 : (float)(_matte!.Colour[c] * 255);
+                for (int x = 0, at = c; at < parts.Length; x++, at += components)
+                {
+                    int v = s.At(x, c);
+                    byte level = table is null ? Level(c, v) : table[v];
+                    parts[at] = gains.IsEmpty || gains[x] == 1f ? level : TakeBack(level, gains[x], matte);
+                }
+            }
+
+            Light(parts, offset);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    // A 16-bit row, kept as values, through its profile.
+    private void WideLight(int offset)
+    {
+        int width = _width, components = _components;
+        float[] rented = ArrayPool<float>.Shared.Rent((components + 3) * width);
+        try
+        {
+            Span<float> parts = rented.AsSpan(0, components * width), light = rented.AsSpan(components * width, 3 * width);
+            for (int c = 0; c < components; c++)
+            {
+                var plane = Values.AsSpan(c * _size + offset, width);
+                for (int x = 0; x < width; x++)
+                {
+                    parts[components * x + c] = plane[x];
+                }
+            }
+
+            _profile!.ToLight(parts, light);
+            for (int c = 0; c < components; c++)
+            {
+                var plane = Values.AsSpan(c * _size + offset, width);
+                for (int x = 0; x < width; x++)
+                {
+                    plane[x] = light[3 * x + c];
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
         }
     }
 
@@ -548,6 +669,11 @@ internal sealed class PdfPixelConverter
                 }
             }
 
+            if (_profile is not null)
+            {
+                WideLight(offset);
+            }
+
             return;
         }
 
@@ -584,6 +710,9 @@ internal sealed class PdfPixelConverter
                 break;
             }
 
+            case PdfImageColour.Cmyk or PdfImageColour.Rgb when _shows:
+                Gathered(s, offset, gains);
+                break;
             case PdfImageColour.Rgb:   // of up to 8 bits: 16 are kept as values above
             {
                 byte[] t0 = _bytes[0], t1 = _bytes[1], t2 = _bytes[2];
@@ -599,32 +728,6 @@ internal sealed class PdfPixelConverter
                     TakeBack(first, gains, (float)(_matte!.Colour[0] * 255));
                     TakeBack(second, gains, (float)(_matte.Colour[1] * 255));
                     TakeBack(third, gains, (float)(_matte.Colour[2] * 255));
-                }
-
-                break;
-            }
-
-            case PdfImageColour.Cmyk:
-            {
-                Span<byte> ink = stackalloc byte[4], rgb = stackalloc byte[3];
-                for (int x = 0; x < width; x++)
-                {
-                    for (int c = 0; c < ink.Length; c++)
-                    {
-                        int v = s.At(x, c);
-                        ink[c] = wide ? Level(c, v) : _bytes[c][v];
-                    }
-
-                    if (!gains.IsEmpty && gains[x] != 1f)
-                    {
-                        for (int c = 0; c < ink.Length; c++)
-                        {
-                            ink[c] = TakeBack(ink[c], gains[x], (float)(_matte!.Colour[c] * 255));
-                        }
-                    }
-
-                    CmykToRgb(ink[0], ink[1], ink[2], ink[3], rgb);
-                    (first[x], second[x], third[x]) = (rgb[0], rgb[1], rgb[2]);
                 }
 
                 break;
@@ -687,21 +790,6 @@ internal sealed class PdfPixelConverter
 
                 break;
             }
-        }
-    }
-
-    /// <summary>Ink to light as the library's JPEG codec turns CMYK (Pillow's rule): (255 - K) - X (255 - K) / 255, rounded as its MULDIV255.</summary>
-    public static void CmykToRgb(int cyan, int magenta, int yellow, int black, Span<byte> rgb)
-    {
-        int light = 255 - black;
-        rgb[0] = (byte)Math.Clamp(light - MulDiv255(cyan, light), 0, 255);
-        rgb[1] = (byte)Math.Clamp(light - MulDiv255(magenta, light), 0, 255);
-        rgb[2] = (byte)Math.Clamp(light - MulDiv255(yellow, light), 0, 255);
-
-        static int MulDiv255(int a, int b)
-        {
-            int t = a * b + 128;
-            return ((t >> 8) + t) >> 8;
         }
     }
 

@@ -5,8 +5,8 @@ namespace Idrak.Data.Pdf;
 
 /// <summary>
 /// A colour given in a colour space (ISO 32000-2, 8.6) as light, by the rules images are decoded with (D4): grey and RGB
-/// as they are (8 bits rounded half to even), the calibrated and ICC-based spaces by their component count (profiles not
-/// applied), CMYK through 8 bits and the ink conversion in use (<see cref="DocumentInks.Current"/>), Lab through XYZ (D65)
+/// as they are (8 bits rounded half to even), the calibrated spaces by their component count, CMYK through 8 bits and the
+/// ink conversion in use (<see cref="DocumentInks.Current"/>), an ICC-based space's through 8 bits and its profile, Lab through XYZ (D65)
 /// into sRGB, an index through its table and base, Separation and DeviceN through their tint transform into the alternate
 /// space.
 /// </summary>
@@ -15,6 +15,18 @@ internal static class PdfColours
     /// <summary>The colour of <paramref name="components"/> (as the space takes them) as 8-bit red, green and blue (grey repeated).</summary>
     public static void ToBytes(PdfFile file, PdfColourSpace space, ReadOnlySpan<double> components, Span<byte> rgb, int depth = 0)
     {
+        if (space.Profile is not null)
+        {
+            Span<byte> parts = stackalloc byte[4];
+            for (int c = 0; c < space.Components; c++)
+            {
+                parts[c] = Level(At(components, c));
+            }
+
+            ToLight(space, parts[..space.Components], rgb);
+            return;
+        }
+
         switch (space.Kind)
         {
             case PdfImageColour.Grey:
@@ -68,12 +80,40 @@ internal static class PdfColours
     }
 
     /// <summary>
+    /// Colours of a grey, RGB or CMYK space, or an ICC-based one, given in 8-bit <paramref name="parts"/> one after another,
+    /// as red, green and blue: by its profile, the ink conversion in use, or as they are (a grey repeated).
+    /// </summary>
+    public static void ToLight(PdfColourSpace space, ReadOnlySpan<byte> parts, Span<byte> light)
+    {
+        if (space.Profile is { } profile)
+        {
+            profile.ToLight(parts, light);
+        }
+        else if (space.Kind == PdfImageColour.Cmyk)
+        {
+            DocumentInks.Current.ToLight(parts, light);
+        }
+        else if (space.Kind == PdfImageColour.Rgb)
+        {
+            parts.CopyTo(light);
+        }
+        else
+        {
+            for (int i = 0; i < parts.Length; i++)
+            {
+                light.Slice(3 * i, 3).Fill(parts[i]);
+            }
+        }
+    }
+
+    /// <summary>
     /// The colour as a <see cref="DocumentColour"/> at opacity <paramref name="alpha"/>: a grey, RGB or CMYK space's
-    /// components as given (clamped to 0-1), any other space by its light (<see cref="ToBytes"/>) as RGB.
+    /// components as given (clamped to 0-1), any other space (and one whose profile is applied) by its light
+    /// (<see cref="ToBytes"/>) as RGB, a grey profile's as grey.
     /// </summary>
     public static DocumentColour ToColour(PdfFile file, PdfColourSpace space, ReadOnlySpan<double> components, float alpha)
     {
-        var colour = space.Kind switch
+        var colour = space.Profile is not null ? Light(file, space, components) : space.Kind switch
         {
             PdfImageColour.Grey => DocumentColour.Grey(Unit(At(components, 0))),
             PdfImageColour.Rgb => DocumentColour.Rgb(Unit(At(components, 0)), Unit(At(components, 1)), Unit(At(components, 2))),
@@ -104,7 +144,7 @@ internal static class PdfColours
             rgb.Clear();   // a damaged table: black, as an unknown space is
         }
 
-        return DocumentColour.Rgb(rgb[0] / 255f, rgb[1] / 255f, rgb[2] / 255f);
+        return space.Kind == PdfImageColour.Grey ? DocumentColour.Grey(rgb[0] / 255f) : DocumentColour.Rgb(rgb[0] / 255f, rgb[1] / 255f, rgb[2] / 255f);
     }
 
     private static double At(ReadOnlySpan<double> components, int i) => i < components.Length && double.IsFinite(components[i]) ? components[i] : 0;

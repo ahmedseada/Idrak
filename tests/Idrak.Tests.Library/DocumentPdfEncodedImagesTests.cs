@@ -200,7 +200,7 @@ internal abstract partial class Tests
         using (var document = PdfEncodedDocument(images, "encoded.pdf"))
         {
             var page = document.ReadPage(0, DocumentParts.Images);
-            Check(page.Images.Count == images.Count && page.Issues.Count == 0, $"{page.Images.Count} of {images.Count} images, issues {string.Join("; ", page.Issues.Select(i => i.Detail))}");
+            Check(page.Images.Count == images.Count && page.Issues.All(i => i.Kind == DocumentIssue.ColourProfile), $"{page.Images.Count} of {images.Count} images, issues {string.Join("; ", page.Issues.Select(i => i.Detail))}");
             var wrong = new List<string>();
             for (int i = 0; i < what.Count; i++)
             {

@@ -9,9 +9,9 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] DocumentInksGroup =
     [
-        ("documents inks: press and plain are registered; no ink is white exactly, more of an ink is never lighter, full inks and greys are what viewers show (cyan a sky blue, black a very dark grey), 8-bit rows are the same light rounded", DocumentInksLight),
+        ("documents inks: press and plain are registered; no ink is white exactly, more of an ink is never lighter, full inks and greys are what viewers show (cyan a sky blue, black a very dark grey), 8-bit rows of any length are the same light rounded, nothing written past them", DocumentInksLight),
         ("documents inks: the way in use is a setting: a colour's light follows it, an unknown name says what is registered, an app's own takes a library name's place and falls back when it fails", DocumentInksChosen),
-        ("documents inks: a pdf page's ink colours (a fill, a spot colour whose alternate is ink, a shading) are drawn by the way in use", DocumentInksDrawn),
+        ("documents inks: a pdf page's ink colours (a fill, a spot colour whose alternate is ink, a shading) and its ink images beside them (raw, of 16 bits, turned over, indexed) are drawn by the way in use, alike", DocumentInksDrawn),
     ];
 
     // With `name` as the way inks are shown while `run` runs.
@@ -119,6 +119,47 @@ internal abstract partial class Tests
             failures.Add($"plain: 51 0 255 100 is {string.Join(" ", plain)}, expected 124 155 0");
         }
 
+        // Rows of any length, some of their colours like the one or the two before them.
+        var picks = new Random(3);
+        for (int colours = 0; colours < 40; colours++)
+        {
+            var row = new byte[4 * colours];
+            for (int i = 0; i < colours; i++)
+            {
+                int like = i >= 2 ? picks.Next(4) : 2;
+                if (like < 2)
+                {
+                    row.AsSpan(4 * (i - 1 - like), 4).CopyTo(row.AsSpan(4 * i));
+                }
+                else
+                {
+                    picks.NextBytes(row.AsSpan(4 * i, 4));
+                }
+            }
+
+            foreach (string name in DocumentInks.Names)
+            {
+                var light = new byte[3 * colours + 11];
+                light.AsSpan().Fill(77);
+                DocumentInks.Get(name).ToLight(row, light);
+                var alone = new byte[3];
+                for (int i = 0; i < colours; i++)
+                {
+                    DocumentInks.Get(name).ToLight(row.AsSpan(4 * i, 4), alone);
+                    if (!light.AsSpan(3 * i, 3).SequenceEqual(alone))
+                    {
+                        failures.Add($"{name}: colour {i} of {colours} is {string.Join(" ", light[(3 * i)..(3 * i + 3)])}, alone {string.Join(" ", alone)}");
+                        break;
+                    }
+                }
+
+                if (light.AsSpan(3 * colours).ContainsAnyExcept((byte)77))
+                {
+                    failures.Add($"{name}: a row of {colours} colours writes past its light");
+                }
+            }
+        }
+
         Check(failures.Count == 0, string.Join("; \n", failures));
     }
 
@@ -189,12 +230,16 @@ internal abstract partial class Tests
     private static void DocumentInksDrawn(Device device)
     {
         CpuOnly(device);
-        const string Content = "0.2 0.8 0 0.1 k 0 0 20 20 re f /Spot cs 1 scn 20 0 20 20 re f q 40 0 20 20 re W n /Even sh Q";
+        const string Content = "0.2 0.8 0 0.1 k 0 0 20 20 re f /Spot cs 1 scn 20 0 20 20 re f q 40 0 20 20 re W n /Even sh Q "
+            + "q 20 0 0 20 60 0 cm /Raw Do Q q 20 0 0 20 80 0 cm /Deep Do Q q 20 0 0 20 100 0 cm /Turned Do Q q 20 0 0 20 120 0 cm /Listed Do Q";
+        static string Image(string space, int bits, string more, byte[] one) =>
+            PdfHandMadeStream($"/Type /XObject /Subtype /Image /Width 3 /Height 3 /ColorSpace {space} /BitsPerComponent {bits} {more}", [.. Enumerable.Repeat(one, 9).SelectMany(b => b)]);
         byte[] file = PdfHandMadeFile([
             "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 20] /Contents 4 0 R /Resources << /ColorSpace << /Spot [/Separation /Plum /DeviceCMYK << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [0.2 0.8 0 0.1] >>] >> "
-            + "/Shading << /Even << /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [40 0 60 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0.2 0.8 0 0.1] /C1 [0.2 0.8 0 0.1] >> >> >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 140 20] /Contents 4 0 R /Resources << /ColorSpace << /Spot [/Separation /Plum /DeviceCMYK << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [0.2 0.8 0 0.1] >>] >> "
+            + "/Shading << /Even << /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [40 0 60 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0.2 0.8 0 0.1] /C1 [0.2 0.8 0 0.1] >> >> >> /XObject << /Raw 5 0 R /Deep 6 0 R /Turned 7 0 R /Listed 8 0 R >> >> >>",
             $"<< /Length {Content.Length} >>\nstream\n{Content}\nendstream",
+            Image("/DeviceCMYK", 8, "", [51, 204, 0, 26]), Image("/DeviceCMYK", 16, "", [51, 51, 204, 204, 0, 0, 25, 154]), Image("/DeviceCMYK", 8, "/Decode [1 0 1 0 1 0 1 0]", [204, 51, 255, 229]), Image("[/Indexed /DeviceCMYK 1 <0000000033CC001A>]", 8, "", [1]),
         ]);
         foreach (string name in DocumentInks.Names)
         {
@@ -205,9 +250,9 @@ internal abstract partial class Tests
                 byte[] pixels = PdfInterleaved(drawing.Image);
                 var expected = new float[3];
                 DocumentInks.Get(name).ToLight([0.2f, 0.8f, 0f, 0.1f], expected);
-                foreach (var (what, x) in new[] { ("the fill", 10), ("the spot colour", 30), ("the shading", 50) })
+                foreach (var (what, x) in new[] { ("the fill", 10), ("the spot colour", 30), ("the shading", 50), ("a raw image", 70), ("an image of 16 bits", 90), ("an image turned over", 110), ("an indexed image", 130) })
                 {
-                    var at = pixels.AsSpan(3 * (10 * 60 + x), 3);
+                    var at = pixels.AsSpan(3 * (10 * 140 + x), 3);
                     Check(Math.Abs(at[0] - 255f * expected[0]) <= 1f && Math.Abs(at[1] - 255f * expected[1]) <= 1f && Math.Abs(at[2] - 255f * expected[2]) <= 1f,
                         $"{name}: {what} is {at[0]} {at[1]} {at[2]}, expected {string.Join(" ", expected.Select(v => MathF.Round(255f * v)))}; issues {string.Join("; ", drawing.Issues.Select(i => i.Detail))}");
                 }

@@ -589,6 +589,9 @@ public sealed class DocumentImage
     /// <summary>For an image that is a stencil (an image mask): the colour it paints where its <see cref="Mask"/> covers; null for an image of its own colours.</summary>
     public DocumentColour? Stencil { get; init; }
 
+    /// <summary>Whether the document asks for it to be drawn smoothly, read between its pixels, however much it is magnified (a PDF's /Interpolate).</summary>
+    public bool Interpolate { get; init; }
+
     /// <summary>How it is composed with what is under it (<see cref="DocumentBlend.Normal"/>).</summary>
     public DocumentBlend Blend { get; init; }
 
@@ -692,7 +695,7 @@ public sealed record DocumentText(IReadOnlyList<DocumentLine> Lines, string Text
 /// Something on a page that could not be read or drawn as it is, counted, so an app knows what to do with the page (send
 /// it to OCR, supply a font).
 /// </summary>
-/// <param name="Kind">What happened: <see cref="UnmappedGlyphs"/>, <see cref="ImageEncoding"/>, <see cref="DamagedStream"/>, <see cref="MissingFont"/>, <see cref="SubstitutedFont"/>, <see cref="NotDrawn"/>, <see cref="NotSupported"/>, <see cref="WrongPassword"/> or a format's own.</param>
+/// <param name="Kind">What happened: <see cref="UnmappedGlyphs"/>, <see cref="ImageEncoding"/>, <see cref="DamagedStream"/>, <see cref="MissingFont"/>, <see cref="SubstitutedFont"/>, <see cref="NotDrawn"/>, <see cref="NotSupported"/>, <see cref="ColourProfile"/>, <see cref="WrongPassword"/> or a format's own.</param>
 /// <param name="Detail">What and where, for a person.</param>
 /// <param name="Count">How many times.</param>
 public readonly record struct DocumentIssue(string Kind, string Detail, int Count = 1)
@@ -720,6 +723,9 @@ public readonly record struct DocumentIssue(string Kind, string Detail, int Coun
 
     /// <summary>A feature of the document the format does not read (named in the detail).</summary>
     public const string NotSupported = "not-supported";
+
+    /// <summary>Colours whose profile could not be used, read as another space's (both named in the detail; see <see cref="DocumentOptions.ColourProfile"/>).</summary>
+    public const string ColourProfile = "colour-profile";
 
     /// <summary>
     /// The password given (<see cref="DocumentOptions.Password"/>) is not one of the document's: it opened without it, as

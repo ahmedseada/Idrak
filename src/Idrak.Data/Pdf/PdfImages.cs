@@ -41,8 +41,8 @@ internal enum PdfImageColour : byte
 
 /// <summary>
 /// A colour space as an image uses it (ISO 32000-2, 8.6): its kind, its components, and for an indexed space its base,
-/// highest index and table, for Lab its white point and ranges. Profiles and calibrations are not applied: ICC-based and
-/// calibrated spaces are read by their component count.
+/// highest index and table, for Lab its white point and ranges. An ICC-based space's colours go through its profile
+/// (<see cref="Profile"/>); calibrations are not applied: a calibrated space is read by its component count.
 /// </summary>
 internal sealed class PdfColourSpace
 {
@@ -64,6 +64,18 @@ internal sealed class PdfColourSpace
 
     /// <summary>A Separation's or DeviceN's tint transform (its components to the alternate space's).</summary>
     public PdfFunction? Function { get; init; }
+
+    /// <summary>What an ICC-based space's grey, RGB or ink means as light; null where its colours are read as the kind says (a profile whose colours are light already, or none applied).</summary>
+    public IColourProfile? Profile { get; init; }
+
+    private readonly string? _note;
+
+    /// <summary>What of it (or of the space under it) could not be read, and how its colours are read instead; null when nothing.</summary>
+    public string? Note
+    {
+        get => _note ?? Base?.Note;
+        init => _note = value;
+    }
 
     private byte[]? _table;
 
@@ -154,19 +166,7 @@ internal sealed class PdfColourSpace
 
         if (family.Is("ICCBased"u8))
         {
-            var profile = array.Count > 1 ? file.Dictionary(array[1]) : null;
-            if (profile is not null && file.Resolve(profile["N"u8]).TryInteger(out long n))
-            {
-                return n switch
-                {
-                    1 => new PdfColourSpace { Kind = PdfImageColour.Grey, Components = 1, Name = "ICCBased" },
-                    3 => new PdfColourSpace { Kind = PdfImageColour.Rgb, Components = 3, Name = "ICCBased" },
-                    4 => new PdfColourSpace { Kind = PdfImageColour.Cmyk, Components = 4, Name = "ICCBased" },
-                    _ => Damaged($"an ICC profile of {n} components"),
-                };
-            }
-
-            return profile is not null && profile.Contains("Alternate"u8) ? Read(file, profile["Alternate"u8], resources, depth + 1) : Damaged("an ICCBased space without /N");
+            return Profiled(file, array.Count > 1 ? array[1] : PdfValue.Null, resources, depth);
         }
 
         if (family.Is("CalGray"u8))
@@ -234,6 +234,54 @@ internal sealed class PdfColourSpace
 
         return family.Is("Pattern"u8) ? Later(family.ToString()) : Damaged($"the colour space /{family}");
     }
+
+    // [/ICCBased profile]: the profile's colours where it can be read and has the /N components the space says; else the
+    // space its /Alternate names, when that has as many, or the device's of as many, with a note of why.
+    private static PdfColourSpace Profiled(PdfFile file, PdfValue value, PdfDictionary? resources, int depth)
+    {
+        var dictionary = file.Dictionary(value);
+        long n = dictionary is not null && file.Resolve(dictionary["N"u8]).TryInteger(out long given) ? given : 0;
+        var read = dictionary is null ? null : file.Profile(value);
+        string? problem = read?.Problem;
+        if (read?.Applied is { } applied)
+        {
+            if (n == 0 || n == applied.Components)
+            {
+                return Of(applied);
+            }
+
+            problem = string.Create(CultureInfo.InvariantCulture, $"it is of {applied.Components} components, the space of {n}");
+        }
+
+        PdfColourSpace? instead = null;
+        if (dictionary is not null && dictionary.Contains("Alternate"u8))
+        {
+            var alternate = Read(file, dictionary["Alternate"u8], resources, depth + 1);
+            instead = alternate.Kind is PdfImageColour.Grey or PdfImageColour.Rgb or PdfImageColour.Cmyk or PdfImageColour.Lab && (n == 0 || n == alternate.Components) ? alternate : null;
+        }
+
+        instead ??= n switch { 1 => Grey, 3 => Rgb, 4 => Cmyk, _ => null };
+        return instead is null ? Damaged(n == 0 ? "an ICCBased space without /N" : $"an ICC profile of {n} components")
+            : new PdfColourSpace
+            {
+                Kind = instead.Kind, Components = instead.Components, Name = "ICCBased", White = instead.White, Range = instead.Range, Profile = instead.Profile,
+                Note = problem is null ? instead.Note : $"its ICC profile cannot be used ({problem}): its colours are read as {instead.Name}",
+            };
+    }
+
+    /// <summary>The space of <paramref name="profile"/>'s colours.</summary>
+    /// <exception cref="InvalidDataException">They are not of one, three or four components (a reader's mistake).</exception>
+    public static PdfColourSpace Of(IColourProfile profile) => new()
+    {
+        Kind = profile.Components switch
+        {
+            1 => PdfImageColour.Grey,
+            3 => PdfImageColour.Rgb,
+            4 => PdfImageColour.Cmyk,
+            _ => throw new InvalidDataException($"a colour profile of {profile.Components} components"),
+        },
+        Components = profile.Components, Name = "ICCBased", Profile = profile.IsLight ? null : profile,
+    };
 
     // [/Separation name alternate tintTransform] or [/DeviceN names alternate tintTransform attributes]: one component a
     // colourant, through the transform into the alternate space (a device, ICC-based, calibrated, Lab or indexed one).
@@ -357,6 +405,15 @@ internal sealed record PdfImageInfo
 
     public bool Stencil { get; init; }
 
+    /// <summary>Whether it is another image's soft mask: its samples say how much shows, not a colour, so no profile is applied to them.</summary>
+    public bool IsMask { get; init; }
+
+    /// <summary>What its samples go through to be light, or null (see <see cref="PdfColourSpace.Profile"/>).</summary>
+    public IColourProfile? Profile => IsMask || Stencil ? null : Space.Profile;
+
+    /// <summary>/Interpolate: drawn smoothly however much it is magnified.</summary>
+    public bool Interpolate { get; init; }
+
     /// <summary>Two numbers a component: what sample 0 and the largest sample stand for.</summary>
     public double[] Decode { get; init; } = [];
 
@@ -463,6 +520,7 @@ internal sealed record PdfImageInfo
         return new PdfImageInfo
         {
             Width = (int)width, Height = (int)height, Bits = bits, Encoding = encoding, Space = space, SpaceWritten = dictionary.Contains("ColorSpace"u8), Stencil = stencil,
+            Interpolate = file.Resolve(dictionary["Interpolate"u8]).AsBoolean,
             Written = written, Decode = Ranges(space, stencil, Math.Max(bits, 1), written), OpacityInData = opacity,
             SoftMask = dictionary["SMask"u8], Mask = dictionary["Mask"u8], Problem = problem, NotSupported = notSupported,
         };
@@ -490,10 +548,11 @@ internal sealed record PdfImageInfo
     /// <summary>
     /// This image of the samples a codec read from its data: their bits, and the dictionary's colour space where it takes
     /// as many components, else the one they are by themselves (one grey, three RGB, four inks), which
-    /// <paramref name="damage"/> is told when the dictionary names another.
+    /// <paramref name="damage"/> is told when the dictionary names another; where the dictionary names none, the one of the
+    /// profile the data holds.
     /// </summary>
     /// <exception cref="InvalidDataException">An image mask of several components.</exception>
-    public PdfImageInfo Of(ImageSamples samples, ref string? damage)
+    public PdfImageInfo Of(PdfFile file, ImageSamples samples, ref string? damage)
     {
         int planes = samples.Planes.Count;
         if (Stencil)
@@ -511,6 +570,19 @@ internal sealed record PdfImageInfo
             {
                 string told = string.Create(CultureInfo.InvariantCulture, $"its data holds {planes} components, its colour space {Space.Name} takes {Space.Components}: read as {space.Name}");
                 damage = damage is null ? told : $"{damage}; {told}";
+            }
+            else if (!SpaceWritten && !samples.Profile.IsEmpty)
+            {
+                var (profile, problem) = file.Profile(samples.Profile);
+                if (profile is not null && profile.Components == planes)
+                {
+                    space = PdfColourSpace.Of(profile);
+                }
+                else if (profile is not null || problem is not null)
+                {
+                    string told = $"the ICC profile its data holds cannot be used ({problem ?? string.Create(CultureInfo.InvariantCulture, $"it is of {profile!.Components} components, the data of {planes}")}): read as {space.Name}";
+                    damage = damage is null ? told : $"{damage}; {told}";
+                }
             }
         }
 
@@ -553,9 +625,10 @@ internal sealed record PdfImageInfo
 /// each read when asked, bounded by <see cref="DocumentOptions.MaxStreamBytes"/>. Its samples come raw (1 to 16 bits, rows
 /// padded to whole bytes) or from the image codec registered by its encoding's name (JPEG, JPEG 2000, CCITT fax, JBIG2,
 /// through <see cref="IImageCodec.DecodeSamples"/>), and mean the same either way: what the dictionary's /ColorSpace and
-/// /Decode say (<see cref="PdfPixelConverter"/>). Grey and RGB (and the calibrated and ICC-based spaces by their component
-/// count) become 8-bit planes, or values at 16 bits; CMYK turns to RGB as the library's JPEG codec turns ink into light
-/// ((255 - K) - X (255 - K) / 255); indexed colours go through their table, Separation and DeviceN through their tint
+/// /Decode say (<see cref="PdfPixelConverter"/>). Grey and RGB (and the calibrated spaces by their component count) become
+/// 8-bit planes, or values at 16 bits; CMYK turns to RGB by the ink conversion in use (<see cref="DocumentInks.Current"/>);
+/// an ICC-based space's colours go through its profile, as those of a JPEG 2000 file that brings its own and has no
+/// /ColorSpace; indexed colours go through their table, Separation and DeviceN through their tint
 /// transform; Lab through XYZ (its white point scaled to D65) into sRGB; an image mask is grey (0 where it paints, 255
 /// where it does not). Colours a soft mask says were blended with its /Matte are taken back first. A codec that reads whole
 /// files only (it gives no samples) gives its own pixels, used as samples when they are as many as the space's components.
@@ -631,7 +704,7 @@ internal sealed class PdfImage
             Box = finite ? new DocumentBox((float)minX, (float)minY, (float)(maxX - minX), (float)(maxY - minY)) : DocumentBox.Empty,
             Matrix = finite ? new DocumentMatrix((float)m.A, (float)m.B, (float)m.C, (float)m.D, (float)m.E, (float)m.F) : null,
             Order = order,
-            Clip = style.Clip, Alpha = style.Alpha, Stencil = Info.Stencil ? style.Colour : null, Blend = style.Blend, Group = style.Group, SoftMask = style.SoftMask,
+            Clip = style.Clip, Alpha = style.Alpha, Stencil = Info.Stencil ? style.Colour : null, Interpolate = Info.Interpolate, Blend = style.Blend, Group = style.Group, SoftMask = style.SoftMask,
         };
     }
 
@@ -721,7 +794,7 @@ internal sealed class PdfImage
     {
         string where = $"{_where}'s soft mask (object {soft.Number})";
         var image = FromStream(_file, soft, null, where, stencil: false, out string? skipped) ?? throw new InvalidDataException($"{where}: {skipped}");
-        var grey = image.Decode();
+        var grey = new PdfImage(_file, image.Info with { IsMask = true }, soft, null, [], where).Decode();
         return grey.Channels == 1 ? grey : new ImageData(grey.Resize(1, grey.Height, grey.Width), 1, grey.Height, grey.Width) { Damage = grey.Damage };
     }
 
@@ -873,7 +946,7 @@ internal sealed class PdfImage
     // A codec's planes as the image's own when they are its levels already (8-bit grey or RGB, the default /Decode), else null.
     private static byte[][]? AsTheyAre(PdfImageInfo info, IReadOnlyList<ReadOnlyMemory<byte>> apart)
     {
-        if (info.Bits != 8 || info.Stencil || info.Space.Kind is not (PdfImageColour.Grey or PdfImageColour.Rgb) || !info.PlainDecode)
+        if (info.Bits != 8 || info.Stencil || info.Space.Kind is not (PdfImageColour.Grey or PdfImageColour.Rgb) || info.Profile is not null || !info.PlainDecode)
         {
             return null;
         }
@@ -909,6 +982,18 @@ internal sealed class PdfImage
         }
 
         byte[] palette = new byte[count * channels];
+        if (baseSpace.Kind is PdfImageColour.Grey or PdfImageColour.Rgb or PdfImageColour.Cmyk)
+        {
+            byte[] light = new byte[3 * count];
+            PdfColours.ToLight(baseSpace, table, light);
+            for (int i = 0; i < palette.Length; i++)
+            {
+                palette[i] = light[channels == 1 ? 3 * i : i];
+            }
+
+            return palette;
+        }
+
         Span<double> tint = stackalloc double[32];
         Span<byte> rgb = stackalloc byte[3];
         for (int i = 0; i < count; i++)
@@ -917,12 +1002,6 @@ internal sealed class PdfImage
             var colour = palette.AsSpan(i * channels, channels);
             switch (baseSpace.Kind)
             {
-                case PdfImageColour.Grey or PdfImageColour.Rgb:
-                    entry.CopyTo(colour);
-                    break;
-                case PdfImageColour.Cmyk:
-                    PdfPixelConverter.CmykToRgb(entry[0], entry[1], entry[2], entry[3], colour);
-                    break;
                 case PdfImageColour.Lab:
                     PdfPixelConverter.LabToRgb(entry[0] * 100.0 / 255,
                         baseSpace.Range[0] + entry[1] * (baseSpace.Range[1] - baseSpace.Range[0]) / 255,
@@ -998,7 +1077,7 @@ internal sealed class PdfImage
             // Pixels in colours the codec made: the image's own, unless they are its space's components one for one and
             // something is still to be made of them.
             if (mode == PdfPixelMode.Pixels && (whole.Channels != Info.Components || Info.Space.Problem is not null
-                                                || Info.Space.Kind is (PdfImageColour.Grey or PdfImageColour.Rgb) && Info.PlainDecode && !Blended(Info, out _, out _)))
+                                                || Info.Space.Kind is (PdfImageColour.Grey or PdfImageColour.Rgb) && Info.Profile is null && Info.PlainDecode && !Blended(Info, out _, out _)))
             {
                 return whole;
             }
@@ -1018,7 +1097,7 @@ internal sealed class PdfImage
             KeepMask(Make(grey, default, opacity.Planes, PdfPixelMode.Pixels, null, null)!);
         }
 
-        var info = Info.Of(samples, ref damage);
+        var info = Info.Of(_file, samples, ref damage);
         return Make(info, default, samples.Planes, mode, key, damage);
     }
 
@@ -1225,6 +1304,11 @@ internal sealed class PdfPageImages(PdfFile file, int page, PdfIssues issues)
         }
 
         var info = image.Info;
+        if (info.Space.Note is { } note)
+        {
+            issues.Add(DocumentIssue.ColourProfile, $"page {page}: the image {label}: {note}");
+        }
+
         if (info.Problem is { } problem)
         {
             if (info.NotSupported)

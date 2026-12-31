@@ -89,21 +89,21 @@ internal abstract partial class Tests
         CpuOnly(device);
         string[] variables =
         [
-            DocumentOptions.LayoutVariable, DocumentOptions.ReadingOrderVariable, DocumentOptions.MaxStreamBytesVariable, DocumentOptions.CacheBytesVariable,
+            DocumentOptions.LayoutVariable, DocumentOptions.ReadingOrderVariable, DocumentOptions.ColourProfileVariable, DocumentOptions.MaxStreamBytesVariable, DocumentOptions.CacheBytesVariable,
             DocumentWriteOptions.ImageEncodingVariable, DocumentWriteOptions.JpegQualityVariable, DocumentWriteOptions.EmbedFontsVariable, DocumentWriteOptions.SaveModeVariable,
             DocumentDrawOptions.DpiVariable, DocumentDrawOptions.FontsVariable, SignatureCheckOptions.OnlineVariable, FontWriteOptions.CurveToleranceVariable,
             SignatureCheckOptions.MinimumRsaKeyBitsVariable, SignatureCheckOptions.MaxChainLengthVariable, SignatureCheckOptions.InitialPoliciesVariable,
             SignatureCheckOptions.RequireExplicitPolicyVariable, SignatureCheckOptions.InhibitPolicyMappingVariable, SignatureCheckOptions.InhibitAnyPolicyVariable,
             SignatureCheckOptions.FreshnessGraceVariable, SignatureCheckOptions.MaxNameConstraintChecksVariable,
         ];
-        Check(variables.All(v => v.StartsWith("IDRAK_DOCUMENT_", StringComparison.Ordinal) || v == "IDRAK_FONT_CURVE_TOLERANCE") && variables.Distinct().Count() == 20, "the twenty variables");
+        Check(variables.All(v => v.StartsWith("IDRAK_DOCUMENT_", StringComparison.Ordinal) || v == "IDRAK_FONT_CURVE_TOLERANCE") && variables.Distinct().Count() == 21, "the twenty-one variables");
 
         // Unset: the defaults, the size limits measured from the free memory.
         WithEnvironment(variables.ToDictionary(v => v, _ => (string?)null), () =>
         {
             var options = new DocumentOptions();
             long total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-            Check(options.Layout == DocumentTextLayouts.Lines && options.ReadingOrder == ReadingOrders.Bidi && options.IncludeHidden && options.Direction == DocumentTextDirection.Auto
+            Check(options.Layout == DocumentTextLayouts.Lines && options.ReadingOrder == ReadingOrders.Bidi && options.ColourProfile == ColourProfiles.Icc && options.IncludeHidden && options.Direction == DocumentTextDirection.Auto
                   && options.Password is null && options.MaxDepth == 64 && options.WordGap == 0.2f && options.LineTolerance == 0.5f, $"the defaults: {options}");
             Check(options.MaxStreamBytes > 0 && options.MaxStreamBytes <= Array.MaxLength && options.MaxStreamBytes <= Math.Max(1L << 20, total)
                   && options.CacheBytes > 0 && options.CacheBytes <= Math.Max(1L << 20, total) && options.MaxObjects > 0,
@@ -127,7 +127,7 @@ internal abstract partial class Tests
         string fonts = Path.Combine(Path.GetTempPath(), "fonts for documents");
         WithEnvironment(new Dictionary<string, string?>
         {
-            [DocumentOptions.LayoutVariable] = "content", [DocumentOptions.ReadingOrderVariable] = "runs", [DocumentOptions.MaxStreamBytesVariable] = "256m",
+            [DocumentOptions.LayoutVariable] = "content", [DocumentOptions.ReadingOrderVariable] = "runs", [DocumentOptions.ColourProfileVariable] = "none", [DocumentOptions.MaxStreamBytesVariable] = "256m",
             [DocumentOptions.CacheBytesVariable] = "1GiB", [DocumentWriteOptions.ImageEncodingVariable] = "Jpeg", [DocumentWriteOptions.JpegQualityVariable] = "75",
             [DocumentWriteOptions.EmbedFontsVariable] = "whole", [DocumentWriteOptions.SaveModeVariable] = "rewrite", [DocumentDrawOptions.DpiVariable] = "300",
             [DocumentDrawOptions.FontsVariable] = fonts, [SignatureCheckOptions.OnlineVariable] = "on", [FontWriteOptions.CurveToleranceVariable] = "0.25",
@@ -138,7 +138,7 @@ internal abstract partial class Tests
         }, () =>
         {
             var options = new DocumentOptions();
-            Check(options.Layout == "content" && options.ReadingOrder == "runs" && options.MaxStreamBytes == 256L << 20 && options.CacheBytes == 1L << 30, $"read: {options}");
+            Check(options.Layout == "content" && options.ReadingOrder == "runs" && options.ColourProfile == ColourProfiles.None && options.MaxStreamBytes == 256L << 20 && options.CacheBytes == 1L << 30, $"read: {options}");
             var write = new DocumentWriteOptions();
             Check(write.ImageEncoding == DocumentImageEncoding.Jpeg && write.JpegQuality == 75 && write.EmbedFonts == DocumentFontEmbedding.Whole && write.SaveMode == DocumentSaveMode.Rewrite,
                 $"read: {write}");

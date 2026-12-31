@@ -103,6 +103,9 @@ public sealed record DocumentOptions
     /// <summary>The variable that names the reading order (<see cref="ReadingOrder"/>): "IDRAK_DOCUMENT_READING_ORDER".</summary>
     public const string ReadingOrderVariable = "IDRAK_DOCUMENT_READING_ORDER";
 
+    /// <summary>The variable that names what reads colour profiles (<see cref="ColourProfile"/>): "IDRAK_DOCUMENT_COLOUR_PROFILE".</summary>
+    public const string ColourProfileVariable = "IDRAK_DOCUMENT_COLOUR_PROFILE";
+
     /// <summary>The variable that sets <see cref="MaxStreamBytes"/> (bytes, or with k, m or g): "IDRAK_DOCUMENT_MAX_STREAM_BYTES".</summary>
     public const string MaxStreamBytesVariable = "IDRAK_DOCUMENT_MAX_STREAM_BYTES";
 
@@ -138,6 +141,14 @@ public sealed record DocumentOptions
 
     /// <summary>The order that puts a line's text in logical order: a <see cref="ReadingOrders"/> name ("bidi" unless <see cref="ReadingOrderVariable"/> names another).</summary>
     public string ReadingOrder { get; init; } = DocumentSettings.Text(ReadingOrderVariable) ?? ReadingOrders.Bidi;
+
+    /// <summary>
+    /// What reads the colour profiles the document carries, so that the colours given through them are shown as they mean: a
+    /// <see cref="ColourProfiles"/> name ("icc" unless <see cref="ColourProfileVariable"/> names another; "none" leaves
+    /// profiles aside). A profile that cannot be read is counted in its page's issues, and its colours are read as the
+    /// space the document gives in its place, or by their number of components.
+    /// </summary>
+    public string ColourProfile { get; init; } = DocumentSettings.Text(ColourProfileVariable) ?? ColourProfiles.Icc;
 
     /// <summary>Whether invisible text (a scan's text layer) is read, marked <see cref="DocumentTextRun.Hidden"/> (true); false leaves it out.</summary>
     public bool IncludeHidden { get; init; } = true;
@@ -224,7 +235,7 @@ public sealed record DocumentOptions
     // The password is never printed.
     private bool PrintMembers(StringBuilder builder)
     {
-        builder.Append("Password = ").Append(Password is null ? "none" : "(set)").Append(", Layout = ").Append(Layout).Append(", ReadingOrder = ").Append(ReadingOrder)
+        builder.Append("Password = ").Append(Password is null ? "none" : "(set)").Append(", Layout = ").Append(Layout).Append(", ReadingOrder = ").Append(ReadingOrder).Append(", ColourProfile = ").Append(ColourProfile)
             .Append(", IncludeHidden = ").Append(IncludeHidden).Append(", Direction = ").Append(Direction).Append(", WordGap = ").Append(WordGap.ToString(System.Globalization.CultureInfo.InvariantCulture))
             .Append(", LineTolerance = ").Append(LineTolerance.ToString(System.Globalization.CultureInfo.InvariantCulture))
             .Append(", MaxDepth = ").Append(MaxDepth).Append(", MaxStreamBytes = ").Append(_maxStreamBytes > 0 ? _maxStreamBytes.ToString(System.Globalization.CultureInfo.InvariantCulture) : "measured")

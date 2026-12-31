@@ -44,7 +44,7 @@ foreach (var issue in page.Issues)
   `DocumentTextLayouts`: `lines` (the default: by position, each line's direction by Unicode's rule, then the reading
   order, `bidi` by default), `tagged` (the order a tagged file's structure gives) or `content` (the runs in content order).
   `DocumentParts.Glyphs` adds each run's glyph ids, places and face.
-- **Images:** samples of 1 to 16 bits in grey, RGB, CMYK, indexed, Lab, ICC-based (by its component count), separation
+- **Images:** samples of 1 to 16 bits in grey, RGB, CMYK, indexed, Lab, ICC-based (through its profile), separation
   and DeviceN colours, stored raw or as JPEG, JPEG 2000, JBIG2 (with its `/JBIG2Globals`) or CCITT fax (Group 3 and 4,
   every `/DecodeParms` entry): each decoded to its samples by the codec `ImageCodecs` holds under that name (Idrak.Imaging
   registers all four; an app's own takes its place), then read by the image's `/ColorSpace` and `/Decode` alike. Masks
@@ -299,6 +299,7 @@ font under the character map the document gives it, ready for `FontWriters` (`id
 | `DocumentOptions` (reading) | `Password` | none (a secret stays out of the environment) | the empty password |
 | | `Layout` | `IDRAK_DOCUMENT_LAYOUT` | `lines` |
 | | `ReadingOrder` | `IDRAK_DOCUMENT_READING_ORDER` | `bidi` |
+| | `ColourProfile` | `IDRAK_DOCUMENT_COLOUR_PROFILE` | `icc` (`none`: profiles left aside) |
 | | `MaxStreamBytes` | `IDRAK_DOCUMENT_MAX_STREAM_BYTES` | measured from the free memory when a document opens |
 | | `CacheBytes` | `IDRAK_DOCUMENT_CACHE_BYTES` | measured from the free memory when a document opens (0: nothing kept) |
 | | `MaxObjects` | `IDRAK_DOCUMENT_MAX_OBJECTS` | measured from the free memory when a document opens |
@@ -344,9 +345,12 @@ settings above recorded, `--save` and `--compare` as `idrak bench`'s (the `idrak
   that encoding: each code's character, and no number of its character collection, so an embedded font that is reached by
   those numbers alone draws only what its own character map gives (`not-supported`). A glyph with no code point by any route is
   U+FFFD and counted in `unmapped-glyphs`.
-- **Images:** ICC profiles and calibrations are not applied. JPEG of 12 bits, lossless or arithmetic-coded, JPEG 2000's
-  Part 2 extensions and its high-throughput code-blocks (Part 15), and JBIG2's colour and twelve-pixel templates are
-  refused by name.
+- **Colours:** ICC profiles of grey, RGB and CMYK are applied (`ColourProfiles`, by their curves and matrix or their
+  tables, one intent for all: the perceptual one); one of another kind, or that cannot be read, is counted
+  (`colour-profile`) and its colours read as the `/Alternate` space or by their number. The calibrated spaces (CalGray,
+  CalRGB), a page's `/DefaultRGB` and its like and a file's output intents are not applied.
+- **Images:** JPEG of 12 bits, lossless or arithmetic-coded, JPEG 2000's Part 2 extensions and its high-throughput
+  code-blocks (Part 15), and JBIG2's colour and twelve-pixel templates are refused by name.
 - **Drawing:** text painted with a pattern is drawn in a solid colour (black for a coloured pattern); free text
   annotations without an appearance are not drawn.
 - **Forms:** a rich text's paragraph alignment is the field's, and a line of several styled runs is laid out with its

@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -27,43 +26,15 @@ public interface IDocumentInks : IKind
     /// own way, through <see cref="ToLight(ReadOnlySpan{float}, Span{float})"/>, rounded half to even.
     /// </summary>
     /// <exception cref="ArgumentException">The inks are not four a colour, or the light has no room for three a colour.</exception>
-    void ToLight(ReadOnlySpan<byte> inks, Span<byte> light)
-    {
-        int colours = DocumentInks.Colours(inks.Length, light.Length);
-        const int Block = 256;
-        float[] rented = ArrayPool<float>.Shared.Rent(7 * Math.Min(Block, Math.Max(1, colours)));
-        try
-        {
-            for (int start = 0; start < colours; start += Block)
-            {
-                int n = Math.Min(Block, colours - start);
-                Span<float> from = rented.AsSpan(0, 4 * n), to = rented.AsSpan(4 * n, 3 * n);
-                var bytes = inks.Slice(4 * start, 4 * n);
-                for (int i = 0; i < from.Length; i++)
-                {
-                    from[i] = bytes[i] / 255f;
-                }
-
-                ToLight(from, to);
-                var target = light.Slice(3 * start, 3 * n);
-                for (int i = 0; i < to.Length; i++)
-                {
-                    target[i] = (byte)Math.Clamp(MathF.Round(to[i] * 255f, MidpointRounding.ToEven), 0f, 255f);
-                }
-            }
-        }
-        finally
-        {
-            ArrayPool<float>.Shared.Return(rented);
-        }
-    }
+    void ToLight(ReadOnlySpan<byte> inks, Span<byte> light) => LightBytes.Convert(4, inks, light, ToLight);
 }
 
 /// <summary>
 /// The ways ink is shown as light, by name (ignoring case). Built in: <see cref="Press"/> (the one used unless
 /// <see cref="Used"/> or <see cref="Variable"/> names another) and <see cref="Plain"/>. Every colour a document gives in
-/// ink goes through the one in use: <see cref="DocumentColour.Light"/>, and the colours a reader turns into light itself
-/// (tints of a spot colour whose alternate is ink). Register another with <see cref="Register"/>; one registered under a
+/// ink goes through the one in use, unless a profile says what its inks are (<see cref="ColourProfiles"/>):
+/// <see cref="DocumentColour.Light"/>, and the colours a reader turns into light itself (an image's pixels, tints of a spot
+/// colour whose alternate is ink). Register another with <see cref="Register"/>; one registered under a
 /// library name takes its place, which stays behind it (see <see cref="SetPolicy"/>).
 /// </summary>
 public static class DocumentInks
@@ -133,11 +104,6 @@ public static class DocumentInks
 
     /// <summary>Each registered conversion as "name: summary", one per line.</summary>
     public static string Describe() => Table.Describe();
-
-    // The colours a call converts, its lengths checked.
-    internal static int Colours(int inks, int light) => inks % 4 != 0 || light < inks / 4 * 3
-        ? throw new ArgumentException($"Inks are four values a colour and their light three: {inks} values of ink, room for {light} of light.")
-        : inks / 4;
 
     // An app's conversion over the library's: a failed row is converted again by the library's.
     private sealed class GuardedInks(Slot slot, IDocumentInks app, IDocumentInks library) : IDocumentInks
@@ -211,7 +177,7 @@ internal sealed class PlainInks : IDocumentInks
 
     public void ToLight(ReadOnlySpan<float> inks, Span<float> light)
     {
-        int colours = DocumentInks.Colours(inks.Length, light.Length);
+        int colours = LightBytes.Colours(4, inks.Length, light.Length);
         for (int i = 0; i < colours; i++)
         {
             var ink = inks.Slice(4 * i, 4);
@@ -222,7 +188,7 @@ internal sealed class PlainInks : IDocumentInks
 
     public void ToLight(ReadOnlySpan<byte> inks, Span<byte> light)
     {
-        int colours = DocumentInks.Colours(inks.Length, light.Length);
+        int colours = LightBytes.Colours(4, inks.Length, light.Length);
         for (int i = 0; i < colours; i++)
         {
             var ink = inks.Slice(4 * i, 4);
@@ -270,6 +236,12 @@ internal sealed class PressInks : IDocumentInks
         Light(-0.85f, -0.98f, -0.95f), Light(0.52f, 0.59f, 0.56f), Light(1.2f, 1.49f, 1.3f),
     ];
 
+    // The same for two colours at a time: of each two overprints that differ in cyan, the one without it and what it changes.
+    private static readonly Vector256<float>[] OverprintPairs =
+    [
+        .. Enumerable.Range(0, 16).Select(k => k % 2 == 0 ? Overprints[k] : Overprints[k] - Overprints[k - 1]).Select(v => Vector256.Create(v, v)),
+    ];
+
     // What each 8-bit amount of each ink covers: 256 an ink, made once when an image first asks.
     private static readonly Lazy<Vector128<float>[]> Bytes = new(static () =>
     {
@@ -288,7 +260,7 @@ internal sealed class PressInks : IDocumentInks
 
     public void ToLight(ReadOnlySpan<float> inks, Span<float> light)
     {
-        int colours = DocumentInks.Colours(inks.Length, light.Length);
+        int colours = LightBytes.Colours(4, inks.Length, light.Length);
         for (int i = 0; i < colours; i++)
         {
             var ink = inks.Slice(4 * i, 4);
@@ -299,25 +271,45 @@ internal sealed class PressInks : IDocumentInks
 
     public void ToLight(ReadOnlySpan<byte> inks, Span<byte> light)
     {
-        int colours = DocumentInks.Colours(inks.Length, light.Length);
+        int colours = LightBytes.Colours(4, inks.Length, light.Length);
         ReadOnlySpan<Vector128<float>> covered = Bytes.Value;
-        uint last = 0;                                           // no ink: white
-        byte red = 255, green = 255, blue = 255;
-        for (int i = 0; i < colours; i++)
+        int i = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            // Two colours at a time, each worked out as one is; two like the two before them are those two's light.
+            ReadOnlySpan<Vector256<float>> of = OverprintPairs;
+            ulong last = 0, shown = ulong.MaxValue;              // no ink: white
+            for (; i <= colours - 3; i += 2)                     // eight bytes are written for six
+            {
+                var ink = inks.Slice(4 * i, 8);
+                ulong own = MemoryMarshal.Read<ulong>(ink);
+                if (own != last)
+                {
+                    last = own;
+                    var light2 = Mixed(of, Two(covered, ink[0], ink[4]), Two(covered[256..], ink[1], ink[5]), Two(covered[512..], ink[2], ink[6]), Two(covered[768..], ink[3], ink[7]));
+                    var levels = Vector256.ConvertToInt32(Vector256.Round(light2 * 255f));
+                    var both = (levels.GetLower() | (levels.GetUpper() << 8)).AsByte();
+                    shown = Vector128.Shuffle(both, Vector128.Create((byte)0, 4, 8, 1, 5, 9, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15)).AsUInt64()[0];
+                }
+
+                MemoryMarshal.Write(light.Slice(3 * i, 8), in shown);
+            }
+        }
+
+        uint before = 0;
+        var level = Vector128.Create(255);
+        for (; i < colours; i++)
         {
             var ink = inks.Slice(4 * i, 4);
             uint own = MemoryMarshal.Read<uint>(ink);
-            if (own != last)                                     // a pixel like the one before it is that pixel's light
+            if (own != before)
             {
-                last = own;
-                var shown = Mixed(covered[ink[0]], covered[256 + ink[1]], covered[512 + ink[2]], covered[768 + ink[3]]) * 255f;
-                (red, green, blue) = (Level(shown[0]), Level(shown[1]), Level(shown[2]));
+                before = own;
+                level = Vector128.ConvertToInt32(Vector128.Round(Mixed(covered[ink[0]], covered[256 + ink[1]], covered[512 + ink[2]], covered[768 + ink[3]]) * 255f));
             }
 
-            (light[3 * i], light[3 * i + 1], light[3 * i + 2]) = (red, green, blue);
+            (light[3 * i], light[3 * i + 1], light[3 * i + 2]) = ((byte)level[0], (byte)level[1], (byte)level[2]);
         }
-
-        static byte Level(float v) => (byte)MathF.Round(v, MidpointRounding.ToEven);
     }
 
     private static Vector128<float> Light(float red, float green, float blue) => Vector128.Create(red, green, blue, 0f);
@@ -344,4 +336,19 @@ internal sealed class PressInks : IDocumentInks
             Between(Between(of[4], of[5], cyan), Between(of[6], of[7], cyan), magenta), yellow);
 
     private static Vector128<float> Between(Vector128<float> without, Vector128<float> with, Vector128<float> part) => without + (with - without) * part;
+
+    private static Vector256<float> Two(ReadOnlySpan<Vector128<float>> covered, byte first, byte second) => Vector256.Create(covered[first], covered[second]);
+
+    // The same of two colours, step for step.
+    private static Vector256<float> Mixed(ReadOnlySpan<Vector256<float>> of, Vector256<float> cyan, Vector256<float> magenta, Vector256<float> yellow, Vector256<float> black)
+    {
+        var light = Between(Plate(of[..8], cyan, magenta, yellow), Plate(of[8..], cyan, magenta, yellow), black);
+        light = Vector256.Min(Vector256.Max(light, Vector256<float>.Zero), Vector256<float>.One);
+        return light * light;
+    }
+
+    private static Vector256<float> Plate(ReadOnlySpan<Vector256<float>> of, Vector256<float> cyan, Vector256<float> magenta, Vector256<float> yellow) =>
+        Between(Between(of[0] + of[1] * cyan, of[2] + of[3] * cyan, magenta), Between(of[4] + of[5] * cyan, of[6] + of[7] * cyan, magenta), yellow);
+
+    private static Vector256<float> Between(Vector256<float> without, Vector256<float> with, Vector256<float> part) => without + (with - without) * part;
 }

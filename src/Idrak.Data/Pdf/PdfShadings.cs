@@ -17,9 +17,9 @@ internal static class PdfShadings
     private const int PatchSteps = 16;          // a patch is cut into this many by this many cells of two triangles
     private const int MaxTriangles = 1 << 20;   // a mesh's triangles at most (more is damage or a bomb)
 
-    /// <summary>The shading <paramref name="value"/> holds, placed by <paramref name="ctm"/>.</summary>
+    /// <summary>The shading <paramref name="value"/> holds, placed by <paramref name="ctm"/>; <paramref name="note"/>: what of its colour space could not be used (<see cref="PdfColourSpace.Note"/>).</summary>
     /// <exception cref="InvalidDataException">It is damaged, or of an unknown type (named).</exception>
-    public static DocumentShading Read(PdfFile file, PdfValue value, PdfDictionary? resources, PdfMatrix ctm)
+    public static DocumentShading Read(PdfFile file, PdfValue value, PdfDictionary? resources, PdfMatrix ctm, out string? note)
     {
         var resolved = file.Resolve(value);
         var stream = resolved.AsStream;
@@ -31,6 +31,7 @@ internal static class PdfShadings
             throw new InvalidDataException($"a shading's colour space: {problem}");
         }
 
+        note = space.Note;
         PdfFunction? function = dictionary.Contains("Function"u8) ? PdfFunction.Read(file, dictionary["Function"u8]) : null;
         DocumentColour? background = PdfFunction.Numbers(file, dictionary["Background"u8]) is { Length: > 0 } b
             ? PdfColours.ToColour(file, space, b, 1f)

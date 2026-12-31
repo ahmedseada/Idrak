@@ -338,7 +338,8 @@ internal sealed partial class PdfContentReader
                 return;
             }
 
-            var shading = PdfShadings.Read(_file, value, resources, _state.Ctm);
+            var shading = PdfShadings.Read(_file, value, resources, _state.Ctm, out string? note);
+            Profiled("shading", name, note);
             (_shadings ??= []).Add(new DocumentShading(shading.Kind, shading.Colour)
             {
                 Coords = shading.Coords, DomainStart = shading.DomainStart, DomainEnd = shading.DomainEnd, ExtendStart = shading.ExtendStart, ExtendEnd = shading.ExtendEnd,
@@ -430,8 +431,18 @@ internal sealed partial class PdfContentReader
             space = PdfColourSpace.Grey;
         }
 
+        Profiled("colour space", name, space.Note);
         _spaces[key] = space;
         return space;
+    }
+
+    // Counts a colour space whose profile could not be used, if one could not, by what has it.
+    private void Profiled(string what, byte[] name, string? note)
+    {
+        if (note is not null)
+        {
+            _issues.Add(DocumentIssue.ColourProfile, $"page {_page}: the {what} /{Text(name)}: {note}");
+        }
     }
 
     // sc / scn / SC / SCN: the components in the space set (a pattern's name last in a Pattern space).
@@ -616,7 +627,8 @@ internal sealed partial class PdfContentReader
                 long type = _file.Resolve(dictionary["PatternType"u8]).TryInteger(out long t) ? t : 0;
                 if (type == 2)
                 {
-                    pattern = new DocumentPattern(PdfShadings.Read(_file, dictionary["Shading"u8], resources, matrix));
+                    pattern = new DocumentPattern(PdfShadings.Read(_file, dictionary["Shading"u8], resources, matrix, out string? note));
+                    Profiled("pattern", name, note);
                 }
                 else if (type == 1 && value.AsStream is { } stream)
                 {

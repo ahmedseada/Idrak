@@ -133,8 +133,8 @@ asks. Each stand-in is counted as `substituted-font`, and what nothing can draw 
 | `FillFlatness` | `IDRAK_DOCUMENT_FILL_FLATNESS` | 1/32 pixel | How closely fills, glyphs and clips follow their curves (0.001 to 16) |
 | `StrokeFlatness` | `IDRAK_DOCUMENT_STROKE_FLATNESS` | 0.1 pixel | How closely strokes and their round joins, caps and dots follow their curves (0.001 to 16) |
 | `WholePixels` | `IDRAK_DOCUMENT_WHOLE_PIXELS` | on | Whether upright rectangles, thin strokes, clips and images are put on whole pixels, as viewers do: a table's rules are dark lines, a scan's strips meet (off: each covers exactly its part of a pixel) |
-| `MaxSmoothMagnification` | `IDRAK_DOCUMENT_SMOOTH_MAGNIFICATION` | 2.8 | How many times its size an image may be magnified and still be read between its pixels (1 to 1,000,000); more, it is drawn as blocks |
-| `DocumentInks.Used` (for the whole process) | `IDRAK_DOCUMENT_INKS` | "press" | How colours given in ink (CMYK) are shown: as a press lays inks on white paper and viewers show them, or "plain", each ink a pure screen colour; an app registers its own with `DocumentInks.Register` |
+| `MaxSmoothMagnification` | `IDRAK_DOCUMENT_SMOOTH_MAGNIFICATION` | 2.8 | How many times its size an image may be magnified and still be read between its pixels (1 to 1,000,000); more, it is drawn as blocks, unless its document asks for it to be smooth (`DocumentImage.Interpolate`) |
+| `DocumentInks.Used` (for the whole process) | `IDRAK_DOCUMENT_INKS` | "press" | How colours given in ink (CMYK) with no profile are shown, images' too: as a press lays inks on white paper and viewers show them, or "plain", each ink a pure screen colour; an app registers its own with `DocumentInks.Register` |
 | `MinSubstituteStretch`, `MaxSubstituteStretch`, `SubstituteSlant`, `SubstituteStroke` | | 0.75, 4/3, 0.21, 0.03 | How a face found for a font that is not embedded is fitted: stretched to the widths, slanted for an italic, stroked for a bold (an app's choice of look, in code) |
 | `Drawer`, `Rasterizer`, `Pen` | | "coverage", "coverage", "ideal" | The pieces it draws with, by name, each replaceable |
 
