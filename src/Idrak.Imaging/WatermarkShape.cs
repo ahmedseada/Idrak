@@ -85,7 +85,7 @@ internal sealed class WatermarkShape : IShape
             return new ShapePlan([]) { Texts = texts, Over = over };
         }
 
-        string? path = kind == "picture" && context.Settings.TryGetValue(PicturesSetting, out string? pictures) && pictures.Length > 0 ? pictures : null;
+        string? path = kind == "picture" ? PictureShape.Given(context, PicturesSetting) : null;
         string source = step.Option("source") ?? (path is null ? PagePictures.Mark : PagePictures.Files);
         var colour = step.Colour();
         var all = new List<ShapePicture>(rows * columns);
@@ -131,7 +131,7 @@ internal sealed class WatermarkShape : IShape
         return ([bx - length / 2 * tx, by - length / 2 * ty, bx + length / 2 * tx, by + length / 2 * ty], size);
     }
 
-    private static PictureFit Fit(ShapeStep step) => step.Choice("fit", "contain", "contain", "cover", "stretch") switch { "cover" => PictureFit.Cover, "stretch" => PictureFit.Stretch, _ => PictureFit.Contain };
+    internal static PictureFit Fit(ShapeStep step) => step.Choice("fit", "contain", "contain", "cover", "stretch") switch { "cover" => PictureFit.Cover, "stretch" => PictureFit.Stretch, _ => PictureFit.Contain };
 
     private static (int Rows, int Columns) Tiles(ShapeStep step)
     {

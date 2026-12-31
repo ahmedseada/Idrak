@@ -77,11 +77,13 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             PageLayouts.Register(new PlainLayout());
             PageLayouts.Register(new ShapesLayout());
         },
-        [typeof(Shapes)] = RegisterShapes,                                       // line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text; ring-text, lettering, star, shield, scribble, watermark
+        [typeof(Shapes)] = RegisterShapes,                                       // line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text; ring-text, lettering, star, shield, scribble, watermark, picture, code
         [typeof(ShapeProfiles)] = RegisterShapeProfiles,                         // none, grid, ruled, boxed, text-grid-text, framed, circled; the letter's emblems, stamps and signature; the watermarks
-        [typeof(PagePictures)] = () =>                                           // mark, files
+        [typeof(PagePictures)] = () =>                                           // mark, emblem, made, files
         {
             PagePictures.Register(new MarkPicture());
+            PagePictures.Register(new EmblemPicture());
+            PagePictures.Register(new MadePicture());
             PagePictures.Register(new FilePictures());
         },
         [typeof(Pens)] = () =>                                                   // ideal, ballpoint
@@ -113,7 +115,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
     {
         foreach (var shape in (IShape[])[new LineShape(), new PolylineShape(), new PolygonShape(), new BoxShape(), new GridShape(), new CircleShape(), new EllipseShape(),
                      new ArcShape(), new ArrowShape(), new FillShape(), new HatchShape(), new TextShape(), new RingTextShape(), new LetteringShape(), new StarShape(), new ShieldShape(),
-                     new ScribbleShape(), new WatermarkShape()])
+                     new ScribbleShape(), new WatermarkShape(), new PictureShape(), new CodeShape()])
         {
             Shapes.Register(shape);
         }

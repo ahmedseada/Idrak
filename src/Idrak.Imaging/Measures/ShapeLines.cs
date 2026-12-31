@@ -62,6 +62,9 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
     private const int FewestBars = 12;
     private const float TallestBar = 0.1f, WidestBarGap = 0.012f;
 
+    // A bar too broad for a line is no broader than this share of the page's width, and this dark.
+    private const float WidestBar = 0.02f, DarkBar = 0.5f;
+
     // Ruled lines: at least this many, the widest space between two no more than this many of the narrowest, nor this share
     // of the page's height.
     private const int FewestRuled = 3;
@@ -101,7 +104,7 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
     {
         var level = Join(_level);
         var upright = Join(_upright);
-        Bars(upright, shapes);
+        Bars(upright, fills, shapes);
         int first = shapes.Count;
         var alone = Touching(level, upright, shapes);
         OneFrame(shapes, first);
@@ -238,11 +241,25 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
         }
     }
 
-    // Rows of upright bars (a machine-read code): taken out of the upright lines.
-    private void Bars(List<Bar> upright, List<FoundShape> shapes)
+    // Rows of upright bars (a machine-read code): taken out of the upright lines, and out of the dark areas its broad bars are.
+    private void Bars(List<Bar> upright, List<FilledArea> fills, List<FoundShape> shapes)
     {
-        if (upright.Count < FewestBars)
+        int lines = upright.Count;
+        var broad = new List<int>();
+        for (int i = 0; i < fills.Count; i++)
         {
+            var fill = fills[i];
+            float wide = fill.Right - fill.X, high = fill.Bottom - fill.Y;
+            if (wide <= WidestBar * width && high >= wide && high <= TallestBar * height && fill.Colour.Darkness >= DarkBar)
+            {
+                broad.Add(i);
+                upright.Add(new Bar { At = (fill.X + fill.Right) / 2, From = fill.Y, To = fill.Bottom, Width = wide, Ink = fill.Colour, Line = "solid" });
+            }
+        }
+
+        if (lines == 0 || upright.Count < FewestBars)
+        {
+            upright.RemoveRange(lines, broad.Count);                             // without one thin bar they are areas side by side
             return;
         }
 
@@ -260,14 +277,14 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
             // Bars that follow one another closely, their tops and feet at one height as the first's.
             var first = upright[order[s]];
             var row = new List<int> { order[s] };
-            float last = first.At, slack = 0.25f * first.Length;
-            for (int k = s + 1; k < order.Length && upright[order[k]].At - last <= gap; k++)
+            float last = first.At + first.Width / 2, slack = 0.25f * first.Length;
+            for (int k = s + 1; k < order.Length && upright[order[k]].At - upright[order[k]].Width / 2 - last <= gap; k++)
             {
                 var next = upright[order[k]];
                 if (!used[order[k]] && Math.Abs(next.From - first.From) <= slack && Math.Abs(next.To - first.To) <= slack)
                 {
                     row.Add(order[k]);
-                    last = next.At;
+                    last = Math.Max(last, next.At + next.Width / 2);
                 }
             }
 
@@ -283,12 +300,21 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
                 (top, bottom, wide) = (Math.Min(top, upright[i].From), Math.Max(bottom, upright[i].To), wide + upright[i].Width);
             }
 
-            shapes.Add(new FoundShape(ShapeKinds.Bars, certainty, first.At - first.Width / 2, top, last - first.At + first.Width, bottom - top)
+            shapes.Add(new FoundShape(ShapeKinds.Bars, certainty, first.At - first.Width / 2, top, last - first.At + first.Width / 2, bottom - top)
             {
                 Stroke = wide / row.Count, Line = "solid", Ink = first.Ink,
             });
         }
 
+        for (int k = broad.Count - 1; k >= 0; k--)
+        {
+            if (used[lines + k])
+            {
+                fills.RemoveAt(broad[k]);                                        // the others stay the areas they are
+            }
+        }
+
+        upright.RemoveRange(lines, broad.Count);
         int kept = 0;
         for (int i = 0; i < upright.Count; i++)
         {

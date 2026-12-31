@@ -81,13 +81,20 @@ internal sealed class PlacedPicture
         }
 
         int w = Math.Max(1, (int)MathF.Round(fw)), h = Math.Max(1, (int)MathF.Round(fh));
+        float middleX = picture.X + picture.Width / 2, middleY = picture.Y + picture.Height / 2;
+        if (drawn.Mask is null && picture is { Tone: null, Colour: null } && picture.Turn % 360 == 0)
+        {
+            var whole = new PlacedPicture((int)MathF.Round(middleX - w / 2f), (int)MathF.Round(middleY - h / 2f), w, h);
+            whole.Take(drawn.Image, (int)left, (int)top, Math.Max(1, (int)cutWidth), Math.Max(1, (int)cutHeight));
+            return whole;
+        }
+
         var upright = Upright(drawn, (int)left, (int)top, Math.Max(1, (int)cutWidth), Math.Max(1, (int)cutHeight), w, h);
         if (!Shade(upright, picture))
         {
             return null;
         }
 
-        float middleX = picture.X + picture.Width / 2, middleY = picture.Y + picture.Height / 2;
         if (picture.Turn % 360 == 0)
         {
             var flat = new PlacedPicture((int)MathF.Round(middleX - w / 2f), (int)MathF.Round(middleY - h / 2f), w, h);
@@ -180,6 +187,34 @@ internal sealed class PlacedPicture
         }
 
         return any && picture.Tone is not 0f;
+    }
+
+    // The part of an image that shows all over, a plane at a time: a page's whole picture is large.
+    private void Take(ImageData image, int left, int top, int cutWidth, int cutHeight)
+    {
+        Array.Fill(Mask, (byte)255);
+        byte[][] planes = [Red, Green, Blue];
+        var pixels = image.Pixels;
+        var part = new float[cutWidth * cutHeight];
+        for (int c = 0; c < 3; c++)
+        {
+            if (c > 0 && image.Channels == 1)
+            {
+                Red.CopyTo(planes[c], 0);
+                continue;
+            }
+
+            for (int y = 0; y < cutHeight; y++)
+            {
+                pixels.AsSpan((c * image.Height + top + y) * image.Width + left, cutWidth).CopyTo(part.AsSpan(y * cutWidth));
+            }
+
+            float[] sized = cutWidth == Width && cutHeight == Height ? part : new ImageData(part, 1, cutHeight, cutWidth).Resize(1, Height, Width);
+            for (int i = 0; i < sized.Length; i++)
+            {
+                planes[c][i] = (byte)Math.Clamp((int)MathF.Round(sized[i] * 255f), 0, 255);
+            }
+        }
     }
 
     private void Take(ReadOnlySpan<float> planes)

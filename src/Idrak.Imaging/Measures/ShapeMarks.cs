@@ -103,9 +103,11 @@ internal static class ShapeMarks
     // A mark in a stamp smaller than this share of it is a part of the stamp; a hand's strokes over one are larger.
     private const float InStamp = 0.3f;
 
-    // What comes this near to the page's edge (a share of its width) runs to it. Below this share of its height stands what
-    // the foot of every page has.
-    private const float AtEdge = 0.006f, LastStrip = 0.945f;
+    /// <summary>What comes this near to the page's edge (a share of its width) runs to it.</summary>
+    internal const float AtEdge = 0.012f;
+
+    // Below this share of the page's height stands what the foot of every page has.
+    private const float LastStrip = 0.945f;
 
     // An emblem alone on its page: its middle no further from the page's than this share of its width, at least this large.
     private const float Middle = 0.1f, LargeMark = 0.08f;

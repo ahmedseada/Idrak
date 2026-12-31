@@ -166,6 +166,7 @@ internal sealed class ShapesLayout : IPageLayout
         }
 
         int height = (int)Math.Ceiling(Math.Max(style.Height, bottom + bottomMargin));
+        Bleed(drawn, area, width, height);
         using var canvas = new PageCanvas(width, height);
         var layer = blue ? canvas.Blue : canvas.Ink;
         List<PageBlock> blocks = new(usable.Count), shown = new(drawn.Count);
@@ -232,6 +233,40 @@ internal sealed class ShapesLayout : IPageLayout
         {
             Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
         };
+    }
+
+    // The pictures and areas of the steps that bleed, carried from the edge of `area` on to the page's.
+    private static void Bleed(List<(ShapeStep Step, ShapePlan Plan)> drawn, ShapeContext area, int width, int height)
+    {
+        const float Near = 0.75f;                                                // pixels: a share's rounding
+        float right = area.X + area.Width, bottom = area.Y + area.Height;
+        float X(float x) => x <= area.X + Near ? 0 : x >= right - Near ? width : x;
+        float Y(float y) => y <= area.Y + Near ? 0 : y >= bottom - Near ? height : y;
+        for (int i = 0; i < drawn.Count; i++)
+        {
+            var (step, plan) = drawn[i];
+            if (!step.Bleeds() || plan.Areas.Count + plan.Pictures.Count == 0)
+            {
+                continue;
+            }
+
+            drawn[i] = (step, new ShapePlan(plan.Paths, [.. plan.Areas.Select(Out)], plan.Regions)
+            {
+                Texts = plan.Texts, Over = plan.Over,
+                Pictures = [.. plan.Pictures.Select(p => ShapeDrawing.Placed(p, X(p.X), Y(p.Y), X(p.X + p.Width) - X(p.X), Y(p.Y + p.Height) - Y(p.Y), p.Turn))],
+            });
+        }
+
+        ShapeArea Out(ShapeArea a)
+        {
+            var points = a.Points.ToArray();
+            for (int k = 0; k + 1 < points.Length; k += 2)
+            {
+                (points[k], points[k + 1]) = (X(points[k]), Y(points[k + 1]));
+            }
+
+            return new ShapeArea(points, a.Tone) { Colour = a.Colour };
+        }
     }
 
     // The page's shapes with the mark its settings give it, if any: under them all.
@@ -663,6 +698,7 @@ internal sealed class ShapesLayout : IPageLayout
         }
 
         int width = p.Width, height = (int)Math.Ceiling(Math.Max(p.Style.Height, bottom + p.BottomMargin));
+        Bleed(drawn, p.Area, width, height);
         using var canvas = new PageCanvas(width, height);
         var layer = p.Blue ? canvas.Blue : canvas.Ink;
         List<PageBlock> blocks = new(usable.Count), shown = new(drawn.Count);

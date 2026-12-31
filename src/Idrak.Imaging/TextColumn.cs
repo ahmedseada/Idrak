@@ -105,10 +105,10 @@ public sealed class TextColumn
         return new TextColumn(blocks, whole, characters, count, at);
     }
 
-    // A paragraph's text style: its lines as far apart as the page's, or as much further as its size is larger.
+    // A paragraph's text style: its lines as far apart as it says, else as the page's, or as much further as its size is larger.
     private static TextStyle StyleOf(PageParagraph own, TextStyle body, float distance)
     {
-        if (own.Font is null && own.Size is null)
+        if (own.Font is null && own.Size is null && own.Spacing is null)
         {
             return body;
         }
@@ -116,6 +116,6 @@ public sealed class TextColumn
         var font = own.Font ?? body.Font;
         float size = own.Size ?? body.Size;
         var style = body with { Font = font, Size = size, LineSpacing = 1, Features = ReferenceEquals(font, body.Font) ? body.Features : null };
-        return style with { LineSpacing = distance * size / body.Size / Math.Max(1e-3f, LineDistance(style)) };
+        return style with { LineSpacing = distance * (own.Spacing ?? size / body.Size) / Math.Max(1e-3f, LineDistance(style)) };
     }
 }

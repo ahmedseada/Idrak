@@ -157,14 +157,14 @@ internal sealed class LetteringShape : IShape
 /// <summary>"star": a star of N points in its box, one region inside.</summary>
 internal sealed class StarShape : IShape
 {
-    private static readonly OptionKeys Own = new("inner", "pad");
+    private static readonly OptionKeys Own = new("inner", "pad", ShapeGeometry.FillTone, ShapeGeometry.FillColour, ShapeGeometry.Outline);
 
     // The value ("") is drawn whole by a profile: a count of points.
     private static readonly FrozenSet<string> Whole = new[] { "" }.ToFrozenSet(StringComparer.Ordinal);
 
     public string Name => "star";
 
-    public string Summary => "a star of N points in its box (star=N; 5), its first point at the top, a region inside: inner (its inner corners, a share of the outer; 0.45), pad (text sizes; 0.15)";
+    public string Summary => "a star of N points in its box (star=N; 5), its first point at the top, a region inside: inner (its inner corners, a share of the outer; 0.45), pad (text sizes; 0.15)" + ShapeGeometry.InsideSays;
 
     public IReadOnlySet<string> Keys => Own;
 
@@ -175,6 +175,7 @@ internal sealed class StarShape : IShape
         _ = step.Integer("", 5, 3, 64);
         _ = step.Number("inner", 0.45f, 0.05f, 0.95f);
         _ = step.Number("pad", 0.15f, 0, 20);
+        ShapeGeometry.CheckInside(step);
     }
 
     public ShapePlan Plan(ShapeStep step, ShapeContext context)
@@ -195,19 +196,19 @@ internal sealed class StarShape : IShape
         float side = inner * (float)PortableMath.Cos(Math.PI / count) / MathF.Sqrt(2);
         float inset = ShapeGeometry.Half(step, context) + ShapeGeometry.Pad(step, context, 0.15f);
         var region = ShapeGeometry.Region(0, 0, cx - rx * side, cy - ry * side, cx + rx * side, cy + ry * side, inset, inset, inset, inset) with { Paragraphs = step.HoldsParagraphs() };
-        return new ShapePlan([ShapeGeometry.Path(step, points, closed: true)], null, [region]);
+        return ShapeGeometry.Closed(step, points, [region]);
     }
 }
 
 /// <summary>"shield": a shield's outline in its box (a flat top, straight sides, curving to a point at the bottom), one region in its upper part.</summary>
 internal sealed class ShieldShape : IShape
 {
-    private static readonly OptionKeys Own = new("shoulder", "pad");
+    private static readonly OptionKeys Own = new("shoulder", "pad", ShapeGeometry.FillTone, ShapeGeometry.FillColour, ShapeGeometry.Outline);
 
     public string Name => "shield";
 
     public string Summary => "a shield in its box: a flat top, straight sides down to the shoulder, then curving to a point at the bottom's middle, a region above the shoulder: "
-        + "shoulder (a share of the height; 0.5), pad (text sizes; 0.15)";
+        + "shoulder (a share of the height; 0.5), pad (text sizes; 0.15)" + ShapeGeometry.InsideSays;
 
     public IReadOnlySet<string> Keys => Own;
 
@@ -216,6 +217,7 @@ internal sealed class ShieldShape : IShape
         ShapeGeometry.NoValue(step);
         _ = step.Number("shoulder", 0.5f, 0.1f, 0.9f);
         _ = step.Number("pad", 0.15f, 0, 20);
+        ShapeGeometry.CheckInside(step);
     }
 
     public ShapePlan Plan(ShapeStep step, ShapeContext context)
@@ -254,7 +256,7 @@ internal sealed class ShieldShape : IShape
 
         float inset = ShapeGeometry.Half(step, context) + ShapeGeometry.Pad(step, context, 0.15f);
         var region = ShapeGeometry.Region(0, 0, left, context.Y, right, shoulder, inset, inset, inset, inset) with { Paragraphs = step.HoldsParagraphs() };
-        return new ShapePlan([ShapeGeometry.Path(step, [.. points], closed: true)], null, [region]);
+        return ShapeGeometry.Closed(step, [.. points], [region]);
     }
 }
 

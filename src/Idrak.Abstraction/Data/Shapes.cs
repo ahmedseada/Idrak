@@ -388,6 +388,12 @@ public sealed class ShapePicture
     /// <summary>The colours the source draws with, the main one first; empty: its own.</summary>
     public IReadOnlyList<(float Red, float Green, float Blue)> Colours { get; init; } = [];
 
+    /// <summary>How much of its box a source that makes a picture draws on, 0 to 1 (a line drawing little, a photograph all); null: as it likes.</summary>
+    public float? Cover { get; init; }
+
+    /// <summary>The corner or the side of the page it stands in ("top-left", "bottom"), which a made picture runs out from; null for one inside the page.</summary>
+    public string? Edge { get; init; }
+
     /// <summary>The seed of what the source draws (which of a folder's pictures, which design).</summary>
     public int Seed { get; init; }
 
@@ -669,6 +675,12 @@ public sealed class ShapeStep : IEquatable<ShapeStep>
     /// </summary>
     public bool FlowsDown() => Choice("flow", "page", "page", "down") == "down";
 
+    /// <summary>
+    /// Whether the step's pictures and areas that reach an edge of the place shapes are drawn in go on to the page's own edge
+    /// there (<c>bleed=on</c>), as a printed cover's do, rather than leave the paper kept clear round it (off).
+    /// </summary>
+    public bool Bleeds() => Switch("bleed", false);
+
     /// <summary>The space left below a stacked step, in text line heights (<c>gap</c>; 0.6).</summary>
     public float Gap() => Number("gap", 0.6f, 0, 50);
 
@@ -724,6 +736,7 @@ public sealed class ShapeStep : IEquatable<ShapeStep>
         _ = Colour();
         _ = As();
         _ = FlowsDown();
+        _ = Bleeds();
         _ = Gap();
         _ = FlowHeight();
         _ = Lines();
@@ -968,8 +981,8 @@ public static class Shapes
 
     static Shapes() => LibraryDefaults.Ensure(typeof(Shapes));
 
-    /// <summary>The options every shape takes besides its own: at, size, in, margin, width, dash, tone, color, flow, gap, height, lines, holds, valign, as.</summary>
-    public static OptionKeys CommonKeys { get; } = new("at", "size", "in", "margin", "width", "dash", "tone", "color", "flow", "gap", "height", "lines", "holds", "valign", "as");
+    /// <summary>The options every shape takes besides its own: at, size, in, margin, width, dash, tone, color, flow, gap, height, lines, holds, valign, as, bleed.</summary>
+    public static OptionKeys CommonKeys { get; } = new("at", "size", "in", "margin", "width", "dash", "tone", "color", "flow", "gap", "height", "lines", "holds", "valign", "as", "bleed");
 
     /// <summary>Registers <paramref name="shape"/> under its <see cref="IKind.Name"/> (over the library's of that name, which stays behind it).</summary>
     /// <exception cref="ArgumentException">A name with ',' or '=', or one that is a common option's key.</exception>

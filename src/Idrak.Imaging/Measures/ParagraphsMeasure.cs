@@ -153,9 +153,15 @@ internal sealed class ParagraphsMeasure : IPageMeasure
             }));
         }
 
+        if (image)
+        {
+            places = WithoutPattern(places);
+        }
+
         places.Sort((a, b) => string.CompareOrdinal(a.Part, b.Part) is var part && part != 0 ? part : a.Text.Base != b.Text.Base ? a.Text.Base.CompareTo(b.Text.Base) : rtl ? b.Text.X.CompareTo(a.Text.X) : a.Text.X.CompareTo(b.Text.X));
         for (int r = 0; shapes is not null && r < shapes.Count; r++)
         {
+            Coded(places, shapes, r, tall, image, rtl);
             Parted(places, shapes, r, tall, image, rtl);
             if (Table.Of(shapes, r) is { } table)
             {
@@ -163,22 +169,161 @@ internal sealed class ParagraphsMeasure : IPageMeasure
             }
         }
 
-        // One place holds one text: of two that were found over each other, the larger.
-        for (int k = 0; k < places.Count; k++)
+        // One place holds one text: a line found on one of a larger paragraph is that one's.
+        var kept = new PageLikenessParagraph?[places.Count];
+        foreach (int k in Enumerable.Range(0, places.Count).OrderByDescending(i => places[i].Text.Width * places[i].Text.Lines).ThenBy(i => i))
         {
-            var (_, one) = places[k];
-            if (!places.Exists(p => !ReferenceEquals(p.Text, one) && p.Text.Width * p.Text.Lines is var size && (size > one.Width * one.Lines || size == one.Width * one.Lines && places.FindIndex(q => ReferenceEquals(q.Text, p.Text)) < k) && Over(one, p.Text, tall)))
+            var one = places[k].Text;
+            bool[] free = [.. Enumerable.Range(0, one.Lines).Select(i => !Array.Exists(kept, other => other is not null && IsOn(one, i, other, tall)))];
+            kept[k] = Longest(one, free);
+        }
+
+        foreach (var paragraph in kept)
+        {
+            if (paragraph is not null)
             {
-                page.Paragraph(one);
+                page.Paragraph(paragraph);
             }
         }
     }
 
-    // Whether a good part of a paragraph lies on another.
-    private static bool Over(PageLikenessParagraph one, PageLikenessParagraph other, double tall)
+    // Lines that start one even step further along than the one over them, down the page, are a pattern printed on it and no text.
+    private static List<Place> WithoutPattern(List<Place> places)
     {
-        double high = one.End - one.Base + tall * one.Scale, down = Math.Min(one.End, other.End) - Math.Max(one.Base - tall * one.Scale, other.Base - tall * other.Scale);
-        return down >= 0.4 * high && Math.Min(one.X + one.Width, other.X + other.Width) - Math.Max(one.X, other.X) >= 0.25 * one.Width;
+        const int Fewest = 8;                                                    // steps
+        const double Step = 0.02, Even = 0.004;                                  // shares of the page's width: the least step, and how alike they are
+        var down = places.Where(p => p.Text.Lines == 1).OrderBy(p => p.Text.Base).ToList();
+        double[] steps = [.. down.Zip(down.Skip(1), (a, b) => Math.Abs(b.Text.X - a.Text.X)).Where(s => s >= Step).Order()];
+        if (steps.Length < Fewest)
+        {
+            return places;
+        }
+
+        double usual = steps[steps.Length / 2];
+        return steps.Count(s => Math.Abs(s - usual) <= Even) is var even && even >= Fewest && even >= 0.8 * (down.Count - 1) ? [.. places.Where(p => p.Text.Lines > 1)] : places;
+    }
+
+    // How far apart two baselines are at least where one line stands under the other, in the height of their letters.
+    private const double Under = 1.0;
+
+    // From one baseline of a paragraph to the next.
+    private static double Pitch(PageLikenessParagraph text) => text.Lines > 1 ? (text.End - text.Base) / (text.Lines - 1) : 0;
+
+    // Whether a line of a paragraph is printed over one of another.
+    private static bool IsOn(PageLikenessParagraph one, int line, PageLikenessParagraph other, double tall)
+    {
+        double at = one.Base + line * Pitch(one), near = Under * tall * (one.Scale + other.Scale) / 2;
+        if (Math.Min(one.X + one.Width, other.X + other.Width) - Math.Max(one.X, other.X) <= CellSide || at < other.Base - near || at > other.End + near)
+        {
+            return false;
+        }
+
+        return Enumerable.Range(0, other.Lines).Any(k => Math.Abs(other.Base + k * Pitch(other) - at) < near);
+    }
+
+    // The most lines of a paragraph that stand one under another and are all in `of`; null when none is.
+    private static PageLikenessParagraph? Longest(PageLikenessParagraph text, bool[] of)
+    {
+        int first = 0, most = 0;
+        for (int k = 0; k < of.Length;)
+        {
+            int count = 0;
+            while (k + count < of.Length && of[k + count])
+            {
+                count++;
+            }
+
+            (first, most) = count > most ? (k, count) : (first, most);
+            k += count + 1;
+        }
+
+        return most == 0 ? null : Some(text, first, most);
+    }
+
+    private static PageLikenessParagraph Some(PageLikenessParagraph text, int first, int count) => count == text.Lines ? text
+        : text with { Base = text.Base + first * Pitch(text), End = text.Base + (first + count - 1) * Pitch(text), Lines = count, Last = first + count == text.Lines ? text.Last : 1 };
+
+    // An image's lines at a machine-read code, whose bars are read as letters: a paragraph is parted into the lines above the code,
+    // at it and under it, and one under it, read as tall as both, stands in the room left there.
+    private static void Coded(List<Place> places, MeasuredRows shapes, int r, double tall, bool image, bool rtl)
+    {
+        string kind = shapes.Value(r, ShapesMeasure.Kind).Or("");
+        if (!image || kind != ShapeKinds.Bars && !(kind == ShapeKinds.Picture && shapes.Value(r, ShapesMeasure.Shows).Or("") == "code"))
+        {
+            return;
+        }
+
+        const double Most = 0.25, Least = 0.6;                                   // how far a line may reach into the code, and how small what is under it may get
+        double left = shapes.Value(r, ShapesMeasure.X).Or(0), top = shapes.Value(r, ShapesMeasure.Y).Or(0), right = left + shapes.Value(r, ShapesMeasure.Width).Or(0), bottom = top + shapes.Value(r, ShapesMeasure.Height).Or(0);
+        for (int k = 0; k < places.Count; k++)
+        {
+            var text = places[k].Text;
+            if (text.X >= right || text.X + text.Width <= left)
+            {
+                continue;
+            }
+
+            double high = tall * text.Scale;
+            bool Meets(int line)
+            {
+                double at = text.Base + line * Pitch(text);
+                return Math.Min(at, bottom) - Math.Max(at - high, top) > Most * tall;
+            }
+
+            int first = 0;
+            while (first < text.Lines && !Meets(first))
+            {
+                first++;
+            }
+
+            int past = first;
+            while (past < text.Lines && Meets(past))
+            {
+                past++;
+            }
+
+            if (first == text.Lines)
+            {
+                continue;
+            }
+
+            // The lines that meet it: beside the code, or, their baseline under it, in what room there is.
+            var pieces = new List<Place>(4);
+            if (first > 0)
+            {
+                pieces.Add(places[k] with { Text = Some(text, 0, first) });
+            }
+
+            for (int line = first; line < past; line++)
+            {
+                var own = Some(text, line, 1);
+                double room = (own.Base - bottom) / tall;
+                if (room >= Least)
+                {
+                    pieces.Add(places[k] with { Text = own with { Scale = Math.Min(own.Scale, room) } });
+                    continue;
+                }
+
+                (double From, double To) before = (own.X, Math.Min(own.X + own.Width, left - CellSide)), after = (Math.Max(own.X, right + CellSide), own.X + own.Width);
+                foreach (var (from, to) in rtl ? [after, before] : new[] { before, after })
+                {
+                    if (to - from >= 2 * CellReach)
+                    {
+                        pieces.Add(places[k] with { Text = own with { X = from, Width = to - from, Scale = Math.Min(own.Scale, 1) } });
+                    }
+                }
+            }
+
+            int added = pieces.Count;
+            if (past < text.Lines)
+            {
+                pieces.Add(places[k] with { Text = Some(text, past, text.Lines - past) });     // (looked at again: the code may reach a line of it too)
+            }
+
+            places.RemoveAt(k);
+            places.InsertRange(k, pieces);
+            k += added - 1;
+        }
     }
 
     // A paragraph, and where its part of the page stands in the order it is read.

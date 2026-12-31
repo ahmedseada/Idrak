@@ -14,7 +14,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] PageParagraphGroup =
     [
         ("page paragraphs: each where it stands, its lines, how far the last runs, how it lies, its size, weight and colour, off a document; the same places off its image", ParagraphsMeasured),
-        ("page paragraphs: the places in the order they are read, in both directions: parts side by side, a table row by row, a line parted at an emblem and a box; none on a stamp, a scan's specks and strokes left out", ParagraphPlaces),
+        ("page paragraphs: the places in the order they are read, in both directions: parts side by side, a table row by row, a line parted at an emblem and a box; none on a stamp, a scan's specks and strokes left out; beside a code and under it, line by line, and no line on another's", ParagraphPlaces),
         ("page paragraphs: text that runs on stands in those places: every page's paragraphs where the measured one's are, as many lines, none over another or over a mark, every word once and in order", ParagraphsDrawn),
         ("page paragraphs: a page's letters are as tall as measured in every font, whatever short lines its text begins with; where nothing says how tall, as large as on a page of its width", ParagraphLetters),
         ("page paragraphs: the measure passes the suite; the head line of a page that flows stands beside its emblem, and no cell has text much smaller than the page's", ParagraphFlow),
@@ -139,6 +139,22 @@ internal abstract partial class Tests
 
         // Two found over each other are one: the larger.
         Check(PlacesOf(RowsBy("paragraphs", ParagraphRow(0.1, 0.3, 0.8), ParagraphRow(0.2, 0.302, 0.4), ParagraphRow(0.1, 0.33, 0.8)), none, false) == "0.1+0.8@0.3 0.1+0.8@0.33", "one place, one text");
+
+        // One line of a paragraph on another's: the rest of it stays.
+        string shared = PlacesOf(RowsBy("paragraphs", ParagraphRow(0.1, 0.3, 0.8, 3, 0.36), ParagraphRow(0.1, 0.356, 0.7, 3, 0.416)), none, false);
+        Check(shared == "0.1+0.8@0.3x3 0.1+0.7@0.39x2", $"a line shared: {shared}");
+
+        // On a scan the lines at a code stand beside it, those over and under it stay, and what was read as tall as the bars and the
+        // digits under them is as large as the room under them.
+        var code = RowsBy("shapes", ShapeRow("bars", 0.1, 0.2, 0.3, 0.05));
+        string beside = PlacesOf(RowsBy("paragraphs", ParagraphRow(0.05, 0.19, 0.55, 4, 0.28)), code, false, "scan"), fromRight = PlacesOf(RowsBy("paragraphs", ParagraphRow(0.05, 0.19, 0.55, 4, 0.28)), code, true, "scan");
+        Check(beside == "0.05+0.55@0.19 0.05+0.05@0.22 0.4+0.2@0.22 0.05+0.05@0.25 0.4+0.2@0.25 0.05+0.55@0.28" && fromRight.StartsWith("0.05+0.55@0.19 0.4+0.2@0.22 0.05+0.05@0.22", StringComparison.Ordinal), $"at a code: {beside} | {fromRight}");
+        string under = PlacesOf(RowsBy("paragraphs", ParagraphRow(0.1, 0.268, 0.3, scale: 2.4)), code, false, "scan"), on = PlacesOf(RowsBy("paragraphs", ParagraphRow(0.12, 0.24, 0.25, scale: 2.4)), code, false, "scan");
+        Check(under.StartsWith("0.1+0.3@0.27*1.5", StringComparison.Ordinal) && on.Length == 0, $"under a code: {under}; on it: {on}");
+
+        // A pattern printed in even steps down a scan is no text; a document says itself what is.
+        var steps = RowsBy("paragraphs", [.. Enumerable.Range(0, 12).Select(k => ParagraphRow(0.8 - 0.05 * k, 0.4 + 0.03 * k, 0.1))]);
+        Check(PlacesOf(steps, none, false, "scan").Length == 0 && PlacesOf(steps, none, false).Split(' ').Length == 12, PlacesOf(steps, none, false, "scan"));
     }
 
     private static void ParagraphsDrawn(Device device)

@@ -537,11 +537,14 @@ internal static class ShapeDrawing
     private static ShapePicture Moved(ShapePicture picture, float cx, float cy, float cos, float sin, float angle, float dx, float dy)
     {
         float x = picture.X + picture.Width / 2 - cx, y = picture.Y + picture.Height / 2 - cy;
-        return new ShapePicture(picture.Source, cx + x * cos - y * sin + dx - picture.Width / 2, cy + x * sin + y * cos + dy - picture.Height / 2, picture.Width, picture.Height)
-        {
-            Path = picture.Path, Words = picture.Words, Colours = picture.Colours, Seed = picture.Seed, Turn = picture.Turn - angle * 180 / MathF.PI, Fit = picture.Fit, Colour = picture.Colour, Tone = picture.Tone,
-        };
+        return Placed(picture, cx + x * cos - y * sin + dx - picture.Width / 2, cy + x * sin + y * cos + dy - picture.Height / 2, picture.Width, picture.Height, picture.Turn - angle * 180 / MathF.PI);
     }
+
+    /// <summary>The same picture in another box, turned by <paramref name="turn"/>.</summary>
+    public static ShapePicture Placed(ShapePicture picture, float x, float y, float width, float height, float turn) => new(picture.Source, x, y, width, height)
+    {
+        Path = picture.Path, Words = picture.Words, Colours = picture.Colours, Cover = picture.Cover, Edge = picture.Edge, Seed = picture.Seed, Turn = turn, Fit = picture.Fit, Colour = picture.Colour, Tone = picture.Tone,
+    };
 
     /// <summary>
     /// Lays <paramref name="coverage"/> (<paramref name="h"/> rows of <paramref name="w"/>, its top-left at

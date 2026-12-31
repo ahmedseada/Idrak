@@ -26,6 +26,7 @@ internal sealed class ShapePictures
         public Lazy<float>? Darkest;
         public Lazy<MarkLook?>? Look;
         public Lazy<PictureShown?>? Shown;
+        public Lazy<ShapeTones?>? Tones;
     }
 
     // The bytes a picture is known by, at most.
@@ -132,6 +133,27 @@ internal sealed class ShapePictures
             return float.MaxValue;
         }
     }) <= most;
+
+    /// <summary>The main colours of a picture on white paper, how much they cover and whether it is a code; null when nothing is on it or it cannot be read.</summary>
+    public ShapeTones? Tones(DocumentImage image) => Once(ref Of(image).Tones, () =>
+    {
+        try
+        {
+            var pixels = image.Stencil is null ? new ShapePixelReader(image.Decode()) : null;
+            var stencil = image.Stencil is { } paint ? ShapeDrawn.Of(paint) : default;
+            var mask = image.Mask();
+            var shown = mask is null ? null : new ShapePixelReader(mask);
+            return ShapeTones.Of((x, y) =>
+            {
+                var colour = pixels is null ? stencil : pixels[x, y];
+                return shown is null ? colour : colour.Over(ShapeColour.White, shown[x * mask!.Width / image.PixelWidth, y * mask.Height / image.PixelHeight].Red);
+            }, image.PixelWidth, image.PixelHeight);
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException)
+        {
+            return null;
+        }
+    });
 
     /// <summary>
     /// What a picture shows on white paper, its light places left out: their mean colour, and where they lie in it, as shares of

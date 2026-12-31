@@ -210,9 +210,13 @@ one.
   what is seen of it (a picture's empty edges are none), how dark it looks on the mean, and its hue as it is at its full
   strength, since a pale colour is near white whatever it is (`several` for more than one). A grid that is filled in part names
   its cells (`filled-cells`: `R1`, `C2`, `3.4`), and a filling says how strong its colour is (`fill-saturation`).
-- **Drawn again:** `Set` writes each shape as a step of the layout `shapes` at its place, in its colours, an emblem, a stamp or
-  a signature as one of the library's own designs, a watermark as words, or as the user's picture, else a neutral mark.
-  Pictures, rows of bars, free curves, a filled circle and joined cells are measured and have no step yet.
+- **A picture's row,** and an emblem's, says its two main colours (`ink` and `colour` the one most of it has, `fill` and
+  `fill-colour` the next) and how much of its box is covered (`cover`). `shows` is `code` for a square machine-read code, found by
+  its three finders; a code of bars is `bars`. On an image an area of many colours is a picture, and what runs out from the page's
+  corner is one shape.
+- **Drawn again:** `Set` writes each shape as a step of the layout `shapes` at its place, in its colours, a stamp or a signature
+  as one of the library's own designs, a picture, an emblem and a watermark as the user's own, else a neutral one in its main
+  colours, a code as one of made-up digits. Free curves and joined cells are measured and have no step yet.
 - **Settings** (`idrak data measure --set shapes.KEY=VALUE`, the same keys for `shape-counts`): `least`, `line-least`,
   `line-most`, `join`, `align`, `rule`, `grey`, `pale`, `watermark`, `band`, `repeat-pages`, `repeat-share`, `mark-least`,
   `mark-most`, `head`, `foot`, `pixels-least` (an image smaller than this, 400 pixels, says nothing of its shapes: they are
@@ -341,8 +345,11 @@ lays a form field's value out with it, so a field fills right in every script; a
 **Colours, marks and pictures on a page.** A step of a shape profile has a colour of its own with `color=RRGGBB`; a
 `ShapePlan`'s paths, areas and texts carry it (`Colour`; null: the page's ink), and `ShapePlan.Pictures` places pictures: a box,
 a turn, how dark, and the source that draws them, of `PagePictures`: `files` (a picture given, or one of a folder's, by the seed)
-and `mark` (a neutral mark of the library's own shapes and letters), or an app's `IPagePicture`
-(`Conformance.CheckPagePicture` checks one). The shape `watermark` uses both: `watermark=picture`, `mark` or `words`, with
+`mark` (a neutral mark of the library's own shapes and letters), `emblem` (a small emblem in one or two colours, partly filled) and
+`made` (a neutral picture, or a decoration of the page's edge), or an app's `IPagePicture`
+(`Conformance.CheckPagePicture` checks one). The shape `picture` places one as it is (`picture=emblem` an emblem; the page settings
+`pictures` and `emblem-pictures` give the user's own), and `bleed=on` carries what reaches the edge of the page's shapes on to the
+paper's. The shape `code` draws a Code 128 or a QR code of digits as its standard says. The shape `watermark` uses both: `watermark=picture`, `mark` or `words`, with
 `tone`, `turn`, `tiles=7x4` and `over=on`; the page settings `watermark` (a chance) and `watermark-shapes` put one on a page
 of any built-in layout. On a page that has any of this, the shapes are drawn on its ground in their order, its text above them,
 and a mark that lies over the text last, showing the text through, so nothing hides a word; a page that has none is drawn

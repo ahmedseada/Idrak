@@ -15,7 +15,7 @@ internal sealed class ShapesMeasure : IPageMeasure
 {
     /// <summary>The columns' names.</summary>
     public const string Kind = "kind", Found = "found", X = "x", Y = "y", Width = "width", Height = "height", Stroke = "stroke", Line = "line", Ink = "ink", Colour = "colour",
-        Saturation = "saturation", Filled = "filled", Fill = "fill", FillColour = "fill-colour", FillSaturation = "fill-saturation", Cells = "filled-cells", Shows = "shows", Over = "over", Turn = "turn", Corner = "corner", Corners = "corners", Sides = "sides", RowCount = "rows", ColumnCount = "columns",
+        Saturation = "saturation", Filled = "filled", Fill = "fill", FillColour = "fill-colour", FillSaturation = "fill-saturation", Cells = "filled-cells", Shows = "shows", Over = "over", Cover = "cover", Turn = "turn", Corner = "corner", Corners = "corners", Sides = "sides", RowCount = "rows", ColumnCount = "columns",
         Heights = "heights", Widths = "widths", Inner = "inner", TextLines = "text-lines", Repeats = "repeats";
 
     /// <summary>The colour of a watermark of more hues than one.</summary>
@@ -60,7 +60,8 @@ internal sealed class ShapesMeasure : IPageMeasure
         MeasuredColumn.Word(FillColour, "the filling's hue by name"),
         MeasuredColumn.Number(FillSaturation, "", 0.05, "how strong the filling's colour is (0 grey, 1 pure)") with { Tolerance = 0.1 },
         MeasuredColumn.Word(Cells, $"which of a grid's cells are filled, where some are: whole rows R1, whole columns C1, single cells 2.3 (row.column), from the top and the left (at most {MostSizes})"),
-        MeasuredColumn.Word(Shows, "what a watermark shows: a picture or words"),
+        MeasuredColumn.Word(Shows, "what a watermark shows: a picture or words; of a picture, code for a square machine-read one"),
+        MeasuredColumn.Number(Cover, "share", 0.05, "how much of a picture's or an emblem's box is covered; its main colour is told as its ink, the next one as its filling") with { Tolerance = 0.15 },
         MeasuredColumn.Word(Over, "whether a watermark lies over the page's text: yes or no"),
         MeasuredColumn.Number(Turn, "degrees", 1, "how it is turned, counterclockwise; of a line, the way it runs (0 level, 90 upright)") with { Tolerance = 2 },
         MeasuredColumn.Number(Corner, "share", 0.01, "how round a box's corners are: their radius over its smaller side") with { Tolerance = 0.03 },
@@ -88,8 +89,10 @@ internal sealed class ShapesMeasure : IPageMeasure
             return;
         }
 
-        foreach (var shape in found.Shapes)
+        foreach (var one in found.Shapes)
         {
+            // A picture's two main colours stand where a drawing's ink and filling do.
+            var shape = one.Tones is { } tones ? one with { Ink = tones.Main, Fill = tones.Other } : one;
             var (hue, saturation) = shape.Ink is { } ink ? ink.Named(own.Grey) : default;
             if (shape is { Kind: ShapeKinds.Watermark, Ink: { } pale })
             {
@@ -104,7 +107,7 @@ internal sealed class ShapesMeasure : IPageMeasure
                 shape.Filled, shape.Fill is { } fill ? Math.Round(Math.Clamp(fill.Darkness, 0, 1), 2) : MeasuredValue.None, shape.Fill is { } tint ? tint.Named(own.Grey).Hue : MeasuredValue.None,
                 shape.Fill is { } strong ? strong.Named(own.Grey).Saturation : MeasuredValue.None,
                 shape.Cells is { } cells ? cells.Count(c => c == ':') < MostSizes ? cells : MeasuredValue.Unknown("more cells than are written out") : MeasuredValue.None,
-                shape.Shows is { } shows ? shows : MeasuredValue.None, shape.Over is { } over ? over ? "yes" : "no" : MeasuredValue.None,
+                shape.Shows is { } shows ? shows : MeasuredValue.None, shape.Tones is { } covered ? Math.Round(Math.Clamp(covered.Cover, 0, 1), 2) : MeasuredValue.None, shape.Over is { } over ? over ? "yes" : "no" : MeasuredValue.None,
                 Math.Round(shape.Turn, 1) + 0.0, shape.Kind == ShapeKinds.Box ? Math.Round(shape.Corner, 3) : MeasuredValue.None, shape.Corners is > 0 and var corners ? corners : MeasuredValue.None, shape.Sides is { } sides ? sides : MeasuredValue.None,
                 shape.Rows is { } r ? r.Length - 1 : MeasuredValue.None, shape.Columns is { } c ? c.Length - 1 : MeasuredValue.None, Sizes(shape.Rows), Sizes(shape.Columns),
                 shape.Inner is { } inner ? inner : MeasuredValue.None, shape.Lines is { } lines ? lines : MeasuredValue.None,

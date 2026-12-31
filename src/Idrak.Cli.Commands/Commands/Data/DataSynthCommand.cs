@@ -81,11 +81,16 @@ internal sealed class DataSynthCommand : Command
                                   box around the text) or one written as text, steps NAME[=VALUE][@CHANCE] with their
                                   options, "grid=auto x 18,widths=1:4:1*16,heavy-every=4,heavy-width=2..3" (shapes:
                                   line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text,
-                                  ring-text, lettering, star, shield, scribble, watermark; any takes flow=down to stack down the
+                                  ring-text, lettering, star, shield, scribble, watermark, picture, code; any takes flow=down to stack down the
                                   page, lines=N|rest, holds=paragraphs, valign=center|top|bottom|SHARE (where
                                   paragraphs sit), color=RRGGBB (its own colour instead of the ink; text on a dark one is
-                                  light) and as=NAME (what the manifest calls it); a grid's filled=head|odd|R1:C2:3.4 with
-                                  fill-color or fill-tone fills cells; also text-grid-text, framed, circled; none)
+                                  light), bleed=on (a picture or an area at the edge runs out to the paper's own) and
+                                  as=NAME (what the manifest calls it); a grid's filled=head|odd|R1:C2:3.4 with
+                                  fill-color or fill-tone fills cells, and a closed shape
+                                  (outline=off: without its line); code=bars|qr is a real code of digits; also text-grid-text, framed, circled; none)
+              --pictures P        what a picture of --shapes picture, or of --like, shows: a file, or a folder of which one
+                                  is drawn (a neutral picture in the colours measured)
+              --emblem-pictures P the same for emblems: --shapes picture=emblem, or --like (neutral emblems)
               --watermark-words W what a watermark of words says, words between ':', one drawn per page (generic ones)
               --watermark-pictures P  the picture a watermark shows, or a folder of them, one drawn per page, clear where a
                                   file is (a neutral mark of the library's own shapes and letters)
@@ -104,7 +109,7 @@ internal sealed class DataSynthCommand : Command
                                   color, rule, emblem, stamp, blue-signature, header-font, paper (RRGGBB), watermark (the
                                   chance of a pale mark behind the text or over it, on every layout; 0), watermark-shapes
                                   (watermark-picture, watermark-words and watermark-tiles unless given), watermark-words,
-                                  watermark-pictures (as the options of those names), crop (a chance
+                                  watermark-pictures, pictures, emblem-pictures (as the options of those names), crop (a chance
                                   the page is cut to its text), crop-padding (pixels; ranges as MIN..MAX); for the
                                   shapes layout: pen (ideal, ballpoint), pen-wobble, pen-jitter, pen-pressure,
                                   pen-overshoot, pen-tilt (ranges), bind (sequence), take (units per region, as
@@ -170,7 +175,7 @@ internal sealed class DataSynthCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--out", "--fonts", "--parts", "--count", "--layout", "--scan", "--shapes", "--grey", "--page", "--records", "--full-text", "--prompt", "--answer-key",
-         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", "--like", "--like-dpi", "--flow", "--watermark-words", "--watermark-pictures", "--watermark-shapes", .. FontMapSettings.Options];
+         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", "--like", "--like-dpi", "--flow", "--watermark-words", "--watermark-pictures", "--watermark-shapes", "--pictures", "--emblem-pictures", .. FontMapSettings.Options];
 
     // The documents --format names, over the common output formats; the option names that apply to them alone.
     private static readonly string[] PdfFormats = ["pdf", "pdf-vector"];
@@ -347,7 +352,7 @@ internal sealed class DataSynthCommand : Command
     // What a watermark says or shows: page settings whose values may hold a comma, given as options of their own.
     private static PageStyle Marked(CommandContext context, PageStyle style)
     {
-        foreach (string setting in (string[])["watermark-words", "watermark-pictures", "watermark-shapes"])
+        foreach (string setting in (string[])["watermark-words", "watermark-pictures", "watermark-shapes", "pictures", "emblem-pictures"])
         {
             if (context.Option("--" + setting) is { } value)
             {

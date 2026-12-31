@@ -29,7 +29,7 @@ internal abstract partial class Tests
         ("page drawing: paragraphs of several kinds and a set paper in the shapes layout, as pixels and as vectors, at their sizes and colours", PageKindsDrawn),
         ("page likeness: text that runs on fills page after page like the measured one, every word of it once and in order; lines, a record whole, text with empty lines", PageLikenessFlow),
         ("page likeness: headings, small lines, a coloured heading, their share of the text and their place; none in white on white", PageLikenessKinds),
-        ("page likeness: a table's cells, a dark bar and a rule: text in each cell, light on dark, none across the rule; an underline under a line of the text; what is not drawn is named", PageLikenessHeld),
+        ("page likeness: a table's cells, a dark bar and a rule: text in each cell, light on dark, none across the rule; an underline under a line of the text; a picture where it stood, and what is not drawn is named", PageLikenessHeld),
         ("page likeness: a dark page: light text on its ground, and in a table drawn darker than it", PageLikenessGrounds),
         ("page likeness: shapes and the page's text together: the text where it stood and at its size, a table's rows in the table, none of it lost, in both directions", PageLikenessShapes),
     ];
@@ -139,6 +139,12 @@ internal abstract partial class Tests
         Check(column is { Paragraphs: 3, Characters: 0 } && Math.Abs(Base(0, 0) - 0.7f * 20) < 0.01f && Math.Abs(Base(0, 1) - Base(0, 0) - distance) < 0.01f && Math.Abs(Base(1, 0) - Base(0, column.Blocks[0].Block.Lines.Count - 1) - 2.5f * distance) < 0.01f
               && Math.Abs(Base(2, 0) - Base(1, 0) - 1.5f * distance) < 0.01f && Math.Abs(column.Height - Base(2, column.Blocks[2].Block.Lines.Count - 1)) < 0.01f && column.Lines == column.Blocks.Sum(b => b.Block.Lines.Count), "where the lines stand");
         Check(ReferenceEquals(column.Blocks[1].Block.Style.Font, dejavu) && column.Blocks[1].Block.Style.Size == 30 && column.Blocks[1].Block.Lines[0] is var heading && Math.Abs(heading.Left + heading.Width / 2 - 200) < 1, "the heading in its font and size, in the middle");
+
+        // Its own lines as far apart as it says, what follows as far from it as ever.
+        var close = TextColumn.Set([one, two], [new PageParagraph { Spacing = 0.7f }, new PageParagraph()], body, 400);
+        float At(int block, int line) => close.Blocks[block].Y + close.Blocks[block].Block.Lines[line].Baseline;
+        Check(Math.Abs(At(0, 2) - At(0, 1) - 0.7f * distance) < 0.02f && Math.Abs(At(1, 0) - At(0, close.Blocks[0].Block.Lines.Count - 1) - distance) < 0.02f && Math.Abs(At(1, 1) - At(1, 0) - distance) < 0.02f, "a paragraph's own line distance");
+        Throws<ArgumentOutOfRangeException>(() => new PageParagraph { Spacing = 0 }, "no line distance");
 
         // As many lines as fit; the next paragraph up to the end of a line, after a word.
         var held = TextColumn.Set([one, two], [], body, 400, height: 0.7f * 20 + 4 * distance);
@@ -328,20 +334,22 @@ internal abstract partial class Tests
             runs.AddRange(SetLines(x, 424, 120, 4, 40, 11, text: "A cell's words"));
         }
 
-        // An underline under words, and a picture, which nothing draws.
+        // An underline under words, a picture, and a free curve, which nothing draws.
         Line(70, 93, 170, 93);
+        lines.Add(new DocumentPath([OutlineVerb.Move, OutlineVerb.Cubic, OutlineVerb.Cubic], [80, 770, 100, 740, 110, 810, 125, 770, 140, 740, 150, 800, 165, 765]) { Fill = DocumentFill.None, Stroke = 4, StrokeColour = DocumentColour.Black, Order = lines.Count });
         var picture = new DocumentImage(DocumentImage.Raw, 60, 60, () => default, () => PdfNoise(2, 3, 60, 60)) { Box = new DocumentBox(180, 748, 240, 70), Order = 90 };
         var like = StatisticsOf(new DocumentPage(0, 595, 842) { Runs = runs, Paths = lines, Images = [picture] });
         var shapes = like.Samples[0].Of("shapes")!;
         Check(Enumerable.Range(0, shapes.Count).Any(r => shapes.Value(r, "kind") == "grid"), $"the table is measured: {shapes}");
         var made = Written(string.Join("\n", Enumerable.Range(0, 30).Select(_ => LikeText)), like, [face]);
-        Check(made.Result.LeftOut.Any(l => l is { What: "pictures", Share: 1 }) && made.Result.Untold.Count == 0, $"left out: {string.Join(", ", made.Result.LeftOut)}; not told: {string.Join(", ", made.Result.Untold)}; {shapes}");
+        Check(made.Result.LeftOut is [{ What: "curves", Share: 1 }] && made.Result.Untold.Count == 0, $"left out: {string.Join(", ", made.Result.LeftOut)}; not told: {string.Join(", ", made.Result.Untold)}; {shapes}");
         foreach (var page in made.Pages.SkipLast(1))
         {
             var words = page.Content!.Runs.Where(r => !string.IsNullOrWhiteSpace(r.Text)).ToList();
             int Cells() => Enumerable.Range(0, 12).Count(c => words.Any(r => r.Box.X > 68 + c % 3 * 151 && r.Box.Right < 72 + (c % 3 + 1) * 152 && r.Baseline > 400 + c / 3 * 40 && r.Baseline < 442 + c / 3 * 40));
             Check(Cells() >= 10, $"text in {Cells()} of 12 cells");
             Check(!words.Any(r => r.Baseline is > 401 and < 559 && r.Box.Width > 160), "no line runs across the table");
+            Check(page.Content.Images.Any(i => Math.Abs(i.Box.X - 180) < 4 && Math.Abs(i.Box.Y - 748) < 4 && Math.Abs(i.Box.Width - 240) < 6 && Math.Abs(i.Box.Height - 70) < 6), $"the picture where it stood: {string.Join(", ", page.Content.Images.Select(i => i.Box))}");
             Check(!words.Any(r => r.Baseline is { } at && at - 0.75f * r.FontSize < 199 && at > 201), $"no line across the rule: {string.Join(", ", words.Select(r => r.Baseline).Distinct().Where(b => b is > 180 and < 220))}");
         }
     }

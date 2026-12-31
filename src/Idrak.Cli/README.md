@@ -639,8 +639,9 @@ hold text, as often as the pages it stands for, and is laid out as that one was,
 together: its size and ground, its margins and columns, the line that stands apart at its head and foot, paragraphs as long
 and as far apart, justified or not, as many lines on as much of the page; its kinds of text (headings, coloured or bold
 lines, small ones), each in its size and colour and by its share of the text; its rules, tables, boxes, emblems and stamps,
-each in its colours, with text in the cells, light on the dark ones, and none across a rule; its watermarks, as large, as pale and
-where they were. The words are the input's, in its order.
+each in its colours, with text in the cells, light on the dark ones, and none across a rule; its pictures, emblems and
+machine-read codes, as large, in their two main colours and where they were; its watermarks, as large, as pale and where they
+were. The words are the input's, in its order.
 
 - **How the text comes to the pages** (`--flow`): plain text runs on from page to page (`joined`; `auto` for a .txt input) and
   stands where the measured page's paragraphs do: as many lines in each, as wide and as large, the short lines at the head and
@@ -649,8 +650,7 @@ where they were. The words are the input's, in its order.
   gone through. A record's answer (ShareGPT, messages) stays whole on its page, so how full that is follows from it.
 - **What is given by hand wins:** `--page size=30`, `--scan`, `--layout`, `--shapes`.
 - **What the pages do not have is said, with its share of them:** a font the pages name that is not in `--fonts`, and the one
-  most like it by weight, slant, look and width that is drawn instead; what no setting draws yet (pictures, barcodes,
-  filled circles); an effect no pixel tells for sure, which is not to say that the measured pages have none;
+  most like it by weight, slant, look and width that is drawn instead; what no setting draws yet (free curves); an effect no pixel tells for sure, which is not to say that the measured pages have none;
   a measure the file does not hold.
 
 **Watermarks.** `--page watermark=0.9` gives nine pages in ten a pale mark behind the text or over it, on every layout: one of
@@ -659,6 +659,14 @@ the shape profiles `--watermark-shapes` names (`watermark-picture`, `watermark-w
 clear parts stay clear), else a neutral mark of the library's own shapes and letters; what it says is `--watermark-words "FIRST
 WORD:SECOND WORD"`, else a generic word. Pages drawn with `--like` have theirs where, as large and as pale as measured. No word of
 the page is hidden by one, and its own words are no part of the page's text.
+
+**Pictures, emblems and codes.** A step `picture` of `--shapes` places a picture under the text, `picture=emblem` a small emblem;
+`--pictures` and `--emblem-pictures` give your own, a file or a folder of which one is drawn a time. Without them both are neutral
+ones the library draws: areas of colour, hills, bands, or an emblem of rings, shields and stars, in the colours `colors=1f6f4e:c9a227`
+(`--like` gives the measured ones) and covering as much of the box as `cover=0.4` says; `edge=top-left` is a decoration that runs out
+from that corner or side, and `bleed=on` carries a picture or an area that reaches the edge of the page's shapes on to the paper's own.
+`code=bars` and `code=qr` are real machine-read codes (Code 128 and QR, `digits=`, else twelve made up by the seed), drawn as their
+standards say: a reader gets the digits back. Every closed shape can be filled, `"circle,fill-color=c0392b,outline=off"`.
 
 **A shape's own colour** is `color=RRGGBB` on any step of `--shapes`: `"box,color=2e7d32"`, `"fill,at=0:0,size=1:0.05,color=c0392b"`;
 a grid's filled cells are `filled=head` (or `odd`, `even`, `all`, or rows, columns and cells: `R1:C2:3.4`) with `fill-color` or

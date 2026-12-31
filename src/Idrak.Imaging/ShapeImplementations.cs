@@ -17,6 +17,31 @@ internal static class ShapeGeometry
     /// <summary>A path in the step's width (times <paramref name="factor"/>), dash and tone.</summary>
     public static ShapePath Path(ShapeStep step, float[] points, bool closed, float factor = 1) => new(points, closed, step.WidthFactor() * factor, step.Dash(), step.Tone());
 
+    /// <summary>What a closed shape takes for its inside: fill-tone, fill-color, and outline=off for the inside alone.</summary>
+    public const string FillTone = "fill-tone", FillColour = "fill-color", Outline = "outline";
+
+    /// <summary>What a closed shape's summary says of its inside.</summary>
+    public const string InsideSays = "; fill-color (RRGGBB) or fill-tone (a share of the ink) fills it, outline=off leaves its line out";
+
+    /// <summary>Reads the options of a closed shape's inside, throwing on a bad one.</summary>
+    public static void CheckInside(ShapeStep step)
+    {
+        _ = step.Number(FillTone, 1, 0, 1);
+        _ = step.Switch(Outline, true);
+        _ = step.Option(FillColour) is { } colour ? PageOptions.Colour($"{step.Name}'s {FillColour}", colour) : default;
+    }
+
+    /// <summary>
+    /// A closed shape of <paramref name="points"/>: its line (<paramref name="lines"/> where that is not all of them; none with
+    /// <c>outline=off</c>) over its inside, which is filled where the step says with what.
+    /// </summary>
+    public static ShapePlan Closed(ShapeStep step, float[] points, IReadOnlyList<ShapeRegion>? regions, IReadOnlyList<ShapePath>? lines = null)
+    {
+        (float, float, float)? colour = step.Option(FillColour) is { } text ? PageOptions.Colour($"{step.Name}'s {FillColour}", text) : null;
+        ShapeArea[]? inside = colour is null && !step.Has(FillTone) ? null : [new ShapeArea(points, step.Number(FillTone, 1, 0, 1)) { Colour = colour }];
+        return new ShapePlan(!step.Switch(Outline, true) ? [] : lines ?? [Path(step, points, closed: true)], inside, regions);
+    }
+
     /// <summary>Refuses a value on a step whose shape takes none.</summary>
     public static void NoValue(ShapeStep step)
     {
@@ -180,14 +205,14 @@ internal sealed class PolylineShape : IShape
 /// <summary>"polygon": a regular polygon of N sides in its box (one region inside), or a closed line through points.</summary>
 internal sealed class PolygonShape : IShape
 {
-    private static readonly OptionKeys Own = new("points", "pad");
+    private static readonly OptionKeys Own = new("points", "pad", ShapeGeometry.FillTone, ShapeGeometry.FillColour, ShapeGeometry.Outline);
 
     // The value ("") is drawn whole by a profile: a count of sides.
     private static readonly FrozenSet<string> Whole = new[] { "" }.ToFrozenSet(StringComparer.Ordinal);
 
     public string Name => "polygon";
 
-    public string Summary => "a closed polygon: regular with N sides (polygon=N; 6) in its box, a region inside it, or through points=X:Y:X:Y:... (shares, X from the start side); pad (text sizes; 0.15)";
+    public string Summary => "a closed polygon: regular with N sides (polygon=N; 6) in its box, a region inside it, or through points=X:Y:X:Y:... (shares, X from the start side); pad (text sizes; 0.15)" + ShapeGeometry.InsideSays;
 
     public IReadOnlySet<string> Keys => Own;
 
@@ -198,6 +223,7 @@ internal sealed class PolygonShape : IShape
         _ = step.Integer("", 6, 3, 512);
         _ = step.Points("points", 3);
         _ = step.Number("pad", 0.15f, 0, 20);
+        ShapeGeometry.CheckInside(step);
         if (step.Has("") && step.Has("points"))
         {
             throw new ArgumentException("A polygon has N sides (polygon=N) or points, not both.");
@@ -214,7 +240,7 @@ internal sealed class PolygonShape : IShape
                 (through[i], through[i + 1]) = ShapeGeometry.At(context, (shares[i], shares[i + 1]));
             }
 
-            return new ShapePlan([ShapeGeometry.Path(step, through, closed: true)]);
+            return ShapeGeometry.Closed(step, through, null);
         }
 
         int sides = step.Integer("", 6, 3, 512);
@@ -231,20 +257,20 @@ internal sealed class PolygonShape : IShape
         float inner = (float)PortableMath.Cos(Math.PI / sides) / MathF.Sqrt(2);
         float inset = ShapeGeometry.Half(step, context) + ShapeGeometry.Pad(step, context, 0.15f);
         var region = ShapeGeometry.Region(0, 0, cx - rx * inner, cy - ry * inner, cx + rx * inner, cy + ry * inner, inset, inset, inset, inset) with { Paragraphs = step.HoldsParagraphs() };
-        return new ShapePlan([ShapeGeometry.Path(step, points, closed: true)], null, [region]);
+        return ShapeGeometry.Closed(step, points, [region]);
     }
 }
 
 /// <summary>"box": a rectangle around its box (rounded corners, some sides only), one region inside.</summary>
 internal sealed class BoxShape : IShape
 {
-    private static readonly OptionKeys Own = new("radius", "sides", "pad");
+    private static readonly OptionKeys Own = new("radius", "sides", "pad", ShapeGeometry.FillTone, ShapeGeometry.FillColour, ShapeGeometry.Outline);
 
     private static readonly string[] SideNames = ["top", "end", "bottom", "start"];
 
     public string Name => "box";
 
-    public string Summary => "a rectangle around its box, a region inside: radius (rounded corners, a share of the smaller side; 0), sides=top:end:bottom:start (the sides drawn; all), pad (text sizes; 0.15)";
+    public string Summary => "a rectangle around its box, a region inside: radius (rounded corners, a share of the smaller side; 0), sides=top:end:bottom:start (the sides drawn; all), pad (text sizes; 0.15)" + ShapeGeometry.InsideSays;
 
     public IReadOnlySet<string> Keys => Own;
 
@@ -254,6 +280,7 @@ internal sealed class BoxShape : IShape
         _ = step.Number("radius", 0, 0, 0.5f);
         _ = Sides(step);
         _ = step.Number("pad", 0.15f, 0, 20);
+        ShapeGeometry.CheckInside(step);
     }
 
     public ShapePlan Plan(ShapeStep step, ShapeContext context)
@@ -294,7 +321,7 @@ internal sealed class BoxShape : IShape
 
         float inset = ShapeGeometry.Half(step, context) + ShapeGeometry.Pad(step, context, 0.15f) + 0.3f * r;
         var region = ShapeGeometry.Region(0, 0, context.X, context.Y, context.Right, context.Bottom, inset, inset, inset, inset) with { Paragraphs = step.HoldsParagraphs() };
-        return new ShapePlan(paths, null, [region]);
+        return ShapeGeometry.Closed(step, Outline(context, corners, r, 0, 4, closed: true), [region], paths);
     }
 
     // The sides drawn, in drawing order (top, end, bottom, start).
@@ -672,11 +699,11 @@ internal sealed class GridShape : IShape
 /// <summary>"circle": a ring in the middle of its box, one region inside.</summary>
 internal sealed class CircleShape : IShape
 {
-    private static readonly OptionKeys Own = new("radius", "pad");
+    private static readonly OptionKeys Own = new("radius", "pad", ShapeGeometry.FillTone, ShapeGeometry.FillColour, ShapeGeometry.Outline);
 
     public string Name => "circle";
 
-    public string Summary => "a ring in the middle of its box, a region inside: radius (a share of half the smaller side; 1), pad (text sizes; 0.15)";
+    public string Summary => "a ring in the middle of its box, a region inside: radius (a share of half the smaller side; 1), pad (text sizes; 0.15)" + ShapeGeometry.InsideSays;
 
     public IReadOnlySet<string> Keys => Own;
 
@@ -685,6 +712,7 @@ internal sealed class CircleShape : IShape
         ShapeGeometry.NoValue(step);
         _ = step.Number("radius", 1, 0.01f, 1);
         _ = step.Number("pad", 0.15f, 0, 20);
+        ShapeGeometry.CheckInside(step);
     }
 
     public ShapePlan Plan(ShapeStep step, ShapeContext context)
@@ -696,18 +724,18 @@ internal sealed class CircleShape : IShape
         var region = step.HoldsParagraphs()
             ? ShapeGeometry.Region(0, 0, cx - r, cy - r, cx + r, cy + r, inset, inset, inset, inset) with { Paragraphs = true, Round = true }
             : ShapeGeometry.Region(0, 0, cx - side, cy - side, cx + side, cy + side, inset, inset, inset, inset);
-        return new ShapePlan([ShapeGeometry.Path(step, ring, closed: true)], null, [region]);
+        return ShapeGeometry.Closed(step, ring, [region]);
     }
 }
 
 /// <summary>"ellipse": an ellipse in its box, one region inside.</summary>
 internal sealed class EllipseShape : IShape
 {
-    private static readonly OptionKeys Own = new("radii", "pad");
+    private static readonly OptionKeys Own = new("radii", "pad", ShapeGeometry.FillTone, ShapeGeometry.FillColour, ShapeGeometry.Outline);
 
     public string Name => "ellipse";
 
-    public string Summary => "an ellipse in its box, a region inside: radii=RX:RY (shares of half the width and half the height; 1:1), pad (text sizes; 0.15)";
+    public string Summary => "an ellipse in its box, a region inside: radii=RX:RY (shares of half the width and half the height; 1:1), pad (text sizes; 0.15)" + ShapeGeometry.InsideSays;
 
     public IReadOnlySet<string> Keys => Own;
 
@@ -716,6 +744,7 @@ internal sealed class EllipseShape : IShape
         ShapeGeometry.NoValue(step);
         _ = step.Pair("radii", (1, 1), 0.01f, 1);
         _ = step.Number("pad", 0.15f, 0, 20);
+        ShapeGeometry.CheckInside(step);
     }
 
     public ShapePlan Plan(ShapeStep step, ShapeContext context)
@@ -727,7 +756,7 @@ internal sealed class EllipseShape : IShape
         var region = step.HoldsParagraphs()
             ? ShapeGeometry.Region(0, 0, cx - rx, cy - ry, cx + rx, cy + ry, inset, inset, inset, inset) with { Paragraphs = true, Round = true }
             : ShapeGeometry.Region(0, 0, cx - sx, cy - sy, cx + sx, cy + sy, inset, inset, inset, inset);
-        return new ShapePlan([ShapeGeometry.Path(step, ring, closed: true)], null, [region]);
+        return ShapeGeometry.Closed(step, ring, [region]);
     }
 }
 

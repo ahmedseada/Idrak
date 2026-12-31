@@ -133,7 +133,10 @@ internal sealed record FoundShape(string Kind, ShapeCertainty Certainty, float X
     /// <summary>Which cells of a grid are filled, where some are: whole rows "R1", whole columns "C1", single cells "2.3", from the top and the left; null when all or none are.</summary>
     public string? Cells { get; init; }
 
-    /// <summary>What a watermark shows, "picture" or "words"; null where it is not told.</summary>
+    /// <summary>The two main colours of a picture or an emblem and how much of its box they cover; null where they are not told.</summary>
+    public ShapeTones? Tones { get; init; }
+
+    /// <summary>What a watermark shows, "picture" or "words", and "code" for a picture that is a machine-read one; null where it is not told.</summary>
     public string? Shows { get; init; }
 
     /// <summary>Whether a watermark is of several hues, whose mean is none of them.</summary>

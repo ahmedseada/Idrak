@@ -41,14 +41,21 @@ public interface IPagePicture : IKind
 
 /// <summary>
 /// The sources of a page's pictures, by name (ignoring case). Built in (Idrak.Imaging): <c>mark</c> (a neutral mark made of
-/// the library's own shapes and letters, in the colours asked) and <c>files</c> (a picture the user gives, or one of a
-/// folder's, picked by the seed). Register another with <see cref="Register"/>; one under a library name shadows the
+/// the library's own shapes and letters, in the colours asked), <c>emblem</c> (a small one, partly filled), <c>made</c> (a
+/// neutral picture: areas of colour, a gradient, simple shapes; at the page's edge a decoration that runs out from there) and
+/// <c>files</c> (a picture the user gives, or one of a folder's, picked by the seed). Register another with <see cref="Register"/>; one under a library name shadows the
 /// library's, which <see cref="Unregister"/> brings back, guarded by its <see cref="SetPolicy">policy</see>.
 /// </summary>
 public static class PagePictures
 {
     /// <summary>The source of neutral marks.</summary>
     public const string Mark = "mark";
+
+    /// <summary>The source of small emblems, partly filled.</summary>
+    public const string Emblem = "emblem";
+
+    /// <summary>The source of neutral pictures.</summary>
+    public const string Made = "made";
 
     /// <summary>The source of pictures the user gives.</summary>
     public const string Files = "files";

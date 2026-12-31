@@ -116,7 +116,7 @@ internal sealed class FilePictures : IPagePicture
 internal sealed class MarkPicture : IPagePicture
 {
     // Generic words in two directions: a mark says one the page's fonts draw, in the page's direction.
-    private static readonly string[] Words = ["OFFICE", "REPORTS", "NOTES", "LIBRARY", "PLANNING", "WORKSHOP", "مكتب", "تقارير", "مذكرات", "مكتبة", "تخطيط", "ورشة"];
+    internal static readonly string[] Words = ["OFFICE", "REPORTS", "NOTES", "LIBRARY", "PLANNING", "WORKSHOP", "مكتب", "تقارير", "مذكرات", "مكتبة", "تخطيط", "ورشة"];
 
     // What a mark is drawn in where no colour is asked, two inks that are not alike: a blue, a gold and a green.
     private static readonly (float Red, float Green, float Blue) Blue = (0.16f, 0.33f, 0.62f), Gold = (0.62f, 0.46f, 0.12f), Green = (0.14f, 0.45f, 0.32f);
@@ -189,14 +189,7 @@ internal sealed class MarkPicture : IPagePicture
             parts.Add((emblem, pad, pad, w, h, false));
         }
 
-        var words = picture.Words.Count > 0 ? picture.Words : Words;
-        ShapeLettering? lettering = null;
-        if (context.Fonts.Count > 0)
-        {
-            var one = new ShapeLettering(new TextStyle(context.Fonts[0], 16) { Fallbacks = [.. context.Fonts.Skip(1)] }, null, context.RightToLeft);
-            string? said = ShapeDrawing.Say(new ShapeText(new float[4], 16, [.. words], random.Next()), one);
-            lettering = one with { PageText = said };
-        }
+        var lettering = ShapePainter.Lettering(picture, context, random);
 
         // Each colour's own layer of coverage, the words' over the emblem's.
         var (main, other) = Inks[random.Next(Inks.Length)];

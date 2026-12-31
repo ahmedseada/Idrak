@@ -3581,6 +3581,7 @@ public sealed record Idrak.Abstraction.Data.PageParagraph : System.IEquatable<Id
   public PageParagraph()
   public float Before { get; init; }
   public float? Size { get; init; }
+  public float? Spacing { get; init; }
 
 public sealed record Idrak.Abstraction.Data.PagePictureContext : System.IEquatable<Idrak.Abstraction.Data.PagePictureContext>
   public PagePictureContext(int Width, int Height)
@@ -3595,7 +3596,9 @@ public sealed record Idrak.Abstraction.Data.PagePictureImage : System.IEquatable
   public PagePictureImage(Idrak.Abstraction.Data.ImageData Image, Idrak.Abstraction.Data.ImageData? Mask = null)
 
 public static class Idrak.Abstraction.Data.PagePictures
+  public const string Emblem = "emblem"
   public const string Files = "files"
+  public const string Made = "made"
   public const string Mark = "mark"
   public static Idrak.Abstraction.Data.IPagePicture Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IPagePicture? Default(string name)
@@ -3849,9 +3852,11 @@ public sealed class Idrak.Abstraction.Data.ShapePicture
   public float Width { get; }
   public float X { get; }
   public float Y { get; }
+  public float? Cover { get; init; }
   public float? Tone { get; init; }
   public int Seed { get; init; }
   public string Source { get; }
+  public string? Edge { get; init; }
   public string? Path { get; init; }
 
 public sealed class Idrak.Abstraction.Data.ShapePipeline : System.IEquatable<Idrak.Abstraction.Data.ShapePipeline>
@@ -3927,6 +3932,7 @@ public sealed class Idrak.Abstraction.Data.ShapeStep : System.IEquatable<Idrak.A
   public ShapeStep(string name, string? value = null, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, string>>? options = null)
   public System.Collections.Generic.IReadOnlyDictionary<string, string> Options { get; }
   public System.Collections.Generic.IReadOnlyList<string>? List(string key)
+  public bool Bleeds()
   public bool Equals(Idrak.Abstraction.Data.ShapeStep? other)
   public bool FlowsDown()
   public bool Has(string key)

@@ -20,6 +20,9 @@ internal sealed class ShapeTints
     // Bars: how much the tone changes from a pixel to the next across them, on average, and how many times as much as down them.
     private const int BarContrast = 14, BarSame = 7;
 
+    // A broad bar or space of a code fills so many blocks at most, whose tone changes by no more than this down them.
+    private const int BroadBlocks = 2, EvenDown = 2, LowBars = 4;
+
     // A pale mark is this much darker than the paper around it, and four times the paper's grain more.
     private const int Finest = 4;
 
@@ -40,24 +43,26 @@ internal sealed class ShapeTints
     private readonly List<FoundShape> _found;
     private readonly int _grain;
 
-    private ShapeTints(ShapeView view, List<FoundShape> found)
+    private ShapeTints(ShapeView view, List<FoundShape> found, bool grained)
     {
         (_view, _ground, _settings, _width, _height, _found) = (view, view.Ground, view.Settings, view.Width, view.Height, found);
-        _grain = Grain();
+        _grain = grained ? Grain() : 0;
     }
 
     /// <summary>
     /// Adds the areas of one tint to <paramref name="fills"/> (those that lie on one there already left out), and the
-    /// pictures, pale marks and rows of bars to <paramref name="found"/>. Gives how grainy the paper is: the change of tone
+    /// pictures and pale marks to <paramref name="found"/>. Gives how grainy the paper is: the change of tone
     /// from one pixel to the next, which a pale mark must stand out of.
     /// </summary>
     public static int Find(ShapeView view, List<FilledArea> fills, List<FoundShape> found)
     {
-        var tints = new ShapeTints(view, found);
-        tints.Bars();
+        var tints = new ShapeTints(view, found, true);
         tints.Tints(fills);
         return tints._grain;
     }
+
+    /// <summary>Adds the rows of bars to <paramref name="found"/>.</summary>
+    public static void FindBars(ShapeView view, List<FoundShape> found) => new ShapeTints(view, found, false).Bars();
 
     // Rows of upright bars: blocks whose tone changes much across them and hardly down them, side by side.
     private void Bars()
@@ -65,6 +70,8 @@ internal sealed class ShapeTints
         const int Side = ShapeGround.Block;
         int across = _width / Side, down = _height / Side;
         var bars = new bool[across * down];
+        var even = new bool[across * down];
+        var bridged = new bool[across * down];
         for (int by = 0; by < down; by++)
         {
             for (int bx = 0; bx < across; bx++)
@@ -82,12 +89,53 @@ internal sealed class ShapeTints
                 }
 
                 bars[by * across + bx] = wide >= BarContrast * (Side - 1) * (Side - 1) && BarSame * high <= wide;
+                even[by * across + bx] = high < EvenDown * (Side - 1) * (Side - 1);
+            }
+
+            // A broad bar, or a broad space, fills blocks of its own between those of the others.
+            var line = bars.AsSpan(by * across, across);
+            for (int bx = 1; bx + 1 < across; bx++)
+            {
+                if (!line[bx] && line[bx - 1])
+                {
+                    int to = bx;
+                    while (to < across && to < bx + BroadBlocks && !line[to] && even[by * across + to])
+                    {
+                        to++;
+                    }
+
+                    if (to < across && line[to])
+                    {
+                        line[bx..to].Fill(true);
+                        bridged.AsSpan(by * across + bx, to - bx).Fill(true);
+                    }
+                }
             }
         }
 
         foreach (var area in Regions(across, down, i => bars[i], (_, _) => true))
         {
-            float covered = area.Blocks.Count / (float)(area.Wide * area.High);
+            // A row few of its blocks are in, where the bars only begin or end, is not one of them.
+            // Strokes of small letters are bars as high as the letters: what is so low is bars only by the blocks that show them.
+            var rows = new int[area.High];
+            foreach (int block in area.Blocks)
+            {
+                rows[block / across - area.Top] += area.High < LowBars && bridged[block] ? 0 : 1;
+            }
+
+            int above = 0, under = 0, inRows = rows.Sum();
+            for (; above < rows.Length && 2 * rows[above] < area.Wide; above++)
+            {
+                inRows -= rows[above];
+            }
+
+            for (; under < rows.Length - above && 2 * rows[^(under + 1)] < area.Wide; under++)
+            {
+                inRows -= rows[^(under + 1)];
+            }
+
+            (area.Top, area.Bottom) = (area.Top + above, area.Bottom - under);
+            float covered = inRows / Math.Max(1f, area.Wide * area.High);
             if (area.Wide < 8 || area.High < 2 || area.Wide < 1.5f * area.High || covered < 0.7f || area.High * Side > 0.1f * _height)
             {
                 continue;
@@ -114,6 +162,11 @@ internal sealed class ShapeTints
             for (int k = 0; k < 2 * Side && right + Side < _width && _ground.Grey.Slice((top + bottom) / 2 * _width + right, Side / 2).ContainsAny(Dark); k++)
             {
                 right++;
+            }
+
+            if (!SameDown(left, top, right, bottom))
+            {
+                continue;                                                        // a line of letters
             }
 
             var (x0, y0) = _view.Upright(left, top);
@@ -148,6 +201,28 @@ internal sealed class ShapeTints
 
     // The levels that are ink for sure.
     private static readonly System.Buffers.SearchValues<byte> Dark = System.Buffers.SearchValues.Create([.. Enumerable.Range(0, 128).Select(v => (byte)v)]);
+
+    // Whether a place looks the same across near its top and near its foot, as bars do.
+    private bool SameDown(int left, int top, int right, int bottom)
+    {
+        const float From = 0.15f, To = 0.85f, Unlike = 0.5f;                       // where it is looked at; how far the two may differ, over how far each does from its own middle tone
+        var one = _ground.Grey.Slice((int)(top + From * (bottom - top)) * _width + left, right - left);
+        var other = _ground.Grey.Slice((int)(top + To * (bottom - top)) * _width + left, right - left);
+        long sum = 0;
+        foreach (byte grey in one)
+        {
+            sum += grey;
+        }
+
+        float middle = sum / (float)Math.Max(1, one.Length), apart = 0, spread = 0;
+        for (int x = 0; x < one.Length; x++)
+        {
+            apart += Math.Abs(one[x] - other[x]);
+            spread += Math.Abs(one[x] - middle);
+        }
+
+        return apart <= Unlike * spread;
+    }
 
     // How much the tone changes from a pixel to the next along `rows` rows from `top` on, on average.
     private float Change(int top, int left, int right, int rows)
@@ -225,7 +300,8 @@ internal sealed class ShapeTints
 
             area.Blocks.ForEach(b => taken[b] = true);
             var (x0, y0) = _view.Upright(area.Left * Side, area.Top * Side);
-            _found.Add(new FoundShape(ShapeKinds.Picture, ShapeCertainty.Seen, x0, y0, area.Wide * Side, area.High * Side));
+            var tones = ShapeTones.Of((dx, dy) => _ground[Math.Min(area.Left * Side + dx, _width - 1), Math.Min(area.Top * Side + dy, _height - 1)], area.Wide * Side, area.High * Side);
+            _found.Add(new FoundShape(ShapeKinds.Picture, ShapeCertainty.Seen, x0, y0, area.Wide * Side, area.High * Side) { Tones = tones, Shows = tones is { IsCode: true } ? "code" : null });
         }
 
         Pale(blocks, taken, across, down);

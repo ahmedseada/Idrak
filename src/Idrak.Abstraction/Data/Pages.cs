@@ -74,7 +74,7 @@ public enum PageAlignment
 /// <summary>How one paragraph of a page's body is set, where that is not as the page's style says (<see cref="PageContent.BodyStyles"/>).</summary>
 public sealed record PageParagraph
 {
-    private readonly float? _size;
+    private readonly float? _size, _spacing;
     private readonly float _before = 1;
 
     /// <summary>Its font; null: the page's.</summary>
@@ -93,6 +93,14 @@ public sealed record PageParagraph
 
     /// <summary>How it lies; null: as the page's body.</summary>
     public PageAlignment? Alignment { get; init; }
+
+    /// <summary>How far apart its own lines stand, in the distances the page's lines have; null: as far as those, or as much further as its size is larger.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">Not above 0.</exception>
+    public float? Spacing
+    {
+        get => _spacing;
+        init => _spacing = value is null || (value > 0f && float.IsFinite(value.Value)) ? value : throw new ArgumentOutOfRangeException(nameof(Spacing), value, "A distance between lines is above 0.");
+    }
 
     /// <summary>From the line before it to its first line, in the distances the page's lines have (1: as if it went on).</summary>
     /// <exception cref="ArgumentOutOfRangeException">Negative or not finite.</exception>
@@ -187,7 +195,8 @@ public sealed record PageStyle
     /// signature is drawn over the signature block's name; 1); the "letter" and "plain" layouts' <c>watermark</c> (the chance of a
     /// mark behind or over the text; 0) and <c>watermark-shapes</c> (shape profiles between '|', one drawn per page); every
     /// built-in layout's <c>watermark-words</c> (what a mark of words says, words between ':'), <c>watermark-pictures</c> (the
-    /// picture, or the folder of pictures, a mark shows) and <c>paper</c> (its colour, RRGGBB; a tint
+    /// picture, or the folder of pictures, a mark shows), <c>pictures</c> and <c>emblem-pictures</c> (the same for a page's
+    /// pictures and its emblems) and <c>paper</c> (its colour, RRGGBB; a tint
     /// of its own on each colour page unless set), <c>pose</c> (a glyph pose,
     /// <see cref="GlyphPoses"/>; none by default) and that pose's own keys. A layout reads its own keys and leaves the
     /// others; none by default.

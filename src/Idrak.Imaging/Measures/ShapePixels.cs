@@ -102,20 +102,22 @@ internal sealed class ShapePixels
         _view.Lean = LeanOf(ridges);
         var lines = new ShapeLines(_width, _height, _settings, ShapeCertainty.Seen);
         var dotted = Small(lines);
-        if (_used.Count(u => u) > 0.2f * _used.Length)
+        ShapeTints.FindBars(_view, _found);
+        if (Codes() || _used.Count(u => u) > 0.2f * _used.Length)
         {
-            // Rows of dots all over the page (leaders): the letters' height is told without them.
+            // Rows of dots all over the page (leaders), the bars and the squares of a code: the letters' height is told without them.
             _ink = _ink.Rest();
             (_parts, _used) = (_ink.Parts, _ink.Used);
         }
 
+        _letter = LetterOf(_ink);
         var rings = _ink.Rings();
         var (on, lined) = LinesOf(ridges);
         var own = new List<ShapeRidges.Ridge>();
         for (int k = 0; k < ridges.Count; k++)
         {
             var ridge = ridges[k];
-            if (!OnRing(ridge, rings) && !IsStroke(ridge, on[k], on[k] < 0 ? 0 : lined[on[k]]))
+            if (!OnRing(ridge, rings) && !InCode((ridge.X0 + ridge.X1) / 2, (ridge.Y0 + ridge.Y1) / 2) && !IsStroke(ridge, on[k], on[k] < 0 ? 0 : lined[on[k]]))
             {
                 var (x0, y0) = _view.Upright(ridge.X0, ridge.Y0);
                 var (x1, y1) = _view.Upright(ridge.X1, ridge.Y1);
@@ -138,6 +140,8 @@ internal sealed class ShapePixels
         }
 
         lines.Build(fills, _words, _found);
+        _found.RemoveAll(ThroughWords);
+        Strokes();
 
         ShapeTints.Clear(_found, _settings.Pale, _width);
 
@@ -148,7 +152,7 @@ internal sealed class ShapePixels
         var kinds = ShapeInk.ByColour(_view, own);
 
         long inked = kinds.Sum(k => k.Boxes.Sum(b => (long)b.Ink));
-        float letter = Math.Max(4, _parts.LetterHeight);
+        float letter = Math.Max(4, _letter);
         bool black = kinds.Length > 1 && ShapeHands.IsPrinted(kinds[^1], letter, _height);
         foreach (var kind in kinds)
         {
@@ -191,7 +195,344 @@ internal sealed class ShapePixels
         _found.AddRange(OneEach(marks));
         ShapeMarks.Clear(_found);
         OneCode();
+        Coded();
+        Frames();
+        Painted();
+        Mosaics();
         return _found;
+    }
+
+    // Upright strokes of different lengths close beside one another are a drawing made of them, and no lines of the page.
+    private void Strokes()
+    {
+        const int Fewest = 5;
+        const float Gap = 0.015f, Tallest = 0.08f, Unlike = 0.12f;               // between two, a share of the page's width; how tall one is, a share of its height; and how unlike the shortest and the tallest
+        var strokes = _found.FindAll(f => f.Kind == ShapeKinds.Line && f.Height > 4 * f.Width && f.Height <= Tallest * _height);
+        strokes.Sort((a, b) => a.X.CompareTo(b.X));
+        for (int k = 0; k < strokes.Count;)
+        {
+            int count = 1;
+            while (k + count < strokes.Count && strokes[k + count] is var next && strokes[k + count - 1] is var last && next.X - last.Right <= Gap * _width
+                && Math.Min(next.Bottom, last.Bottom) - Math.Max(next.Y, last.Y) >= 0.5f * Math.Min(next.Height, last.Height))
+            {
+                count++;
+            }
+
+            var group = strokes.GetRange(k, count);
+            k += count;
+            if (count < Fewest || group.Max(s => s.Height) - group.Min(s => s.Height) < Unlike * group.Max(s => s.Height))
+            {
+                continue;
+            }
+
+            float x = group.Min(s => s.X), y = group.Min(s => s.Y), wide = group.Max(s => s.Right) - x, high = group.Max(s => s.Bottom) - y;
+            var place = new FoundShape(ShapeKinds.Picture, ShapeCertainty.Likely, x, y, wide, high);
+            var (_, over, inLine) = WordsAt(place);
+            var look = new MarkLook(x, y, wide, high)
+            {
+                Density = group.Sum(s => s.Height * Math.Max(1, s.Stroke)) / (wide * high), Stroke = group[0].Stroke, Ink = group[0].Ink ?? new ShapeColour(0, 0, 0), OneHue = 1, Pieces = count, Tallest = 1, OverText = over, InText = inLine,
+            };
+            _found.RemoveAll(f => f.Kind is ShapeKinds.Line or ShapeKinds.Box or ShapeKinds.Underline && f.Width * f.Height <= wide * high && f.X >= x - 2 && f.Right <= x + wide + 2 && f.Y >= y - 2 && f.Bottom <= y + high + 2);
+            _found.Add(place with { Kind = ShapeMarks.Kind(look, _width, _height, _settings, hand: false), Stroke = look.Stroke, Ink = look.Ink, Line = "solid", Tones = Tones((int)x, (int)y, Math.Max(2, (int)wide), Math.Max(2, (int)high)) });
+        }
+    }
+
+    // Whether the dots or dashes of an upright line stand in words, one letter at the same place row after row: a word runs over
+    // it there, or, its letter taken for the line's, stands close on both of its sides.
+    private bool ThroughWords(FoundShape line)
+    {
+        const int Fewest = 2;
+        const float Close = 0.6f;                                                // of a letter's height
+        if (line is not { Kind: ShapeKinds.Line, Line: "dotted" or "dashed" } || line.Height <= line.Width)
+        {
+            return false;
+        }
+
+        var rows = _words.FindAll(w => w.Baseline > line.Y && w.Baseline - w.Size < line.Bottom && w.X0 < line.Right + Close * w.Size && w.X1 > line.X - Close * w.Size);
+        return rows.Count(w => line.MiddleX > w.X0 && line.MiddleX < w.X1
+            || w.X1 <= line.MiddleX && rows.Exists(o => o.X0 >= line.MiddleX && Math.Abs(o.Baseline - w.Baseline) < 0.4f * w.Size)) >= Fewest;
+    }
+
+    // How tall the page's letters are: the middle height of its parts by their height, those no letter is as tall as left out
+    // (pictures on a page of few words) where enough are left.
+    private int _letter;
+
+    private int LetterOf(ShapeInk ink)
+    {
+        const float Tallest = 0.05f;                                             // a share of the page's height
+        const int Fewest = 20;
+        var heights = Array.FindAll(ink.Boxes, b => b.Height <= Tallest * _height);
+        if (heights.Length < Fewest)
+        {
+            return ink.Parts.LetterHeight;
+        }
+
+        Array.Sort(heights, (a, b) => a.Height.CompareTo(b.Height));
+        long all = heights.Sum(b => (long)b.Height), seen = 0;
+        int at = 0;
+        while (2 * (seen += heights[at].Height) < all)
+        {
+            at++;
+        }
+
+        return heights[at].Height;
+    }
+
+    // Finds the square codes and takes what the codes are made of out of the page's ink; whether there was any.
+    private bool Codes()
+    {
+        foreach (var (left, top, wide, high) in SquareCodes.Find(_view.Ground))
+        {
+            var (x, y) = _view.Upright(left + wide / 2f, top + high / 2f);
+            _codes.Add(new FoundShape(ShapeKinds.Picture, ShapeCertainty.Seen, x - wide / 2f, y - high / 2f, wide, high) { Shows = "code", Ink = new ShapeColour(0, 0, 0), Tones = Tones(left, top, wide, high) });
+        }
+
+        bool any = false;
+        for (int i = 0; i < _ink.Boxes.Length && (_codes.Count > 0 || _found.Count > 0); i++)
+        {
+            var box = _ink.Boxes[i];
+            if (InCode(box.Left + box.Width / 2f, box.Top + box.Height / 2f) && _codes.Concat(_found).Any(c => box.Width <= 1.1f * c.Width && box.Height <= 1.1f * c.Height))
+            {
+                _used[i] = any = true;
+            }
+        }
+
+        return any;
+    }
+
+    private readonly List<FoundShape> _codes = [];
+
+    // Whether a place of the image lies in a code of bars or of squares.
+    private bool InCode(float x, float y)
+    {
+        var (at, down) = _view.Upright(x, y);
+        bool Holds(FoundShape code) => at >= code.X && at <= code.Right && down >= code.Y && down <= code.Bottom;
+        return _codes.Exists(Holds) || _found.Exists(f => f.Kind == ShapeKinds.Bars && Holds(f));
+    }
+
+    // The square codes, each one shape: what else was seen of one (its finders, its rows) is it; and so with the pieces of a
+    // code of bars.
+    private void Coded()
+    {
+        const float Beside = 9, OnRing = 0.15f;                                  // from a corner's arc to its frame's edge, in pixels; and from a ring's piece to the ring, a share of its radius
+        foreach (var code in _codes)
+        {
+            _found.RemoveAll(f => f.Kind != ShapeKinds.Watermark && f.Width * f.Height <= 1.4f * code.Width * code.Height && f.Shared(code) > 0.7f);
+            _found.Add(code);
+        }
+
+        // A frame's round corner, left over where its sides were taken for its lines, is the frame's, and a piece of a ring's thin
+        // line the ring's.
+        var frames = _found.FindAll(f => f.Kind is ShapeKinds.Box or ShapeKinds.Circle or ShapeKinds.Ellipse && f.Line != "none");
+        _found.RemoveAll(f => f is { Kind: ShapeKinds.Picture, Shows: null, Tones.Cover: < 0.4f } && frames.Exists(b => f.Width < 0.45f * b.Width && f.Height < 0.45f * b.Height
+            && (b.Kind == ShapeKinds.Box ? Math.Min(Math.Abs(f.X - b.X), Math.Abs(f.Right - b.Right)) <= Beside && Math.Min(Math.Abs(f.Y - b.Y), Math.Abs(f.Bottom - b.Bottom)) <= Beside
+                : Math.Abs(MathF.Sqrt(MathF.Pow((f.MiddleX - b.MiddleX) * 2 / b.Width, 2) + MathF.Pow((f.MiddleY - b.MiddleY) * 2 / b.Height, 2)) - 1) <= OnRing)));
+
+        var bars = _found.FindAll(f => f.Kind == ShapeKinds.Bars);
+        _found.RemoveAll(f => f.Kind is not (ShapeKinds.Bars or ShapeKinds.Watermark) && bars.Exists(b => f.Width * f.Height < 0.8f * b.Width * b.Height && Larger(f).Shared(b) > 0.75f));
+
+        // (A line has an area too.)
+        static FoundShape Larger(FoundShape shape) => shape with { X = shape.X - 0.5f, Y = shape.Y - 0.5f, Width = shape.Width + 1, Height = shape.Height + 1 };
+    }
+
+    // A filled area of many colours is a picture, and what was seen of them in it a part of it.
+    private void Painted()
+    {
+        const float Least = 0.004f, OneColour = 0.4f;                            // the least area looked at, a share of the page's; how much of a filling has its colour
+        for (int k = 0; k < _found.Count; k++)
+        {
+            var area = _found[k];
+            if (area.Kind is not (ShapeKinds.Fill or ShapeKinds.Box) || area.Filled == "no" || area.Fill is not { } fill)
+            {
+                continue;
+            }
+
+            int left = Math.Clamp((int)area.X, 0, _width - 2), top = Math.Clamp((int)area.Y, 0, _height - 2), wide = Math.Clamp((int)area.Width, 1, _width - left), high = Math.Clamp((int)area.Height, 1, _height - top);
+            var place = Decoration(left, top, wide, high, fill);
+            if (place is null && (area.Width * area.Height < Least * _width * _height || ShapeTones.ShareOf((x, y) => _view.Ground[left + x, top + y], wide, high, fill) >= OneColour))
+            {
+                continue;
+            }
+
+            (left, top, wide, high) = place ?? (left, top, wide, high);
+            if (Tones(left, top, wide, high) is not { } tones || place is null && tones.Cover < 0.7f)
+            {
+                continue;
+            }
+
+            var picture = new FoundShape(ShapeKinds.Picture, ShapeCertainty.Seen, left, top, wide, high) { Tones = tones, Ink = tones.Main };
+            _found[k] = picture;
+            k -= _found.Take(k).Count(Within);
+            _found.RemoveAll(Within);
+            bool Within(FoundShape f) => !ReferenceEquals(f, picture) && f.Kind is ShapeKinds.Fill or ShapeKinds.Picture && f.Shows is null && f.Width * f.Height < picture.Width * picture.Height && f.Shared(picture) > 0.85f;
+        }
+    }
+
+    // Areas of several colours that touch one another, fill their place and hold no words are one picture of plain areas.
+    private void Mosaics()
+    {
+        const int Fewest = 3;
+        const float Touching = 2.5f, Unlike = 0.12f, Full = 0.92f, GoesOn = 0.6f;
+        static ShapeColour? Colour(FoundShape f) => f.Shows is not null ? null : f.Kind switch
+        {
+            ShapeKinds.Fill => f.Fill,
+            ShapeKinds.Box when f.Line == "none" => f.Fill,
+            ShapeKinds.Picture or ShapeKinds.Emblem => f.Tones?.Main,
+            _ => null,
+        };
+
+        var areas = _found.FindAll(f => Colour(f) is not null);
+        while (areas.Count >= Fewest)
+        {
+            // Those that touch the first one, and those that touch them.
+            List<FoundShape> group = [areas[0]];
+            areas.RemoveAt(0);
+            for (int k = 0; k < group.Count; k++)
+            {
+                var one = group[k];
+                bool Meets(FoundShape f) => f.X <= one.Right + Touching && f.Right >= one.X - Touching && f.Y <= one.Bottom + Touching && f.Bottom >= one.Y - Touching;
+                group.AddRange(areas.FindAll(Meets));
+                areas.RemoveAll(Meets);
+            }
+
+            var colours = new List<ShapeColour>();
+            foreach (var area in group)
+            {
+                if (Colour(area) is { } own && !colours.Exists(c => c.Apart(own) < Unlike))
+                {
+                    colours.Add(own);
+                }
+            }
+
+            int left = Math.Max(0, (int)group.Min(f => f.X)), top = Math.Max(0, (int)group.Min(f => f.Y)), right = Math.Min(_width, (int)group.Max(f => f.Right)), bottom = Math.Min(_height, (int)group.Max(f => f.Bottom));
+            if (colours.Count < Fewest || right - left < 2 || bottom - top < 2 || Inked(left, top, right, bottom) < Full)
+            {
+                continue;
+            }
+
+            // On to where its pale areas end too.
+            while (left > 0 && Inked(left - 1, top, left, bottom) >= GoesOn)
+            {
+                left--;
+            }
+
+            while (right < _width && Inked(right, top, right + 1, bottom) >= GoesOn)
+            {
+                right++;
+            }
+
+            while (top > 0 && Inked(left, top - 1, right, top) >= GoesOn)
+            {
+                top--;
+            }
+
+            while (bottom < _height && Inked(left, bottom, right, bottom + 1) >= GoesOn)
+            {
+                bottom++;
+            }
+
+            var picture = new FoundShape(ShapeKinds.Picture, ShapeCertainty.Seen, left, top, right - left, bottom - top) { Tones = Tones(left, top, right - left, bottom - top) };
+            if (_words.Exists(w => w.X0 >= picture.X && w.X1 <= picture.Right && w.Baseline > picture.Y && w.Baseline <= picture.Bottom))
+            {
+                continue;
+            }
+
+            _found.RemoveAll(f => Colour(f) is not null && f.Shared(picture) > 0.85f);
+            _found.Add(picture with { Ink = picture.Tones?.Main });
+        }
+    }
+
+    // How much of a place is not bare paper.
+    private float Inked(int left, int top, int right, int bottom)
+    {
+        const float OnPaper = 0.05f;
+        int inked = 0;
+        for (int y = top; y < bottom; y++)
+        {
+            for (int x = left; x < right; x++)
+            {
+                inked += _view.Ground[x, y].Apart(ShapeColour.White) >= OnPaper ? 1 : 0;
+            }
+        }
+
+        return inked / (float)Math.Max(1, (right - left) * (bottom - top));
+    }
+
+    // The box of a decoration that runs out from a corner of the page, when an area there is the dark part of one: the far
+    // corner of the area is not filled, and what goes on past it does so all along its side.
+    private (int Left, int Top, int Wide, int High)? Decoration(int left, int top, int wide, int high, ShapeColour fill)
+    {
+        const float FarCorner = 0.15f, Filled = 0.3f, GoesOn = 0.06f, Most = 0.5f;
+        var ground = _view.Ground;
+        float near = ShapeMarks.AtEdge * _width;
+        bool atLeft = left <= near, atRight = left + wide >= _width - near, atTop = top <= near, atBottom = top + high >= _height - near;
+        if (atLeft == atRight || atTop == atBottom)
+        {
+            return null;
+        }
+
+        int cw = Math.Max(1, (int)(FarCorner * wide)), ch = Math.Max(1, (int)(FarCorner * high)), cx = atLeft ? left + wide - cw : left, cy = atTop ? top + high - ch : top, filled = 0;
+        for (int y = cy; y < cy + ch; y++)
+        {
+            for (int x = cx; x < cx + cw; x++)
+            {
+                filled += ground[x, y].Apart(fill) < 0.2f ? 1 : 0;
+            }
+        }
+
+        if (filled > Filled * cw * ch)
+        {
+            return null;
+        }
+
+        bool grown = true;
+        while (grown && wide < Most * _width && high < Most * _height)
+        {
+            grown = false;
+            int x = atLeft ? left + wide : left - 1, y = atTop ? top + high : top - 1, on = 0;
+            for (int k = top; x >= 0 && x < _width && k < top + high; k++)
+            {
+                on += ground[x, k].Apart(ShapeColour.White) >= 0.1f ? 1 : 0;
+            }
+
+            if (on > GoesOn * high)
+            {
+                (left, wide, grown) = (atLeft ? left : left - 1, wide + 1, true);
+            }
+
+            on = 0;
+            for (int k = left; y >= 0 && y < _height && k < left + wide; k++)
+            {
+                on += ground[k, y].Apart(ShapeColour.White) >= 0.1f ? 1 : 0;
+            }
+
+            if (on > GoesOn * wide)
+            {
+                (top, high, grown) = (atTop ? top : top - 1, high + 1, true);
+            }
+        }
+
+        return (left, top, wide, high);
+    }
+
+    private ShapeTones? Tones(int left, int top, int wide, int high)
+    {
+        var ground = _view.Ground;
+        return ShapeTones.Of((x, y) => ground[Math.Min(left + x, ground.Width - 1), Math.Min(top + y, ground.Height - 1)], wide, high);
+    }
+
+    // A round frame at the page's head with a code in it is no emblem: what is written and coded stands in it.
+    private void Frames()
+    {
+        const float Round = 0.08f;                                               // its corners, a share of its smaller side: they are round, and how much is not told
+        for (int k = 0; k < _found.Count; k++)
+        {
+            var frame = _found[k];
+            if (frame.Kind is ShapeKinds.Emblem or ShapeKinds.Stamp && _found.Exists(c => (c.Kind == ShapeKinds.Bars || c.Shows == "code") && c.Width * c.Height < 0.5f * frame.Width * frame.Height && c.Shared(frame) > 0.9f))
+            {
+                _found[k] = frame with { Kind = ShapeKinds.Box, Certainty = ShapeCertainty.Seen, Sides = "all", Corner = Round, Tones = null, Turn = 0, Stroke = Math.Min(frame.Stroke, _settings.LineMost * _width), Line = "solid" };
+            }
+        }
     }
 
     // Rows of bars beside one another, and the dark blocks beside them that are as high (bars run together on a poor scan), are
@@ -336,12 +677,12 @@ internal sealed class ShapePixels
             return true;
         }
 
-        if (box.Height > TallestLetter * _parts.LetterHeight)
+        if (box.Height > TallestLetter * _letter)
         {
             return ridge.Length < PagesLine * _width && lined < FewLines * box.Ink;
         }
 
-        float tall = Math.Clamp(box.Height, _parts.LetterHeight, Taller * _parts.LetterHeight);
+        float tall = Math.Clamp(box.Height, _letter, Taller * _letter);
         bool past = ridge.Level ? box.Width > 1.1f * ridge.Length + 4 : box.Height > 1.1f * ridge.Length + 4;
         return lined < MostlyLines * box.Ink && (past || ridge.Length < Math.Min(LetterStroke * tall, PagesLine * _width));
     }
@@ -560,7 +901,7 @@ internal sealed class ShapePixels
         {
             var p = _ink.Boxes[i];
             int small = Math.Min(p.Width, p.Height), large = Math.Max(p.Width, p.Height);
-            if (small > _settings.LineMost * _width && large >= _settings.Least * _width && (small > 1.3f * _parts.LetterHeight || large > 9 * _parts.LetterHeight) && p.Ink >= 0.93f * p.Width * p.Height
+            if (small > _settings.LineMost * _width && large >= _settings.Least * _width && (small > 1.3f * _letter || large > 9 * _letter) && p.Ink >= 0.93f * p.Width * p.Height
                 && !(p.Width >= 0.95f * _width && p.Height >= 0.95f * _height) && !(p.Height < LowFill * _width && _ink.InRow(i)))
             {
                 var (x0, y0) = _view.Upright(p.Left, p.Top);
@@ -627,7 +968,7 @@ internal sealed class ShapePixels
     private void Marks(ShapeInk ink, Dictionary<int, FoundShape> rings, List<FoundShape> marks, bool rare, bool ownInk)
     {
         float most = _settings.MarkMost * _width, least = _settings.MarkLeast * _width;
-        int letter = Math.Max(4, _parts.LetterHeight);
+        int letter = Math.Max(4, _letter);
         var parts = ink.Boxes;
         // Rings first: one with more than text in it is a mark, any other is the shape it is, unless its place and its
         // words make it a mark.
@@ -740,9 +1081,9 @@ internal sealed class ShapePixels
         foreach (var word in _words)
         {
             float middle = word.Baseline - 0.3f * word.Size;
-            if (middle < at.Y || middle > at.Bottom)
+            if (middle < at.Y || middle > at.Bottom || word.Size > LargestLetter * Math.Max(4, _letter))
             {
-                continue;
+                continue;                                                        // (one far taller than the page's letters is pieces of drawings side by side)
             }
 
             float shared = Math.Min(word.X1, at.Right) - Math.Max(word.X0, at.X), past = Math.Max(word.Size, 0.3f * at.Width);
@@ -808,7 +1149,7 @@ internal sealed class ShapePixels
             }
         }
 
-        if (kind != ShapeKinds.Signature && !rim && box.Height < Taller * _parts.LetterHeight)
+        if (kind != ShapeKinds.Signature && !rim && box.Height < Taller * _letter)
         {
             return;                                                              // a word in colour
         }
@@ -818,6 +1159,21 @@ internal sealed class ShapePixels
             return;                                                              // large letters
         }
 
-        marks.Add(place with { Kind = kind, Certainty = kind == ShapeKinds.Picture ? ShapeCertainty.Seen : ShapeCertainty.Likely, Stroke = look.Stroke, Ink = look.Ink, Line = "solid" });
+        place = place with { Kind = kind, Certainty = kind == ShapeKinds.Picture ? ShapeCertainty.Seen : ShapeCertainty.Likely, Stroke = look.Stroke, Ink = look.Ink, Line = "solid" };
+        var ground = _view.Ground;
+        if (kind is ShapeKinds.Picture or ShapeKinds.Emblem or ShapeKinds.Stamp && Tones(box.Left, box.Top, box.Width, box.Height) is { } tones)
+        {
+            if (tones is { Other: null, IsCode: false, Cover: > 0.65f and < 0.9f }
+                && ShapeTones.IsDisc((dx, dy) => ground[Math.Min(box.Left + dx, ground.Width - 1), Math.Min(box.Top + dy, ground.Height - 1)], box.Width, box.Height, tones.Main))
+            {
+                bool circle = Math.Abs(box.Width - box.Height) <= 0.06f * Math.Max(box.Width, box.Height);
+                marks.Add(new FoundShape(circle ? ShapeKinds.Circle : ShapeKinds.Ellipse, ShapeCertainty.Seen, x, y, box.Width, box.Height) { Line = "none", Filled = "yes", Fill = tones.Main });
+                return;
+            }
+
+            place = tones.IsCode ? place with { Kind = ShapeKinds.Picture, Certainty = ShapeCertainty.Seen, Shows = "code", Tones = tones } : kind == ShapeKinds.Stamp ? place : place with { Tones = tones };
+        }
+
+        marks.Add(place);
     }
 }

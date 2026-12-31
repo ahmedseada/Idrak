@@ -530,13 +530,13 @@ public static class SyntheticPages
         ["width", "height", "size", "spacing", "margin", "ink", "justify", "color", "rule", "emblem", "stamp", "blue-signature", "header-font", "crop", "crop-padding",
          "pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections",
          "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen",
-         "habits", "habit-chance", "habit.NAME", "label", "paper", "watermark", "watermark-shapes", "watermark-words", "watermark-pictures"];
+         "habits", "habit-chance", "habit.NAME", "label", "paper", "watermark", "watermark-shapes", "watermark-words", "watermark-pictures", "pictures", "emblem-pictures"];
 
     // The keys of StyleKeys that go into the style's options for the layouts that read them.
     private static readonly string[] OptionStyleKeys =
         ["pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections", "paper",
          "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen",
-         "watermark", "watermark-shapes", "watermark-words", "watermark-pictures"];
+         "watermark", "watermark-shapes", "watermark-words", "watermark-pictures", "pictures", "emblem-pictures"];
 
     // The settings that name shape profiles: given again in one settings text, each adds to the list ('|').
     private static readonly string[] ProfileListKeys = ["emblem-shapes", "stamp-shapes", "signature-shapes", "watermark-shapes"];
@@ -566,7 +566,8 @@ public static class SyntheticPages
     /// range), stamp-ink (how uneven a stamp's ink is, 0 to 1, a range), stamp-black and signature (chances); for every layout,
     /// paper (its colour, RRGGBB; a tint of its own on each colour page unless given), watermark (the chance of a pale mark
     /// behind the text or over it; 0), watermark-shapes (shape profiles between '|', one a page), watermark-words (what a mark
-    /// of words says, words between ':') and watermark-pictures (the picture, or the folder of pictures, a mark shows) and
+    /// of words says, words between ':') watermark-pictures (the picture, or the folder of pictures, a mark shows), pictures and emblem-pictures (what
+    /// a picture and an emblem of shapes show: a file, or a folder of which one is drawn) and
     /// pose (a registered glyph pose: each glyph drawn a little differently); and every key a registered pen, text binding
     /// or glyph pose takes (<see cref="KindStyleKeys"/>, each value
     /// checked by the kinds that take it); habits (none, the
@@ -677,7 +678,7 @@ public static class SyntheticPages
             case "watermark-words":
                 _ = PageOptions.List(what, value);
                 return;
-            case "watermark-pictures":
+            case "watermark-pictures" or "pictures" or "emblem-pictures":
                 PagePictures.Get(PagePictures.Files).Check(new ShapePicture(PagePictures.Files, 0, 0, 1, 1) { Path = value });
                 return;
             case "pose":
@@ -1435,12 +1436,12 @@ public static class SyntheticPages
         }
 
         // A part's box spans its column (a short line's box is as wide as the page's text), so the box is narrowed to the
-        // ink inside it: the pixels that differ from the paper (the page's corner) in a channel, rows read in order.
+        // ink inside it: the pixels that differ from the paper in a channel, rows read in order.
         var image = page.Image;
         int bx0 = Math.Clamp((int)MathF.Floor(left), 0, image.Width - 1), by0 = Math.Clamp((int)MathF.Floor(top), 0, image.Height - 1);
         int bx1 = Math.Clamp((int)MathF.Ceiling(right), bx0 + 1, image.Width), by1 = Math.Clamp((int)MathF.Ceiling(bottom), by0 + 1, image.Height);
         var pixels = image.Pixels;
-        int plane = image.Height * image.Width;
+        int plane = image.Height * image.Width, paper = PaperAt(image);
         int inkLeft = int.MaxValue, inkTop = int.MaxValue, inkRight = -1, inkBottom = -1;
         for (int y = by0; y < by1; y++)
         {
@@ -1449,7 +1450,7 @@ public static class SyntheticPages
                 bool ink = false;
                 for (int c = 0; c < image.Channels && !ink; c++)
                 {
-                    ink = MathF.Abs(pixels[c * plane + y * image.Width + x] - pixels[c * plane]) > InkContrast;
+                    ink = MathF.Abs(pixels[c * plane + y * image.Width + x] - pixels[c * plane + paper]) > InkContrast;
                 }
 
                 if (ink)
@@ -1469,6 +1470,35 @@ public static class SyntheticPages
         int x0 = Math.Max(0, bx0 - pad), y0 = Math.Max(0, by0 - pad);
         int x1 = Math.Min(image.Width, bx1 + pad), y1 = Math.Min(image.Height, by1 + pad);
         return (x0, y0, x1 - x0, y1 - y0);
+    }
+
+    // A pixel of the page's paper: the corner most of the four are like, the first of equal ones; a picture may run out from
+    // the others.
+    private static int PaperAt(ImageData image)
+    {
+        int plane = image.Height * image.Width, best = 0, most = -1;
+        ReadOnlySpan<int> corners = [0, image.Width - 1, plane - image.Width, plane - 1];
+        foreach (int corner in corners)
+        {
+            int like = 0;
+            foreach (int other in corners)
+            {
+                bool same = true;
+                for (int c = 0; c < image.Channels && same; c++)
+                {
+                    same = MathF.Abs(image.Pixels[c * plane + corner] - image.Pixels[c * plane + other]) <= InkContrast;
+                }
+
+                like += same ? 1 : 0;
+            }
+
+            if (like > most)
+            {
+                (best, most) = (corner, like);
+            }
+        }
+
+        return best;
     }
 
     // How far a pixel's value is from the paper's for a cut page to count it as ink (values in [0, 1]).

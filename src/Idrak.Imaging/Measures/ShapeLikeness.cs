@@ -8,9 +8,10 @@ namespace Idrak.Imaging.Measures;
 
 /// <summary>
 /// The settings that draw a measured page's shapes again: each a step of the layout "shapes" at its place, with its line,
-/// tone or colour, sides, rows and columns; an emblem-, stamp- or signature-like mark one of the library's own designs in its
-/// box, a watermark a picture (the user's, else a neutral mark) or words, as pale as it was. Watermarks and fills come first,
-/// since the rest lies on them. Each step says what it draws (<see cref="ShapeStep.As"/>). A shape that holds text says how many lines of the page's text it takes.
+/// tone or colour, sides, rows and columns; a stamp- or signature-like mark one of the library's own designs in its box; a
+/// picture, an emblem and a watermark the user's, else a neutral one in its main colours, a watermark's words as pale as they
+/// were; a machine-read code one of made-up digits. Watermarks, large pictures and fills come first, since the rest lies on
+/// them. Each step says what it draws (<see cref="ShapeStep.As"/>). A shape that holds text says how many lines of the page's text it takes.
 /// A page with nothing to draw is drawn without the ornaments a layout would draw by itself.
 /// </summary>
 internal static class ShapeLikeness
@@ -20,6 +21,16 @@ internal static class ShapeLikeness
 
     // A box taller than this share of the page is a frame round the page's text, not one with text of its own.
     private const double Frame = 0.3;
+
+    // A picture of this much of the page or more is what the page's other shapes stand on.
+    private const double Large = 0.05;
+
+    // What stands at the page's edge and covers less than this of its box is a decoration that runs out from there.
+    private const double AtEdge = ShapeMarks.AtEdge, Decoration = 0.85;
+
+    // A picture that covers less than this of its box lets the page's text show between what is on it: with text in it, it is
+    // drawn no darker than this, so that no word is lost on it.
+    private const double Opaque = 0.5, Readable = 0.3;
 
     // Pixels kept clear at the page's edges besides three strokes, as the layout keeps them.
     private const double Clear = 2;
@@ -39,15 +50,15 @@ internal static class ShapeLikeness
         double pixels = Set(page, "width") ?? (page.Sample.Of(PageMeasures.Page) is { Count: > 0 } size ? size.Value(0, PageSizeMeasure.Width).Or(0) * page.PixelsPerPoint : 0);
         pixels = pixels > 0 ? pixels : UsualWidth;
         double body = Set(page, "size") ?? UsualSize, stroke = Math.Max(1, Middle(rows) * pixels / 1000), high = Set(page, "height") ?? pixels * Math.Sqrt(2);
-        List<string> marks = [], under = [], steps = [];
+        List<string> marks = [], pictures = [], under = [], steps = [];
         var left = Undrawn(rows);
         var place = new Placing(page, (3 * stroke + Clear) / pixels, (3 * stroke + Clear) / high);
         for (int r = 0; r < rows.Count; r++)
         {
-            Step(rows, r, stroke * 1000 / pixels, place, marks, under, steps);
+            Step(rows, r, stroke * 1000 / pixels, place, marks, pictures, under, steps);
         }
 
-        if (marks.Count + under.Count + steps.Count == 0)
+        if (marks.Count + pictures.Count + under.Count + steps.Count == 0)
         {
             foreach (string what in left)
             {
@@ -69,7 +80,7 @@ internal static class ShapeLikeness
 
         page.Layout = "shapes";
         page.Page("stroke", Math.Clamp(stroke / body, 0.005, 1));
-        foreach (string step in marks.Concat(under).Concat(steps))
+        foreach (string step in marks.Concat(pictures).Concat(under).Concat(steps))
         {
             page.Shape(step);
         }
@@ -81,19 +92,9 @@ internal static class ShapeLikeness
         var left = new SortedSet<string>(StringComparer.Ordinal);
         for (int r = 0; r < rows.Count; r++)
         {
-            string kind = rows.Value(r, Kind).Or("");
-            bool filled = rows.Value(r, Filled).Or("no") != "no";
-            string? what = kind switch
+            if (rows.Value(r, Kind).Or("") == ShapeKinds.Curve)
             {
-                ShapeKinds.Picture => "pictures",
-                ShapeKinds.Bars => "bars (barcodes, charts)",
-                ShapeKinds.Curve => "curves",
-                ShapeKinds.Circle or ShapeKinds.Ellipse or ShapeKinds.Polygon when filled => "filled circles and polygons",
-                _ => null,
-            };
-            if (what is not null)
-            {
-                left.Add(what);
+                left.Add("curves");
             }
         }
 
@@ -143,6 +144,9 @@ internal static class ShapeLikeness
     {
         public PageLikeness Page { get; } = page;
 
+        /// <summary>What is at the page's edge, as a share of its height.</summary>
+        public double AtEnd { get; } = AtEdge * ends / sides;
+
         public string At(double x, double y, double width, double height)
         {
             double Share(double at, double edge) => Math.Clamp((at - edge) / (1 - 2 * edge), 0, 1);
@@ -151,7 +155,7 @@ internal static class ShapeLikeness
         }
     }
 
-    private static void Step(MeasuredRows rows, int r, double stroke, Placing place, List<string> marks, List<string> under, List<string> steps)
+    private static void Step(MeasuredRows rows, int r, double stroke, Placing place, List<string> marks, List<string> pictures, List<string> under, List<string> steps)
     {
         string kind = rows.Value(r, Kind).Or("");
         double x = rows.Value(r, X).Or(0), y = rows.Value(r, Y).Or(0), width = rows.Value(r, Width).Or(0), height = rows.Value(r, Height).Or(0), wide = rows.Value(r, Stroke).Or(0);
@@ -168,7 +172,7 @@ internal static class ShapeLikeness
         string filled = rows.Value(r, Filled).Or("no");
         double? dark = filled != "no" && rows.Value(r, Fill) is { IsNumber: true, Number: > 0.01 } fill ? fill.Number : null;
         string? tint = dark is null || filling == "none" ? null : PageOptions.Hex(FontsMeasure.Painted(filling, Strength(FillSaturation), dark.Value)), tone = filled == "yes" && dark is not null ? Number(dark.Value) : null;
-        string Under(string tone) => $"fill,{at},{(tint is null ? $"tone={tone}" : $"color={tint}")}{name}";
+        string Under(string tone) => $"fill,{at},{(tint is null ? $"tone={tone}" : $"color={tint}")}{Bleed()}{name}";
         switch (kind)
         {
             // (An underline belongs to its words: what sets the text draws it.)
@@ -183,7 +187,7 @@ internal static class ShapeLikeness
                 double lines = rows.Value(r, TextLines).Or(0), corner = rows.Value(r, Corner).Or(0);
                 if (tone is not null)
                 {
-                    under.Add(Under(tone));
+                    under.Add(corner >= 0.005 ? $"box,{at},radius={Number(Math.Min(0.5, corner))}{Inside(tone)},outline=off,lines=0{name}" : Under(tone));
                 }
 
                 if (rows.Value(r, Sides).Or("all") is var sides && sides != "none")
@@ -205,10 +209,10 @@ internal static class ShapeLikeness
                           + (rows.Value(r, TextLines).Or(0) > 0 ? $",lines={Number(down)}" : "")
                           + (filled == "part" && dark is not null ? $",filled={Filling(rows.Value(r, Cells), (int)across, rtl)},{(tint is null ? $"fill-tone={Number(dark.Value)}" : $"fill-color={tint}")}" : "") + name);
                 break;
-            case ShapeKinds.Circle or ShapeKinds.Ellipse when wide > 0:
-                steps.Add($"{kind},{at}{Pen()}{name}");
+            case ShapeKinds.Circle or ShapeKinds.Ellipse when wide > 0 || tone is not null:
+                steps.Add($"{kind},{at}{(wide > 0 ? Pen() : ",outline=off")}{(tone is null ? "" : Inside(tone))}{name}");
                 break;
-            case ShapeKinds.Polygon when wide > 0 && rows.Value(r, Corners).Or(0) is >= 3 and var corners:
+            case ShapeKinds.Polygon when (wide > 0 || tone is not null) && rows.Value(r, Corners).Or(0) is >= 3 and var corners:
                 // A step's polygon is drawn in an ellipse with a corner at the top: the ellipse whose polygon is as large as this one.
                 double side = 0, foot = 0;
                 for (int k = 0; k < corners; k++)
@@ -218,13 +222,22 @@ internal static class ShapeLikeness
                 }
 
                 double half = width / 2 / side, tall = height / (1 + foot);
-                steps.Add($"polygon={Number(corners)},{place.At(x + width / 2 - half, y, 2 * half, 2 * tall)}{Pen()}{name}");
+                steps.Add($"polygon={Number(corners)},{place.At(x + width / 2 - half, y, 2 * half, 2 * tall)}{(wide > 0 ? Pen() : ",outline=off")}{(tone is null ? "" : Inside(tone))}{name}");
                 break;
             case ShapeKinds.Fill when tone is not null:
                 under.Add(Under(tone));
                 break;
             case ShapeKinds.Emblem:
-                Design(Ornaments.Emblems);
+                steps.Add(Picture("picture=emblem"));
+                break;
+            case ShapeKinds.Bars:
+                steps.Add($"code=bars,{at}{(ink < 0.97 && rows.Value(r, Ink).IsNumber ? $",tone={Number(Math.Max(0.3, ink))}" : "")}{name}");
+                break;
+            case ShapeKinds.Picture when rows.Value(r, Shows).Or("") == "code":
+                steps.Add($"code=qr,{at}{name}");
+                break;
+            case ShapeKinds.Picture:
+                (width * height >= Large ? pictures : steps).Add(Picture("picture"));
                 break;
             case ShapeKinds.Stamp:
                 Design(Ornaments.Stamps);
@@ -236,6 +249,48 @@ internal static class ShapeLikeness
                 marks.Add(Mark());
                 break;
         }
+
+        string Inside(string tone) => tint is null ? $",fill-tone={tone}" : $",fill-color={tint}";
+
+        // A picture in its two main colours, covering as much of its box; one at the page's edge runs out from there.
+        string Picture(string step)
+        {
+            double? cover = rows.Value(r, Cover) is { IsNumber: true } covered ? covered.Number : null;
+            string? main = rows.Value(r, Ink) is { IsNumber: true } ? PageOptions.Hex(FontsMeasure.Painted(hue, Strength(Saturation), ink)) : null;
+            string? other = main is not null && rows.Value(r, Fill) is { IsNumber: true } second ? PageOptions.Hex(FontsMeasure.Painted(filling, Strength(FillSaturation), second.Number)) : null;
+            string down = y <= place.AtEnd ? "top" : y + height >= 1 - place.AtEnd ? "bottom" : "", across = x <= AtEdge ? "left" : x + width >= 1 - AtEdge ? "right" : "";
+            // From side to side it runs out from the side it stands at, not from a corner.
+            across = width >= 0.9 && down.Length > 0 ? "" : across;
+            down = height >= 0.9 && across.Length > 0 ? "" : down;
+            string edge = cover < Decoration && down.Length + across.Length > 0 ? $",edge={down}{(down.Length > 0 && across.Length > 0 ? "-" : "")}{across}" : "";
+            double turned = rows.Value(r, Turn).Or(0);
+            return $"{step},{at}{(main is null ? "" : $",colors={main}{(other is null ? "" : $":{other}")}")}{(cover is { } part ? $",cover={Number(part)}" : "")}{edge}{(turned == 0 ? "" : $",turn={Number(turned)}")}{(cover < Opaque && ink > Readable && Written() ? $",tone={Number(Readable)}" : "")}{Bleed()}{name}";
+        }
+
+        // Whether lines of the page's text run through the box, and not only up to it.
+        bool Written()
+        {
+            const double Side = 0.1, Through = 0.1;
+            if (place.Page.Sample.Of(PageMeasures.Paragraphs) is not { Why: null } text)
+            {
+                return false;
+            }
+
+            double left = x + Side * width, right = x + (1 - Side) * width, top = y + Side * height, bottom = y + (1 - Side) * height;
+            for (int k = 0; k < text.Count; k++)
+            {
+                double from = text.Value(k, ParagraphsMeasure.X).Or(0), first = text.Value(k, ParagraphsMeasure.Base).Or(0), last = text.Value(k, ParagraphsMeasure.End).Or(first);
+                if (first < bottom && last > top && Math.Min(right, from + text.Value(k, ParagraphsMeasure.Width).Or(0)) - Math.Max(left, from) > Through * width)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // What reaches the page's edge is drawn on to it.
+        string Bleed() => x <= AtEdge || x + width >= 1 - AtEdge || y <= place.AtEnd || y + height >= 1 - place.AtEnd ? ",bleed=on" : "";
 
         // A pale mark: words where it says so, or is turned as only words are; its colour at its full strength, showing as much as
         // makes it as pale as it was. How pale is not told by every file: then as such marks are.

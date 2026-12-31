@@ -404,7 +404,8 @@ internal static class PageDrawing
 /// (justified or at its start), a signature block at the end side with a pen-drawn signature over its name (blue ink or
 /// black), an optional stamp over it, and a footer under a rule. Every size, margin and spacing is drawn from the
 /// style's ranges. The emblem, the stamp and the signature are shape profiles (<see cref="ShapeProfiles"/>: one of the
-/// page's <c>emblem-shapes</c>, <c>stamp-shapes</c> and <c>signature-shapes</c> options, the library's by default)
+/// page's <c>emblem-shapes</c>, <c>stamp-shapes</c> and <c>signature-shapes</c> options, the library's by default; the
+/// user's own emblem where <c>emblem-pictures</c> gives one)
 /// drawn through the shape pipeline by a pen (<c>emblem-pen</c>, <c>stamp-pen</c>, <c>signature-pen</c>); their texts
 /// (the page's first header line, a stamp's generic word) are ornament, not the page's text. Their choices come from
 /// seeds of their own, so a page without them is drawn as it was.
@@ -559,12 +560,21 @@ internal sealed class LetterLayout : IPageLayout
             var box = new ShapeContext
             {
                 X = cx - emblemRadius, Y = cy - emblemRadius, Width = 2 * emblemRadius, Height = 2 * emblemRadius, RightToLeft = rtl,
-                TextSize = header.Size, LineHeight = header.Size * 1.2f, StrokeWidth = Math.Max(1f, emblemRadius * 0.05f),
+                TextSize = header.Size, LineHeight = header.Size * 1.2f, StrokeWidth = Math.Max(1f, emblemRadius * 0.05f), Settings = style.Options,
             };
             var (drawn, _) = ShapesLayout.Plan(profile.Sample(Mix(e, 2)), box, Mix(e, 3));
             var lettering = new ShapeLettering(Lettering(header.Size), name, rtl);
             record?.Shapes(drawn, box.StrokeWidth, lettering, blue: false);
-            var ink = ShapeDrawing.Print(canvas, blue: false, drawn, ornaments.EmblemPen, ornaments.EmblemPenSettings, Mix(e, 4), box.StrokeWidth, lettering);
+            var ink = (box.X, box.Y, box.Right, box.Bottom);
+            if (drawn.Exists(d => d.Plan.Pictures.Count > 0))
+            {
+                ShapeDrawing.Lay(canvas, blue: false, drawn, ornaments.EmblemPen, ornaments.EmblemPenSettings, Mix(e, 4), box.StrokeWidth, [], lettering);
+            }
+            else
+            {
+                ink = ShapeDrawing.Print(canvas, blue: false, drawn, ornaments.EmblemPen, ornaments.EmblemPenSettings, Mix(e, 4), box.StrokeWidth, lettering);
+            }
+
             blocks.Add(Ornament("emblem", box, ink, width, height));
             emblemName = Named(profile);
         }
@@ -724,7 +734,7 @@ internal sealed class LetterOrnaments
         var (signaturePen, signatureSettings) = Pen("signature-pen", "ballpoint");
         return new LetterOrnaments
         {
-            Emblems = ShapeProfiles.Choices(Given("emblem-shapes") ?? Ornaments.Emblems),
+            Emblems = ShapeProfiles.Choices(Given("emblem-shapes") ?? (Given("emblem-pictures") is null ? Ornaments.Emblems : "picture=emblem")),
             Stamps = ShapeProfiles.Choices(Given("stamp-shapes") ?? Ornaments.Stamps),
             Signatures = ShapeProfiles.Choices(Given("signature-shapes") ?? Ornaments.Signature),
             EmblemPen = emblemPen, EmblemPenSettings = emblemSettings, StampPen = stampPen, StampPenSettings = stampSettings, SignaturePen = signaturePen,

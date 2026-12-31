@@ -284,8 +284,14 @@ internal sealed class SyntheticComposer
 
         var kind = KindOf(place);
         var style = kind.Style with { Size = (float)size, Alignment = place.Lines == 1 && place.Alignment == PageAlignment.Justify ? PageAlignment.Start : place.Alignment };
+        if (place.Lines > 1)
+        {
+            // As far apart as they stood: what is under them starts where it did.
+            style = style with { Spacing = (float)(Math.Max((place.End - place.Base) * _height / (place.Lines - 1), LeastPitch * size) / _line) };
+        }
+
         double light = LightAt(x + width / 2, on - 0.3 * size), own = Light(style.Colour);
-        if (OwnColours && place.Colour is { } colour && Math.Abs(Light(colour) - light) >= LeastContrast)
+        if (OwnColours && place.Colour is { } colour && (Math.Abs(Light(colour) - light) >= LeastContrast || OnPicture(x + width / 2, on - 0.3 * size)))
         {
             // (The ink's own black is the page's, however dark that is.)
             style = Math.Abs(Light(colour) - own) < SameInk && Spread(colour) < SameInk && Spread(style.Colour) < SameInk ? style : style with { Colour = colour };
@@ -338,8 +344,26 @@ internal sealed class SyntheticComposer
         _places.Add((x, top, width, Math.Max(set.Height, size), 1));
     }
 
+    // Whether a place stands on a picture that covers its box: what is written there is read in the colour it had.
+    private bool OnPicture(double x, double y)
+    {
+        for (int k = 0; ShapeRows is { } rows && k < rows.Count; k++)
+        {
+            double Of(string column) => rows.Value(k, column).Or(0);
+            if (rows.Value(k, "kind").Or("") == "picture" && rows.Value(k, "cover").Or(1) >= 0.5 && x >= Of("x") * _width && x <= (Of("x") + Of("width")) * _width && y >= Of("y") * _height && y <= (Of("y") + Of("height")) * _height)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // Text this near its ground in lightness is not read; and a colour this near the ink's is the ink.
     private const double LeastContrast = 0.22, SameInk = 0.15;
+
+    // Lines are set no closer than this many of their size, however close they were measured.
+    private const double LeastPitch = 0.8;
 
     // How much wider than its lines a paragraph's place is made, a share of the page's width.
     private const double Wider = 0.003;

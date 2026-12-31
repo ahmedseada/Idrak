@@ -335,6 +335,12 @@ internal sealed class ShapeDrawn
     private void Contour(ShapeContour contour, DocumentBox box, DocumentBox open, ShapeColour? filled, ShapeColour? stroked, float stroke, string line)
     {
         float most = _settings.LineMost * _width;
+        if (contour is { Form: ContourForm.Box, Radius: 0 } && filled is { Darkness: >= 0.5f } dark && stroked is null && Math.Max(box.Width, box.Height) <= Module * _width)
+        {
+            _modules.Add((box, contour, open, dark));                            // a square code's, or a small area of its own: told when all are known
+            return;
+        }
+
         switch (contour.Form)
         {
             case ContourForm.Straight or ContourForm.Box or ContourForm.Polygon when filled is { } thin && stroked is null && contour.Corners <= 4 && contour.Radius == 0 && contour.Straight.Width <= most:
@@ -383,6 +389,71 @@ internal sealed class ShapeDrawn
                 });
                 break;
         }
+    }
+
+    // A module of a code, or a run of them, is no longer than this share of the page's width; a code of them is square, of at
+    // least so many pieces, about half dark, and this large (shares of the page's width).
+    private const float Module = 0.06f, SmallestCode = 0.02f, LargestCode = 0.3f;
+    private const int FewestModules = 40;
+
+    private readonly List<(DocumentBox Box, ShapeContour Contour, DocumentBox Open, ShapeColour Colour)> _modules = [];
+
+    // The small dark areas: those that make a square code are it, the others are what they are alone.
+    private void Codes()
+    {
+        var set = new int[_modules.Count];
+        for (int i = 0; i < set.Length; i++)
+        {
+            set[i] = i;
+        }
+
+        // From the top down, those that touch or nearly do together.
+        int[] order = [.. Enumerable.Range(0, set.Length).OrderBy(i => _modules[i].Box.Y).ThenBy(i => _modules[i].Box.X)];
+        float near = _modules.Count >= FewestModules ? 0.006f * _width : 0;
+        for (int a = 0; a < order.Length && _modules.Count >= FewestModules; a++)
+        {
+            var one = _modules[order[a]].Box;
+            for (int b = a + 1; b < order.Length && _modules[order[b]].Box.Y <= one.Bottom + near; b++)
+            {
+                var other = _modules[order[b]].Box;
+                if (other.X <= one.Right + near && other.Right >= one.X - near)
+                {
+                    int x = Root(set, order[a]), y = Root(set, order[b]);
+                    set[Math.Max(x, y)] = Math.Min(x, y);
+                }
+            }
+        }
+
+        foreach (var group in Enumerable.Range(0, set.Length).GroupBy(i => Root(set, i)))
+        {
+            var boxes = group.Select(i => _modules[i].Box).ToList();
+            float x0 = boxes.Min(b => b.X), y0 = boxes.Min(b => b.Y), wide = boxes.Max(b => b.Right) - x0, high = boxes.Max(b => b.Bottom) - y0, inked = boxes.Sum(b => b.Width * b.Height) / Math.Max(1e-3f, wide * high);
+            if (boxes.Count >= FewestModules && wide >= SmallestCode * _width && wide <= LargestCode * _width && Math.Abs(wide - high) <= 0.08f * wide && inked is >= 0.3f and <= 0.7f)
+            {
+                var colour = _modules[group.Key].Colour;
+                _found.Add(new FoundShape(ShapeKinds.Picture, ShapeCertainty.Drawn, x0, y0, wide, high) { Shows = "code", Ink = colour, Tones = new ShapeTones(colour, null, inked, true) });
+                continue;
+            }
+
+            foreach (int i in group)
+            {
+                var (box, contour, open, colour) = _modules[i];
+                var (lx0, ly0, lx1, ly1, thick) = contour.Straight;
+                if (thick <= _settings.LineMost * _width)
+                {
+                    if (thick > 0)
+                    {
+                        Line(lx0, ly0, lx1, ly1, thick, colour, "solid", open);
+                    }
+                }
+                else
+                {
+                    Area(box, colour);
+                }
+            }
+        }
+
+        _modules.Clear();
     }
 
     // A frame painted as the area between two outlines: a line as wide as they are apart.
@@ -494,13 +565,24 @@ internal sealed class ShapeDrawn
             Stroke = stroked is null ? 0 : stroke, Line = stroked is null ? "none" : line, Ink = stroked, Filled = filled is null ? "no" : "yes", Fill = filled, Turn = turn, Corners = corners,
             Corner = form == ContourForm.Box ? radius / Math.Min(width, height) : 0, Sides = form == ContourForm.Box ? stroked is null ? "none" : "all" : null,
         };
+        // A line drawn round what was filled just before it: the two are one shape.
+        if (filled is null && _parts.Count > 0 && _parts[^1].Shape is { Filled: "yes", Stroke: 0 } inside && inside.Kind == kind && IsAt(inside, shape, 0.002f * _width))
+        {
+            shape = shape with { Filled = "yes", Fill = inside.Fill };
+            area = _parts[^1].Ink;
+            _parts.RemoveAt(_parts.Count - 1);
+        }
+
         float round = 2 * (width + height) * (form == ContourForm.Ellipse ? 0.785f : 1), half = shape.Stroke / 2;
-        _parts.Add(new Part(x - half, y - half, x + width + half, y + height + half, filled is null ? round * stroke : Math.Max(area, 0.5f * width * height), round, shape.Stroke, (stroked ?? filled)!.Value, shape, null) { Rim = filled is null });
+        _parts.Add(new Part(x - half, y - half, x + width + half, y + height + half, shape.Fill is null ? round * stroke : Math.Max(area, 0.5f * width * height), round, shape.Stroke, (stroked ?? filled)!.Value, shape, null) { Rim = shape.Fill is null });
         if (filled is { } ground)
         {
             Paint(new DocumentBox(x, y, width, height), ground);
         }
     }
+
+    private static bool IsAt(FoundShape a, FoundShape b, float near) =>
+        Math.Abs(a.X - b.X) <= near && Math.Abs(a.Y - b.Y) <= near && Math.Abs(a.Right - b.Right) <= near && Math.Abs(a.Bottom - b.Bottom) <= near;
 
     private void Paint(DocumentBox box, ShapeColour colour)
     {
@@ -755,6 +837,7 @@ internal sealed class ShapeDrawn
 
     private List<FoundShape> Shapes()
     {
+        Codes();
         Drawings();
         _lines.Build(_fills, _words, _found);
         _found.AddRange(Watermarks());
@@ -915,7 +998,35 @@ internal sealed class ShapeDrawn
             Turn = look.Turn, Stroke = parts[0].Image is null || kind == ShapeKinds.Signature ? stroke : 0, Ink = look.Ink.Apart(ShapeColour.White) < Unseen ? null : look.Ink,
             Line = parts[0].Image is null && longest.Stroke > 0 ? "solid" : "none",
         };
+        if (kind is ShapeKinds.Picture or ShapeKinds.Emblem && !lineOnly)
+        {
+            shape = shape with { Tones = whole.Image is { } shown ? Pictures.Tones(shown) : Tones(parts, look.Density) };
+            shape = shape.Tones is { IsCode: true } ? shape with { Kind = ShapeKinds.Picture, Certainty = ShapeCertainty.Drawn, Shows = "code" } : shape;
+        }
+
         _found.Add(shape);
+    }
+
+    // The two main colours of a drawing of several parts: that of most of its ink, and the next one apart from it.
+    private static ShapeTones Tones(List<Part> parts, float cover)
+    {
+        var kinds = new List<(ShapeColour Colour, float Ink)>();
+        foreach (var part in parts.Where(p => p.Image is null))
+        {
+            int at = kinds.FindIndex(k => k.Colour.Apart(part.Colour) < 0.2f);
+            if (at < 0)
+            {
+                kinds.Add((part.Colour, part.Ink));
+            }
+            else
+            {
+                kinds[at] = (kinds[at].Colour, kinds[at].Ink + part.Ink);
+            }
+        }
+
+        kinds.RemoveAll(k => k.Colour.Apart(ShapeColour.White) < Unseen);
+        kinds.Sort((a, b) => b.Ink.CompareTo(a.Ink));
+        return kinds.Count == 0 ? new ShapeTones(new ShapeColour(0, 0, 0), null, cover, false) : new ShapeTones(kinds[0].Colour, kinds.Count > 1 && kinds[1].Ink >= 0.1f * kinds[0].Ink ? kinds[1].Colour : null, cover, false);
     }
 
     // What is known of the document's pictures; each is looked at once, however many pages show it.

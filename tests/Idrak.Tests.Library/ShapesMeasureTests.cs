@@ -258,6 +258,7 @@ internal abstract partial class Tests
         foreach (var (look, least, strong) in new[] { ("rotate=-1..1,blur=0.3..0.6,noise=2..4,jpeg=75..95", 0.9, false), ("office", 0.85, true), ("scanner", 0.75, true), ("copied", 0.65, true) })
         {
             int found = 0, drawn = 0, others = 0;
+            var what = new System.Collections.Concurrent.ConcurrentBag<string>();
             Parallel.For(0, 12, seed =>
             {
                 var (page, shapes) = ShapePage(seed);
@@ -269,9 +270,10 @@ internal abstract partial class Tests
                 Interlocked.Add(ref found, own);
                 Interlocked.Add(ref drawn, kinds.Count);
                 Interlocked.Add(ref others, seen.Count(f => f.Kind is "watermark" or "picture"));
+                seen.Where(f => f.Kind is "watermark" or "picture").ToList().ForEach(f => what.Add($"page {seed}: {f.Kind} at {f.X:0},{f.Y:0} {f.Width:0} x {f.Height:0}"));
             });
             Console.WriteLine($"  {look}: {found} of {drawn} lines, boxes, grids and fills found; {others} watermarks and pictures that are not there");
-            Check(found >= least * drawn && (strong || others <= 6), $"{look}: {found} of {drawn}, {others} others");
+            Check(found >= least * drawn && (strong || others <= 6), $"{look}: {found} of {drawn}, {others} others: {string.Join(", ", what.Order(StringComparer.Ordinal))}");
         }
     }
 
@@ -328,7 +330,7 @@ internal abstract partial class Tests
             {
                 Count("drawn", marks, drawn, ShapeScale);
                 Count("seen", marks, seen, 1);
-                Check(none.Count == 0, $"page {seed} of text alone has {string.Join(", ", none.Select(n => n.Kind))}");
+                Check(none.Count == 0, $"page {seed} of text alone has {string.Join(", ", none.Select(n => $"{n.Kind} at {n.X:0},{n.Y:0} {n.Width:0} x {n.Height:0}"))}");
                 Check(drawn.Count(s => s.Kind == "rule") == 2 && seen.Count(s => s.Kind == "rule") == 2, $"page {seed}: the rule under the header and the one over the footer");
             }
         });
