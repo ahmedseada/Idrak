@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -85,11 +86,32 @@ internal sealed class JpegCodec : IImageCodec
         }
     }
 
-    public ImageData Decode(ReadOnlySpan<byte> file) => ToImage(JpegDecoder.Decode(file));
+    public ImageData Decode(ReadOnlySpan<byte> file)
+    {
+        var decoded = JpegDecoder.Decode(file, out string? damage);
+        return ToImage(decoded, damage);
+    }
+
+    /// <summary>
+    /// The components as the file stores them, for a container that says what they mean (a PDF's image): one to four, light
+    /// and colour differences made red, green and blue (or cyan, magenta and yellow, beside a fourth) when the file's Adobe
+    /// marker says they are such, or without one the parameter ColorTransform does (by itself: three components are, four
+    /// are not). Ink values are left as they stand: that Adobe's files hold them inverted is for the container to say.
+    /// </summary>
+    public ImageSamples DecodeSamples(ReadOnlySpan<byte> data, ImageCodecOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var (planes, height, width) = JpegDecoder.DecodeSamples(data, options.Number("ColorTransform", -1), out string? damage);
+        return new ImageSamples(width, height, 8, [.. planes.Select(plane => (ReadOnlyMemory<byte>)plane)])
+        {
+            Colour = planes.Length switch { 1 => ImageSamples.Grey, 3 => ImageSamples.Rgb, 4 => ImageSamples.Cmyk, _ => null },
+            Damage = damage,
+        };
+    }
 
     // An 8-bit image of the decoded planes (each cut to the image when it holds whole blocks), its values the bytes times
     // 1/255 as before, made only if someone reads them as floats: a file's, or a round trip's (JpegEncoder.RoundTrip).
-    internal static ImageData ToImage((byte[][] Planes, int Height, int Width) decoded)
+    internal static ImageData ToImage((byte[][] Planes, int Height, int Width) decoded, string? damage = null)
     {
         var (planes, h, w) = decoded;
         for (int c = 0; c < planes.Length; c++)
@@ -107,7 +129,7 @@ internal sealed class JpegCodec : IImageCodec
             }
         }
 
-        return new ImageData(planes, h, w, ImageLevels.UnitLevels);
+        return new ImageData(planes, h, w, ImageLevels.UnitLevels) { Damage = damage };
     }
 }
 
@@ -145,6 +167,17 @@ internal sealed class JpegDecoder
     private ulong bits;
     private int count, position, eobRun;
 
+    // The zero bits fed since the scan's start or its last restart: more than the bits held means some were decoded, so the
+    // data ran out before the blocks did. The first MCU row where that was met (-1: none), and whether a later scan did.
+    private long fed;
+    private int shortRow = -1;
+    private bool shortScan;
+
+    // What of the data was missing, for a person; null for nothing. What libjpeg does stands: the blocks left are plain.
+    private string? Damage => shortRow >= 0
+        ? string.Create(CultureInfo.InvariantCulture, $"JPEG data that runs out, or is damaged, at row {Math.Min(shortRow * 8 * maxV + 1, height)} of {height}: what it lacks is left grey")
+        : shortScan ? "JPEG data that runs out, or is damaged, in one of its scans: what they lack is left out" : null;
+
     // The image is made a strip of MCU rows at a time (EmitStrip): each component's window of sample rows holds the strip's
     // rows after the row above them (the context the fancy upsampling reads), and the output rows the strip completes are
     // converted at once, so a decode holds a strip's samples, not the image's. A sequential file with one scan of every
@@ -155,6 +188,11 @@ internal sealed class JpegDecoder
     private int[] windowFirst = [];
     private int stripMcuRows, rowsWritten;
     private bool rgb, ycck;
+
+    // A container's image: every component as its own plane, no ink made light; whether they are light and colour
+    // differences when no Adobe marker tells (below 0: not said).
+    private bool asStored;
+    private double transformSaid = -1;
 
     static JpegDecoder()
     {
@@ -222,15 +260,25 @@ internal sealed class JpegDecoder
     public static bool IsFrame(byte marker) => marker is >= 0xC0 and <= 0xCF and not 0xC4 and not 0xC8 and not 0xCC;
 
     /// <summary>Decodes a whole file to one 8-bit plane (grey) or three (red, green, blue), each height x width.</summary>
-    public static (byte[][] Planes, int Height, int Width) Decode(ReadOnlySpan<byte> file)
+    public static (byte[][] Planes, int Height, int Width) Decode(ReadOnlySpan<byte> file, out string? damage) => Decode(file, asStored: false, transformSaid: -1, out damage);
+
+    /// <summary>
+    /// Decodes a whole file to its components' planes, one to four, as <see cref="JpegCodec.DecodeSamples"/> gives them;
+    /// <paramref name="transformSaid"/> is the container's word on colour differences (below 0: none).
+    /// </summary>
+    public static (byte[][] Planes, int Height, int Width) DecodeSamples(ReadOnlySpan<byte> file, double transformSaid, out string? damage) =>
+        Decode(file, asStored: true, transformSaid, out damage);
+
+    private static (byte[][] Planes, int Height, int Width) Decode(ReadOnlySpan<byte> file, bool asStored, double transformSaid, out string? damage)
     {
         byte[] data = ArrayPool<byte>.Shared.Rent(file.Length);
         JpegDecoder? decoder = null;
         try
         {
             file.CopyTo(data);
-            decoder = new JpegDecoder(data, file.Length);
+            decoder = new JpegDecoder(data, file.Length) { asStored = asStored, transformSaid = transformSaid };
             decoder.ReadSegments();
+            damage = decoder.Damage;
             return (decoder.Output(), decoder.height, decoder.width);
         }
         finally
@@ -274,7 +322,7 @@ internal sealed class JpegDecoder
     /// </summary>
     internal short[] Coefficients(int component) => components[component].Coefficients;
 
-    /// <summary>The image of the coefficients written (as <see cref="Decode"/> gives a file's), the coefficients back to the pool.</summary>
+    /// <summary>The image of the coefficients written (as <see cref="Decode(ReadOnlySpan{byte}, out string?)"/> gives a file's), the coefficients back to the pool.</summary>
     internal (byte[][] Planes, int Height, int Width) Pixels()
     {
         try
@@ -417,7 +465,7 @@ internal sealed class JpegDecoder
         height = s[1] << 8 | s[2];
         width = s[3] << 8 | s[4];
         int n = s[5];
-        if (n is not (1 or 3 or 4))
+        if (n is not (1 or 3 or 4) && !(asStored && n == 2))
         {
             throw new NotSupportedException($"JPEG with {n} components is not read (only grey, colour, CMYK and YCCK).");
         }
@@ -569,6 +617,7 @@ internal sealed class JpegDecoder
         bits = 0;
         count = 0;
         eobRun = 0;
+        fed = 0;
         if (mode == Mode.Sequential)
         {
             // Every component in this one scan, and no scan after it (an SOS marker cannot appear in entropy-coded data):
@@ -589,7 +638,11 @@ internal sealed class JpegDecoder
             {
                 for (int bx = 0; bx < across; bx++)
                 {
-                    Block(c, (by * c.BlocksPerLine + bx) * 64, mode, ss, se, ah, al);
+                    if (!RanOut)
+                    {
+                        Block(c, (by * c.BlocksPerLine + bx) * 64, mode, ss, se, ah, al);
+                    }
+
                     if (restartInterval > 0 && ++done % restartInterval == 0 && done < across * down)
                     {
                         Restart(scan);
@@ -603,7 +656,7 @@ internal sealed class JpegDecoder
             {
                 for (int mx = 0; mx < mcusX; mx++)
                 {
-                    foreach (var c in scan)
+                    foreach (var c in RanOut ? [] : scan)
                     {
                         for (int v = 0; v < c.V; v++)
                         {
@@ -622,8 +675,13 @@ internal sealed class JpegDecoder
             }
         }
 
+        shortScan |= RanOut;
         return position;
     }
+
+    // Whether the scan's data ran out in an MCU before: the ones after it hold nothing, and are left as they are (zeros in a
+    // first scan, so plain mid grey) up to the next restart, as libjpeg leaves them (jdhuff.c, insufficient_data).
+    private bool RanOut => fed > count;
 
     private enum Mode
     {
@@ -792,11 +850,17 @@ internal sealed class JpegDecoder
             int row = uy % stripUnits;                                                  // the unit row in the coefficients held
             for (int ux = 0; ux < unitsAcross; ux++)
             {
+                bool ranOut = fed > count;                                              // in a unit before: nothing is left for this one (RanOut)
                 for (int b = 0; b < perUnit; b++)
                 {
                     var c = unitComponent[b];
                     var block = c.Coefficients.AsSpan(unitOffset[b] + row * unitDown[b] + ux * unitAcross[b], 64);
                     block.Clear();
+                    if (ranOut)
+                    {
+                        continue;
+                    }
+
                     ref short first = ref MemoryMarshal.GetReference(block);
                     var dc = unitDc[b];
                     var ac = unitAc[b];
@@ -875,6 +939,8 @@ internal sealed class JpegDecoder
                 if (restartInterval > 0 && ++done % restartInterval == 0 && done < units)
                 {
                     // The bits left are padding; the next marker should be RSTn; predictions restart.
+                    ranOut = fed > count;
+                    shortRow = shortRow < 0 && ranOut ? n == 1 ? uy / scan[0].V : uy : shortRow;
                     bits = 0;
                     count = 0;
                     foreach (var c in scan)
@@ -883,13 +949,17 @@ internal sealed class JpegDecoder
                     }
 
                     int at = pos;
-                    if (NextMarker(ref at) is >= 0xD0 and <= 0xD7)
-                    {
-                        pos = at;
-                    }
+                    bool restarts = NextMarker(ref at) is >= 0xD0 and <= 0xD7;
+                    pos = restarts ? at : pos;
+                    fed = ranOut && !restarts ? 1 : 0;                                  // out of data for good without the marker
 
                     nextFF = NextFF(bytes, pos, size);
                 }
+            }
+
+            if (fed > count && shortRow < 0)
+            {
+                shortRow = n == 1 ? uy / scan[0].V : uy;
             }
 
             if (strips && (row == stripUnits - 1 || uy == unitsDown - 1))
@@ -915,7 +985,7 @@ internal sealed class JpegDecoder
     // At least 57 bits in `bits` (zeros past a marker or the end): eight bytes at once while no 0xFF is among them (the bits
     // below `count` then hold the next byte's first bits, which the next load writes again), else a byte at a time as Fill.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Refill(ref ulong bits, ref int count, ref int pos, ref int nextFF, byte[] bytes, int size)
+    private void Refill(ref ulong bits, ref int count, ref int pos, ref int nextFF, byte[] bytes, int size)
     {
         if (pos + 8 <= nextFF)
         {
@@ -930,7 +1000,7 @@ internal sealed class JpegDecoder
 
     // Refill's byte-at-a-time path (Fill's), its state passed and returned by value so the scan's locals stay in registers.
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-    private static (ulong Bits, int Count, int Pos, int NextFF) SlowRefill(ulong bits, int count, int pos, int nextFF, byte[] bytes, int size)
+    private (ulong Bits, int Count, int Pos, int NextFF) SlowRefill(ulong bits, int count, int pos, int nextFF, byte[] bytes, int size)
     {
         while (count <= 56)
         {
@@ -948,12 +1018,17 @@ internal sealed class JpegDecoder
                     else
                     {
                         b = 0;                                                          // a marker: stay before it
+                        fed += 8;
                     }
                 }
                 else
                 {
                     pos++;
                 }
+            }
+            else
+            {
+                fed += 8;
             }
 
             bits |= (ulong)b << (56 - count);
@@ -1040,6 +1115,8 @@ internal sealed class JpegDecoder
     // After `restartInterval` MCUs: the bits left are padding; the next marker should be RSTn; predictions restart.
     private void Restart(Component[] scan)
     {
+        bool ranOut = RanOut;
+        shortScan |= ranOut;
         bits = 0;
         count = 0;
         eobRun = 0;
@@ -1049,11 +1126,9 @@ internal sealed class JpegDecoder
         }
 
         int at = position;
-        int marker = NextMarker(ref at);
-        if (marker is >= 0xD0 and <= 0xD7)
-        {
-            position = at;
-        }
+        bool restarts = NextMarker(ref at) is >= 0xD0 and <= 0xD7;
+        position = restarts ? at : position;
+        fed = ranOut && !restarts ? 1 : 0;                                              // out of data for good without the marker
     }
 
     // Keeps at least 57 bits in the buffer (zeros past a marker or the end).
@@ -1075,12 +1150,17 @@ internal sealed class JpegDecoder
                     else
                     {
                         b = 0;                                                          // a marker: stay before it
+                        fed += 8;
                     }
                 }
                 else
                 {
                     position++;
                 }
+            }
+            else
+            {
+                fed += 8;
             }
 
             bits |= (ulong)b << (56 - count);
@@ -1255,7 +1335,12 @@ internal sealed class JpegDecoder
             : sawAdobe ? adobeTransform == 0
             : components[0].Id == 'R' && components[1].Id == 'G' && components[2].Id == 'B');
         ycck = n == 4 && sawAdobe && adobeTransform == 2;
-        var planes = new byte[n == 1 ? 1 : 3][];
+        if (asStored && !sawAdobe && transformSaid >= 0)
+        {
+            (rgb, ycck) = (n == 3 && transformSaid == 0, n == 4 && transformSaid != 0);
+        }
+
+        var planes = new byte[asStored ? n : n == 1 ? 1 : 3][];
         for (int i = 0; i < planes.Length; i++)
         {
             planes[i] = GC.AllocateUninitializedArray<byte>(checked(width * height));         // every byte written by EmitStrip
@@ -1365,8 +1450,29 @@ internal sealed class JpegDecoder
                     }
 
                     var s1 = ComponentRow(1, y, buffers[1], sums, narrowSums, wide);
+                    if (n == 2)
+                    {
+                        s0.CopyTo(planes[0].AsSpan(at, w));
+                        s1.CopyTo(planes[1].AsSpan(at, w));
+                        continue;
+                    }
+
                     var s2 = ComponentRow(2, y, buffers[2], sums, narrowSums, wide);
-                    if (n == 4)
+                    if (n == 4 && asStored)
+                    {
+                        ComponentRow(3, y, buffers[3], sums, narrowSums, wide).CopyTo(planes[3].AsSpan(at, w));
+                        if (ycck)
+                        {
+                            InkRow(s0, s1, s2, planes[0].AsSpan(at, w), planes[1].AsSpan(at, w), planes[2].AsSpan(at, w));
+                        }
+                        else
+                        {
+                            s0.CopyTo(planes[0].AsSpan(at, w));
+                            s1.CopyTo(planes[1].AsSpan(at, w));
+                            s2.CopyTo(planes[2].AsSpan(at, w));
+                        }
+                    }
+                    else if (n == 4)
                     {
                         CmykRow(s0, s1, s2, ComponentRow(3, y, buffers[3], sums, narrowSums, wide), ycck,
                             planes[0].AsSpan(at, w), planes[1].AsSpan(at, w), planes[2].AsSpan(at, w));
@@ -1630,6 +1736,17 @@ internal sealed class JpegDecoder
             int t = a * b + 128;
             return ((t >> 8) + t) >> 8;
         }
+    }
+
+    // One row of light and colour differences to cyan, magenta and yellow (jdcolor.c's ycck_cmyk_convert: what the red,
+    // green and blue of them lack of full light).
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void InkRow(ReadOnlySpan<byte> light, ReadOnlySpan<byte> blueness, ReadOnlySpan<byte> redness, Span<byte> cyan, Span<byte> magenta, Span<byte> yellow)
+    {
+        YccRow(light, blueness, redness, cyan, magenta, yellow);
+        SampleImages.Invert(cyan);
+        SampleImages.Invert(magenta);
+        SampleImages.Invert(yellow);
     }
 
     // jdsample.c h2v1_fancy_upsample: each output sample is 3/4 of the nearer input sample and 1/4 of the further one.

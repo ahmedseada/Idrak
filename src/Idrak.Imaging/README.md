@@ -1,10 +1,11 @@
 # Idrak.Imaging
 
-Images for Idrak (no dependencies beyond Idrak): PNG, JPEG, BMP and Netpbm decoders and encoders written in C#, Pillow's
-resampling, filters and enhancements byte for byte, the preprocessors of image models (resize, crop, rescale, normalize,
-on the device too), chat image decoding, sample augmentations and image-folder datasets. Fonts read (TrueType, CFF,
-Type 1) and written (TrueType), and the pieces documents are drawn and written with: any document page drawn to pixels,
-text set in any script for a form field, pages of shapes written as vector PDF (Idrak.Data reads and writes the files).
+Images for Idrak (no dependencies beyond Idrak): PNG, JPEG, BMP and Netpbm decoders and encoders written in C#, JPEG 2000,
+JBIG2 and CCITT fax decoders, Pillow's resampling, filters and enhancements byte for byte, the preprocessors of image
+models (resize, crop, rescale, normalize, on the device too), chat image decoding, sample augmentations and image-folder
+datasets. Fonts read (TrueType, CFF, Type 1) and written (TrueType), and the pieces documents are drawn and written with:
+any document page drawn to pixels, text set in any script for a form field, pages of shapes written as vector PDF
+(Idrak.Data reads and writes the files).
 
 ## Install
 
@@ -16,7 +17,7 @@ dotnet add package Idrak.Imaging
 
 | Area | What is there |
 |------|---------------|
-| Codecs | `PngCodec`, `JpegCodec` (baseline and progressive, decoded to Pillow's RGB; a file of one scan decoded a strip of MCU rows at a time, so a large image costs its pixels and a strip), `BmpCodec`, `NetpbmCodec`; `PngEncoder`, `JpegEncoder`, `NetpbmEncoder`; registered in `ImageCodecs` and `ImageEncoders` ("png", "jpeg", "netpbm"; Idrak.Abstraction) when the registry is first used, so `ImageCodecs.Decode(path)` reads them and `ImageEncoders.Save(path, image)` writes them |
+| Codecs | `PngCodec`, `JpegCodec` (baseline and progressive, decoded to Pillow's RGB; a file of one scan decoded a strip of MCU rows at a time, so a large image costs its pixels and a strip), `BmpCodec`, `NetpbmCodec`; the codecs of scanned documents: "jpeg2000" (JP2 files and raw codestreams: both wavelets, every progression, tiles, precincts, layers, regions of interest, 1 to 16 bits, palettes, opacity), "jbig2" (files, and the segments a PDF holds: generic, refinement, symbol, text, pattern and halftone regions in both codings) and "ccitt" (Group 3 and 4 fax data, which has no file of its own); a container hands its parameters over and takes the samples as stored through `IImageCodec.DecodeSamples`; `PngEncoder`, `JpegEncoder`, `NetpbmEncoder`; registered in `ImageCodecs` and `ImageEncoders` (encoders "png", "jpeg", "netpbm"; Idrak.Abstraction) when the registry is first used, so `ImageCodecs.Decode(path)` reads them and `ImageEncoders.Save(path, image)` writes them |
 | Transforms | `PillowImageOps` (resize with Pillow's filters, rank filters, blur, blends, point maps), the named transforms of `ImageTransforms` ("grayscale", "max_width", "contrast", ...), scan degradations ("rotate", "perspective", "noise", "speckle", "fade", "tint", "stain", "lowres", "bleed"; seeded) and effects on the letters themselves in any script ("ink-weight": strokes heavier or lighter, "stretch": letters narrower or wider, "glyph-ink": each letter at its own strength, "glyph-jitter": letters off their line, "dot-loss" and "char-loss": dots and letters lost), mixed by the scan profiles of `ScanProfiles` ("clean", "office", "old", "fax", or one written as text) |
 | Preprocessing | `ImagePreprocessor`: a model family's resize, crop, rescale and normalization from its preprocessor config, on the host or the device |
 | Chat images | `ChatImageDecoder`: the images of a chat request (data URLs, files, bytes) decoded once |

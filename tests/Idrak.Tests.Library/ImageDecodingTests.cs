@@ -129,7 +129,7 @@ internal abstract partial class Tests
 
     internal static void JpegMatchesPillow(Device device)
     {
-        Check(ImageCodecs.Names.SequenceEqual(["png", "jpeg", "bmp", "netpbm"]) && ImageCodecs.Origin("jpeg") == Overrides.Library,
+        Check(ImageCodecs.Names.SequenceEqual(["png", "jpeg", "bmp", "netpbm", "jpeg2000", "jbig2", "ccitt"]) && ImageCodecs.Origin("jpeg") == Overrides.Library,
             $"the built-in codecs: {string.Join(", ", ImageCodecs.Names)}");
         Check(ImageCodecs.CanDecode("scan.JPG") && ImageCodecs.CanDecode("a.jpeg"), "JPEG extensions");
         var files = Directory.GetFiles(JpegFixtures, "*.jpg").Order().ToList();

@@ -66,6 +66,15 @@ fontTools (the Adobe Glyph List and the ITC Zapf Dingbats list) and pdfminer.six
 fonts' AFM metrics), with the Symbol and ZapfDingbats built-in encodings of ISO 32000-2 Annex D checked code by code
 against pdfium; the licence notices go into the file. Reruns give the same bytes.
 
+The scan formats' fixtures (the `scan images:` tests) are made here too: `make_scan_images.py [-o DIR]` writes
+`tests/Idrak.Tests/data/scan-images` (committed): fax data, JBIG2 and JPEG 2000 of small generic pictures in every form
+the standards give them, their pixels as grey PNGs and `manifest.json` (each case's size, samples, parameters, shared
+segments, opacity, tolerance, the references that read it and a note). No tool here writes JBIG2 or most JPEG 2000
+and fax forms, so `docfixtures/` holds encoders for them (`fax.py`, `jbig2.py`, `jpeg2000.py`, and `mqcoder.py`, the
+arithmetic coder both use); each file is read back by PDFium, MuPDF, Pillow (OpenJPEG) or several of them, and one that
+none reads as the picture it was made from stops the run (exit code 1). It needs PyMuPDF beside the pinned packages: the
+versions a run used are in the manifest.
+
 ## Real files
 
 The test group `documents real:` (`tests/Idrak.Tests.Library/DocumentRealTests.cs`, plan 28's D5 with D13's real-files

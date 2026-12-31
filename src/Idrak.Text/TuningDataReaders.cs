@@ -260,6 +260,7 @@ internal sealed class TuningImageSource : IDisposable
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ppm", ".pgm", ".pbm", ".pnm",
+        ".jp2", ".j2k", ".jpx", ".j2c", ".jb2", ".jbig2",
     };
 
     private readonly string _folder;

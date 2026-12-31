@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices;
 
 namespace Idrak.Data.Pdf;
@@ -86,12 +88,15 @@ internal sealed class PdfColourSpace
         }
         else
         {
-            throw new InvalidDataException($"an Indexed space's table is {lookup}, not a string or a stream");
+            throw new InvalidDataException($"it is {lookup}, not a string or a stream");
         }
 
         Volatile.Write(ref _table, table);
         return table;
     }
+
+    /// <summary>Whether this is an indexed space whose table the file does not hold: its samples are places in it and tell no colour, so even encoded data cannot be read by its own.</summary>
+    public bool TableMissing { get; private init; }
 
     /// <summary>An indexed space's highest index (0-255).</summary>
     public int Highest { get; init; }
@@ -200,9 +205,21 @@ internal sealed class PdfColourSpace
             }
 
             long highest = file.Resolve(array[2]).TryInteger(out long h) ? h : -1;
-            return highest >= 0
+            if (highest < 0)
+            {
+                return Damaged("an Indexed space whose highest index is not a number");
+            }
+
+            var table = file.Resolve(array[3]);
+            return table.AsString is not null || table.AsStream is not null
                 ? new PdfColourSpace { Kind = PdfImageColour.Indexed, Components = 1, Name = "Indexed", Base = baseSpace, Highest = (int)Math.Min(highest, 255), Lookup = array[3] }
-                : Damaged("an Indexed space whose highest index is not a number");
+                : new PdfColourSpace
+                {
+                    Kind = PdfImageColour.Unknown, Components = 1, Name = "Indexed", TableMissing = true,
+                    Problem = table.IsNull && array[3].IsReference
+                        ? string.Create(CultureInfo.InvariantCulture, $"its Indexed colour space's table, object {array[3].AsReference.Number}, is not in the file")
+                        : $"its Indexed colour space's table is {table}, not a string or a stream",
+                };
         }
 
         if (array.Count == 1)
@@ -322,7 +339,7 @@ internal sealed class PdfColourSpace
 /// component, colour space, /Decode, encoding (the first image filter in its chain, else raw) and masks. Nothing is
 /// decoded.
 /// </summary>
-internal sealed class PdfImageInfo
+internal sealed record PdfImageInfo
 {
     public int Width { get; init; }
 
@@ -335,10 +352,19 @@ internal sealed class PdfImageInfo
 
     public PdfColourSpace Space { get; init; } = PdfColourSpace.Grey;
 
+    /// <summary>Whether the dictionary gives a colour space (a JPEG 2000 image may leave it to its data).</summary>
+    public bool SpaceWritten { get; init; }
+
     public bool Stencil { get; init; }
 
     /// <summary>Two numbers a component: what sample 0 and the largest sample stand for.</summary>
     public double[] Decode { get; init; } = [];
+
+    /// <summary>/Decode as written, not a number where it gives none; empty when it is absent.</summary>
+    public double[] Written { get; init; } = [];
+
+    /// <summary>/SMaskInData: 1 when the encoded data holds the image's opacity, 2 when its colours are multiplied by it already, else 0.</summary>
+    public int OpacityInData { get; init; }
 
     /// <summary>/SMask (a stream) and /Mask (a stream or a colour key array), as written.</summary>
     public PdfValue SoftMask { get; init; }
@@ -357,7 +383,24 @@ internal sealed class PdfImageInfo
     public int Channels => Stencil ? 1 : Space.Channels;
 
     /// <summary>Whether the pixels are kept at 16 bits (grey and RGB of 16 bits: float values, not 8-bit planes).</summary>
-    public bool Sixteen => Bits == 16 && !Stencil && Space.Kind is PdfImageColour.Grey or PdfImageColour.Rgb;
+    public bool Sixteen => Bits == 16 && !Stencil && Space.Kind is (PdfImageColour.Grey or PdfImageColour.Rgb);
+
+    /// <summary>Whether every component's samples run from 0 to 1.</summary>
+    public bool PlainDecode
+    {
+        get
+        {
+            for (int i = 0; i < Decode.Length; i += 2)
+            {
+                if (Decode[i] != 0 || Decode[i + 1] != 1)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
 
     /// <summary>
     /// Reads an image's dictionary (an inline image's after <see cref="Spelled"/>); null, with <paramref name="skipped"/>
@@ -396,7 +439,7 @@ internal sealed class PdfImageInfo
         var space = stencil ? PdfColourSpace.Grey : PdfColourSpace.Read(file, dictionary["ColorSpace"u8], resources);
         int bits = stencil ? 1 : Whole(file, dictionary["BitsPerComponent"u8], out long b) && b is 1 or 2 or 4 or 8 or 16 ? (int)b : 0;
         bool notSupported = false;
-        if (encoding == DocumentImage.Raw && problem is null)
+        if (problem is null && (encoding == DocumentImage.Raw || space.TableMissing))
         {
             if (space.Problem is { } spaceProblem)
             {
@@ -408,27 +451,70 @@ internal sealed class PdfImageInfo
             }
         }
 
-        // /Decode as written when it gives two numbers a component, else the default.
+        var given = file.Resolve(dictionary["Decode"u8]).AsArray;
+        double[] written = given is { Count: <= 64 } ? new double[given.Count] : [];
+        for (int i = 0; i < written.Length; i++)
+        {
+            written[i] = file.Resolve(given![i]).TryNumber(out double number) && double.IsFinite(number) ? number : double.NaN;
+        }
+
+        // Of JPEG 2000 images only (table 87): the other encodings hold no opacity.
+        int opacity = Whole(file, dictionary["SMaskInData"u8], out long inData) && inData is 1 or 2 && encoding == DocumentImage.Jpeg2000 && !stencil ? (int)inData : 0;
+        return new PdfImageInfo
+        {
+            Width = (int)width, Height = (int)height, Bits = bits, Encoding = encoding, Space = space, SpaceWritten = dictionary.Contains("ColorSpace"u8), Stencil = stencil,
+            Written = written, Decode = Ranges(space, stencil, Math.Max(bits, 1), written), OpacityInData = opacity,
+            SoftMask = dictionary["SMask"u8], Mask = dictionary["Mask"u8], Problem = problem, NotSupported = notSupported,
+        };
+    }
+
+    // /Decode as written when it gives two numbers a component, else the default.
+    private static double[] Ranges(PdfColourSpace space, bool stencil, int bits, double[] written)
+    {
         int components = stencil ? 1 : space.Components;
         var decode = new double[2 * components];
-        var written = file.Resolve(dictionary["Decode"u8]).AsArray;
-        bool given = written is not null && written.Count == decode.Length;
         for (int c = 0; c < components; c++)
         {
-            var (low, high) = stencil ? (0.0, 1.0) : space.DefaultDecode(c, Math.Max(bits, 1));
-            if (given && file.Resolve(written![2 * c]).TryNumber(out double l) && file.Resolve(written[2 * c + 1]).TryNumber(out double h) && double.IsFinite(l) && double.IsFinite(h))
+            var (low, high) = stencil ? (0.0, 1.0) : space.DefaultDecode(c, bits);
+            if (written.Length == decode.Length && double.IsFinite(written[2 * c]) && double.IsFinite(written[2 * c + 1]))
             {
-                (low, high) = (l, h);
+                (low, high) = (written[2 * c], written[2 * c + 1]);
             }
 
             (decode[2 * c], decode[2 * c + 1]) = (low, high);
         }
 
-        return new PdfImageInfo
+        return decode;
+    }
+
+    /// <summary>
+    /// This image of the samples a codec read from its data: their bits, and the dictionary's colour space where it takes
+    /// as many components, else the one they are by themselves (one grey, three RGB, four inks), which
+    /// <paramref name="damage"/> is told when the dictionary names another.
+    /// </summary>
+    /// <exception cref="InvalidDataException">An image mask of several components.</exception>
+    public PdfImageInfo Of(ImageSamples samples, ref string? damage)
+    {
+        int planes = samples.Planes.Count;
+        if (Stencil)
         {
-            Width = (int)width, Height = (int)height, Bits = bits, Encoding = encoding, Space = space, Stencil = stencil, Decode = decode,
-            SoftMask = dictionary["SMask"u8], Mask = dictionary["Mask"u8], Problem = problem, NotSupported = notSupported,
-        };
+            return planes == 1
+                ? this with { Bits = samples.Bits, Decode = Ranges(Space, stencil: true, samples.Bits, Written) }
+                : throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture, $"an image mask of {planes} components"));
+        }
+
+        var space = Space;
+        if (space.Problem is not null || space.Components != planes)
+        {
+            space = planes < 3 ? PdfColourSpace.Grey : planes == 3 ? PdfColourSpace.Rgb : PdfColourSpace.Cmyk;
+            if (Space.Problem is null)
+            {
+                string told = string.Create(CultureInfo.InvariantCulture, $"its data holds {planes} components, its colour space {Space.Name} takes {Space.Components}: read as {space.Name}");
+                damage = damage is null ? told : $"{damage}; {told}";
+            }
+        }
+
+        return this with { Bits = samples.Bits, Space = space, Decode = Ranges(space, stencil: false, samples.Bits, Written) };
     }
 
     private static bool Whole(PdfFile file, PdfValue value, out long number) => file.Resolve(value).TryInteger(out number);
@@ -464,13 +550,16 @@ internal sealed class PdfImageInfo
 
 /// <summary>
 /// One image of a page (an XObject, or an inline image's entries and data): its bytes as stored, its pixels and its mask,
-/// each read when asked, bounded by <see cref="DocumentOptions.MaxStreamBytes"/>. Raw images are decoded here: samples of
-/// 1 to 16 bits (rows padded to whole bytes) mapped through /Decode, grey and RGB (and the calibrated and ICC-based
-/// spaces by their component count) into 8-bit planes, 16-bit grey and RGB into values; CMYK to RGB as the library's JPEG
-/// codec turns ink into light ((255 - K) - X (255 - K) / 255); indexed colours through their table; Lab through XYZ (its
-/// white point scaled to D65) into sRGB; an image mask as grey (0 where it paints, 255 where it does not). Other encodings
-/// (JPEG, JPEG 2000, CCITT fax, JBIG2) go to the image codec registered by their name, whose decode is theirs. Safe from
-/// several threads.
+/// each read when asked, bounded by <see cref="DocumentOptions.MaxStreamBytes"/>. Its samples come raw (1 to 16 bits, rows
+/// padded to whole bytes) or from the image codec registered by its encoding's name (JPEG, JPEG 2000, CCITT fax, JBIG2,
+/// through <see cref="IImageCodec.DecodeSamples"/>), and mean the same either way: what the dictionary's /ColorSpace and
+/// /Decode say (<see cref="PdfPixelConverter"/>). Grey and RGB (and the calibrated and ICC-based spaces by their component
+/// count) become 8-bit planes, or values at 16 bits; CMYK turns to RGB as the library's JPEG codec turns ink into light
+/// ((255 - K) - X (255 - K) / 255); indexed colours go through their table, Separation and DeviceN through their tint
+/// transform; Lab through XYZ (its white point scaled to D65) into sRGB; an image mask is grey (0 where it paints, 255
+/// where it does not). Colours a soft mask says were blended with its /Matte are taken back first. A codec that reads whole
+/// files only (it gives no samples) gives its own pixels, used as samples when they are as many as the space's components.
+/// What was damaged and read around is told in <see cref="ImageData.Damage"/>. Safe from several threads.
 /// </summary>
 internal sealed class PdfImage
 {
@@ -483,6 +572,10 @@ internal sealed class PdfImage
     private readonly byte[]? _inline;
     private readonly PdfFilter[] _inlineFilters = [];
     private readonly string _where;
+
+    // The mask that decoding the pixels read on its way (a soft mask with a /Matte, a JPEG 2000 file's opacity), given to
+    // the next caller of Mask, once (its values are that caller's to change); weak, so that a page kept keeps no pixels.
+    private WeakReference<ImageData>? _maskRead;
 
     private PdfImage(PdfFile file, PdfImageInfo info, PdfStream? stream, byte[]? inline, PdfFilter[] inlineFilters, string where)
     {
@@ -550,37 +643,49 @@ internal sealed class PdfImage
     });
 
     /// <summary>The pixels (see the class).</summary>
-    public ImageData Decode() => Guard(() => Info.Encoding == DocumentImage.Raw ? DecodeRaw(PdfPixelMode.Pixels, null) : DecodeEncoded());
+    public ImageData Decode() => Guard(() => Pixels(PdfPixelMode.Pixels, null)!);
 
     /// <summary>
-    /// The mask as grey, how much of the image shows at each of its pixels (255 fully, 0 not at all), at its own size: a
-    /// soft mask's levels; an explicit mask or an image mask 255 where it paints; a colour key 0 where every component
-    /// falls in its range. Null when the image has none.
+    /// The mask as grey, how much of the image shows at each of its pixels (255 fully, 0 not at all), at its own size: an
+    /// image mask 255 where it paints; the opacity its own data holds, when /SMaskInData says so; a soft mask's levels; an
+    /// explicit mask 255 where it paints; a colour key 0 where every component falls in its range. Null when the image has none.
     /// </summary>
+    /// <exception cref="InvalidDataException">The mask is damaged, or lost from a damaged file (the message names both objects).</exception>
     public ImageData? Mask() => Guard<ImageData?>(() =>
     {
         if (Info.Stencil)
         {
-            return Info.Encoding == DocumentImage.Raw ? DecodeRaw(PdfPixelMode.Coverage, null) : Inverted(DecodeEncoded());
+            return Pixels(PdfPixelMode.Coverage, null);
         }
 
-        if (_file.Resolve(Info.SoftMask).AsStream is { } soft)
+        if (Info.OpacityInData != 0)
         {
-            var image = FromStream(_file, soft, null, $"{_where}'s soft mask (object {soft.Number})", stencil: false, out string? skipped)
-                        ?? throw new InvalidDataException($"{_where}'s soft mask (object {soft.Number}): {skipped}");
-            var grey = image.Decode();
-            return grey.Channels == 1 ? grey : new ImageData(grey.Resize(1, grey.Height, grey.Width), 1, grey.Height, grey.Width);
+            if (TakeMask() is { } read)
+            {
+                return read;
+            }
+
+            Pixels(PdfPixelMode.Pixels, null);   // reads the opacity on its way
+            if (TakeMask() is { } opacity)
+            {
+                return opacity;
+            }
         }
 
-        var mask = _file.Resolve(Info.Mask);
+        if (MaskOf(Info.SoftMask, "SMask").AsStream is { } soft)
+        {
+            return TakeMask() ?? SoftMask(soft);
+        }
+
+        var mask = MaskOf(Info.Mask, "Mask");
         if (mask.AsStream is { } explicitMask)
         {
-            var image = FromStream(_file, explicitMask, null, $"{_where}'s mask (object {explicitMask.Number})", stencil: true, out string? skipped)
-                        ?? throw new InvalidDataException($"{_where}'s mask (object {explicitMask.Number}): {skipped}");
-            return image.Info.Encoding == DocumentImage.Raw ? image.DecodeRaw(PdfPixelMode.Coverage, null) : Inverted(image.DecodeEncoded());
+            string where = $"{_where}'s mask (object {explicitMask.Number})";
+            var image = FromStream(_file, explicitMask, null, where, stencil: true, out string? skipped) ?? throw new InvalidDataException($"{where}: {skipped}");
+            return image.Guard(() => image.Pixels(PdfPixelMode.Coverage, null));
         }
 
-        if (mask.AsArray is { } key && key.Count == 2 * Info.Components && !Info.Stencil)
+        if (mask.AsArray is { Count: > 0 } key && key.Count % 2 == 0)
         {
             var ranges = new int[key.Count];
             for (int i = 0; i < ranges.Length; i++)
@@ -588,11 +693,95 @@ internal sealed class PdfImage
                 ranges[i] = _file.Resolve(key[i]).TryInteger(out long v) ? (int)Math.Clamp(v, -1, 65536) : -1;
             }
 
-            return Info.Encoding == DocumentImage.Raw ? DecodeRaw(PdfPixelMode.ColourKey, ranges) : KeyOf(DecodeEncoded(), ranges);
+            return Pixels(PdfPixelMode.ColourKey, ranges);
         }
 
         return null;
     });
+
+    // ---- masks -----------------------------------------------------------------------------------------------------
+
+    // What /SMask or /Mask names. A reference to an object the file does not hold is null, which is no mask (7.3.10); but
+    // where the file was damaged and rebuilt, the mask was lost with the part that is missing: the image without it would
+    // cover what it only tints, so it is refused.
+    private PdfValue MaskOf(PdfValue written, string key)
+    {
+        var mask = _file.Resolve(written);
+        if (mask.IsNull && written.IsReference && _file.Repaired)
+        {
+            throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture,
+                $"{_where}: its /{key} names object {written.AsReference.Number}, which is missing from the damaged file: how much of the image shows is not known"));
+        }
+
+        return mask;
+    }
+
+    // A soft mask's levels, one component.
+    private ImageData SoftMask(PdfStream soft)
+    {
+        string where = $"{_where}'s soft mask (object {soft.Number})";
+        var image = FromStream(_file, soft, null, where, stencil: false, out string? skipped) ?? throw new InvalidDataException($"{where}: {skipped}");
+        var grey = image.Decode();
+        return grey.Channels == 1 ? grey : new ImageData(grey.Resize(1, grey.Height, grey.Width), 1, grey.Height, grey.Width) { Damage = grey.Damage };
+    }
+
+    private void KeepMask(ImageData mask) => Volatile.Write(ref _maskRead, new WeakReference<ImageData>(mask));
+
+    private ImageData? TakeMask() => Interlocked.Exchange(ref _maskRead, null) is { } kept && kept.TryGetTarget(out var mask) ? mask : null;
+
+    // The colour the image's own colours are blended with already (its soft mask's /Matte, 11.6.5.2) and the mask that says
+    // by how much; null when there is none, or it is not the space's components.
+    private PdfMatte? Matte(PdfImageInfo info, ref string? damage)
+    {
+        if (!Blended(info, out var soft, out var written))
+        {
+            return null;
+        }
+
+        var colour = new double[written.Count];
+        for (int i = 0; i < colour.Length; i++)
+        {
+            if (!_file.Resolve(written[i]).TryNumber(out colour[i]) || !double.IsFinite(colour[i]))
+            {
+                colour = [];
+                break;
+            }
+        }
+
+        if (colour.Length != info.Components)
+        {
+            Tell(ref damage, $"its soft mask's /Matte of {written.Count} values is not a colour of {info.Components} components: its colours are left as they are");
+            return null;
+        }
+
+        ImageData mask;
+        try
+        {
+            mask = SoftMask(soft);
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException && !PdfLimit.Is(e))
+        {
+            Tell(ref damage, $"its soft mask cannot be read ({e.Message}): its colours are left blended with its /Matte");
+            return null;
+        }
+
+        return new PdfMatte(colour, mask);
+    }
+
+    private bool Blended(PdfImageInfo info, [NotNullWhen(true)] out PdfStream? soft, [NotNullWhen(true)] out PdfArray? matte)
+    {
+        (soft, matte) = (null, null);
+        if (info.Stencil || info.OpacityInData != 0 || info.SoftMask.IsNull)
+        {
+            return false;
+        }
+
+        soft = _file.Resolve(info.SoftMask).AsStream;
+        matte = soft is null ? null : _file.Resolve(soft.Dictionary["Matte"u8]).AsArray;
+        return soft is not null && matte is not null;
+    }
+
+    private static void Tell(ref string? damage, string? more) => damage = damage is null ? more : more is null ? damage : $"{damage}; {more}";
 
     // ---- reading ---------------------------------------------------------------------------------------------------
 
@@ -601,7 +790,15 @@ internal sealed class PdfImage
     {
         if (_stream is { } stream)
         {
-            return _file.Decode(stream);
+            try
+            {
+                return _file.Decode(stream);
+            }
+            catch (InvalidDataException e) when (!PdfLimit.Is(e))
+            {
+                string said = e.Message, file = $"{_file.Name}: ";              // which names the file as well
+                throw new InvalidDataException($"{_where}: its data: {(said.StartsWith(file, StringComparison.Ordinal) ? said[file.Length..] : said)}", e);
+            }
         }
 
         return PdfFilters.Decode(_inline, null, _inlineFilters, _file.MaxStreamBytes,
@@ -620,97 +817,85 @@ internal sealed class PdfImage
         }
     }
 
-    private ImageData DecodeRaw(PdfPixelMode mode, int[]? key)
+    private void CheckPixels(PdfImageInfo info, PdfPixelMode mode)
     {
-        if (Info.Problem is { } problem)
-        {
-            throw Info.NotSupported ? new NotSupportedException($"{_where}: {problem}.") : new InvalidDataException($"{_where}: {problem}.");
-        }
-
-        int channels = mode == PdfPixelMode.Pixels ? Info.Channels : 1;
-        CheckPixels(Info.Width, Info.Height, channels, mode == PdfPixelMode.Pixels && Info.Sixteen ? sizeof(float) : 1);
-        CheckPixels(Info.Width, 1, Info.Components, sizeof(ushort));   // a row's samples, unpacked
-        if (mode == PdfPixelMode.Pixels && Info.Space.Kind == PdfImageColour.Tint && !Info.Stencil)
-        {
-            return DecodeTint();
-        }
-
-        byte[]? palette = mode == PdfPixelMode.Pixels && Info.Space.Kind == PdfImageColour.Indexed && !Info.Stencil ? Palette() : null;
-        using var data = Data();
-        var converter = new PdfPixelConverter(Info, data.Memory, mode, key, palette);
-        long pixels = (long)Info.Width * Info.Height;
-        int grain = (int)Math.Max(1, RowsGrain / Math.Max(1, Info.Width));
-        HostParallel.For(Info.Height, pixels >= 2 * RowsGrain ? grain : Info.Height, converter.Rows);
-        return converter.Sixteen ? new ImageData(converter.Values!, channels, Info.Height, Info.Width) : new ImageData(converter.Planes!, Info.Height, Info.Width, Levels);
+        bool pixels = mode == PdfPixelMode.Pixels;
+        CheckPixels(info.Width, info.Height, pixels ? info.Channels : 1, pixels && info.Sixteen ? sizeof(float) : 1);
+        CheckPixels(info.Width, 1, info.Components, sizeof(ushort));   // a row's samples, unpacked
     }
 
-    // A Separation or DeviceN image: each pixel's samples through /Decode and the tint transform into the alternate
-    // space, as 8-bit planes (grey, or RGB); a pixel's samples met before are not transformed again.
-    private ImageData DecodeTint()
+    // The pixels, or a mask made of the samples; null for a colour key of another number of components than the samples have.
+    private ImageData? Pixels(PdfPixelMode mode, int[]? key) =>
+        Info.Problem is { } problem ? throw (Info.NotSupported ? new NotSupportedException($"{_where}: {problem}.") : new InvalidDataException($"{_where}: {problem}."))
+        : Info.Encoding == DocumentImage.Raw ? DecodeRaw(mode, key) : DecodeEncoded(mode, key);
+
+    private ImageData? DecodeRaw(PdfPixelMode mode, int[]? key)
     {
-        int width = Info.Width, height = Info.Height, components = Info.Components, bits = Info.Bits, channels = Info.Channels;
-        var planes = new byte[channels][];
-        for (int c = 0; c < channels; c++)
-        {
-            planes[c] = new byte[width * height];
-        }
-
+        CheckPixels(Info, mode);
         using var data = Data();
-        var bytes = data.Span;
-        long rowBits = (long)width * components * bits, rowBytes = (rowBits + 7) / 8;
-        double max = (1L << bits) - 1;
-        var cache = new Dictionary<ulong, int>();
-        Span<double> tint = stackalloc double[32];
-        Span<byte> rgb = stackalloc byte[3];
-        for (int y = 0; y < height; y++)
+        long needed = ((long)Info.Width * Info.Components * Info.Bits + 7) / 8 * Info.Height;
+        string? damage = data.Length < needed ? string.Create(CultureInfo.InvariantCulture, $"its data holds {data.Length:N0} of its {needed:N0} bytes: the rest is read as zeros")
+            : data.Damaged ? "a filter of its data is damaged: what it decoded is used" : null;
+        return Make(Info, data.Memory, null, mode, key, damage);
+    }
+
+    // The samples of `info` (raw rows, each pixel's components together, or a codec's planes) as pixels or as a mask.
+    private ImageData? Make(PdfImageInfo info, ReadOnlyMemory<byte> together, IReadOnlyList<ReadOnlyMemory<byte>>? apart, PdfPixelMode mode, int[]? key, string? damage)
+    {
+        if (key is not null && key.Length != 2 * info.Components)
         {
-            long rowStart = y * rowBytes * 8;
-            for (int x = 0; x < width; x++)
-            {
-                ulong key = 0;
-                long bit = rowStart + (long)x * components * bits;
-                for (int c = 0; c < components; c++)
-                {
-                    int v = 0;
-                    for (int k = 0; k < bits; k++, bit++)
-                    {
-                        long at = bit >> 3;
-                        v = v << 1 | (at < bytes.Length ? (bytes[(int)at] >> (7 - (int)(bit & 7))) & 1 : 0);
-                    }
-
-                    tint[c] = Info.Decode[2 * c] + v * (Info.Decode[2 * c + 1] - Info.Decode[2 * c]) / max;
-                    key = key * 65537 + (ulong)v;
-                }
-
-                if (!cache.TryGetValue(key, out int packed) || cache.Count > 1 << 16)
-                {
-                    PdfColours.ToBytes(_file, Info.Space, tint[..components], rgb);
-                    packed = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
-                    if (cache.Count <= 1 << 16)
-                    {
-                        cache[key] = packed;
-                    }
-                }
-
-                int i = y * width + x;
-                if (channels == 1)
-                {
-                    planes[0][i] = (byte)(packed >> 16);
-                }
-                else
-                {
-                    (planes[0][i], planes[1][i], planes[2][i]) = ((byte)(packed >> 16), (byte)(packed >> 8), (byte)packed);
-                }
-            }
+            return null;
         }
 
-        return new ImageData(planes, height, width, Levels);
+        CheckPixels(info, mode);
+        bool pixels = mode == PdfPixelMode.Pixels;
+        var matte = pixels ? Matte(info, ref damage) : null;
+        if (pixels && matte is null && apart is not null && AsTheyAre(info, apart) is { } planes)
+        {
+            return new ImageData(planes, info.Height, info.Width, Levels) { Damage = damage };
+        }
+
+        byte[]? palette = pixels && info.Space.Kind == PdfImageColour.Indexed && !info.Stencil ? Palette(info) : null;
+        var converter = new PdfPixelConverter(_file, info, together, apart, mode, key, palette, matte);
+        long size = (long)info.Width * info.Height;
+        int grain = (int)Math.Max(1, RowsGrain / Math.Max(1, info.Width));
+        HostParallel.For(info.Height, size >= 2 * RowsGrain ? grain : info.Height, converter.Rows);
+        if (matte is not null)
+        {
+            KeepMask(matte.Mask);
+        }
+
+        return converter.Sixteen
+            ? new ImageData(converter.Values!, info.Channels, info.Height, info.Width) { Damage = damage }
+            : new ImageData(converter.Planes!, info.Height, info.Width, Levels) { Damage = damage };
+    }
+
+    // A codec's planes as the image's own when they are its levels already (8-bit grey or RGB, the default /Decode), else null.
+    private static byte[][]? AsTheyAre(PdfImageInfo info, IReadOnlyList<ReadOnlyMemory<byte>> apart)
+    {
+        if (info.Bits != 8 || info.Stencil || info.Space.Kind is not (PdfImageColour.Grey or PdfImageColour.Rgb) || !info.PlainDecode)
+        {
+            return null;
+        }
+
+        var planes = new byte[info.Components][];
+        for (int c = 0; c < planes.Length; c++)
+        {
+            if (!MemoryMarshal.TryGetArray(apart[c], out var plane) || plane.Offset != 0 || plane.Array!.Length != info.Width * info.Height)
+            {
+                return null;
+            }
+
+            planes[c] = plane.Array;
+        }
+
+        return planes;
     }
 
     // An indexed space's colours, each as the decoded pixels hold it (one byte, or three), (highest + 1) of them.
-    private byte[] Palette()
+    private byte[] Palette(PdfImageInfo info)
     {
-        var space = Info.Space;
+        var space = info.Space;
         var baseSpace = space.Base!;
         int count = space.Highest + 1, components = baseSpace.Components, channels = space.Channels;
         byte[] table;
@@ -720,7 +905,7 @@ internal sealed class PdfImage
         }
         catch (InvalidDataException e) when (!PdfLimit.Is(e))
         {
-            throw new InvalidDataException($"{_where}: {e.Message}.", e);
+            throw new InvalidDataException($"{_where}: an Indexed space's table: {e.Message}.", e);
         }
 
         byte[] palette = new byte[count * channels];
@@ -768,23 +953,78 @@ internal sealed class PdfImage
         return palette;
     }
 
-    // A JPEG, JPEG 2000, CCITT or JBIG2 image through the codec registered by its encoding's name: its own decode,
-    // bounded by its header's size, which must be the dictionary's.
-    private ImageData DecodeEncoded()
+    // ---- encoded images --------------------------------------------------------------------------------------------
+
+    // The codec registered by the encoding's name.
+    private IImageCodec Codec()
     {
-        IImageCodec codec;
         try
         {
-            codec = ImageCodecs.Get(Info.Encoding);
+            return ImageCodecs.Get(Info.Encoding);
         }
         catch (NotRegisteredException e)
         {
             throw new NotRegisteredException(e.Registry, e.Name, e.Registered,
                 $"{_where} is {Info.Encoding}, which no registered image codec reads (registered: {string.Join(", ", e.Registered)}); register one named \"{Info.Encoding}\" with ImageCodecs.Register (DocumentImage.Bytes gives its data as stored).");
         }
+    }
 
+    // A JPEG, JPEG 2000, CCITT or JBIG2 image's samples through the codec registered by its encoding's name, bounded by its
+    // header's size, which must be the dictionary's; then what the dictionary says they mean, as for raw samples.
+    private ImageData? DecodeEncoded(PdfPixelMode mode, int[]? key)
+    {
+        var codec = Codec();
         using var data = Data();
-        var bytes = data.Span;
+        CheckHeader(codec, data.Span);
+        ImageSamples? samples;
+        ImageData? whole = null;
+        try
+        {
+            samples = codec.DecodeSamples(data.Span, Options());
+            whole = samples is null ? codec.Decode(data.Span) : null;
+        }
+        catch (InvalidDataException e) when (!PdfLimit.Is(e))
+        {
+            throw new InvalidDataException($"{_where}: its {Info.Encoding} data: {e.Message}", e);
+        }
+        catch (NotSupportedException e) when (e is not NotRegisteredException)
+        {
+            throw new NotSupportedException($"{_where}: its {Info.Encoding} data: {e.Message}", e);
+        }
+
+        CheckSize("decodes to", samples?.Width ?? whole!.Width, samples?.Height ?? whole!.Height);
+        if (whole is not null)
+        {
+            // Pixels in colours the codec made: the image's own, unless they are its space's components one for one and
+            // something is still to be made of them.
+            if (mode == PdfPixelMode.Pixels && (whole.Channels != Info.Components || Info.Space.Problem is not null
+                                                || Info.Space.Kind is (PdfImageColour.Grey or PdfImageColour.Rgb) && Info.PlainDecode && !Blended(Info, out _, out _)))
+            {
+                return whole;
+            }
+
+            samples = Eight(whole, Info.Stencil ? 1 : whole.Channels);
+        }
+
+        string? damage = samples!.Damage;
+        if (data.Damaged)
+        {
+            Tell(ref damage, "a filter of its data is damaged: what it decoded is used");
+        }
+
+        if (mode == PdfPixelMode.Pixels && Info.OpacityInData != 0 && samples.Opacity is { } opacity)
+        {
+            var grey = new PdfImageInfo { Width = opacity.Width, Height = opacity.Height, Bits = opacity.Bits, Space = PdfColourSpace.Grey, Decode = [0, 1] };
+            KeepMask(Make(grey, default, opacity.Planes, PdfPixelMode.Pixels, null, null)!);
+        }
+
+        var info = Info.Of(samples, ref damage);
+        return Make(info, default, samples.Planes, mode, key, damage);
+    }
+
+    // The size the data states against the dictionary's, and within the limits, before the data is decoded.
+    private void CheckHeader(IImageCodec codec, ReadOnlySpan<byte> bytes)
+    {
         var header = codec.ReadInfo(bytes[..Math.Min(bytes.Length, ImageCodecs.HeaderBytes)]);
         if (header is { Width: 0 } && bytes.Length > ImageCodecs.HeaderBytes)
         {
@@ -793,72 +1033,99 @@ internal sealed class PdfImage
 
         if (header is { Width: > 0, Height: > 0 } stated)
         {
-            if (stated.Width != Info.Width || stated.Height != Info.Height)
-            {
-                throw new InvalidDataException($"{_where}: its {Info.Encoding} data is {stated.Width} x {stated.Height} pixels, its dictionary says {Info.Width} x {Info.Height}.");
-            }
-
+            CheckSize("is", stated.Width, stated.Height);
             CheckPixels(stated.Width, stated.Height, Math.Max(1, stated.Channels), 1);
         }
         else
         {
             CheckPixels(Info.Width, Info.Height, Math.Max(1, Info.Channels), 1);
         }
-
-        ImageData image;
-        try
-        {
-            image = codec.Decode(bytes);
-        }
-        catch (InvalidDataException e)
-        {
-            throw new InvalidDataException($"{_where}: its {Info.Encoding} data: {e.Message}", e);
-        }
-
-        if (image.Width != Info.Width || image.Height != Info.Height)
-        {
-            throw new InvalidDataException($"{_where}: its {Info.Encoding} data decodes to {image.Width} x {image.Height} pixels, its dictionary says {Info.Width} x {Info.Height}.");
-        }
-
-        return image;
     }
 
-    // A grey image turned over: an encoded stencil's ink as coverage.
-    private static ImageData Inverted(ImageData grey)
+    private void CheckSize(string what, int width, int height)
     {
-        var values = grey.Channels == 1 ? (float[])grey.Pixels.Clone() : grey.Resize(1, grey.Height, grey.Width);
-        for (int i = 0; i < values.Length; i++)
+        if (width != Info.Width || height != Info.Height)
         {
-            values[i] = 1f - values[i];
+            throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture,
+                $"{_where}: its {Info.Encoding} data {what} {width} x {height} pixels, its dictionary says {Info.Width} x {Info.Height}."));
         }
-
-        return new ImageData(values, 1, grey.Height, grey.Width);
     }
 
-    // A colour key over an encoded image's decoded channels (its samples, once the codec has turned them into colour).
-    private ImageData KeyOf(ImageData image, int[] ranges)
+    // What the dictionary says beside the data: its size and colour space, its filter's /DecodeParms, the /JBIG2Globals.
+    private ImageCodecOptions Options()
     {
-        if (ranges.Length != 2 * image.Channels)
+        var parameters = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        ReadOnlyMemory<byte> shared = default;
+        foreach (var filter in _stream is { } stream ? _file.Filters(stream.Dictionary) : _inlineFilters)
         {
-            throw new InvalidDataException($"{_where}: a colour key of {ranges.Length / 2} components over {image.Channels} decoded channels.");
-        }
-
-        var pixels = image.Pixels;
-        int size = image.Width * image.Height;
-        byte[] plane = new byte[size];
-        for (int i = 0; i < size; i++)
-        {
-            bool inside = true;
-            for (int c = 0; c < image.Channels && inside; c++)
+            if (PdfFilters.ImageEncoding(filter.Name) is null)
             {
-                int level = (int)MathF.Round(pixels[c * size + i] * 255f);
-                inside = level >= ranges[2 * c] && level <= ranges[2 * c + 1];
+                continue;
             }
 
-            plane[i] = inside ? (byte)0 : (byte)255;
+            for (int i = 0; filter.Parameters is { } given && i < given.Count; i++)
+            {
+                var value = given.ValueAt(i);
+                if (value.TryNumber(out double number))
+                {
+                    parameters[given.KeyAt(i).ToString()] = number;
+                }
+                else if (value.Kind == PdfKind.Boolean)
+                {
+                    parameters[given.KeyAt(i).ToString()] = value.AsBoolean ? 1 : 0;
+                }
+                else if (value.AsStream is { } globals && given.KeyAt(i).Is("JBIG2Globals"u8))
+                {
+                    using var decoded = _file.Decode(globals);
+                    shared = decoded.Span.ToArray();
+                }
+            }
+
+            break;
         }
 
-        return new ImageData([plane], image.Height, image.Width, Levels);
+        if (Info.OpacityInData != 0)
+        {
+            parameters["SMaskInData"] = Info.OpacityInData;
+        }
+
+        bool known = Info.Stencil || Info.Space.Problem is null;
+        return new ImageCodecOptions
+        {
+            Width = Info.Width, Height = Info.Height, Components = known ? Info.Components : 0, Shared = shared, Parameters = parameters, MaxBytes = _file.MaxStreamBytes,
+            Colour = !known ? null : Info.Stencil ? ImageSamples.Grey : Info.Space.Kind switch
+            {
+                PdfImageColour.Grey => ImageSamples.Grey,
+                PdfImageColour.Rgb => ImageSamples.Rgb,
+                PdfImageColour.Cmyk => ImageSamples.Cmyk,
+                PdfImageColour.Indexed => ImageSamples.Indexed,
+                _ => Info.Space.Name,
+            },
+        };
+    }
+
+    // A whole-file codec's pixels as 8-bit samples of `channels` components (its own, or one).
+    private static ImageSamples Eight(ImageData image, int channels)
+    {
+        int size = image.Width * image.Height;
+        if (channels != image.Channels || !image.TryGetPlanes(out var planes, out _))
+        {
+            float[] values = channels == image.Channels ? image.Pixels : image.Resize(channels, image.Height, image.Width);
+            planes = new ReadOnlyMemory<byte>[channels];
+            for (int c = 0; c < channels; c++)
+            {
+                byte[] plane = GC.AllocateUninitializedArray<byte>(size);
+                var from = values.AsSpan(c * size, size);
+                for (int i = 0; i < size; i++)
+                {
+                    plane[i] = (byte)Math.Clamp((int)MathF.Round(from[i] * 255f), 0, 255);
+                }
+
+                planes[c] = plane;
+            }
+        }
+
+        return new ImageSamples(image.Width, image.Height, 8, planes) { Colour = channels == 1 ? ImageSamples.Grey : ImageSamples.Rgb, Damage = image.Damage };
     }
 
     // What a damaged image may throw that is not an InvalidDataException becomes one naming the image; a limit, an
@@ -879,446 +1146,6 @@ internal sealed class PdfImage
         {
             throw new InvalidDataException($"{_where}: damaged ({e.GetType().Name}: {e.Message}).", e);
         }
-    }
-}
-
-/// <summary>What <see cref="PdfPixelConverter"/> makes of an image's samples.</summary>
-internal enum PdfPixelMode : byte
-{
-    /// <summary>The pixels.</summary>
-    Pixels,
-
-    /// <summary>An image mask's coverage: 255 where it paints.</summary>
-    Coverage,
-
-    /// <summary>A colour key's coverage: 0 where every component lies in its range.</summary>
-    ColourKey,
-}
-
-/// <summary>
-/// Turns a raw image's samples into pixels, a row at a time (rows of several chunks at once on the cores): each row's
-/// samples unpacked from their bits, mapped through tables made once from /Decode (a component's every sample value; a
-/// 16-bit sample is mapped on its own, as 65,536 entries a component would cost more than most such images), then into
-/// the colour space's grey or RGB. Rows the data does not hold are read as zeros (a damaged image shows what it has).
-/// Rounding follows the samples' reference: half to even, on the same arithmetic in the same order.
-/// </summary>
-internal sealed class PdfPixelConverter
-{
-    private static readonly double[] SrgbMatrix = [3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570];
-    private static readonly double[] D65 = [0.9505, 1.0, 1.089];
-
-    private readonly ReadOnlyMemory<byte> _samples;
-    private readonly int _width, _components, _bits, _rowBytes, _size;
-    private readonly PdfImageColour _colour;
-    private readonly PdfPixelMode _mode;
-    private readonly byte[][] _bytes = [];        // per component: sample value to an 8-bit level (grey, RGB, CMYK, the image mask)
-    private readonly double[][] _lab = [];        // per component: sample value to L*, a* or b*
-    private readonly byte[] _index = [];          // sample value to an index of the palette
-    private readonly byte[]? _palette;
-    private readonly int[]? _key;
-    private readonly double[] _white;
-    private readonly double[] _decode;
-    private readonly int _max, _highest;
-    private readonly bool _identity;              // 8-bit grey whose samples are its levels: the rows are copied
-    private readonly bool _plainDecode;           // /Decode [0 1] for every component
-
-    public PdfPixelConverter(PdfImageInfo info, ReadOnlyMemory<byte> samples, PdfPixelMode mode, int[]? key, byte[]? palette)
-    {
-        (_samples, _mode, _key, _palette) = (samples, mode, key, palette);
-        (_width, _components, _bits, _colour) = (info.Width, info.Components, info.Bits, info.Stencil ? PdfImageColour.Stencil : info.Space.Kind);
-        _rowBytes = (int)(((long)_width * _components * _bits + 7) / 8);
-        _size = _width * info.Height;
-        int values = 1 << _bits, max = values - 1;
-        var decode = info.Decode;
-        (_decode, _max, _highest, _white) = (decode, max, info.Space.Highest, info.Space.White);
-        _plainDecode = true;
-        for (int c = 0; c < decode.Length; c += 2)
-        {
-            _plainDecode &= decode[c] == 0 && decode[c + 1] == 1;
-        }
-
-        int channels = mode == PdfPixelMode.Pixels ? info.Channels : 1;
-        Sixteen = mode == PdfPixelMode.Pixels && info.Sixteen;
-        if (Sixteen)
-        {
-            Values = GC.AllocateUninitializedArray<float>(channels * _size);   // every value written by the rows
-        }
-        else
-        {
-            Planes = new byte[channels][];
-            for (int c = 0; c < channels; c++)
-            {
-                Planes[c] = GC.AllocateUninitializedArray<byte>(_size);   // every byte written by the rows
-            }
-        }
-
-        if (mode == PdfPixelMode.ColourKey || _bits == 16)
-        {
-            return;   // the samples themselves are compared, or each 16-bit sample is mapped on its own
-        }
-
-        switch (_colour)
-        {
-            case PdfImageColour.Stencil:
-                _bytes = [new byte[values]];
-                for (int v = 0; v < values; v++)
-                {
-                    bool paints = Sample(decode, 0, v, max) == 0;
-                    _bytes[0][v] = (paints ^ (mode == PdfPixelMode.Coverage)) ? (byte)0 : (byte)255;
-                }
-
-                break;
-            case PdfImageColour.Grey or PdfImageColour.Rgb or PdfImageColour.Cmyk:
-                _bytes = new byte[_components][];
-                _identity = _bits == 8 && _components == 1;
-                for (int c = 0; c < _components; c++)
-                {
-                    _bytes[c] = new byte[values];
-                    for (int v = 0; v < values; v++)
-                    {
-                        _bytes[c][v] = Level(c, v);
-                        _identity &= _bytes[c][v] == v;
-                    }
-                }
-
-                break;
-            case PdfImageColour.Indexed:
-                _index = new byte[values];
-                for (int v = 0; v < values; v++)
-                {
-                    _index[v] = (byte)Index(v);
-                }
-
-                break;
-            case PdfImageColour.Lab:
-                _lab = new double[3][];
-                for (int c = 0; c < 3; c++)
-                {
-                    _lab[c] = new double[values];
-                    for (int v = 0; v < values; v++)
-                    {
-                        _lab[c][v] = Sample(decode, c, v, max);
-                    }
-                }
-
-                break;
-        }
-    }
-
-    /// <summary>Whether the pixels are 16-bit values (<see cref="Values"/>) rather than 8-bit planes (<see cref="Planes"/>).</summary>
-    public bool Sixteen { get; }
-
-    public byte[][]? Planes { get; }
-
-    public float[]? Values { get; }
-
-    // What sample v of component c stands for: /Decode's low end plus v of the largest sample's share of the range.
-    private static double Sample(double[] decode, int c, int v, int max) => decode[2 * c] + v * (decode[2 * c + 1] - decode[2 * c]) / max;
-
-    // Sample v of component c as an 8-bit level (grey, RGB, CMYK ink), a 16-bit level's value, an index of the palette.
-    private byte Level(int c, int v) => (byte)Math.Round(Math.Clamp(Sample(_decode, c, v, _max), 0, 1) * 255, MidpointRounding.ToEven);
-
-    private float Wide(int c, int v) =>
-        _plainDecode ? v / 65535f : (float)Math.Round(Math.Clamp(Sample(_decode, c, v, _max), 0, 1) * 65535, MidpointRounding.ToEven) / 65535f;
-
-    private int Index(int v) => (int)Math.Clamp(Math.Round(Sample(_decode, 0, v, _max), MidpointRounding.ToEven), 0, _highest);
-
-    /// <summary>Rows [first, last), in order: unpacked, then turned into pixels.</summary>
-    public void Rows(int first, int last)
-    {
-        var samples = _samples.Span;
-        int count = _width * _components;
-        ushort[] row = _bits == 8 ? [] : System.Buffers.ArrayPool<ushort>.Shared.Rent(count);
-        byte[]? padded = null;
-        try
-        {
-            for (int y = first; y < last; y++)
-            {
-                long start = (long)y * _rowBytes;
-                ReadOnlySpan<byte> bytes;
-                if (start + _rowBytes <= samples.Length)
-                {
-                    bytes = samples.Slice((int)start, _rowBytes);
-                }
-                else
-                {
-                    // A row the data holds only part of (or none of): the rest read as zeros.
-                    padded ??= System.Buffers.ArrayPool<byte>.Shared.Rent(_rowBytes);
-                    padded.AsSpan(0, _rowBytes).Clear();
-                    if (start < samples.Length)
-                    {
-                        samples[(int)start..].CopyTo(padded);
-                    }
-
-                    bytes = padded.AsSpan(0, _rowBytes);
-                }
-
-                int offset = y * _width;
-                if (_bits == 8)
-                {
-                    if (_identity && _mode == PdfPixelMode.Pixels)
-                    {
-                        bytes.CopyTo(Planes![0].AsSpan(offset, _width));
-                    }
-                    else
-                    {
-                        Convert(new EightBits(bytes), offset);
-                    }
-
-                    continue;
-                }
-
-                var values = row.AsSpan(0, count);
-                Unpack(bytes, values);
-                if (_bits == 16 && _mode == PdfPixelMode.Pixels)
-                {
-                    ConvertSixteen(values, offset);
-                }
-                else
-                {
-                    Convert(new Unpacked(values), offset);
-                }
-            }
-        }
-        finally
-        {
-            if (row.Length > 0)
-            {
-                System.Buffers.ArrayPool<ushort>.Shared.Return(row);
-            }
-
-            if (padded is not null)
-            {
-                System.Buffers.ArrayPool<byte>.Shared.Return(padded);
-            }
-        }
-    }
-
-    // A row's samples of 1, 2, 4 or 16 bits as numbers, most significant bit first.
-    private void Unpack(ReadOnlySpan<byte> bytes, Span<ushort> values)
-    {
-        if (_bits == 16)
-        {
-            for (int i = 0; i < values.Length; i++)
-            {
-                values[i] = (ushort)(bytes[2 * i] << 8 | bytes[2 * i + 1]);
-            }
-
-            return;
-        }
-
-        int bits = _bits, mask = (1 << bits) - 1, perByte = 8 / bits;
-        for (int i = 0; i < values.Length; i++)
-        {
-            int at = i / perByte, shift = 8 - bits - (i % perByte) * bits;
-            values[i] = (ushort)((bytes[at] >> shift) & mask);
-        }
-    }
-
-    private void Convert<T>(T s, int offset) where T : ISamples, allows ref struct
-    {
-        int width = _width;
-        if (_mode == PdfPixelMode.ColourKey)
-        {
-            var plane = Planes![0].AsSpan(offset, width);
-            var key = _key!;
-            for (int x = 0; x < width; x++)
-            {
-                bool inside = true;
-                for (int c = 0; c < _components && inside; c++)
-                {
-                    int v = s[x * _components + c];
-                    inside = v >= key[2 * c] && v <= key[2 * c + 1];
-                }
-
-                plane[x] = inside ? (byte)0 : (byte)255;
-            }
-
-            return;
-        }
-
-        switch (_colour)
-        {
-            case PdfImageColour.Stencil:
-            case PdfImageColour.Grey:
-            {
-                var table = _bytes[0];
-                var plane = Planes![0].AsSpan(offset, width);
-                for (int x = 0; x < width; x++)
-                {
-                    plane[x] = table[s[x]];
-                }
-
-                break;
-            }
-
-            case PdfImageColour.Rgb:
-            {
-                byte[] t0 = _bytes[0], t1 = _bytes[1], t2 = _bytes[2];
-                Span<byte> red = Planes![0].AsSpan(offset, width), green = Planes[1].AsSpan(offset, width), blue = Planes[2].AsSpan(offset, width);
-                for (int x = 0; x < width; x++)
-                {
-                    red[x] = t0[s[3 * x]];
-                    green[x] = t1[s[3 * x + 1]];
-                    blue[x] = t2[s[3 * x + 2]];
-                }
-
-                break;
-            }
-
-            case PdfImageColour.Cmyk:
-            {
-                byte[] t0 = _bytes[0], t1 = _bytes[1], t2 = _bytes[2], t3 = _bytes[3];
-                Span<byte> red = Planes![0].AsSpan(offset, width), green = Planes[1].AsSpan(offset, width), blue = Planes[2].AsSpan(offset, width);
-                Span<byte> rgb = stackalloc byte[3];
-                for (int x = 0; x < width; x++)
-                {
-                    CmykToRgb(t0[s[4 * x]], t1[s[4 * x + 1]], t2[s[4 * x + 2]], t3[s[4 * x + 3]], rgb);
-                    (red[x], green[x], blue[x]) = (rgb[0], rgb[1], rgb[2]);
-                }
-
-                break;
-            }
-
-            case PdfImageColour.Indexed:
-            {
-                var palette = _palette!;
-                var index = _index;
-                if (Planes!.Length == 1)
-                {
-                    var plane = Planes[0].AsSpan(offset, width);
-                    for (int x = 0; x < width; x++)
-                    {
-                        plane[x] = palette[index[s[x]]];
-                    }
-
-                    break;
-                }
-
-                Span<byte> red = Planes[0].AsSpan(offset, width), green = Planes[1].AsSpan(offset, width), blue = Planes[2].AsSpan(offset, width);
-                for (int x = 0; x < width; x++)
-                {
-                    int entry = 3 * index[s[x]];
-                    (red[x], green[x], blue[x]) = (palette[entry], palette[entry + 1], palette[entry + 2]);
-                }
-
-                break;
-            }
-
-            case PdfImageColour.Lab:
-            {
-                double[] l = _lab[0], a = _lab[1], b = _lab[2];
-                Span<byte> red = Planes![0].AsSpan(offset, width), green = Planes[1].AsSpan(offset, width), blue = Planes[2].AsSpan(offset, width);
-                Span<byte> rgb = stackalloc byte[3];
-                for (int x = 0; x < width; x++)
-                {
-                    LabToRgb(l[s[3 * x]], a[s[3 * x + 1]], b[s[3 * x + 2]], _white, rgb);
-                    (red[x], green[x], blue[x]) = (rgb[0], rgb[1], rgb[2]);
-                }
-
-                break;
-            }
-        }
-    }
-
-    // A row of 16-bit samples into pixels, each sample mapped on its own: grey and RGB kept at 16 bits (values), the other
-    // spaces through their 8-bit levels as at fewer bits.
-    private void ConvertSixteen(ReadOnlySpan<ushort> s, int offset)
-    {
-        int width = _width;
-        if (Sixteen)
-        {
-            var values = Values!;
-            for (int c = 0; c < _components; c++)
-            {
-                var plane = values.AsSpan(c * _size + offset, width);
-                for (int x = 0; x < width; x++)
-                {
-                    plane[x] = Wide(c, s[x * _components + c]);
-                }
-            }
-
-            return;
-        }
-
-        var planes = Planes!;
-        Span<byte> rgb = stackalloc byte[3];
-        for (int x = 0; x < width; x++)
-        {
-            switch (_colour)
-            {
-                case PdfImageColour.Cmyk:
-                    CmykToRgb(Level(0, s[4 * x]), Level(1, s[4 * x + 1]), Level(2, s[4 * x + 2]), Level(3, s[4 * x + 3]), rgb);
-                    break;
-                case PdfImageColour.Lab:
-                    LabToRgb(Sample(_decode, 0, s[3 * x], _max), Sample(_decode, 1, s[3 * x + 1], _max), Sample(_decode, 2, s[3 * x + 2], _max), _white, rgb);
-                    break;
-                case PdfImageColour.Indexed:
-                    int entry = Index(s[x]) * planes.Length;
-                    _palette.AsSpan(entry, planes.Length).CopyTo(rgb);
-                    break;
-                default:
-                    rgb[0] = Level(0, s[x]);   // not reached: grey and RGB of 16 bits are kept as values above
-                    break;
-            }
-
-            for (int c = 0; c < planes.Length; c++)
-            {
-                planes[c][offset + x] = rgb[c];
-            }
-        }
-    }
-
-    /// <summary>Ink to light as the library's JPEG codec turns CMYK (Pillow's rule): (255 - K) - X (255 - K) / 255, rounded as its MULDIV255.</summary>
-    public static void CmykToRgb(int cyan, int magenta, int yellow, int black, Span<byte> rgb)
-    {
-        int light = 255 - black;
-        rgb[0] = (byte)Math.Clamp(light - MulDiv255(cyan, light), 0, 255);
-        rgb[1] = (byte)Math.Clamp(light - MulDiv255(magenta, light), 0, 255);
-        rgb[2] = (byte)Math.Clamp(light - MulDiv255(yellow, light), 0, 255);
-
-        static int MulDiv255(int a, int b)
-        {
-            int t = a * b + 128;
-            return ((t >> 8) + t) >> 8;
-        }
-    }
-
-    /// <summary>L*a*b* under <paramref name="white"/> to XYZ, scaled to D65 per component, to sRGB (IEC 61966-2-1's matrix and curve), rounded half to even.</summary>
-    public static void LabToRgb(double l, double a, double b, double[] white, Span<byte> rgb)
-    {
-        double fy = (l + 16) / 116, fx = fy + a / 500, fz = fy - b / 200;
-        double x = white[0] * Inverse(fx) * D65[0] / white[0];
-        double y = white[1] * Inverse(fy) * D65[1] / white[1];
-        double z = white[2] * Inverse(fz) * D65[2] / white[2];
-        for (int k = 0; k < 3; k++)
-        {
-            double v = SrgbMatrix[3 * k] * x + SrgbMatrix[3 * k + 1] * y + SrgbMatrix[3 * k + 2] * z;
-            v = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.Pow(Math.Max(v, 0), 1 / 2.4) - 0.055;
-            rgb[k] = (byte)Math.Clamp(Math.Round(v * 255, MidpointRounding.ToEven), 0, 255);
-        }
-
-        static double Inverse(double t) => t > 6.0 / 29 ? Math.Pow(t, 3) : 3 * Math.Pow(6.0 / 29, 2) * (t - 4.0 / 29);
-    }
-
-    // A row's samples read by position: 8-bit bytes as they are, other depths unpacked.
-    private interface ISamples
-    {
-        int this[int index] { get; }
-    }
-
-    private readonly ref struct EightBits(ReadOnlySpan<byte> bytes) : ISamples
-    {
-        private readonly ReadOnlySpan<byte> _bytes = bytes;
-
-        public int this[int index] => _bytes[index];
-    }
-
-    private readonly ref struct Unpacked(ReadOnlySpan<ushort> values) : ISamples
-    {
-        private readonly ReadOnlySpan<ushort> _values = values;
-
-        public int this[int index] => _values[index];
     }
 }
 
@@ -1398,15 +1225,7 @@ internal sealed class PdfPageImages(PdfFile file, int page, PdfIssues issues)
         }
 
         var info = image.Info;
-        if (info.Encoding != DocumentImage.Raw)
-        {
-            if (!ImageCodecs.Names.Contains(info.Encoding, StringComparer.OrdinalIgnoreCase))
-            {
-                issues.Add(DocumentIssue.ImageEncoding,
-                    $"page {page}: {info.Encoding} images, which no registered image codec reads (register one named \"{info.Encoding}\" with ImageCodecs.Register; DocumentImage.Bytes gives their data as stored)");
-            }
-        }
-        else if (info.Problem is { } problem)
+        if (info.Problem is { } problem)
         {
             if (info.NotSupported)
             {
@@ -1415,6 +1234,19 @@ internal sealed class PdfPageImages(PdfFile file, int page, PdfIssues issues)
             else
             {
                 issues.Add(DocumentIssue.DamagedStream, $"page {page}: the image {label} cannot be decoded: {problem}");
+            }
+        }
+        else if (info.Encoding != DocumentImage.Raw)
+        {
+            if (!info.Stencil && info.SpaceWritten && info.Space.Problem is { } spaceProblem)
+            {
+                issues.Add(DocumentIssue.DamagedStream, $"page {page}: the image {label}: {spaceProblem}: its colours are read as its {info.Encoding} data's own");
+            }
+
+            if (!ImageCodecs.Names.Contains(info.Encoding, StringComparer.OrdinalIgnoreCase))
+            {
+                issues.Add(DocumentIssue.ImageEncoding,
+                    $"page {page}: {info.Encoding} images, which no registered image codec reads (register one named \"{info.Encoding}\" with ImageCodecs.Register; DocumentImage.Bytes gives their data as stored)");
             }
         }
 

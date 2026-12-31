@@ -208,6 +208,7 @@ internal abstract partial class Tests
             return;
         }
 
+        IdrakVisionPlugin.Unregister();                       // a test before this one may have left it registered
         string message = "";
         try
         {

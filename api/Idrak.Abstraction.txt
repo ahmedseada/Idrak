@@ -2556,6 +2556,7 @@ public interface Idrak.Abstraction.Data.IGlyphSource : Idrak.Abstraction.IConfig
   public Idrak.Abstraction.Data.GlyphSourceSettings Read(System.Collections.Generic.IReadOnlyDictionary<string, string> options)
 
 public interface Idrak.Abstraction.Data.IImageCodec
+  public (default) Idrak.Abstraction.Data.ImageSamples? DecodeSamples(System.ReadOnlySpan<byte> data, Idrak.Abstraction.Data.ImageCodecOptions options)
   public Idrak.Abstraction.Data.ImageData Decode(System.ReadOnlySpan<byte> file)
   public Idrak.Abstraction.Data.ImageInfo? ReadInfo(System.ReadOnlySpan<byte> header)
   public System.Collections.Generic.IReadOnlyCollection<string> Extensions { get; }
@@ -2658,6 +2659,19 @@ public sealed record Idrak.Abstraction.Data.ImageAnnotations : System.IEquatable
   public long? Id { get; init; }
   public string File { get; init; }
 
+public sealed record Idrak.Abstraction.Data.ImageCodecOptions : System.IEquatable<Idrak.Abstraction.Data.ImageCodecOptions>
+  public ImageCodecOptions()
+  public System.Collections.Generic.IReadOnlyDictionary<string, double> Parameters { get; init; }
+  public System.ReadOnlyMemory<byte> Shared { get; init; }
+  public bool Flag(string name, bool otherwise)
+  public double Number(string name, double otherwise)
+  public int Components { get; init; }
+  public int Height { get; init; }
+  public int Width { get; init; }
+  public long MaxBytes { get; init; }
+  public static Idrak.Abstraction.Data.ImageCodecOptions None { get; }
+  public string? Colour { get; init; }
+
 public static class Idrak.Abstraction.Data.ImageCodecs
   public const int HeaderBytes = 65536
   public static Idrak.Abstraction.Data.IImageCodec Get(string name)
@@ -2684,6 +2698,7 @@ public sealed class Idrak.Abstraction.Data.ImageData
   public int Channels { get; }
   public int Height { get; }
   public int Width { get; }
+  public string? Damage { get; init; }
   public void Resize(int channels, int height, int width, System.Span<float> destination)
 
 public sealed record Idrak.Abstraction.Data.ImageEncodeOptions : System.IEquatable<Idrak.Abstraction.Data.ImageEncodeOptions>
@@ -2708,6 +2723,21 @@ public readonly record struct Idrak.Abstraction.Data.ImageInfo : System.IEquatab
   public int Height { get; init; }
   public int Width { get; init; }
   public string Format { get; init; }
+
+public sealed class Idrak.Abstraction.Data.ImageSamples
+  public Idrak.Abstraction.Data.ImageSamples? Opacity { get; init; }
+  public ImageSamples(int width, int height, int bits, System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>> planes)
+  public System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>> Planes { get; }
+  public const string Cmyk = "cmyk"
+  public const string Grey = "grey"
+  public const string Indexed = "indexed"
+  public const string Rgb = "rgb"
+  public int Bits { get; }
+  public int Height { get; }
+  public int RowBytes { get; }
+  public int Width { get; }
+  public string? Colour { get; init; }
+  public string? Damage { get; init; }
 
 public static class Idrak.Abstraction.Data.ImageThresholds
   public const float OtsuLeast = 0.1f

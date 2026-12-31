@@ -19,7 +19,7 @@ internal abstract partial class Tests
         ("documents pdf: images: every image of every sample that lists them (D4's colour spaces, bit depths, /Decode arrays, masks, JPEGs, inline images and placements; D1's predictors, D6's scans, D7's and D10's images) in content order with its encoding, size, box and matrix (turned, slanted, flipped, mirrored, on a turned page), its bytes as stored (a raw image's samples, a JPEG's file) and its pixels exactly (raw against the expected hashes, Lab within its tolerance, a JPEG as the jpeg codec decodes the same bytes), its mask as coverage (a soft mask's levels, an explicit mask and a stencil 255 where they paint, a colour key 0 inside its ranges)", PdfImagesSamples),
         ("documents pdf: images: the scan-like pages give their one JPEG over the whole page and their hidden OCR text, read together; every image page read in parallel gives the same images (boxes, matrices, pixels, masks) as read in order", PdfImagesScanAndParallel),
         ("documents pdf: images: embedded files (an EmbeddedFiles name tree with kids and limits, file-attachment annotations) with their names, media types, sizes and descriptions, their bytes read back exactly and again, none in the other samples, refused once the document is closed", PdfImagesAttachments),
-        ("documents pdf: images: hand-made files: an encrypted file's XObject and inline image decode; an image drawn by a form takes the form's matrix; JPEG 2000, CCITT and JBIG2 are handed over as stored and named (an issue, a NotSupportedException) until a codec of that name is registered; the pixel limit is named; a damaged image is left out or refused as damaged with its place kept; a Separation image decodes through its tint transform (D7); a JPEG whose size is not its dictionary's is refused naming both", PdfImagesHandMade),
+        ("documents pdf: images: hand-made files: an encrypted file's XObject and inline image decode; an image drawn by a form takes the form's matrix; JPEG 2000, CCITT (inline too) and JBIG2 images are decoded and their data handed over as stored, by an application's codec when one of the name is registered; a filter no reader knows is refused by name; the pixel limit is named; a damaged image is left out or refused as damaged with its place kept; a Separation image decodes through its tint transform (D7); a JPEG whose size is not its dictionary's is refused naming both", PdfImagesHandMade),
     ];
 
     private static readonly float[] PdfImageLevels = [.. Enumerable.Range(0, 256).Select(k => k * (1f / 255f))];
@@ -566,54 +566,53 @@ internal abstract partial class Tests
             $"an image in a form: matrix {image.Matrix}, box {image.Box}");
     }
 
-    // JPEG 2000, CCITT (inline, abbreviated) and JBIG2 (after ASCIIHex): handed over as stored, named in an issue and by
-    // Decode until a codec of that name is registered.
+    // JPEG 2000, CCITT (inline, abbreviated) and JBIG2 (after ASCIIHex): decoded by the library's codecs, or an application's
+    // of the name, and handed over as stored; an encoding nothing here knows is refused by name.
     private static void PdfImagesEncodings()
     {
-        byte[] fax = [0x00, 0x11, 0x22, 0x33];
-        byte[] content = [.. "q 10 0 0 10 0 0 cm /Im1 Do Q q 10 0 0 10 20 0 cm /Im2 Do Q q 8 0 0 2 40 0 cm BI /W 8 /H 2 /BPC 1 /CS /G /F /CCF /DP << /K -1 /Columns 8 >> ID "u8, .. fax, .. "\nEI Q\n"u8];
+        var scans = ScanImages().ToDictionary(i => i.Name);
+        byte[] fax = scans["group4-page"].Data, jpx = scans["transform"].Data, bits = scans["generic-0"].Data;
+        byte[] content = [.. "q 10 0 0 10 0 0 cm /Im1 Do Q q 10 0 0 10 20 0 cm /Im2 Do Q q 8 0 0 2 40 0 cm BI /W 171 /H 64 /BPC 1 /CS /G /F /CCF /DP << /K -1 /Columns 171 >> ID "u8, .. fax, .. "\nEI Q /Im3 Do /Im4 Do\n"u8];
         byte[] file = PdfHandMadeFile([
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R /Im3 7 0 R /Im4 8 0 R >> >> >>",
             PdfHandMadeStream("", content),
+            PdfHandMadeStream("/Type /XObject /Subtype /Image /Width 61 /Height 47 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode", jpx),
+            PdfHandMadeStream("/Type /XObject /Subtype /Image /Width 163 /Height 90 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]", Encoding.ASCII.GetBytes(Convert.ToHexString(bits) + ">")),
             PdfHandMadeStream("/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode", "jpx-stand-in"u8.ToArray()),
-            PdfHandMadeStream("/Type /XObject /Subtype /Image /Width 16 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]", "4A42320A>"u8.ToArray()),
+            PdfHandMadeStream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /WebPDecode", "webp-stand-in"u8.ToArray()),
         ]);
         using var document = DocumentFormats.Open(file.AsMemory(), "encodings.pdf");
         var page = document.ReadPage(0, DocumentParts.Images);
-        Check(page.Images.Select(i => i.Encoding).SequenceEqual([DocumentImage.Jpeg2000, DocumentImage.Jbig2, DocumentImage.Ccitt]) && page.Images.Select(i => i.Order).SequenceEqual([0, 1, 2]),
+        Check(page.Images.Select(i => i.Encoding).SequenceEqual([DocumentImage.Jpeg2000, DocumentImage.Jbig2, DocumentImage.Ccitt, DocumentImage.Jpeg2000, DocumentImage.Raw]) && page.Images.Select(i => i.Order).SequenceEqual([0, 1, 2, 3, 4]),
             $"encodings {string.Join(", ", page.Images.Select(i => $"{i.Order} {i.Encoding}"))}");
-        Check(page.Images[0].Bytes().Span.SequenceEqual("jpx-stand-in"u8) && page.Images[1].Bytes().Span.SequenceEqual("JB2\n"u8) && page.Images[2].Bytes().Span.SequenceEqual(fax),
+        Check(page.Images[0].Bytes().Span.SequenceEqual(jpx) && page.Images[1].Bytes().Span.SequenceEqual(bits) && page.Images[2].Bytes().Span.SequenceEqual(fax),
             "the encoded images' bytes as stored (after the filters before their encoding)");
-        var named = page.Issues.Where(i => i.Kind == DocumentIssue.ImageEncoding).Select(i => i.Detail).ToList();
-        Check(named.Count == 3 && new[] { "jpeg2000", "jbig2", "ccitt" }.All(n => named.Any(d => d.Contains(n, StringComparison.Ordinal))), $"the encoding issues: {string.Join("; ", named)}");
-        foreach (var image in page.Images)
+        Check(!page.Issues.Any(i => i.Kind == DocumentIssue.ImageEncoding), $"the encoding issues: {string.Join("; ", page.Issues.Select(i => i.Detail))}");
+        foreach (var (image, scan) in new[] { (page.Images[0], scans["transform"]), (page.Images[1], scans["generic-0"]), (page.Images[2], scans["group4-page"]) })
         {
-            try
-            {
-                image.Decode();
-                Check(false, $"a {image.Encoding} image decoded with no codec registered");
-            }
-            catch (NotSupportedException e)
-            {
-                Check(e.Message.Contains(image.Encoding, StringComparison.Ordinal) && e.Message.Contains("ImageCodecs.Register", StringComparison.Ordinal), $"\"{e.Message}\" does not name {image.Encoding} and what to do");
-            }
+            int[] expected = ScanImagePicture(Path.Combine(ScanImagesFolder(), scan.Case["pixels"]!.GetValue<string>()), 8);
+            Check(image.Decode().Pixels.Select(v => (int)MathF.Round(v * 255)).SequenceEqual(expected), $"a {image.Encoding} image's pixels");
         }
 
-        // An app's codec of that name decodes them.
+        // Data that is not what its filter says, and a filter nothing here knows: refused by name.
+        PdfImagesRefused<InvalidDataException>(page.Images[3], "jpeg2000");
+        PdfImagesRefused<InvalidDataException>(page.Images[4], "WebPDecode");
+
+        // An app's codec of that name decodes them, though it reads whole files only.
         ImageCodecs.Register(new PdfStandInCodec(DocumentImage.Jpeg2000));
         try
         {
-            var pixels = page.Images[0].Decode();
+            var pixels = page.Images[3].Decode();
             Check(pixels.Width == 10 && pixels.Height == 10, "an app's jpeg2000 codec decodes the image");
-            var again = document.ReadPage(0, DocumentParts.Images);
-            Check(again.Issues.Count(i => i.Kind == DocumentIssue.ImageEncoding) == 2, "a registered encoding is no longer an issue");
         }
         finally
         {
             ImageCodecs.Unregister(DocumentImage.Jpeg2000);
         }
+
+        PdfImagesRefused<InvalidDataException>(page.Images[3], "jpeg2000");
     }
 
     // A codec standing in for one an app would register: a 10 x 10 grey image whatever it is given.

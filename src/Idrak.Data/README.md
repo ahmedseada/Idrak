@@ -44,9 +44,12 @@ foreach (var issue in page.Issues)
   `DocumentTextLayouts`: `lines` (the default: by position, each line's direction by Unicode's rule, then the reading
   order, `bidi` by default), `tagged` (the order a tagged file's structure gives) or `content` (the runs in content order).
   `DocumentParts.Glyphs` adds each run's glyph ids, places and face.
-- **Images:** raw samples of 1 to 16 bits in grey, RGB, CMYK, indexed, Lab, ICC-based (by its component count),
-  separation and DeviceN colours, with their masks (`Mask()`); JPEG through the registered "jpeg" codec; JPEG 2000, CCITT
-  and JBIG2 handed over encoded, decoded when an app registers a codec of that name in `ImageCodecs`.
+- **Images:** samples of 1 to 16 bits in grey, RGB, CMYK, indexed, Lab, ICC-based (by its component count), separation
+  and DeviceN colours, stored raw or as JPEG, JPEG 2000, JBIG2 (with its `/JBIG2Globals`) or CCITT fax (Group 3 and 4,
+  every `/DecodeParms` entry): each decoded to its samples by the codec `ImageCodecs` holds under that name (Idrak.Imaging
+  registers all four; an app's own takes its place), then read by the image's `/ColorSpace` and `/Decode` alike. Masks
+  (`Mask()`): soft masks in any of the encodings, their `/Matte` taken back from the colours, stencils, colour keys and a
+  JPEG 2000 image's own opacity (`/SMaskInData`). Damaged data gives what it holds, and says so in `ImageData.Damage`.
 - **Vector content:** `DocumentParts.Paths` gives the paths (fill rules, strokes, dashes, colours, clips), shadings,
   patterns, transparency groups and soft masks.
 - **The document's parts:** `Fields` (forms), `Outline` (bookmarks), `Destinations` (named), `PageLabel(index)`,
@@ -330,8 +333,9 @@ settings above recorded, `--save` and `--compare` as `idrak bench`'s (the `idrak
 - **Text:** predefined CMaps other than Identity (tables tied to one script) are not built in: such codes are read as two
   bytes and their text comes from `ToUnicode` alone (`not-supported`). A glyph with no code point by any route is
   U+FFFD and counted in `unmapped-glyphs`.
-- **Images:** JPEG 2000, CCITT and JBIG2 are not decoded built in (register a codec), and the parameters of CCITT and
-  JBIG2 are not handed to one; ICC profiles and calibrations are not applied.
+- **Images:** ICC profiles and calibrations are not applied. JPEG of 12 bits, lossless or arithmetic-coded, JPEG 2000's
+  Part 2 extensions and its high-throughput code-blocks (Part 15), and JBIG2's colour and twelve-pixel templates are
+  refused by name.
 - **Drawing:** text painted with a pattern is drawn in a solid colour (black for a coloured pattern); free text
   annotations without an appearance are not drawn.
 - **Forms:** a rich text's paragraph alignment is the field's, and a line of several styled runs is laid out with its

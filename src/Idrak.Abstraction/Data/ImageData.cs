@@ -129,6 +129,12 @@ public sealed class ImageData
         return false;
     }
 
+    /// <summary>
+    /// What of the image's data was damaged and read around (rows left white, a part read as zeros), for a person; null
+    /// when nothing was. The pixels are what the data still gave.
+    /// </summary>
+    public string? Damage { get; init; }
+
     /// <summary>1 (grey) or 3 (red, green, blue).</summary>
     public int Channels { get; }
 

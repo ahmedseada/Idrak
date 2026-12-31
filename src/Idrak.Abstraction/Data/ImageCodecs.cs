@@ -38,22 +38,34 @@ public interface IImageCodec
     /// does not read (a CMYK JPEG, say) an <see cref="InvalidDataException"/> or a <see cref="NotSupportedException"/>.
     /// </summary>
     ImageData Decode(ReadOnlySpan<byte> file);
+
+    /// <summary>
+    /// The samples of image data a container holds (a PDF's image) as the data stores them, no colour made of them, read
+    /// with what the container says beside it (<paramref name="options"/>): the container then applies its own colour
+    /// space, ranges and masks. Null, the default, when the codec reads whole files only: the container then takes the
+    /// pixels of <see cref="Decode"/>.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The data is damaged so that nothing of the image can be read, or takes more than <see cref="ImageCodecOptions.MaxBytes"/>.</exception>
+    /// <exception cref="NotSupportedException">The data is a variant the codec does not read (named).</exception>
+    ImageSamples? DecodeSamples(ReadOnlySpan<byte> data, ImageCodecOptions options) => null;
 }
 
 /// <summary>
 /// The image formats that <c>ImageFolderSource</c> and the command-line tool read, by name (ignoring case). Built
 /// in, without dependencies: "png" (every bit depth and colour type, interlaced or not, inflated with the zlib in .NET),
 /// "jpeg" (baseline and progressive, grey, YCbCr, RGB, CMYK and YCCK, any whole sampling ratio, decoded to Pillow's RGB; not
-/// 12-bit or arithmetic-coded), "bmp" (1, 4, 8, 16, 24 and 32 bits, uncompressed or with bit fields) and "netpbm"
-/// (PGM and PPM, text or binary). Alpha is dropped. Register a codec for another format with <see cref="Register"/>.
+/// 12-bit or arithmetic-coded), "bmp" (1, 4, 8, 16, 24 and 32 bits, uncompressed or with bit fields), "netpbm"
+/// (PGM and PPM, text or binary), "jpeg2000" (JP2 files and raw codestreams, 1 to 16 bits), "jbig2" (standalone files, and
+/// the segments a document holds) and "ccitt" (fax data a document holds: it has no file of its own). Alpha is dropped.
+/// Register a codec for another format with <see cref="Register"/>.
 /// </summary>
 public static class ImageCodecs
 {
     /// <summary>The bytes of a file's start that <see cref="IImageCodec.ReadInfo"/> receives.</summary>
     public const int HeaderBytes = 64 * 1024;
 
-    // The most recently registered first; the built-ins png, jpeg, bmp, netpbm in that order (core registers them, as
-    // library defaults, on the registry's first use: Idrak.Abstraction cannot name its codecs).
+    // The most recently registered first; the built-ins png, jpeg, bmp, netpbm, jpeg2000, jbig2, ccitt in that order (core
+    // registers them, as library defaults, on the registry's first use: Idrak.Abstraction cannot name its codecs).
     private static readonly SlotTable<string, IImageCodec> Registry =
         new(nameof(ImageCodecs), (slot, app, library) => new GuardedCodec(slot, app, library), StringComparer.OrdinalIgnoreCase, newestFirst: true);
 
@@ -282,6 +294,56 @@ public static class ImageCodecs
             {
                 return library.Decode(file);
             }
+        }
+
+        public ImageSamples? DecodeSamples(ReadOnlySpan<byte> data, ImageCodecOptions options)
+        {
+            if (slot.Policy == SlotPolicy.Shadow)
+            {
+                var run = slot.Shadow();
+                var answer = library.DecodeSamples(data, options);
+                if (run is not null)
+                {
+                    run.Answered();
+                    try
+                    {
+                        run.Done(Difference(answer, app.DecodeSamples(data, options)));
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        run.Failed(e);
+                    }
+                }
+
+                return answer;
+            }
+
+            try
+            {
+                return app.DecodeSamples(data, options);
+            }
+            catch (Exception e) when (slot.Failed(e))
+            {
+                return library.DecodeSamples(data, options);
+            }
+        }
+
+        // What differs between two codecs' samples (null: nothing): their sizes, then their planes' rows.
+        private static string? Difference(ImageSamples? answer, ImageSamples? other)
+        {
+            if (answer is null || other is null)
+            {
+                return Comparisons.Exact(answer is null, other is null);
+            }
+
+            string? found = Comparisons.Exact((answer.Width, answer.Height, answer.Bits, answer.Planes.Count), (other.Width, other.Height, other.Bits, other.Planes.Count));
+            for (int c = 0; found is null && c < answer.Planes.Count; c++)
+            {
+                int bytes = answer.RowBytes * answer.Height;
+                found = Comparisons.Exact(true, answer.Planes[c].Span[..bytes].SequenceEqual(other.Planes[c].Span[..bytes]));
+            }
+
+            return found;
         }
     }
 }

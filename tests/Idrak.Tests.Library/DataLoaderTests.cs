@@ -715,7 +715,7 @@ internal abstract partial class Tests
             Directory.Delete(folder, recursive: true);
         }
 
-        Check(!ImageCodecs.Names.Contains("tiny") && ImageCodecs.Names.SequenceEqual(["png", "jpeg", "bmp", "netpbm"]), "unregistered");
+        Check(!ImageCodecs.Names.Contains("tiny") && ImageCodecs.Names.SequenceEqual(["png", "jpeg", "bmp", "netpbm", "jpeg2000", "jbig2", "ccitt"]), "unregistered");
         try
         {
             ImageCodecs.Get("webp");
@@ -723,7 +723,7 @@ internal abstract partial class Tests
         }
         catch (NotSupportedException e)
         {
-            Check(e.Message.Contains("png, jpeg, bmp, netpbm", StringComparison.Ordinal) && e.Message.Contains("ImageCodecs.Register", StringComparison.Ordinal), e.Message);
+            Check(e.Message.Contains("png, jpeg, bmp, netpbm, jpeg2000, jbig2, ccitt", StringComparison.Ordinal) && e.Message.Contains("ImageCodecs.Register", StringComparison.Ordinal), e.Message);
         }
     }
 

@@ -6,7 +6,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Idrak.Imaging</PackageId>
-    <Description>Images for Idrak (no dependencies beyond Idrak): PNG, JPEG, BMP and Netpbm decoders and encoders in C#, Pillow's resampling, filters and enhancements byte for byte, model preprocessors (resize, crop, rescale, normalize, on the device too), chat image decoding, sample augmentations and image-folder datasets.</Description>
+    <Description>Images for Idrak (no dependencies beyond Idrak): PNG, JPEG, BMP and Netpbm decoders and encoders in C#, JPEG 2000, JBIG2 and CCITT fax decoders, Pillow's resampling, filters and enhancements byte for byte, model preprocessors (resize, crop, rescale, normalize, on the device too), chat image decoding, sample augmentations and image-folder datasets.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,0 +1,2836 @@
+{
+ "about": "Written by tools/documents/make_scan_images.py. A case: `file` read by the codec `codec` (embedded: as a document's image, with the file `shared` as the data beside it and `parameters` as the container's; `options`: more of what the container says) gives `components` planes of `bits` bits, `width` x `height`: the pixels of the grey PNG `pixels`, a plane under another, a 1-bit sample as 0 or 255 (`tolerance`: the most a sample may differ, 0 when it is not there; `opacity` the PNG of the opacity the samples come with; `damaged`: whether the codec tells of damage; `not compared`: a range of rows). `read by`: the reference decoders that gave these pixels, or the rule they come from.",
+ "versions": {
+  "pillow": "12.3.0",
+  "openjpeg": "2.5.4",
+  "libtiff": "4.7.1",
+  "pypdfium2": "5.13.0",
+  "pymupdf": "1.28.2"
+ },
+ "cases": [
+  {
+   "name": "group4-page",
+   "codec": "ccitt",
+   "file": "group4-page.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-page",
+   "codec": "ccitt",
+   "file": "group3-page.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-two-dimensions-page",
+   "codec": "ccitt",
+   "file": "group3-two-dimensions-page.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 4,
+    "EndOfLine": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-dots",
+   "codec": "ccitt",
+   "file": "group4-dots.fax",
+   "width": 171,
+   "height": 40,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-01.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1,
+    "Rows": 40
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-dots",
+   "codec": "ccitt",
+   "file": "group3-dots.fax",
+   "width": 171,
+   "height": 40,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-01.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "Rows": 40
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-two-dimensions-dots",
+   "codec": "ccitt",
+   "file": "group3-two-dimensions-dots.fax",
+   "width": 171,
+   "height": 40,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-01.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 4,
+    "EndOfLine": 1,
+    "Rows": 40
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-runs",
+   "codec": "ccitt",
+   "file": "group4-runs.fax",
+   "width": 2700,
+   "height": 114,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-02.png",
+   "parameters": {
+    "Columns": 2700,
+    "K": -1,
+    "Rows": 114
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-runs",
+   "codec": "ccitt",
+   "file": "group3-runs.fax",
+   "width": 2700,
+   "height": 114,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-02.png",
+   "parameters": {
+    "Columns": 2700,
+    "K": 0,
+    "Rows": 114
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-two-dimensions-runs",
+   "codec": "ccitt",
+   "file": "group3-two-dimensions-runs.fax",
+   "width": 2700,
+   "height": 114,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-02.png",
+   "parameters": {
+    "Columns": 2700,
+    "K": 4,
+    "EndOfLine": 1,
+    "Rows": 114
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-black-is-1",
+   "codec": "ccitt",
+   "file": "group4-black-is-1.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-03.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1,
+    "BlackIs1": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-aligned",
+   "codec": "ccitt",
+   "file": "group4-aligned.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1,
+    "EncodedByteAlign": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-no-end-mark",
+   "codec": "ccitt",
+   "file": "group4-no-end-mark.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1,
+    "EndOfBlock": 0,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-rows-unknown",
+   "codec": "ccitt",
+   "file": "group4-rows-unknown.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-ends-of-line",
+   "codec": "ccitt",
+   "file": "group3-ends-of-line.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "EndOfLine": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-ends-of-line-aligned",
+   "codec": "ccitt",
+   "file": "group3-ends-of-line-aligned.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "EndOfLine": 1,
+    "EncodedByteAlign": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-ends-of-line-untold",
+   "codec": "ccitt",
+   "file": "group3-ends-of-line-untold.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-aligned",
+   "codec": "ccitt",
+   "file": "group3-aligned.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "EncodedByteAlign": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-no-end-mark",
+   "codec": "ccitt",
+   "file": "group3-no-end-mark.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "EndOfBlock": 0,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-two-dimensions-aligned",
+   "codec": "ccitt",
+   "file": "group3-two-dimensions-aligned.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 3,
+    "EndOfLine": 1,
+    "EncodedByteAlign": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-columns-by-default",
+   "codec": "ccitt",
+   "file": "group4-columns-by-default.fax",
+   "width": 1728,
+   "height": 24,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-04.png",
+   "parameters": {
+    "Columns": 1728,
+    "K": -1,
+    "Rows": 24
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group4-libtiff",
+   "codec": "ccitt",
+   "file": "group4-libtiff.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1,
+    "BlackIs1": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-libtiff",
+   "codec": "ccitt",
+   "file": "group3-libtiff.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-00.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "BlackIs1": 1,
+    "Rows": 64
+   },
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "group3-damaged-rows-0",
+   "codec": "ccitt",
+   "file": "group3-damaged-rows-0.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-05.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "EndOfLine": 1,
+    "DamagedRowsBeforeError": 0,
+    "Rows": 64
+   },
+   "damaged": true,
+   "read by": [
+    "ISO 32000-2, table 11: a damaged row found by the next end-of-line code is the row above it again, or white when that one is damaged too"
+   ],
+   "note": "ISO 32000-2, table 11: a damaged row found by the next end-of-line code is the row above it again, or white when that one is damaged too"
+  },
+  {
+   "name": "group3-damaged-rows-5",
+   "codec": "ccitt",
+   "file": "group3-damaged-rows-5.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-05.png",
+   "parameters": {
+    "Columns": 171,
+    "K": 0,
+    "EndOfLine": 1,
+    "DamagedRowsBeforeError": 5,
+    "Rows": 64
+   },
+   "damaged": false,
+   "read by": [
+    "ISO 32000-2, table 11: a damaged row found by the next end-of-line code is the row above it again, or white when that one is damaged too"
+   ],
+   "note": "ISO 32000-2, table 11: a damaged row found by the next end-of-line code is the row above it again, or white when that one is damaged too"
+  },
+  {
+   "name": "group4-cut-short",
+   "codec": "ccitt",
+   "file": "group4-cut-short.fax",
+   "width": 171,
+   "height": 64,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-06.png",
+   "parameters": {
+    "Columns": 171,
+    "K": -1,
+    "Rows": 64
+   },
+   "damaged": true,
+   "not compared": [
+    35,
+    36
+   ],
+   "read by": [
+    "the rows before the cut"
+   ],
+   "note": "cut in the middle of row 36 of 64: that row is not compared"
+  },
+  {
+   "name": "generic-0",
+   "codec": "jbig2",
+   "file": "generic-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-0-dots",
+   "codec": "jbig2",
+   "file": "generic-0-dots.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-0-adaptive",
+   "codec": "jbig2",
+   "file": "generic-0-adaptive.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-0-typical",
+   "codec": "jbig2",
+   "file": "generic-0-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-1",
+   "codec": "jbig2",
+   "file": "generic-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-1-dots",
+   "codec": "jbig2",
+   "file": "generic-1-dots.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-1-adaptive",
+   "codec": "jbig2",
+   "file": "generic-1-adaptive.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-1-typical",
+   "codec": "jbig2",
+   "file": "generic-1-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-2",
+   "codec": "jbig2",
+   "file": "generic-2.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-2-dots",
+   "codec": "jbig2",
+   "file": "generic-2-dots.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-2-adaptive",
+   "codec": "jbig2",
+   "file": "generic-2-adaptive.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-2-typical",
+   "codec": "jbig2",
+   "file": "generic-2-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-3",
+   "codec": "jbig2",
+   "file": "generic-3.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-3-dots",
+   "codec": "jbig2",
+   "file": "generic-3-dots.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-3-adaptive",
+   "codec": "jbig2",
+   "file": "generic-3-adaptive.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-3-typical",
+   "codec": "jbig2",
+   "file": "generic-3-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-mmr",
+   "codec": "jbig2",
+   "file": "generic-mmr.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-mmr-dots",
+   "codec": "jbig2",
+   "file": "generic-mmr-dots.jb2data",
+   "width": 163,
+   "height": 61,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-08.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-kind-39",
+   "codec": "jbig2",
+   "file": "generic-kind-39.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-unknown-length",
+   "codec": "jbig2",
+   "file": "generic-unknown-length.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-09.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "generic-unknown-length-mmr",
+   "codec": "jbig2",
+   "file": "generic-unknown-length-mmr.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-09.png",
+   "embedded": true,
+   "read by": [
+    "mupdf"
+   ]
+  },
+  {
+   "name": "combine-or",
+   "codec": "jbig2",
+   "file": "combine-or.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-10.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "combine-and",
+   "codec": "jbig2",
+   "file": "combine-and.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-11.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "combine-xor",
+   "codec": "jbig2",
+   "file": "combine-xor.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-12.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "combine-xnor",
+   "codec": "jbig2",
+   "file": "combine-xnor.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-13.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "combine-replace",
+   "codec": "jbig2",
+   "file": "combine-replace.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-14.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "page-black",
+   "codec": "jbig2",
+   "file": "page-black.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-15.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "region-past-the-edge",
+   "codec": "jbig2",
+   "file": "region-past-the-edge.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-16.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "stripes",
+   "codec": "jbig2",
+   "file": "stripes.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "stripes-height-unknown",
+   "codec": "jbig2",
+   "file": "stripes-height-unknown.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "refine-page-0",
+   "codec": "jbig2",
+   "file": "refine-page-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "refine-region-0",
+   "codec": "jbig2",
+   "file": "refine-region-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "refine-page-0-typical",
+   "codec": "jbig2",
+   "file": "refine-page-0-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "refine-region-0-typical",
+   "codec": "jbig2",
+   "file": "refine-region-0-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "refine-page-1",
+   "codec": "jbig2",
+   "file": "refine-page-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "refine-region-1",
+   "codec": "jbig2",
+   "file": "refine-region-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "refine-page-1-typical",
+   "codec": "jbig2",
+   "file": "refine-page-1-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "refine-region-1-typical",
+   "codec": "jbig2",
+   "file": "refine-region-1-typical.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "refine-adaptive",
+   "codec": "jbig2",
+   "file": "refine-adaptive.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "refine-part-of-page",
+   "codec": "jbig2",
+   "file": "refine-part-of-page.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-17.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "text-template-0",
+   "codec": "jbig2",
+   "file": "text-template-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-template-1",
+   "codec": "jbig2",
+   "file": "text-template-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-template-2",
+   "codec": "jbig2",
+   "file": "text-template-2.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-template-3",
+   "codec": "jbig2",
+   "file": "text-template-3.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-bottom-left",
+   "codec": "jbig2",
+   "file": "text-bottom-left.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-bottom-left-transposed",
+   "codec": "jbig2",
+   "file": "text-bottom-left-transposed.jb2data",
+   "width": 90,
+   "height": 163,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-19.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-top-left",
+   "codec": "jbig2",
+   "file": "text-top-left.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-top-left-transposed",
+   "codec": "jbig2",
+   "file": "text-top-left-transposed.jb2data",
+   "width": 90,
+   "height": 163,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-20.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-bottom-right",
+   "codec": "jbig2",
+   "file": "text-bottom-right.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-bottom-right-transposed",
+   "codec": "jbig2",
+   "file": "text-bottom-right-transposed.jb2data",
+   "width": 90,
+   "height": 163,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-21.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-top-right",
+   "codec": "jbig2",
+   "file": "text-top-right.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-top-right-transposed",
+   "codec": "jbig2",
+   "file": "text-top-right-transposed.jb2data",
+   "width": 90,
+   "height": 163,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-22.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-strips-2",
+   "codec": "jbig2",
+   "file": "text-strips-2.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-23.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-strips-4",
+   "codec": "jbig2",
+   "file": "text-strips-4.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-23.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-strips-8",
+   "codec": "jbig2",
+   "file": "text-strips-8.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-23.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-and",
+   "codec": "jbig2",
+   "file": "text-and.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-24.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-xor",
+   "codec": "jbig2",
+   "file": "text-xor.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-25.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-xnor",
+   "codec": "jbig2",
+   "file": "text-xnor.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-26.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-or-black",
+   "codec": "jbig2",
+   "file": "text-or-black.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-27.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-shared-dictionaries",
+   "codec": "jbig2",
+   "file": "text-shared-dictionaries.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "shared": "text-shared-dictionaries.globals",
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-imported-symbols",
+   "codec": "jbig2",
+   "file": "text-imported-symbols.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-28.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "symbols-of-symbols-0",
+   "codec": "jbig2",
+   "file": "symbols-of-symbols-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-29.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-refined-0",
+   "codec": "jbig2",
+   "file": "text-refined-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-30.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "symbols-of-symbols-1",
+   "codec": "jbig2",
+   "file": "symbols-of-symbols-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-29.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-refined-1",
+   "codec": "jbig2",
+   "file": "text-refined-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-30.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "symbols-of-symbols-huffman-0",
+   "codec": "jbig2",
+   "file": "symbols-of-symbols-huffman-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-29.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "text-refined-huffman-0",
+   "codec": "jbig2",
+   "file": "text-refined-huffman-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-30.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "symbols-of-symbols-huffman-1",
+   "codec": "jbig2",
+   "file": "symbols-of-symbols-huffman-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-29.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "text-refined-huffman-1",
+   "codec": "jbig2",
+   "file": "text-refined-huffman-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-30.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "text-huffman-plain",
+   "codec": "jbig2",
+   "file": "text-huffman-plain.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-23.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-huffman-mmr",
+   "codec": "jbig2",
+   "file": "text-huffman-mmr.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-23.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-huffman-tables",
+   "codec": "jbig2",
+   "file": "text-huffman-tables.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-23.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "text-huffman-own-tables",
+   "codec": "jbig2",
+   "file": "text-huffman-own-tables.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-18.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "text-huffman-many-symbols",
+   "codec": "jbig2",
+   "file": "text-huffman-many-symbols.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-31.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-0",
+   "codec": "jbig2",
+   "file": "halftone-0.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-32.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-1",
+   "codec": "jbig2",
+   "file": "halftone-1.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-32.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-2",
+   "codec": "jbig2",
+   "file": "halftone-2.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-32.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-3",
+   "codec": "jbig2",
+   "file": "halftone-3.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-32.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-mmr",
+   "codec": "jbig2",
+   "file": "halftone-mmr.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-32.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-turned-xor",
+   "codec": "jbig2",
+   "file": "halftone-turned-xor.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-33.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-turned-and",
+   "codec": "jbig2",
+   "file": "halftone-turned-and.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-34.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "halftone-turned-replace",
+   "codec": "jbig2",
+   "file": "halftone-turned-replace.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-35.png",
+   "embedded": true,
+   "read by": [
+    "pdfium"
+   ]
+  },
+  {
+   "name": "halftone-turned-xnor",
+   "codec": "jbig2",
+   "file": "halftone-turned-xnor.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-36.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "halftone-turned-xor-skipping",
+   "codec": "jbig2",
+   "file": "halftone-turned-xor-skipping.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-33.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "file-sequential",
+   "codec": "jbig2",
+   "file": "file-sequential.jb2",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ],
+   "note": "read by the references as the embedded segments it holds"
+  },
+  {
+   "name": "file-random-access",
+   "codec": "jbig2",
+   "file": "file-random-access.jb2",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ],
+   "note": "read by the references as the embedded segments it holds"
+  },
+  {
+   "name": "file-pages-unknown",
+   "codec": "jbig2",
+   "file": "file-pages-unknown.jb2",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ],
+   "note": "read by the references as the embedded segments it holds"
+  },
+  {
+   "name": "file-two-pages",
+   "codec": "jbig2",
+   "file": "file-two-pages.jb2",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ],
+   "note": "its first page"
+  },
+  {
+   "name": "other-segments",
+   "codec": "jbig2",
+   "file": "other-segments.jb2data",
+   "width": 163,
+   "height": 90,
+   "components": 1,
+   "bits": 1,
+   "pixels": "picture-07.png",
+   "embedded": true,
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "blocks-plain",
+   "codec": "jpeg2000",
+   "file": "blocks-plain.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-bypass",
+   "codec": "jpeg2000",
+   "file": "blocks-bypass.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-reset",
+   "codec": "jpeg2000",
+   "file": "blocks-reset.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-terminated",
+   "codec": "jpeg2000",
+   "file": "blocks-terminated.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-causal",
+   "codec": "jpeg2000",
+   "file": "blocks-causal.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-predictable",
+   "codec": "jpeg2000",
+   "file": "blocks-predictable.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-segment-symbols",
+   "codec": "jpeg2000",
+   "file": "blocks-segment-symbols.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-bypass-terminated",
+   "codec": "jpeg2000",
+   "file": "blocks-bypass-terminated.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-terminated-predictable",
+   "codec": "jpeg2000",
+   "file": "blocks-terminated-predictable.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-bypass-causal-segment-symbols",
+   "codec": "jpeg2000",
+   "file": "blocks-bypass-causal-segment-symbols.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "blocks-all",
+   "codec": "jpeg2000",
+   "file": "blocks-all.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "levels-0",
+   "codec": "jpeg2000",
+   "file": "levels-0.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "levels-1",
+   "codec": "jpeg2000",
+   "file": "levels-1.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "levels-6",
+   "codec": "jpeg2000",
+   "file": "levels-6.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "transform",
+   "codec": "jpeg2000",
+   "file": "transform.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "tiles-off-the-grid",
+   "codec": "jpeg2000",
+   "file": "tiles-off-the-grid.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "order-layers",
+   "codec": "jpeg2000",
+   "file": "order-layers.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "order-resolutions",
+   "codec": "jpeg2000",
+   "file": "order-resolutions.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "order-resolutions-positions",
+   "codec": "jpeg2000",
+   "file": "order-resolutions-positions.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "order-positions",
+   "codec": "jpeg2000",
+   "file": "order-positions.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "order-components",
+   "codec": "jpeg2000",
+   "file": "order-components.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "order-changes",
+   "codec": "jpeg2000",
+   "file": "order-changes.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "headers-in-main",
+   "codec": "jpeg2000",
+   "file": "headers-in-main.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "headers-in-tiles",
+   "codec": "jpeg2000",
+   "file": "headers-in-tiles.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "markers-parts-interleaved",
+   "codec": "jpeg2000",
+   "file": "markers-parts-interleaved.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "last-part-of-no-length",
+   "codec": "jpeg2000",
+   "file": "last-part-of-no-length.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "components-apart",
+   "codec": "jpeg2000",
+   "file": "components-apart.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "region-of-interest",
+   "codec": "jpeg2000",
+   "file": "region-of-interest.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "region-of-interest-lossy",
+   "codec": "jpeg2000",
+   "file": "region-of-interest-lossy.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "lossy-steps",
+   "codec": "jpeg2000",
+   "file": "lossy-steps.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-39.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "lossy-derived-steps",
+   "codec": "jpeg2000",
+   "file": "lossy-derived-steps.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-40.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-1",
+   "codec": "jpeg2000",
+   "file": "bits-1.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-41.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-2",
+   "codec": "jpeg2000",
+   "file": "bits-2.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-42.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-4",
+   "codec": "jpeg2000",
+   "file": "bits-4.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-43.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-7",
+   "codec": "jpeg2000",
+   "file": "bits-7.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-44.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-9",
+   "codec": "jpeg2000",
+   "file": "bits-9.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 16,
+   "pixels": "picture-45.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-10",
+   "codec": "jpeg2000",
+   "file": "bits-10.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 16,
+   "pixels": "picture-46.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-12",
+   "codec": "jpeg2000",
+   "file": "bits-12.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 16,
+   "pixels": "picture-47.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-16",
+   "codec": "jpeg2000",
+   "file": "bits-16.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 16,
+   "pixels": "picture-48.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "bits-12-colour",
+   "codec": "jpeg2000",
+   "file": "bits-12-colour.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 16,
+   "pixels": "picture-49.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ],
+   "note": "(Pillow's 8 bits, whose rounding turns the lightest over, compared as it has them)"
+  },
+  {
+   "name": "signed",
+   "codec": "jpeg2000",
+   "file": "signed.j2k",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ],
+   "note": "signed samples from the lowest up"
+  },
+  {
+   "name": "size-1x1-at-0-0",
+   "codec": "jpeg2000",
+   "file": "size-1x1-at-0-0.j2k",
+   "width": 1,
+   "height": 1,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-50.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "size-1x1-at-1-1",
+   "codec": "jpeg2000",
+   "file": "size-1x1-at-1-1.j2k",
+   "width": 1,
+   "height": 1,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-50.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "size-1x19-at-3-1",
+   "codec": "jpeg2000",
+   "file": "size-1x19-at-3-1.j2k",
+   "width": 1,
+   "height": 19,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-51.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "size-23x1-at-1-3",
+   "codec": "jpeg2000",
+   "file": "size-23x1-at-1-3.j2k",
+   "width": 23,
+   "height": 1,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-52.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "size-3x2-at-1-1",
+   "codec": "jpeg2000",
+   "file": "size-3x2-at-1-1.j2k",
+   "width": 3,
+   "height": 2,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-53.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "size-5x7-at-7-9",
+   "codec": "jpeg2000",
+   "file": "size-5x7-at-7-9.j2k",
+   "width": 5,
+   "height": 7,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-54.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "light-and-colour-subsampled",
+   "codec": "jpeg2000",
+   "file": "light-and-colour-subsampled.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-55.png",
+   "read by": [
+    "pdfium"
+   ],
+   "note": "sYCC, 4:2:0"
+  },
+  {
+   "name": "light-and-colour",
+   "codec": "jpeg2000",
+   "file": "light-and-colour.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-55.png",
+   "read by": [
+    "pdfium"
+   ],
+   "note": "sYCC"
+  },
+  {
+   "name": "file-grey",
+   "codec": "jpeg2000",
+   "file": "file-grey.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-37.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "file-colour",
+   "codec": "jpeg2000",
+   "file": "file-colour.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "file-palette",
+   "codec": "jpeg2000",
+   "file": "file-palette.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-56.png",
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ]
+  },
+  {
+   "name": "file-palette-indices",
+   "codec": "jpeg2000",
+   "file": "file-palette-indices.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-57.png",
+   "options": {
+    "Colour": "indexed",
+    "Components": 1
+   },
+   "read by": [
+    "the samples encoded"
+   ],
+   "note": "the container's own table is used: the indices as they are"
+  },
+  {
+   "name": "file-alpha",
+   "codec": "jpeg2000",
+   "file": "file-alpha.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ],
+   "note": "the opacity is left out when the container does not ask for it"
+  },
+  {
+   "name": "file-alpha-asked",
+   "codec": "jpeg2000",
+   "file": "file-alpha-asked.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-38.png",
+   "options": {
+    "Parameters": {
+     "SMaskInData": 1
+    }
+   },
+   "opacity": "picture-58.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "file-alpha-multiplied",
+   "codec": "jpeg2000",
+   "file": "file-alpha-multiplied.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-59.png",
+   "options": {
+    "Parameters": {
+     "SMaskInData": 2
+    }
+   },
+   "opacity": "picture-58.png",
+   "read by": [
+    "c / a, rounded"
+   ],
+   "note": "colours multiplied by the opacity, divided by it again (ISO 32000-2, /SMaskInData 2)"
+  },
+  {
+   "name": "file-channels-turned",
+   "codec": "jpeg2000",
+   "file": "file-channels-turned.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-60.png",
+   "read by": [
+    "pdfium",
+    "mupdf"
+   ],
+   "note": "blue, green, red, as its channel definitions say"
+  },
+  {
+   "name": "file-inks",
+   "codec": "jpeg2000",
+   "file": "file-inks.jp2",
+   "width": 61,
+   "height": 47,
+   "components": 4,
+   "bits": 8,
+   "pixels": "picture-61.png",
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "writer-lossless",
+   "codec": "jpeg2000",
+   "file": "writer-lossless.jp2",
+   "width": 150,
+   "height": 113,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-62.png",
+   "tolerance": 0,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "writer-lossy",
+   "codec": "jpeg2000",
+   "file": "writer-lossy.jp2",
+   "width": 150,
+   "height": 113,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-63.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "writer-lossy-quality",
+   "codec": "jpeg2000",
+   "file": "writer-lossy-quality.jp2",
+   "width": 150,
+   "height": 113,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-64.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "writer-layers",
+   "codec": "jpeg2000",
+   "file": "writer-layers.jp2",
+   "width": 150,
+   "height": 113,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-65.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "writer-tiles",
+   "codec": "jpeg2000",
+   "file": "writer-tiles.jp2",
+   "width": 150,
+   "height": 113,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-66.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "writer-grey-lossy",
+   "codec": "jpeg2000",
+   "file": "writer-grey-lossy.jp2",
+   "width": 150,
+   "height": 113,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-67.png",
+   "tolerance": 1,
+   "read by": [
+    "pillow (OpenJPEG)"
+   ]
+  },
+  {
+   "name": "jpeg-baseline-420-odd-untransformed",
+   "codec": "jpeg",
+   "file": "../jpeg/baseline-420-odd.jpg",
+   "width": 17,
+   "height": 13,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-68.png",
+   "parameters": {
+    "ColorTransform": 0
+   },
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-cmyk-colour",
+   "codec": "jpeg",
+   "file": "../jpeg/cmyk-colour.jpg",
+   "width": 13,
+   "height": 9,
+   "components": 4,
+   "bits": 8,
+   "pixels": "picture-69.png",
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-cmyk-plain",
+   "codec": "jpeg",
+   "file": "../jpeg/cmyk-plain.jpg",
+   "width": 13,
+   "height": 9,
+   "components": 4,
+   "bits": 8,
+   "pixels": "picture-69.png",
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-cmyk",
+   "codec": "jpeg",
+   "file": "../jpeg/cmyk.jpg",
+   "width": 8,
+   "height": 8,
+   "components": 4,
+   "bits": 8,
+   "pixels": "picture-70.png",
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-ycck",
+   "codec": "jpeg",
+   "file": "../jpeg/ycck.jpg",
+   "width": 13,
+   "height": 9,
+   "components": 4,
+   "bits": 8,
+   "pixels": "picture-71.png",
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-baseline-420-cut-55",
+   "codec": "jpeg",
+   "file": "../jpeg/baseline-420.jpg",
+   "width": 45,
+   "height": 37,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-72.png",
+   "cut": 629,
+   "damaged": true,
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-baseline-444-cut-80",
+   "codec": "jpeg",
+   "file": "../jpeg/baseline-444.jpg",
+   "width": 45,
+   "height": 37,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-73.png",
+   "cut": 2285,
+   "damaged": true,
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-grey-cut-50",
+   "codec": "jpeg",
+   "file": "../jpeg/grey.jpg",
+   "width": 45,
+   "height": 37,
+   "components": 1,
+   "bits": 8,
+   "pixels": "picture-74.png",
+   "cut": 397,
+   "damaged": true,
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  },
+  {
+   "name": "jpeg-restart-420-cut-60",
+   "codec": "jpeg",
+   "file": "../jpeg/restart-420.jpg",
+   "width": 45,
+   "height": 37,
+   "components": 3,
+   "bits": 8,
+   "pixels": "picture-75.png",
+   "cut": 808,
+   "damaged": true,
+   "embedded": true,
+   "read by": [
+    "pillow (libjpeg-turbo)"
+   ]
+  }
+ ]
+}
