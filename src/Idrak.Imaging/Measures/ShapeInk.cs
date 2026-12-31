@@ -85,6 +85,21 @@ internal sealed class ShapeInk
     /// <summary>The parts told already.</summary>
     public bool[] Used { get; }
 
+    /// <summary>Whether a part is one of a row of letters: others about as tall stand beside it, on its left and its right or two on one side.</summary>
+    public bool InRow(int index)
+    {
+        ref readonly var part = ref Boxes[index];
+        int beside = 0;
+        for (int i = 0; i < Boxes.Length && beside < 2; i++)
+        {
+            ref readonly var other = ref Boxes[i];
+            int gap = Math.Max(other.Left - part.End, part.Left - other.End), shared = Math.Min(part.Bottom, other.Bottom) - Math.Max(part.Top, other.Top);
+            beside += i != index && 2 * other.Height >= part.Height && other.Height <= 2 * part.Height && gap >= -part.Width / 4 && gap <= 0.9f * part.Height && 2 * shared >= Math.Min(part.Height, other.Height) ? 1 : 0;
+        }
+
+        return beside >= 2;
+    }
+
     /// <summary>All the ink of a page.</summary>
     public static ShapeInk All(ShapeView view) => new(view, view.Ground.Grey);
 
@@ -274,10 +289,13 @@ internal sealed class ShapeInk
     }
 
     /// <summary>The mean colour of parts' ink, its darker pixels most: where a stroke's pixels lie whole on it.</summary>
-    public ShapeColour ColourOf(IReadOnlyCollection<int> own)
+    public ShapeColour ColourOf(IReadOnlyCollection<int> own) => MixOf(own).Colour;
+
+    /// <summary>The colours of parts' ink together, its darker pixels most.</summary>
+    public ShapeInkMix MixOf(IReadOnlyCollection<int> own)
     {
         var set = own as HashSet<int> ?? [.. own];
-        double red = 0, green = 0, blue = 0, all = 0;
+        var mix = new ShapeInkMix();
         foreach (ref readonly var run in _parts.Runs)
         {
             if (!set.Contains(run.Part))
@@ -288,12 +306,11 @@ internal sealed class ShapeInk
             for (int x = run.First; x < run.End; x += 2)
             {
                 var colour = _ground[x, run.Row];
-                double weight = colour.Darkness * (double)colour.Darkness;
-                (red, green, blue, all) = (red + colour.Red * weight, green + colour.Green * weight, blue + colour.Blue * weight, all + weight);
+                mix.Add(colour, colour.Darkness * (double)colour.Darkness);
             }
         }
 
-        return all > 0 ? new ShapeColour((float)(red / all), (float)(green / all), (float)(blue / all)) : new ShapeColour(0, 0, 0);
+        return mix;
     }
 
     /// <summary>The parts whose outer edge is an ellipse or a rectangle with round corners, by their part.</summary>

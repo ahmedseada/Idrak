@@ -16,6 +16,7 @@ internal abstract partial class Tests
         ("shapes measured: the same pages as images, light and dark, in two scripts: each found, none invented, in place to two pixels; the document and its image give the same shapes", ShapesMeasuredSeen),
         ("shapes measured: under a scan's looks, light and strong: nearly all lines, boxes and grids of the light ones, most of the strong ones", ShapesMeasuredLooks),
         ("shapes measured: emblems, stamps and signatures of letters, over text and over one another: told by look and place, said to be likely; a page of text has none", ShapesMeasuredMarks),
+        ("shapes measured: small initials in a colour of their own, a stamp with a drawing in it, a decoration at the page's corner and a frame of a thin pale line with round corners, as drawn and as pixels: each what it is, once; blocks of coloured words, and a date put on as a stamp, are none", ShapesMeasuredSmallMarks),
         ("shapes measured: what a document draws in other ways: tables of thin fills, frames of two outlines, frames of lines with round corners, dashes drawn one by one, a watermark in a pale group, words tiled across the page, areas of the paper's colour, letters as outlines", ShapesMeasuredWays),
         ("shapes measured: headers, footers and page numbers by what repeats on a document's pages; a page alone says unknown, not none; a long document costs a few pages more", ShapesMeasuredRepeats),
         ("shapes measured: a page's count of a kind is the number of its rows of it, on every page here, and a kind an image cannot tell is unknown", ShapesMeasuredCounts),
@@ -341,6 +342,92 @@ internal abstract partial class Tests
     }
 
     // ---- the other ways a document draws a shape ---------------------------------------------------------------------------
+
+    // A closed or open line through the points a function gives.
+    private static DocumentPath ShapeCurve(float width, DocumentColour colour, bool closed, int steps, Func<float, (float X, float Y)> at)
+    {
+        var points = Enumerable.Range(0, steps + 1).Select(i => at(i / (float)steps)).SelectMany(p => new[] { p.X, p.Y }).ToArray();
+        return new DocumentPath([OutlineVerb.Move, .. Enumerable.Repeat(OutlineVerb.Line, steps), .. closed ? [OutlineVerb.Close] : Array.Empty<OutlineVerb>()], points) { Fill = DocumentFill.None, Stroke = width, StrokeColour = colour };
+    }
+
+    private static void ShapesMeasuredSmallMarks(Device device)
+    {
+        CpuOnly(device);
+        var face = SubsetFace();
+        var blue = DocumentColour.Rgb(0.1f, 0.2f, 0.75f);
+        void Words(IDocumentPageBuilder page, string text, float x, float y, float size, DocumentColour colour) =>
+            DocumentShapes.Write(page, TextLayout.Layout(text, new TextStyle(face, size), float.PositiveInfinity, TextAlignment.Start, false), text, x, y - size, new DocumentShapeStyle { Scale = 1, Ink = colour });
+
+        void Print(IDocumentPageBuilder page)
+        {
+            for (int k = 0; k < 24; k++)
+            {
+                Words(page, ShapeLatin[k % 4], 90, 200 + k * 16, 11, DocumentColour.Black);
+            }
+        }
+
+        // To and fro as a pen goes, a little up, over 34 points.
+        static (float, float) Initials(float t) => (440 + 34 * t + 5 * MathF.Sin(18 * t), 612 - 5 * t + 7 * MathF.Sin(11 * t + 1));
+        byte[] made = ShapeDocument(b =>
+        {
+            var page = b.AddPage(595, 842);
+            Print(page);
+            page.Path(ShapeCurve(1.1f, blue, false, 90, Initials));
+
+            // A stamp: a rim, words in it, a small drawing among them.
+            page.Path(ShapeCurve(1.5f, blue, true, 90, t => (160 + 48 * MathF.Cos(MathF.Tau * t), 690 + 48 * MathF.Sin(MathF.Tau * t))));
+            Words(page, "Received", 138, 680, 10, blue);
+            page.Path(ShapeCurve(1, blue, false, 60, t => (147 + 26 * t + 4 * MathF.Sin(16 * t), 698 + 7 * MathF.Sin(10 * t))));
+
+            // Stripes that run to the page's corner.
+            for (int k = 0; k < 4; k++)
+            {
+                page.Path(new DocumentPath([OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close], [0, k * 20, 0, k * 20 + 12, 96 - k * 24, 0, 80 - k * 24, 0]) { FillColour = blue });
+            }
+
+            // A thin pale frame round the text, its corners round.
+            page.Path(ShapeCurve(0.8f, DocumentColour.Rgb(0.55f, 0.8f, 0.8f), true, 200, t =>
+            {
+                float x = MathF.Cos(MathF.Tau * t), y = MathF.Sin(MathF.Tau * t);
+                (float dx, float dy) = (MathF.Sign(x) * 215, MathF.Sign(y) * 310);     // the straight sides lie between the four quarter turns
+                return (297 + dx + 20 * x, 470 + dy + 20 * y);
+            }));
+        });
+        using var document = DocumentFormats.Open(made, "marks");
+        var drawn = PageMeasurer.Page(document, 0);
+        var settings = ShapeSettings.Read("shapes", PageOptions.None);
+        foreach (var (how, page) in new[] { ("drawn", drawn), ("pixels", PageMeasurer.Page(drawn.Pixels)) })
+        {
+            var found = PageShapes.Of(page, settings)!;
+            string all = $"{how}: {string.Join(", ", found.Shapes.Select(s => $"{s.Kind} {s.X / found.Width * 595:0},{s.Y / found.Height * 842:0} {s.Width / found.Width * 595:0} x {s.Height / found.Height * 842:0}"))}";
+            FoundShape? At(string kind, float x, float y) => found.Shapes.SingleOrDefault(s => s.Kind == kind && Math.Abs(s.MiddleX / found.Width * 595 - x) < 6 && Math.Abs(s.MiddleY / found.Height * 842 - y) < 6);
+            Check(found.Shapes.Count(s => s.Kind == "signature") == 1 && At("signature", 457, 610) is { Certainty: ShapeCertainty.Likely }, $"one signature, the initials; {all}");
+            Check(found.Shapes.Count(s => s.Kind == "stamp") == 1 && At("stamp", 160, 690) is { Certainty: ShapeCertainty.Likely }, $"one stamp, the drawing in it a part of it; {all}");
+            Check(!found.Shapes.Any(s => s.Kind == "emblem"), $"what runs to the page's corner is no emblem; {all}");
+            Check(At("box", 297, 470) is { Corner: > 0.01f, Sides: "all" }, $"the frame; {all}");
+        }
+
+        // Coloured words are print, however few they are.
+        using var worded = DocumentFormats.Open(ShapeDocument(b =>
+        {
+            var page = b.AddPage(595, 842);
+            Print(page);
+            for (int k = 0; k < 4; k++)
+            {
+                Words(page, "Office network", 100, 640 + k * 14, 11, blue);
+            }
+        }), "words");
+        var print = PageMeasurer.Page(worded, 0);
+        foreach (var page in new[] { print, PageMeasurer.Page(print.Pixels) })
+        {
+            Check(!PageShapes.Of(page, settings)!.Shapes.Any(s => s.Kind is "stamp" or "signature" or "emblem"), $"coloured words: {string.Join(", ", PageShapes.Of(page, settings)!.Shapes.Select(s => s.Kind))}");
+        }
+
+        // What a document calls a stamp is what it shows: a line of text put on the page later is none.
+        using var line = DocumentFormats.Open(ShapeDocument(b => Words(b.AddPage(595, 842), "24/05/2026", 100, 70, 11, DocumentColour.Black)), "date");
+        var date = new DocumentPage(0, 595, 842) { Annotations = [new DocumentAnnotation(DocumentAnnotationKinds.Stamp, 0, new DocumentBox(100, 60, 90, 14)) { Appearance = line.ReadPage(0, DocumentParts.All) }] };
+        Check(PageShapes.Of(new MeasuredPage(MeasuredPageSource.Drawn, date, () => throw new InvalidOperationException("drawn")), settings)!.Shapes.Count == 0, "a stamp annotation that shows a line of text");
+    }
 
     private static DocumentPath ShapeFill(float x, float y, float width, float height, DocumentColour? colour = null) =>
         new([.. DocumentPath.Rectangle(default).Verbs.Span], [x, y, x + width, y, x + width, y + height, x, y + height]) { FillColour = colour ?? DocumentColour.Black };

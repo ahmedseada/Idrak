@@ -194,8 +194,10 @@ one.
 - **From a scan or an image** the same kinds, as far as the pixels tell; what they do not is unknown (polygons, curves,
   what repeats).
 - **`found` says how sure a row is:** `drawn` (the document draws it), `seen` (measured on the pixels) or `likely`. An
-  `emblem`, a `stamp` and a `signature` are always likely: they are told by their look and place alone (compact at the
-  page's head; with a rim, or over text; thin long strokes), never by what they stand for.
+  `emblem`, a `stamp` and a `signature` are always likely: they are told by their look and place alone, never by what they
+  stand for. An emblem is compact, at the page's head and clear of its edge; a stamp has a rim, or is one coloured ink over
+  text or in many pieces round a drawing; a signature is a pen's long thin line away from the running text, taller than it or
+  in a colour the page is not printed in. What stands in a stamp is a part of it.
 - **Drawn again:** `Set` writes each shape as a step of the layout `shapes` at its place, an emblem, a stamp or a signature
   as one of the library's own designs. Pictures, watermarks, rows of bars, free curves, a shape's own colour, a filled
   circle and joined cells are measured and have no step yet.

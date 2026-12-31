@@ -24,11 +24,23 @@ internal readonly record struct MarkLook(float X, float Y, float Width, float He
     /// <summary>How long its longest stroke is, over its box's longer side: a line across it 1, a scribble several times that.</summary>
     public float Reach { get; init; }
 
+    /// <summary>How long all its strokes are together, over its box's longer side.</summary>
+    public float Way { get; init; }
+
     /// <summary>Whether something goes round it (a ring, a frame) with more of it inside.</summary>
     public bool Rim { get; init; }
 
     /// <summary>The colour of its ink, on average.</summary>
     public ShapeColour Ink { get; init; }
+
+    /// <summary>How far its ink is of one hue: 1 all of it, or of no colour.</summary>
+    public float OneHue { get; init; }
+
+    /// <summary>How many pieces it is of: letters, strokes, a rim.</summary>
+    public int Pieces { get; init; }
+
+    /// <summary>How tall its tallest piece is, over its height: little for lines of words, much for a drawing or a rim.</summary>
+    public float Tallest { get; init; }
 
     /// <summary>How it is turned, counterclockwise in degrees.</summary>
     public float Turn { get; init; }
@@ -50,10 +62,29 @@ internal static class ShapeMarks
 {
     // A signature: its strokes no thicker than this share of its smaller side, its ink no more than this share of its box, its
     // longest stroke at least this many times its longer side, its width over its height in this range.
-    private const float ThinStroke = 0.1f, SparseInk = 0.24f, LongStroke = 1.25f, NarrowestHand = 0.6f, WidestHand = 9f;
+    private const float ThinStroke = 0.11f, SparseInk = 0.24f, LongStroke = 1.25f, NarrowestHand = 0.6f, WidestHand = 9f;
+
+    // In one ink of a colour: all its strokes together this many times its longer side, of this many pieces at most, a little
+    // denser and narrower.
+    private const float LongWay = 1.6f, InkedHand = 0.26f, NarrowestInked = 0.4f;
+    private const int HandPieces = 12;
 
     // A compact mark: its width over its height in this range.
-    private const float NarrowestMark = 0.3f, WidestMark = 5f, WidestStamp = 3.2f;
+    private const float NarrowestMark = 0.3f, WidestMark = 5f;
+
+    // An emblem's smaller side, a share of the page's width: a lower one is a word.
+    private const float SmallestEmblem = 0.023f;
+
+    // A stamp: its width over its height, its smallest size (told by its rim; by its pieces alone) as a share of the page's
+    // width, the most of its box that is ink (and where its pieces tell it), and from how many pieces on it is of words.
+    private const float NarrowestStamp = 0.5f, WidestStamp = 3.6f, SmallestStamp = 0.04f, WordyStamp = 0.07f, DensestStamp = 0.6f, SparseStamp = 0.5f;
+    private const int StampPieces = 8;
+
+    // One of a stamp's pieces is at least this share of its height: a block of words alone is print.
+    private const float DrawnPiece = 0.3f;
+
+    // Ink of one hue, and ink that has a colour.
+    private const float OneInk = 0.9f, Inked = 0.15f;
 
     // A part of a mark is a large one from this share of the mark's longer side on; a hand's ink is in large parts, at least
     // this share of it.
@@ -69,11 +100,21 @@ internal static class ShapeMarks
     // emblem up to this size, a share of the page's width.
     private const float RoundCorner = 0.05f, SmallMark = 0.25f;
 
+    // A mark in a stamp smaller than this share of it is a part of the stamp; a hand's strokes over one are larger.
+    private const float InStamp = 0.3f;
+
+    // What comes this near to the page's edge (a share of its width) runs to it. Below this share of its height stands what
+    // the foot of every page has.
+    private const float AtEdge = 0.006f, LastStrip = 0.945f;
+
     // An emblem alone on its page: its middle no further from the page's than this share of its width, at least this large.
     private const float Middle = 0.1f, LargeMark = 0.08f;
 
-    /// <summary>The kind of the mark <paramref name="look"/> on a page <paramref name="width"/> by <paramref name="height"/>.</summary>
-    public static string Kind(in MarkLook look, float width, float height, ShapeSettings settings)
+    /// <summary>
+    /// The kind of the mark <paramref name="look"/> on a page <paramref name="width"/> by <paramref name="height"/>;
+    /// <paramref name="hand"/> says whether it may be a hand's writing (on an image that is told before: <see cref="ShapeHands"/>).
+    /// </summary>
+    public static string Kind(in MarkLook look, float width, float height, ShapeSettings settings, bool hand = true)
     {
         float size = Math.Max(look.Width, look.Height) / width, aspect = look.Width / Math.Max(look.Height, 1e-3f), top = look.Y / height, middle = (look.Y + look.Height / 2) / height;
         if (!settings.Likely || size < settings.MarkLeast || size > settings.MarkMost)
@@ -81,19 +122,29 @@ internal static class ShapeMarks
             return ShapeKinds.Picture;
         }
 
+        if (look.X <= AtEdge * width || look.Y <= AtEdge * width || look.X + look.Width >= (1 - AtEdge) * width || look.Y + look.Height >= height - AtEdge * width)
+        {
+            return ShapeKinds.Picture;                                           // what runs to the page's edge is its decoration
+        }
+
         bool below = top >= settings.Foot;
-        if (below && !look.Rim && look.Ink.Darkness >= Written && IsHand(look, aspect))
+        if (hand && below && !look.Rim && look.Ink.Darkness >= Written && IsHand(look, aspect))
         {
             return ShapeKinds.Signature;
         }
 
-        if (below && aspect >= NarrowestMark && aspect <= WidestStamp && !look.InText
-            && (look.Rim || (look.OverText || Math.Abs(look.Turn) >= Turned) && look.Density <= 0.6f))
+        // A stamp is pressed on in one ink: it has a rim, or, where its ink has a colour, it lies over text or turned, or is of
+        // many pieces (words round or under a drawing).
+        if (below && aspect >= NarrowestStamp && aspect <= WidestStamp && size >= SmallestStamp && !look.InText && look.Density <= DensestStamp)
         {
-            return ShapeKinds.Stamp;
+            bool one = look.OneHue >= OneInk, inked = one && IsInked(look.Ink);
+            if (look.Rim && one || inked && (look.OverText || Math.Abs(look.Turn) >= Turned || look.Pieces >= StampPieces && look.Tallest >= DrawnPiece && size >= WordyStamp && look.Density <= SparseStamp && top <= LastStrip))
+            {
+                return ShapeKinds.Stamp;
+            }
         }
 
-        if (aspect >= NarrowestMark && aspect <= WidestMark && !look.InText)
+        if (aspect >= NarrowestMark && aspect <= WidestMark && !look.InText && Math.Min(look.Width, look.Height) >= SmallestEmblem * width)
         {
             if (middle <= settings.Head && !look.OverText)
             {
@@ -112,9 +163,10 @@ internal static class ShapeMarks
     /// <summary>
     /// The likely kind of a ring, a frame or another closed shape that stands alone with words in it, or null when it is just
     /// that shape: an emblem when it is round (or its corners are) and stands at the page's head clear of the text; a stamp
-    /// when it lies below, over the text or with its words turned.
+    /// when it lies below, over the text or with its words turned, or is a ring in an ink the page is not printed in
+    /// (<paramref name="ownInk"/>).
     /// </summary>
-    public static string? Alone(FoundShape shape, bool words, float turn, bool overText, float width, float height, ShapeSettings settings)
+    public static string? Alone(FoundShape shape, bool words, float turn, bool overText, bool ownInk, float width, float height, ShapeSettings settings)
     {
         float size = Math.Max(shape.Width, shape.Height) / width, aspect = shape.Width / Math.Max(shape.Height, 1e-3f);
         if (!settings.Likely || !words || size < settings.MarkLeast || size > settings.MarkMost || aspect < NarrowestMark || aspect > WidestStamp)
@@ -128,15 +180,34 @@ internal static class ShapeMarks
             return round && !overText && size <= SmallMark ? ShapeKinds.Emblem : null;
         }
 
-        return shape.Y >= settings.Foot * height && (overText || Math.Max(Math.Abs(turn), Math.Abs(shape.Turn)) >= Turned) ? ShapeKinds.Stamp : null;
+        return shape.Y >= settings.Foot * height && (overText || ownInk && size >= WordyStamp && (shape.Kind is ShapeKinds.Circle or ShapeKinds.Ellipse) || Math.Max(Math.Abs(turn), Math.Abs(shape.Turn)) >= Turned) ? ShapeKinds.Stamp : null;
     }
 
-    private static bool IsHand(in MarkLook look, float aspect) =>
-        look.Stroke > 0 && look.Stroke <= ThinStroke * Math.Min(look.Width, look.Height) && look.Density <= SparseInk && look.Reach >= LongStroke && aspect >= NarrowestHand && aspect <= WidestHand;
+    /// <summary>Whether ink has a colour, as a stamp's or a pen's has beside black print.</summary>
+    public static bool IsInked(ShapeColour ink) => ink.Named(0).Saturation >= Inked;
 
-    /// <summary>Takes out of <paramref name="shapes"/> the lines, rings and areas that are parts of a mark: those that lie in one.</summary>
+    /// <summary>
+    /// Whether a mark is drawn as a hand draws: thin strokes, little ink for its box, and either one long stroke, or, in one
+    /// ink of a colour, a few that are long together.
+    /// </summary>
+    public static bool IsHand(in MarkLook look) => IsHand(look, look.Width / Math.Max(look.Height, 1e-3f));
+
+    private static bool IsHand(in MarkLook look, float aspect)
+    {
+        if (look.Stroke <= 0 || look.Stroke > ThinStroke * Math.Min(look.Width, look.Height) || look.InText || aspect > WidestHand)
+        {
+            return false;
+        }
+
+        return look.Density <= SparseInk && look.Reach >= LongStroke && aspect >= NarrowestHand
+               || look.OneHue >= OneInk && IsInked(look.Ink) && look.Pieces <= HandPieces && look.Way >= LongWay && look.Density <= InkedHand && aspect >= NarrowestInked;
+    }
+
+    /// <summary>Takes out of <paramref name="shapes"/> the lines, rings and areas that are parts of a mark: those that lie in one; and a small mark in a stamp, which is a part of it.</summary>
     public static void Clear(List<FoundShape> shapes)
     {
+        var stamps = shapes.FindAll(s => s.Kind == ShapeKinds.Stamp);
+        shapes.RemoveAll(s => s.Kind is ShapeKinds.Signature or ShapeKinds.Emblem or ShapeKinds.Stamp && stamps.Exists(m => m != s && s.Width * s.Height < InStamp * m.Width * m.Height && Holds(m, s)));
         var marks = shapes.FindAll(s => s.Kind is ShapeKinds.Emblem or ShapeKinds.Stamp or ShapeKinds.Signature || s is { Kind: ShapeKinds.Picture, Certainty: ShapeCertainty.Seen });
         shapes.RemoveAll(s => s.Kind is ShapeKinds.Line or ShapeKinds.Underline or ShapeKinds.Box or ShapeKinds.Grid or ShapeKinds.Circle or ShapeKinds.Ellipse or ShapeKinds.Polygon
                               or ShapeKinds.Curve or ShapeKinds.Fill or ShapeKinds.Picture && marks.Exists(m => m != s && m.Width * m.Height >= s.Width * s.Height && Holds(m, s)));
@@ -163,7 +234,8 @@ internal static class ShapeMarks
         var grey = new byte[w * h];
         var pixels = new ShapePixelReader(image);
         var masked = mask is null ? null : new ShapePixelReader(mask);
-        float red = 0, green = 0, blue = 0, ink = 0;
+        var mix = new ShapeInkMix();
+        bool inked = false;
         for (int row = 0; row < h; row++)
         {
             for (int column = 0; column < w; column++)
@@ -179,7 +251,8 @@ internal static class ShapeMarks
                 grey[row * w + column] = (byte)Math.Clamp((int)((1 - dark) * 255 + 0.5f), 0, 255);
                 if (dark > 0.15f)
                 {
-                    (red, green, blue, ink) = (red + colour.Red * dark, green + colour.Green * dark, blue + colour.Blue * dark, ink + dark);
+                    mix.Add(colour, dark);
+                    inked = true;
                 }
             }
         }
@@ -202,7 +275,7 @@ internal static class ShapeMarks
         float scale = width / w;
         return look with
         {
-            X = x + all.Left * width / w, Y = y + all.Top * height / h, Width = all.Width * width / w, Height = all.Height * height / h, Stroke = look.Stroke * scale, Ink = ink > 0 ? new ShapeColour(red / ink, green / ink, blue / ink) : ShapeColour.White,
+            X = x + all.Left * width / w, Y = y + all.Top * height / h, Width = all.Width * width / w, Height = all.Height * height / h, Stroke = look.Stroke * scale, Ink = inked ? mix.Colour : ShapeColour.White, OneHue = mix.OneHue,
         };
     }
 
@@ -213,13 +286,15 @@ internal static class ShapeMarks
     public static MarkLook Of(InkParts parts, HashSet<int>? own, InkParts.Part box)
     {
         long ink = 0, longest = 0, large = 0;
-        int widest = -1, side = Math.Max(box.Width, box.Height);
+        int widest = -1, side = Math.Max(box.Width, box.Height), pieces = 0, tallest = 0;
         var all = parts.Parts;
         for (int i = 0; i < all.Length; i++)
         {
             if (own is null || own.Contains(i))
             {
                 ink += all[i].Ink;
+                tallest = Math.Max(tallest, all[i].Height);
+                pieces += Math.Max(all[i].Width, all[i].Height) >= 0.02f * side ? 1 : 0;
                 long diagonal = Math.Max(all[i].Width, all[i].Height);
                 large += diagonal >= LargePart * side ? all[i].Ink : 0;
                 if (diagonal > longest)
@@ -229,7 +304,7 @@ internal static class ShapeMarks
             }
         }
 
-        var look = new MarkLook(box.Left, box.Top, box.Width, box.Height) { Density = (float)ink / Math.Max(1, (long)box.Width * box.Height) };
+        var look = new MarkLook(box.Left, box.Top, box.Width, box.Height) { Density = (float)ink / Math.Max(1, (long)box.Width * box.Height), Pieces = pieces, Tallest = (float)tallest / Math.Max(1, box.Height) };
         if (widest < 0)
         {
             return look;
@@ -240,7 +315,7 @@ internal static class ShapeMarks
         float stroke = Thickness(parts, widest);
         return look with
         {
-            Stroke = stroke, Reach = large >= MostlyLarge * ink ? large / Math.Max(stroke, 1) / Math.Max(1, side) : 0, Rim = Surrounds(parts, widest, own, box),
+            Stroke = stroke, Way = ink / Math.Max(stroke, 1) / Math.Max(1, side), Reach = large >= MostlyLarge * ink ? large / Math.Max(stroke, 1) / Math.Max(1, side) : 0, Rim = Surrounds(parts, widest, own, box),
         };
     }
 

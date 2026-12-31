@@ -59,6 +59,31 @@ internal readonly record struct ShapeColour(float Red, float Green, float Blue)
     public (string Hue, double Saturation) Named(float grey) => FontsMeasure.ColourOf(DocumentColour.Rgb(Math.Clamp(Red, 0, 1), Math.Clamp(Green, 0, 1), Math.Clamp(Blue, 0, 1)), grey);
 }
 
+/// <summary>Ink added up: its mean colour, and whether it is of one hue.</summary>
+internal struct ShapeInkMix
+{
+    private double _red, _green, _blue, _all, _strength;
+
+    public void Add(ShapeColour colour, double weight)
+    {
+        (_red, _green, _blue, _all) = (_red + colour.Red * weight, _green + colour.Green * weight, _blue + colour.Blue * weight, _all + weight);
+        _strength += Strength(colour.Red, colour.Green, colour.Blue) * weight;
+    }
+
+    /// <summary>The mean colour; black for no ink.</summary>
+    public readonly ShapeColour Colour => _all > 0 ? new ShapeColour((float)(_red / _all), (float)(_green / _all), (float)(_blue / _all)) : new ShapeColour(0, 0, 0);
+
+    /// <summary>How far its colours are of one hue: 1 all of them (or ink of no colour), less the more they lie apart.</summary>
+    public readonly float OneHue => _strength > 0.08 * _all ? (float)(Strength(_red, _green, _blue) / _strength) : 1;
+
+    // How far a colour is from grey.
+    private static double Strength(double red, double green, double blue)
+    {
+        double grey = (red + green + blue) / 3;
+        return Math.Sqrt((red - grey) * (red - grey) + (green - grey) * (green - grey) + (blue - grey) * (blue - grey));
+    }
+}
+
 /// <summary>How sure a shape's kind is.</summary>
 internal enum ShapeCertainty : byte
 {
@@ -284,6 +309,12 @@ internal sealed class PageShapes(float width, float height, IReadOnlyList<FoundS
         float near = SameWithin * width;
         seen.RemoveAll(s => own.Exists(o =>
         {
+            // A watermark is what the page's shapes and text stand on: it is none of them.
+            if (o.Kind == ShapeKinds.Watermark && s.Kind is not (ShapeKinds.Watermark or ShapeKinds.Picture or ShapeKinds.Fill))
+            {
+                return false;
+            }
+
             // Both a little larger, so that lines have an area too.
             FoundShape a = Larger(s, near), b = Larger(o, near);
             float ratio = a.Width * a.Height / (b.Width * b.Height);

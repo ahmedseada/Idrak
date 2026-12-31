@@ -39,6 +39,9 @@ internal sealed class ShapeDrawn
     // the box's smaller side.
     private const float ToAndFro = 1.8f, Thin = 0.1f;
 
+    // A page is printed in an ink from this many letters of it on.
+    private const int PrintedLetters = 40;
+
     // How tall a page's letters are is told from this many words, or small drawings, on.
     private const int FewestWords = 8;
 
@@ -63,6 +66,7 @@ internal sealed class ShapeDrawn
     private readonly List<WordSpan> _words;
     private readonly List<(DocumentBox Box, int Turn)> _texts = [];
     private MeasuredPage? _measured;
+    private bool _black;                                                         // whether the page is printed in black, or grey
     private float _letters;                                                      // how tall the letters are on the page an annotation lies on
 
     private ShapeDrawn(DocumentPage page, float width, float height, ShapeSettings settings)
@@ -71,6 +75,7 @@ internal sealed class ShapeDrawn
         _clips = new DocumentBox?[page.Clips.Count];
         _lines = new ShapeLines(width, height, settings, ShapeCertainty.Drawn);
         _words = Words(page);
+        _black = page.Runs.Sum(r => ShapeMarks.IsInked(Of(r.Colour)) ? 0 : r.Text.Length) > PrintedLetters;
         foreach (var run in page.Runs)
         {
             if (!run.Box.IsEmpty && DocumentPagePixels.IsPainted(run, page))
@@ -539,7 +544,7 @@ internal sealed class ShapeDrawn
             return;                                                              // the page's own ground
         }
 
-        _parts.Add(new Part(box.X, box.Y, box.Right, box.Bottom, 0, 0, 0, ShapeColour.White, new FoundShape(ShapeKinds.Picture, ShapeCertainty.Drawn, box.X, box.Y, box.Width, box.Height) { Turn = turn }, image));
+        _parts.Add(new Part(box.X, box.Y, box.Right, box.Bottom, 0, 0, 0, ShapeColour.White, new FoundShape(ShapeKinds.Picture, ShapeCertainty.Drawn, box.X, box.Y, box.Width, box.Height) { Turn = turn }, image) { Hand = box.Y >= _settings.Foot * _height && ShapeMarks.IsHand(Pictured(image, new MarkLook(box.X, box.Y, box.Width, box.Height) { Turn = turn })) });
     }
 
     // How large a run of text is set: its glyphs' height as they are drawn.
@@ -621,21 +626,11 @@ internal sealed class ShapeDrawn
         return sizes.Count == 0 ? 10 : sizes.OrderByDescending(s => s.Value).ThenBy(s => s.Key).First().Key;
     }
 
-    // What an annotation shows: a stamp is one, whatever it looks like; ink and drawings are read as the page's own are.
+    // What an annotation shows is read as the page's own drawing is, a stamp's too: under that name documents hold whatever was
+    // put on the page later, a picture, a line of text, a letterhead.
     private void Annotation(DocumentAnnotation annotation, DocumentPage look)
     {
-        if (annotation.Kind == DocumentAnnotationKinds.Stamp)
-        {
-            var box = Cut(new DocumentBox(0, 0, _width, _height), annotation.Box);
-            if (Math.Max(box.Width, box.Height) >= _least)
-            {
-                _found.Add(new FoundShape(ShapeKinds.Stamp, ShapeCertainty.Drawn, box.X, box.Y, box.Width, box.Height));
-            }
-
-            return;
-        }
-
-        var drawn = new ShapeDrawn(look, _width, _height, _settings) { _letters = _words.Count >= FewestWords ? Body() : 0 };
+        var drawn = new ShapeDrawn(look, _width, _height, _settings) { _letters = _words.Count >= FewestWords ? Body() : 0, _black = _black };
         drawn.Read();
         _found.AddRange(drawn.Shapes());
     }
@@ -737,7 +732,8 @@ internal sealed class ShapeDrawn
     private bool Together(in Part a, in Part b)
     {
         float most = _settings.MarkMost * _width;
-        return !(IsFrame(a) || IsFrame(b)) && (a.Hand == b.Hand || Math.Min(a.Y, b.Y) < _settings.Foot * _height);
+        // A picture of a hand's writing is one, whatever lies beside it.
+        return !(a.Hand && a.Image is not null || b.Hand && b.Image is not null) && !(IsFrame(a) || IsFrame(b)) && (a.Hand == b.Hand || Math.Min(a.Y, b.Y) < _settings.Foot * _height);
 
         bool IsFrame(in Part part) => part.Shape is { Kind: not ShapeKinds.Picture } && (part.Width > most || part.Height > most);
     }
@@ -753,7 +749,7 @@ internal sealed class ShapeDrawn
         bool words = Within(x0, y0, x1, y1, out bool overText, out bool inText, out int leans);
         if (parts.Count == 1 && parts[0].Shape is { Kind: not ShapeKinds.Picture } own)
         {
-            string? likely = own.Filled == "no" ? ShapeMarks.Alone(own, words, leans, overText, _width, _height, _settings) : null;
+            string? likely = own.Filled == "no" ? ShapeMarks.Alone(own, words, leans, overText, _black && own.Ink is { } line && ShapeMarks.IsInked(line), _width, _height, _settings) : null;
             _found.Add(likely is null ? own : own with { Kind = likely, Certainty = ShapeCertainty.Likely, Corner = 0, Sides = null, Turn = own.Turn != 0 ? own.Turn : leans });
             return;
         }
@@ -764,10 +760,11 @@ internal sealed class ShapeDrawn
             return;
         }
 
-        float ink = Math.Min(parts.Sum(p => p.Ink), width * height), weight = Math.Max(1e-3f, parts.Sum(p => p.Ink)), red = 0, green = 0, blue = 0;
+        float ink = Math.Min(parts.Sum(p => p.Ink), width * height);
+        var mix = new ShapeInkMix();
         foreach (var part in parts)
         {
-            (red, green, blue) = (red + part.Colour.Red * part.Ink / weight, green + part.Colour.Green * part.Ink / weight, blue + part.Colour.Blue * part.Ink / weight);
+            mix.Add(part.Colour, Math.Max(1e-3f, part.Ink));
         }
 
         var longest = parts.MaxBy(p => p.Length);
@@ -776,11 +773,13 @@ internal sealed class ShapeDrawn
         float stroke = longest.Stroke > 0 ? longest.Stroke : 2 * longest.Ink / Math.Max(1e-3f, longest.Length), way = longest.Stroke > 0 ? longest.Length : longest.Length / 2;
         var look = new MarkLook(x0, y0, width, height)
         {
-            Density = ink / (width * height), Stroke = stroke, Reach = way / Math.Max(width, height), Ink = new ShapeColour(red, green, blue),
+            Density = ink / (width * height), Stroke = stroke, Reach = way / Math.Max(width, height), Ink = mix.Colour, OneHue = mix.OneHue, Pieces = parts.Count, Tallest = parts.Max(p => p.Height) / Math.Max(1e-3f, height),
             Rim = rim.Rim && rim.Width >= 0.85f * width && rim.Height >= 0.85f * height && (parts.Count > 1 || words),
             Turn = rim.Shape is { Turn: not 0 } leaning ? leaning.Turn : leans, OverText = overText, InText = inText,
         };
-        if (parts.Count == 1 && parts[0].Image is { } image)
+        // A picture with something laid on it (a frame, a line) is that picture.
+        var whole = parts.Find(p => p.Image is not null && p.Width >= 0.85f * width && p.Height >= 0.85f * height);
+        if (whole.Image is { } image)
         {
             look = Pictured(image, look);
             if (Math.Max(look.Width, look.Height) < _least)

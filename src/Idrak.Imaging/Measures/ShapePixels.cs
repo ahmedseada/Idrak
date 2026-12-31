@@ -148,10 +148,44 @@ internal sealed class ShapePixels
         var kinds = ShapeInk.ByColour(_view, own);
 
         long inked = kinds.Sum(k => k.Boxes.Sum(b => (long)b.Ink));
+        float letter = Math.Max(4, _parts.LetterHeight);
+        bool black = kinds.Length > 1 && ShapeHands.IsPrinted(kinds[^1], letter, _height);
         foreach (var kind in kinds)
         {
+            bool ownInk = black && kind == kinds[0];
             bool rare = kinds.Length > 1 && kind == kinds[0] && kind.Boxes.Sum(b => (long)b.Ink) < RareInk * inked;
-            Marks(kind, kind.Rings(), marks, rare);
+            if (_settings.Likely)
+            {
+                // A hand's writing first, of a few strokes that are each no more than text by their size.
+                foreach (var (box, parts, look) in ShapeHands.Find(kind, _ink, kinds[^1], kinds.Length > 1 && kind == kinds[0], _view, p => Told(p)))
+                {
+                    var hand = new FoundShape(ShapeKinds.Signature, ShapeCertainty.Likely, look.X, look.Y, box.Width, box.Height) { Stroke = look.Stroke, Ink = look.Ink, Line = "solid" };
+                    if (!marks.Exists(m => m.Kind == ShapeKinds.Signature && m.Shared(hand) > 0.5f))
+                    {
+                        marks.Add(hand);
+                        parts.ForEach(i => kind.Used[i] = true);
+                    }
+                }
+            }
+
+            if (ownInk && _settings.Likely)
+            {
+                Stamps(kind, letter, marks);
+            }
+
+            Marks(kind, kind.Rings(), marks, rare, ownInk);
+        }
+
+        // A ring or a frame whose thin pale line falls apart in the coloured and the black ink is whole in all of it.
+        int told = _found.Count;
+        foreach (var (index, ring) in rings.OrderBy(r => r.Key))
+        {
+            var part = _ink.Boxes[index];
+            bool letters = part.Height < LargestLetter * letter && _ink.InRow(index);
+            if (!letters && !_found.Take(told).Concat(marks).Any(f => f.Shared(ring) > 0.8f && f.Width * f.Height > 0.5f * ring.Width * ring.Height && f.Width * f.Height < 2 * ring.Width * ring.Height && f.Kind != ShapeKinds.Watermark))
+            {
+                _found.Add(ring);
+            }
         }
 
         _found.AddRange(OneEach(marks));
@@ -501,7 +535,7 @@ internal sealed class ShapePixels
             var p = _ink.Boxes[i];
             int small = Math.Min(p.Width, p.Height), large = Math.Max(p.Width, p.Height);
             if (small > _settings.LineMost * _width && large >= _settings.Least * _width && (small > 1.3f * _parts.LetterHeight || large > 9 * _parts.LetterHeight) && p.Ink >= 0.93f * p.Width * p.Height
-                && !(p.Width >= 0.95f * _width && p.Height >= 0.95f * _height) && !(p.Height < LowFill * _width && InRow(_ink.Boxes, i)))
+                && !(p.Width >= 0.95f * _width && p.Height >= 0.95f * _height) && !(p.Height < LowFill * _width && _ink.InRow(i)))
             {
                 var (x0, y0) = _view.Upright(p.Left, p.Top);
                 fills.Add(new FilledArea(x0, y0, x0 + p.Width, y0 + p.Height, _ink.ColourOf([i])));
@@ -535,9 +569,36 @@ internal sealed class ShapePixels
         return marks;
     }
 
+    // The pieces of one stamp stand no further apart than this, in letters' heights; it has at least so many of them, one of
+    // them this share of its size (a drawing among its words).
+    private const float StampGap = 1.6f, StampDrawing = 0.3f, TallerThanWords = 2.4f;
+    private const int StampPieces = 8;
+
+    // Stamps in an ink the page is not printed in, whose pieces stand apart: words round a drawing, or under it, with no rim.
+    private void Stamps(ShapeInk ink, float letter, List<FoundShape> marks)
+    {
+        foreach (var own in ShapeHands.Groups(ink, letter, StampGap, StampGap, p => Told(p)))
+        {
+            var box = own.Select(i => ink.Boxes[i]).Aggregate((a, b) => Union(a, b));
+            float side = Math.Max(box.Width, box.Height);
+            if (own.Count < StampPieces || side < _settings.MarkLeast * _width || side > _settings.MarkMost * _width || !own.Exists(i => Math.Max(ink.Boxes[i].Width, ink.Boxes[i].Height) >= StampDrawing * side && ink.Boxes[i].Height >= TallerThanWords * letter))
+            {
+                continue;
+            }
+
+            var mix = ink.MixOf(own);
+            var (x, y) = _view.Upright(box.Left, box.Top);
+            var look = ShapeMarks.Of(ink.Parts, [.. own], box) with { X = x, Y = y, Ink = mix.Colour, OneHue = mix.OneHue };
+            if (ShapeMarks.Kind(look, _width, _height, _settings, hand: false) == ShapeKinds.Stamp)
+            {
+                Mark(ink, box, look.Rim, marks);
+            }
+        }
+    }
+
     // Ink of one kind that is no text, no line and no area: rings with something in them, and parts much taller than the
     // text, each with what stands right at it.
-    private void Marks(ShapeInk ink, Dictionary<int, FoundShape> rings, List<FoundShape> marks, bool rare)
+    private void Marks(ShapeInk ink, Dictionary<int, FoundShape> rings, List<FoundShape> marks, bool rare, bool ownInk)
     {
         float most = _settings.MarkMost * _width, least = _settings.MarkLeast * _width;
         int letter = Math.Max(4, _parts.LetterHeight);
@@ -546,7 +607,7 @@ internal sealed class ShapePixels
         // words make it a mark.
         foreach (var (index, ring) in rings.OrderByDescending(r => (long)parts[r.Key].Width * parts[r.Key].Height).ThenBy(r => r.Key))
         {
-            if (ink.Used[index] || Told(parts[index]) || parts[index].Height < LargestLetter * letter && InRow(parts, index))
+            if (ink.Used[index] || Told(parts[index]) || parts[index].Height < LargestLetter * letter && ink.InRow(index))
             {
                 continue;
             }
@@ -571,7 +632,7 @@ internal sealed class ShapePixels
             }
 
             var (words, over, _) = WordsAt(ring);
-            string? likely = ring.Filled == "no" ? ShapeMarks.Alone(ring, words, 0, over, _width, _height, _settings) : null;
+            string? likely = ring.Filled == "no" ? ShapeMarks.Alone(ring, words, 0, over, ownInk, _width, _height, _settings) : null;
             if (likely is not null)
             {
                 marks.Add(ring with { Kind = likely, Certainty = ShapeCertainty.Likely, Corner = 0, Sides = null });
@@ -587,7 +648,7 @@ internal sealed class ShapePixels
         {
             var p = parts[i];
             bool border = p.Left == 0 || p.Top == 0 || p.End == _width || p.Bottom == _height;
-            if (!ink.Used[i] && !border && Math.Max(p.Width, p.Height) <= most && p.Height >= (rare ? RareTaller : Taller) * letter && p.Width >= 0.8f * letter && !Told(p) && (p.Height >= LargestLetter * letter || !InRow(parts, i)))
+            if (!ink.Used[i] && !border && Math.Max(p.Width, p.Height) <= most && p.Height >= (rare ? RareTaller : Taller) * letter && p.Width >= 0.8f * letter && !Told(p) && (p.Height >= LargestLetter * letter || !ink.InRow(i)))
             {
                 seeds.Add(p);
             }
@@ -626,21 +687,6 @@ internal sealed class ShapePixels
 
     private static bool Inside(in InkParts.Part part, in InkParts.Part box, int slack) =>
         part.Left >= box.Left - slack && part.End <= box.End + slack && part.Top >= box.Top - slack && part.Bottom <= box.Bottom + slack;
-
-    // Whether a part is one of a row of letters: others about as tall stand beside it, on its left and its right or two on one side.
-    private static bool InRow(InkParts.Part[] parts, int index)
-    {
-        var part = parts[index];
-        int beside = 0;
-        for (int i = 0; i < parts.Length && beside < 2; i++)
-        {
-            var other = parts[i];
-            int gap = Math.Max(other.Left - part.End, part.Left - other.End), shared = Math.Min(part.Bottom, other.Bottom) - Math.Max(part.Top, other.Top);
-            beside += i != index && 2 * other.Height >= part.Height && other.Height <= 2 * part.Height && gap >= -part.Width / 4 && gap <= 0.9f * part.Height && 2 * shared >= Math.Min(part.Height, other.Height) ? 1 : 0;
-        }
-
-        return beside >= 2;
-    }
 
     // Whether a part is told already: the lines of a box or a grid, a line, or something on a fill or a picture.
     private bool Told(in InkParts.Part part)
@@ -698,8 +744,14 @@ internal sealed class ShapePixels
         var (x, y) = _view.Upright(box.Left, box.Top);
         var place = new FoundShape(ShapeKinds.Picture, ShapeCertainty.Seen, x, y, box.Width, box.Height);
         var (_, over, inLine) = WordsAt(place);
-        look = look with { X = x, Y = y, Rim = look.Rim || rim, Ink = ink.ColourOf(own), OverText = over, InText = inLine };
-        string kind = ShapeMarks.Kind(look, _width, _height, _settings);
+        var mix = ink.MixOf(own);
+        look = look with { X = x, Y = y, Rim = look.Rim || rim, Ink = mix.Colour, OneHue = mix.OneHue, OverText = over, InText = inLine };
+        string kind = ShapeMarks.Kind(look, _width, _height, _settings, hand: false);
+        if (kind == ShapeKinds.Stamp && ShapeHands.LightShare(_view.Ground, box) < 0.35f)
+        {
+            kind = ShapeKinds.Picture;                                           // a part of a photograph
+        }
+
         if (_settings.Likely && !rim && !look.Rim && kind is ShapeKinds.Signature or ShapeKinds.Stamp or ShapeKinds.Picture && y >= _settings.Foot * _height && ShapeRims.Find(ink.Parts, own, box) is { } round)
         {
             // A stamp with a hand's strokes over it, in one ink: the rim is the stamp's, what goes on past it the hand's.
