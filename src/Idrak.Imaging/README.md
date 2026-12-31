@@ -141,8 +141,14 @@ ImageEncoders.Save("out/hand-whole.png", FontProof.Draw(made));            // lo
   script's; from the weight the font says it has when there is nothing to read.
 - **Settings:** `FontCompletionOptions.Settings`, or `IDRAK_FONT_COMPLETION` (`pen=1.1,ends=round`). The same font,
   characters and settings make the same bytes on any number of threads.
-- **Elsewhere:** `SyntheticPageOptions.Completion` completes the fonts pages are drawn with, and the font maker's
-  `complete` option what a sheet lacks; both are off unless set. Another completer registers in `FontCompleters` and is
+- **Text set with fonts** (`TextLayout`, `DocumentTextSetters`, a PDF form's fields, `PageLayouts`): a letter any of the
+  fonts given has comes first; one none has is made to look like the font with the most of the text (the first of
+  equals), and only those the text needs (`FontCompleters.ForText`). Text that lacks nothing is set as before, and no
+  completer is asked. What was made is said (`TextBlock.Made`, `RenderedPage.Made`, `IDocumentEditor.Issues`,
+  `IDocumentBuilder.Issues`), and so is a font its licence keeps as it is. `FontCompletion` "off" on their options, or
+  `IDRAK_FONT_COMPLETION=off`, makes none.
+- **Elsewhere:** `SyntheticPageOptions.Completion` completes the fonts of training pages with whole sets before the first
+  page, and the font maker's `complete` option what a sheet lacks; both are off unless set. Another completer registers in `FontCompleters` and is
   checked by `Conformance.CheckFontCompleter`.
 
 ## What pages are like

@@ -8,7 +8,7 @@ using System.Text;
 namespace Idrak.Abstraction.Data;
 
 /// <summary>How <see cref="IDocumentTextSetter.Set"/> sets text: in which faces, at what size, how wide a line may be, in which direction.</summary>
-/// <param name="Faces">The faces: the first one's glyphs, and for characters it lacks, the first of the others that has them.</param>
+/// <param name="Faces">The faces: the first one's glyphs, and for characters it lacks, the first of the others that has them; one none has is made to look like them (<see cref="FontCompleters.ForText"/>).</param>
 /// <param name="Size">The size, in points (an em).</param>
 public sealed record DocumentTextSetting(IReadOnlyList<IFontFace> Faces, float Size)
 {
@@ -24,6 +24,12 @@ public sealed record DocumentTextSetting(IReadOnlyList<IFontFace> Faces, float S
         get => _width;
         init => _width = value > 0f ? value : throw new ArgumentOutOfRangeException(nameof(Width), value, "A line's width is above 0 (infinity for no limit).");
     }
+
+    /// <summary>What makes a character none of the faces has: a <see cref="FontCompleters"/> name (null: <see cref="FontCompleters.Matched"/>).</summary>
+    public string? FontCompleter { get; init; }
+
+    /// <summary>That completer's settings, or <see cref="FontCompletionOptions.Off"/> for no character made (null: the variable <see cref="FontCompletionOptions.SettingsVariable"/>'s).</summary>
+    public string? FontCompletion { get; init; }
 
     /// <summary>The paragraphs' direction: right to left (true), left to right (false), or each one's own by its first strong character (null, Unicode's rule).</summary>
     public bool? RightToLeft { get; init; }

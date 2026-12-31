@@ -236,8 +236,9 @@ public sealed record SyntheticPageOptions
 
     /// <summary>
     /// The characters the style's fonts are completed with before the first page, where they lack them
-    /// (<see cref="FontCompleters"/>), so that a font without digits or marks can set every record; null, the default: the
-    /// fonts as they are.
+    /// (<see cref="FontCompleters"/>), so that a font without digits or marks can set every record; null, the default: as
+    /// each page needs them, the characters of its text no font has made to look like its font
+    /// (<see cref="PageStyle.FontCompletion"/>; "off" leaves such a record out).
     /// </summary>
     public FontCompletionOptions? Completion { get; init; }
 
@@ -393,6 +394,12 @@ public sealed record SyntheticPage(ImageData Image, string Text, string Answer, 
     /// <summary>The shape profile drawn for it ("none", "grid", ..., or a profile's text), given to its layout as the <c>shapes</c> option.</summary>
     public string Shapes { get; init; } = "none";
 
+    /// <summary>The characters no font has, whose shapes were made for the page (<see cref="RenderedPage.Made"/>), ascending.</summary>
+    public IReadOnlyList<int> Made { get; init; } = [];
+
+    /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
+    public IReadOnlyList<string> Refused { get; init; } = [];
+
     // The page as drawn, as vectors (documents only), and the box of it the image shows (the cut's, or the whole page).
     internal IPageVectors? Vectors { get; init; }
 
@@ -441,7 +448,14 @@ public sealed record SyntheticPagesProgress(int Pages, int Total, int Skipped, T
 /// <param name="Images">The images' folder or zip.</param>
 /// <param name="Manifest">How each page was made (.jsonl).</param>
 /// <param name="Elapsed">The time it took.</param>
-public sealed record SyntheticPagesResult(int Records, int Pages, IReadOnlyList<string> Skips, string Data, string Images, string Manifest, TimeSpan Elapsed);
+public sealed record SyntheticPagesResult(int Records, int Pages, IReadOnlyList<string> Skips, string Data, string Images, string Manifest, TimeSpan Elapsed)
+{
+    /// <summary>The characters no font has, whose shapes were made, ascending, each with the pages it was made for.</summary>
+    public IReadOnlyDictionary<int, int> Made { get; init; } = new Dictionary<int, int>();
+
+    /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
+    public IReadOnlyList<string> Refused { get; init; } = [];
+}
 
 /// <summary>
 /// Tuning data from text: each record's answer text drawn as pages (a layout from <see cref="PageLayouts"/>,
@@ -746,6 +760,8 @@ public static class SyntheticPages
         var skips = new List<string>();
         int skipped = 0, pages = 0, records = 0;
         string? firstSkip = null;
+        var madeOn = new SortedDictionary<int, int>();                         // the characters made for want of a font, with their pages
+        var refused = new SortedSet<string>(StringComparer.Ordinal);
         // "\n" between records on every machine, so the same inputs give the same bytes everywhere (rule 70).
         using var dataWriter = new StreamWriter(data, append: false, new UTF8Encoding(false)) { NewLine = "\n" };
         using var manifestWriter = new StreamWriter(manifest, append: false, new UTF8Encoding(false)) { NewLine = "\n" };
@@ -784,6 +800,18 @@ public static class SyntheticPages
                         try
                         {
                             var page = Draw(SyntheticAnswer.Parse(record.Answer, options.FullTextKey, record.Where), options, index, variant, record.Where);
+                            if (page.Made.Count + page.Refused.Count > 0)
+                            {
+                                lock (madeOn)
+                                {
+                                    refused.UnionWith(page.Refused);
+                                    foreach (int c in page.Made)
+                                    {
+                                        madeOn[c] = madeOn.GetValueOrDefault(c) + 1;
+                                    }
+                                }
+                            }
+
                             if (documentFiles is not null)
                             {
                                 // Written in order below, where its document and its place in it are known; held as 8-bit planes till then.
@@ -854,7 +882,7 @@ public static class SyntheticPages
             throw new InvalidDataException($"No page could be made from {input}: every record was left out ({skipped}); the first: {firstSkip}");
         }
 
-        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed);
+        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed) { Made = madeOn, Refused = [.. refused] };
 
         // A chunk's pages written in order: each image (or document page) with its record and manifest line; a record whose
         // page could not be made left out once, with why.
@@ -937,6 +965,11 @@ public static class SyntheticPages
         about["width"] = page.Image.Width;
         about["height"] = page.Image.Height;
         about["channels"] = page.Image.Channels;
+        if (page.Made.Count > 0)
+        {
+            about["made"] = new JsonArray([.. page.Made.Select(c => (JsonNode)$"U+{c:X4}")]);
+        }
+
         return about;
     }
 
@@ -1048,7 +1081,7 @@ public static class SyntheticPages
         };
 
         var style = options.Style;
-        var fonts = FontsFor(style.Fonts, content.ReadingOrder(), where);
+        var fonts = FontsFor(style, content.ReadingOrder(), where);
         // The shapes from a seed of their own, so the page's other draws stay as they were.
         string shapes = options.Shapes[new Random(PageSeed(seed, ShapesDraw, 0)).Next(options.Shapes.Count)];
         var pageOptions = new Dictionary<string, string>(style.Options, StringComparer.OrdinalIgnoreCase) { ["shapes"] = shapes };
@@ -1082,7 +1115,7 @@ public static class SyntheticPages
         string label = options.Style.Label == PageLabel.Source ? Unvaried(rendered.Text, body, source) : rendered.Text;
         return new SyntheticPage(image, label, answer.With(label), seed, layoutName, steps.ToString(), description, look ? scanName : "none")
         {
-            Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown,
+            Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Made = rendered.Made, Refused = rendered.Refused,
         };
     }
 
@@ -1235,9 +1268,11 @@ public static class SyntheticPages
         return sb.ToString();
     }
 
-    // The fonts that have every character the page draws; else those that, with the other fonts behind them, do.
-    private static IReadOnlyList<IFontFace> FontsFor(IReadOnlyList<IFontFace> fonts, string text, string where)
+    // The fonts that have every character the page draws (but those no font has, made as it is drawn); else those that, with
+    // the other fonts behind them, do.
+    private static IReadOnlyList<IFontFace> FontsFor(PageStyle style, string text, string where)
     {
+        var fonts = style.Fonts;
         var needed = new HashSet<int>();
         foreach (var rune in text.EnumerateRunes())
         {
@@ -1256,12 +1291,20 @@ public static class SyntheticPages
         }
 
         int missing = needed.FirstOrDefault(cp => fonts.All(f => f.Glyph(cp) == 0), -1);
-        if (missing >= 0)
+        if (missing < 0)
         {
-            throw new InvalidDataException($"{where}: no font has U+{missing:X4} ({char.ConvertFromUtf32(missing)}); add a font that has it.");
+            return fonts;
         }
 
-        return fonts;
+        var given = FontCompleters.ForText([.. fonts, .. style.Fallbacks], text, style.FontCompleter, style.FontCompletion);
+        missing = needed.FirstOrDefault(given.Left.Contains, -1);
+        if (missing >= 0)
+        {
+            throw new InvalidDataException($"{where}: no font has U+{missing:X4} ({char.ConvertFromUtf32(missing)}); add a font that has it.{(given.Refused.Count > 0 ? " " + string.Join(" ", given.Refused) : "")}");
+        }
+
+        whole = [.. fonts.Where(f => needed.All(cp => f.Glyph(cp) != 0 || given.Made.Contains(cp)))];
+        return whole.Count > 0 ? whole : fonts;
     }
 }
 

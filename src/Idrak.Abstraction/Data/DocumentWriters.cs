@@ -272,6 +272,9 @@ public interface IDocumentBuilder : IDisposable
     /// <summary>The pages added so far.</summary>
     int PageCount { get; }
 
+    /// <summary>What whoever reads the document should know of how it was written so far (characters made for a field's text that no font has); empty for nothing.</summary>
+    IReadOnlyList<DocumentIssue> Issues => [];
+
     /// <summary>Adds a page of <paramref name="width"/> x <paramref name="height"/> points (the page before it is written now).</summary>
     IDocumentPageBuilder AddPage(float width, float height);
 
@@ -322,6 +325,9 @@ public interface IDocumentEditor : IDisposable
 
     /// <summary>The number of pages, with the changes so far.</summary>
     int PageCount { get; }
+
+    /// <summary>What whoever reads the document should know of the changes so far (characters made for a field's text that no font has); empty for nothing.</summary>
+    IReadOnlyList<DocumentIssue> Issues => [];
 
     /// <summary>Replaces what the document says about itself.</summary>
     void SetInfo(DocumentInfo info);
@@ -538,6 +544,8 @@ public static class DocumentWriters
 
         public int PageCount => inner.PageCount;
 
+        public IReadOnlyList<DocumentIssue> Issues => inner.Issues;
+
         public IDocumentPageBuilder AddPage(float width, float height) => inner.AddPage(width, height);
 
         public IDocumentPageBuilder CopyPage(IDocument from, int index) => inner.CopyPage(from, index);
@@ -673,6 +681,8 @@ public static class DocumentWriters
         }
 
         public int PageCount => library.PageCount;
+
+        public IReadOnlyList<DocumentIssue> Issues => library.Issues;
 
         public IDocumentPageBuilder AddPage(float width, float height)
         {

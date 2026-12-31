@@ -78,6 +78,8 @@ internal sealed partial class PdfEditor : IDocumentEditor
 
     public int PageCount => _pages.Count;
 
+    public IReadOnlyList<DocumentIssue> Issues => _forms?.Issues ?? [];
+
     public void SetInfo(DocumentInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);

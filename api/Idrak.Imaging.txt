@@ -62,6 +62,7 @@ public sealed class Idrak.Imaging.GlyphSheet
   public GlyphSheet(Idrak.Abstraction.Data.CharacterList characters, Idrak.Imaging.GlyphSheetOptions? options = null)
   public Idrak.Abstraction.Data.CharacterList Characters { get; }
   public Idrak.Abstraction.Data.ImageData Draw(int page, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts, float dpi = 300f)
+  public Idrak.Abstraction.Data.TextFonts MadeLabels(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts)
   public Idrak.Imaging.GlyphSheetLayout Layout { get; }
   public Idrak.Imaging.GlyphSheetMark Mark(int page)
   public Idrak.Imaging.GlyphSheetOptions Options { get; }
@@ -137,6 +138,8 @@ public sealed record Idrak.Imaging.GlyphSheetOptions : System.IEquatable<Idrak.I
   public static System.Collections.Generic.IReadOnlySet<string> Keys { get; }
   public string Note { get; init; }
   public string Title { get; init; }
+  public string? FontCompleter { get; init; }
+  public string? FontCompletion { get; init; }
 
 public sealed class Idrak.Imaging.ImageFolderSource : Idrak.Abstraction.Data.ISampleSource
   public ImageFolderSource(System.Collections.Generic.IReadOnlyList<(string, int)> files, System.Collections.Generic.IReadOnlyList<string> classes, int channels, int height, int width)
@@ -408,6 +411,8 @@ public enum Idrak.Imaging.TextAlignment : int
 
 public sealed class Idrak.Imaging.TextBlock
   [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public TextBlock()
+  public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public required Idrak.Imaging.TextStyle Style { get; init; }
   public required System.Collections.Generic.IReadOnlyList<Idrak.Imaging.TextLine> Lines { get; init; }
   public required float Height { get; init; }
@@ -441,6 +446,8 @@ public sealed record Idrak.Imaging.TextStyle : System.IEquatable<Idrak.Imaging.T
   public float Scale(Idrak.Abstraction.Data.IFontFace font)
   public float Size { get; init; }
   public int Seed { get; init; }
+  public string? FontCompleter { get; init; }
+  public string? FontCompletion { get; init; }
   public string? Language { get; init; }
 
 public sealed class Idrak.Imaging.TrueTypeWriter : Idrak.Abstraction.Data.IFontWriter

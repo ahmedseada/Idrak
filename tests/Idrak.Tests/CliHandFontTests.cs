@@ -45,9 +45,10 @@ internal abstract partial class DesktopTests
         var first = ImageCodecs.Decode(Path.Combine(folder, "sheet-1.png"));
         Check(first is { Width: 850, Height: 1100 }, $"a Letter page of {first.Width} x {first.Height} at 100 dots an inch");
 
-        // Letters the font lacks are labelled by their codes, and said.
-        (code, output, _) = RedactCli("data", "font-sheet", "-o", Path.Combine(folder, "coded.png"), "-c", "arabic-letters", "--fonts", FontData("extension/source-sans-3.ttf"), "--dpi", "150");
-        Check(code == 0 && output.Contains("are labelled with their code points", StringComparison.Ordinal) && output.Contains("U+0621, U+0627 isol", StringComparison.Ordinal), $"characters without a label: {output}");
+        // Letters the font lacks are made to look like it, and said; one no way makes is labelled by its code.
+        File.WriteAllText(Path.Combine(folder, "own.txt"), "\u0628 \u4E00\n");
+        (code, output, _) = RedactCli("data", "font-sheet", "-o", Path.Combine(folder, "coded.png"), "-c", "arabic-letters", "--chars-file", Path.Combine(folder, "own.txt"), "--fonts", FontData("extension/source-sans-3.ttf"), "--dpi", "150");
+        Check(code == 0 && output.Contains("were made to look like the fonts: U+0621", StringComparison.Ordinal) && output.Contains("1 characters are labelled with their code points: none of the fonts has U+4E00", StringComparison.Ordinal), $"characters without a label: {output}");
         (code, output, _) = RedactCli("data", "font-sheet", "--list");
         Check(code == 0 && output.Contains("arabic-marks", StringComparison.Ordinal) && output.Contains("the digits 0 to 9", StringComparison.Ordinal), $"--list: {output}");
     }

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -237,6 +238,26 @@ public sealed record FontCompletionOptions(string Characters)
 }
 
 /// <summary>
+/// The fonts a text is set in, with what they lack made (<see cref="FontCompleters.ForText"/>): those given, and one of them
+/// completed behind them when none has some of its characters.
+/// </summary>
+/// <param name="Fonts">The fonts given, in their order, then <see cref="Completed"/> when there is one.</param>
+public sealed record TextFonts(IReadOnlyList<IFontFace> Fonts)
+{
+    /// <summary>The one of them with the most of the text's characters (the first of equals), with those no font has made to look like it; null when nothing was made.</summary>
+    public IFontFace? Completed { get; init; }
+
+    /// <summary>The characters made, ascending: none of the fonts has them.</summary>
+    public IReadOnlyList<int> Made { get; init; } = [];
+
+    /// <summary>The characters no font has that were not made (completion is off, no completer has a way, no font may be changed), ascending.</summary>
+    public IReadOnlyList<int> Left { get; init; } = [];
+
+    /// <summary>Why a font was used as it is, a sentence each: its licence forbids changing it, no completer is registered.</summary>
+    public IReadOnlyList<string> Refused { get; init; } = [];
+}
+
+/// <summary>
 /// The font completers, by name (ignoring case). Built in (Idrak.Imaging): "matched" (<see cref="Matched"/>: the font's own
 /// glyphs reached another way, then glyphs composed from its parts, taken from donor fonts and restyled, and drawn from
 /// strokes, each to the font's measured pen, heights and slant). A package registers its own with <see cref="Register"/>,
@@ -289,6 +310,118 @@ public static class FontCompleters
 
     /// <summary>The keys of every registered completer, each once, in registration order.</summary>
     public static IReadOnlyList<string> AllKeys() => [.. Table.Kinds.SelectMany(m => m.Keys).Distinct(StringComparer.OrdinalIgnoreCase)];
+
+    // The faces completed for texts, by what was made in them: for as long as the face lives, the last ones.
+    private static readonly ConditionalWeakTable<IFontFace, ConcurrentDictionary<(string Completer, string Settings, string Characters), Lazy<FontCompletion>>> ForTexts = [];
+
+    private const int MostKept = 64;
+
+    /// <summary>
+    /// The fonts <paramref name="text"/> can be set in: <paramref name="fonts"/> themselves when each of its characters is in
+    /// one of them, or completion is off; else with one of them completed behind them, with the characters none has and no
+    /// others, in memory. A mark is one with its letter: the font that has the letter must have it. The same fonts and text
+    /// give the same completed face, kept while its font is.
+    /// </summary>
+    /// <param name="fonts">The fonts, the preferred first.</param>
+    /// <param name="text">The text.</param>
+    /// <param name="completer">What makes the characters: a registered completer (null: <see cref="Matched"/>).</param>
+    /// <param name="settings">Its settings, <c>KEY=VALUE,...</c>, or <see cref="FontCompletionOptions.Off"/> (null: the variable <see cref="FontCompletionOptions.SettingsVariable"/>'s).</param>
+    /// <param name="whole">The longer text <paramref name="text"/> is a part of (a page's, for one of its lines): what it lacks is made too, so that its parts share one completed face; null for none.</param>
+    /// <exception cref="ArgumentException">A setting the completer does not take.</exception>
+    public static TextFonts ForText(IReadOnlyList<IFontFace> fonts, string text, string? completer = null, string? settings = null, string? whole = null)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        ArgumentNullException.ThrowIfNull(text);
+        var needed = new HashSet<int>();
+        var lacking = Lacking(fonts, text, needed);
+        if (lacking.Count == 0 || fonts.Count == 0)
+        {
+            return new TextFonts(fonts) { Left = [.. lacking] };
+        }
+
+        settings ??= Environment.GetEnvironmentVariable(FontCompletionOptions.SettingsVariable) ?? "";
+        if (FontCompletionOptions.IsOff(settings))
+        {
+            return new TextFonts(fonts) { Left = [.. lacking] };
+        }
+
+        completer ??= Matched;
+        if (Find(completer) is not { } maker)
+        {
+            return new TextFonts(fonts) { Left = [.. lacking], Refused = [$"No font completer \"{completer}\" is registered (registered: {string.Join(", ", Names)})."] };
+        }
+
+        var refused = new List<string>();
+        var wanted = whole is null ? lacking : Lacking(fonts, whole, []);
+        wanted.UnionWith(lacking);
+        string characters = string.Concat(wanted.Select(char.ConvertFromUtf32));
+        foreach (var font in fonts.Distinct().OrderByDescending(f => needed.Count(c => f.Glyph(c) > 0)))
+        {
+            try
+            {
+                var kept = ForTexts.GetValue(font, static _ => new());
+                if (kept.Count >= MostKept)
+                {
+                    kept.Clear();
+                }
+
+                var done = kept.GetOrAdd((completer.ToLowerInvariant(), settings, characters), key => new Lazy<FontCompletion>(
+                    () => maker.Complete(new FontCompletionRequest(font, [.. wanted], maker.Read(FontCompletionOptions.Parse(key.Settings)))), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                int[] left = [.. done.Characters.Where(c => c.Way == FontCompletionWay.LeftOut && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)];
+                return left.Length == lacking.Count ? new TextFonts(fonts) { Left = left, Refused = refused } : new TextFonts([.. fonts, done.Face])
+                {
+                    Completed = done.Face, Left = left, Refused = refused,
+                    Made = [.. done.Characters.Where(c => c.Way is FontCompletionWay.Composed or FontCompletionWay.Taken or FontCompletionWay.Drawn && lacking.Contains(c.CodePoint)).Select(c => c.CodePoint)],
+                };
+            }
+            catch (NotSupportedException e)
+            {
+                refused.Add(e.Message);
+            }
+        }
+
+        return new TextFonts(fonts) { Left = [.. lacking], Refused = refused };
+    }
+
+    // The characters of a text no font has, ascending; those it needs go into `needed`.
+    private static SortedSet<int> Lacking(IReadOnlyList<IFontFace> fonts, string text, HashSet<int> needed)
+    {
+        var lacking = new SortedSet<int>();
+        int letter = -1;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            int c = rune.Value;
+            var category = Rune.GetUnicodeCategory(rune);
+            if (category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.PrivateUse
+                || c is (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0100 and <= 0xE01EF) or 0x034F or 0xFFFD)
+            {
+                continue;                                                      // nothing to draw, or nothing anyone could make
+            }
+
+            bool mark = category is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.SpacingCombiningMark;
+            letter = mark ? letter : c;
+            if ((needed.Add(c) || mark) && !Has(fonts, c, mark && letter >= 0 ? letter : c))
+            {
+                lacking.Add(c);
+            }
+        }
+
+        return lacking;
+    }
+
+    // Whether a font has a character, and the letter it stands on.
+    private static bool Has(IReadOnlyList<IFontFace> fonts, int character, int letter)
+    {
+        for (int i = 0; i < fonts.Count; i++)
+        {
+            if (fonts[i].Glyph(character) > 0 && (letter == character || fonts[i].Glyph(letter) > 0))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// <paramref name="face"/> completed with the characters of <paramref name="options"/>: the one call that completes any

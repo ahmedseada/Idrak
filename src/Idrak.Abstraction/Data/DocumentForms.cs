@@ -347,6 +347,16 @@ public sealed record DocumentFormOptions
         init => _faces = value ?? throw new ArgumentNullException(nameof(Faces));
     }
 
+    /// <summary>What makes a character of a field's text that none of its fonts has: a <see cref="FontCompleters"/> name (null: <see cref="FontCompleters.Matched"/>).</summary>
+    public string? FontCompleter { get; init; }
+
+    /// <summary>
+    /// That completer's settings, or <see cref="FontCompletionOptions.Off"/> to refuse such a text instead (null: the variable
+    /// <see cref="FontCompletionOptions.SettingsVariable"/>'s). What is made is said in <see cref="IDocumentEditor.Issues"/>
+    /// or <see cref="IDocumentBuilder.Issues"/>.
+    /// </summary>
+    public string? FontCompletion { get; init; }
+
     /// <summary>The smallest size text fitted to its box (a field of size 0) takes, in points (4).</summary>
     /// <exception cref="ArgumentOutOfRangeException">Not positive and finite.</exception>
     public float MinFontSize

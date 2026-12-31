@@ -32,7 +32,7 @@ internal sealed class ShapedTextSetter : IDocumentTextSetter
             throw new ArgumentException($"Text is set at a finite size above 0, not {setting.Size}.", nameof(setting));
         }
 
-        var style = new TextStyle(faces[0], setting.Size) { Fallbacks = faces.Count > 1 ? [.. faces.Skip(1)] : [] };
+        var style = new TextStyle(faces[0], setting.Size) { Fallbacks = faces.Count > 1 ? [.. faces.Skip(1)] : [], FontCompleter = setting.FontCompleter, FontCompletion = setting.FontCompletion };
         var lines = new List<DocumentSetLine>();
         foreach (string raw in text.Split('\n'))
         {

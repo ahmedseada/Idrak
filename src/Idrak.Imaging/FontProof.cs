@@ -136,7 +136,7 @@ public static class FontProof
         {
             foreach (float size in options.TextSizes)
             {
-                blocks.Add(TextLayout.Layout(line, new TextStyle(face, size) { LineSpacing = 1.25f }, room));
+                blocks.Add(TextLayout.Layout(line, new TextStyle(face, size) { LineSpacing = 1.25f, FontCompletion = FontCompletionOptions.Off }, room));
             }
         }
 
@@ -399,7 +399,7 @@ public static class FontProof
             float scale = size / face.Metrics.UnitsPerEm, baseline = tall * 0.62f;
             if (cell.Text is { } text)
             {
-                var line = TextLayout.Layout(text, new TextStyle(face, size), float.PositiveInfinity, TextAlignment.Left).Lines[0];
+                var line = TextLayout.Layout(text, new TextStyle(face, size) { FontCompletion = FontCompletionOptions.Off }, float.PositiveInfinity, TextAlignment.Left).Lines[0];
                 float high = 1, low = 1;
                 foreach (var g in line.Glyphs)
                 {

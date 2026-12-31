@@ -446,8 +446,10 @@ internal abstract partial class Tests
         string carried = Said("labels-carried", fixedFont);
         Check(Coded(fixedFont).Length == 0 && !carried.Contains("U+065", StringComparison.Ordinal) && Regex.Count(carried, @"(?<!\w)[\u0622\u0623\u0625](?!\w)") == 3, $"on letters: {carried}");
 
-        // Neither the stroke nor a letter with the mark: the code points, and the sheet says so.
+        // Neither the stroke nor a letter with the mark: both made, or, when nothing is, the code points, and the sheet says so.
         var bare = new Faced(SubsetFace()) { Hidden = new HashSet<int> { 0x640, 0x622, 0x623, 0x624, 0x625, 0x626, 0x6C0, 0x6C2, 0x6D3, 0x653, 0x654, 0x655 } };
+        Check(Coded(bare).Length == 0 && marks.All(m => Said("labels-made-marks", bare).Contains(m, StringComparison.Ordinal)), $"made: {string.Join(", ", Coded(bare).Select(m => $"U+{(int)m[0]:X4}"))} by code");
+        sheet = new GlyphSheet(sheet.Characters, sheet.Options with { FontCompletion = FontCompletionOptions.Off });
         Check(Coded(bare).SequenceEqual(marks) && Said("labels-coded", bare).Contains("U+0653", StringComparison.Ordinal), $"by code: {string.Join(", ", Coded(bare).Select(m => $"U+{(int)m[0]:X4}"))}");
 
         // The labels are only labels: a page filled in reads back the same whatever they are.
@@ -597,8 +599,16 @@ internal abstract partial class Tests
 
         var latin = SubsetFace();
         var amiri = HandFace("arabic/amiri.ttf");
-        Check(sheet.Unlabelled([latin, amiri]).All(i => sheet.Unlabelled([latin]).Contains(i) && i.Label.EnumerateRunes().Any(r => amiri.Glyph(r.Value) == 0)) && sheet.Unlabelled([HandFace("extension/source-sans-3.ttf")]).Count > 100,
-            $"labelled by code: {string.Join(", ", sheet.Unlabelled([latin, amiri]).Select(i => i.Codes))}");
+        var coded = new GlyphSheet(sheet.Characters, sheet.Options with { FontCompletion = FontCompletionOptions.Off });
+        Check(coded.Unlabelled([latin, amiri]).All(i => coded.Unlabelled([latin]).Contains(i) && i.Label.EnumerateRunes().Any(r => amiri.Glyph(r.Value) == 0)) && coded.Unlabelled([HandFace("extension/source-sans-3.ttf")]).Count > 100,
+            $"labelled by code: {string.Join(", ", coded.Unlabelled([latin, amiri]).Select(i => i.Codes))}");
+
+        // Made to look like the font: every label is said, and the characters are named.
+        var sans = HandFace("extension/source-sans-3.ttf");
+        var labels = sheet.MadeLabels([sans]);
+        Check(sheet.Unlabelled([sans]).Count == 0 && labels.Made.Count > 20 && labels.Made.All(c => sans.Glyph(c) == 0) && labels.Left.Count == 0, $"labels made: {string.Join(", ", labels.Made.Select(Code))}; left {string.Join(", ", labels.Left.Select(Code))}");
+        Check(sheet.MadeLabels([latin]).Made.All(c => latin.Glyph(c) == 0) && coded.MadeLabels([sans]).Made.Count == 0, "only what the font lacks is made, and nothing when off");
+        ImageEncoders.Save(Path.Combine(SheetFolder(), "labels-made.png"), sheet.Draw(0, [sans], 150));
         ThrowsNaming<ArgumentException>(() => sheet.Draw(0, []), "no font", "give at least one");
         ThrowsNaming<ArgumentException>(() => sheet.Draw(0, [latin], 20), "a resolution too low", "50 to 2400");
         ThrowsNaming<ArgumentOutOfRangeException>(() => sheet.Draw(2, [latin]), "a page past the last", "page");

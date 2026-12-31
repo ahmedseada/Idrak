@@ -14,7 +14,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("font completer: idrak data font-complete completes a font and a folder of them: the file, the report, the proof picture, the table and the JSON; sets, a list, a text and donors; what it refuses and what its exit code says", FontCompleteCommand),
         ("font completer: idrak data fonts says what a font has and lacks of each character set (--sets), as text and as JSON; none is reported when off", FontSetsCommand),
-        ("font completer: synthetic pages: with no completion the pages are byte for byte those they were; with one a font without digits sets the text's digits (the library's option and data synth --complete), its fonts completed once", SyntheticPagesCompleted),
+        ("font completer: synthetic pages: fonts that lack nothing draw byte for byte the pages they draw with completion off, and no completer is asked; a character no font has is made, counted and named, the same on any number of threads; off leaves the record out; a font that may not be changed says so; sets asked for complete the fonts once before (the library's options and data synth --complete)", SyntheticPagesCompleted),
     ];
 
     private static void FontCompleteCommand(Device device)
@@ -106,6 +106,28 @@ internal abstract partial class DesktopTests : Tests
         public ReadOnlyMemory<byte> Table(string tag) => tag is "cmap" or "post" ? default : face.Table(tag);
     }
 
+    // A face without one character.
+    private sealed class Few(IFontFace face, int hidden) : IFontFace
+    {
+        public string Family => face.Family;
+
+        public string Style => face.Style;
+
+        public string Format => face.Format;
+
+        public FontMetrics Metrics => face.Metrics;
+
+        public int GlyphCount => face.GlyphCount;
+
+        public int Glyph(int codePoint) => codePoint == hidden ? 0 : face.Glyph(codePoint);
+
+        public int Advance(int glyph) => face.Advance(glyph);
+
+        public GlyphOutline Outline(int glyph) => face.Outline(glyph);
+
+        public ReadOnlyMemory<byte> Table(string tag) => tag is "cmap" or "post" ? default : face.Table(tag);
+    }
+
     private static void SyntheticPagesCompleted(Device device)
     {
         var bare = new NoDigits(SubsetFace());
@@ -120,7 +142,14 @@ internal abstract partial class DesktopTests : Tests
         var before = SyntheticPages.Make(Answer, full);
         var after = SyntheticPages.Make(Answer, full with { Completion = new FontCompletionOptions("latin-digits") });
         Check(before.Image.Pixels.AsSpan().SequenceEqual(after.Image.Pixels) && before.Text == after.Text, "completing what a font has changes no page");
-        Throws<Exception>(() => SyntheticPages.Make(Answer, options), "a font without digits draws no page with them");
+        var off = options with { Style = options.Style with { FontCompletion = FontCompletionOptions.Off } };
+        Throws<Exception>(() => SyntheticPages.Make(Answer, off), "completion off: a font without digits draws no page with them");
+        var made = SyntheticPages.Make(Answer, options);
+        Check(made.Text.Contains("34", StringComparison.Ordinal) && string.Concat(made.Made.Select(c => (char)c)) == "1234" && made.Refused.Count == 0, $"digits no font has are made as the page needs them: {string.Join(", ", made.Made)}");
+        Check(before.Made.Count == 0 && before.Image.Pixels.AsSpan().SequenceEqual(SyntheticPages.Make(Answer, full with { Style = full.Style with { FontCompletion = FontCompletionOptions.Off } }).Image.Pixels),
+            "a font that lacks nothing draws the page it draws with completion off");
+        var beside = SyntheticPages.Make(Answer, options with { Style = options.Style with { Fallbacks = [SubsetFace()] } });
+        Check(beside.Made.Count == 0, $"digits a font behind it has are not made: {string.Join(", ", beside.Made)}");
         var page = SyntheticPages.Make(Answer, completing);
         Check(page.Text.Contains("34", StringComparison.Ordinal), $"a font without digits sets them completed: {page.Text}");
 
@@ -138,9 +167,38 @@ internal abstract partial class DesktopTests : Tests
             string[] common = ["--fonts", fonts, "--page", "width=620,height=877,size=14..18", "--seed", "3", "--scan", "none", "-n", "1", "-j"];
             var without = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, "a", "pages.jsonl"), .. common]);
             var with = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, "b", "pages.jsonl"), "--complete", "check-marks", .. common]);
-            Check(without.Code != 0 && with.Code == 0 && (int)JsonNode.Parse(with.Out)!["pages"]! == 1, $"a tick the font lacks: {without.Out} {without.Err}; {with.Out} {with.Err}");
-            var alone = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, "c", "pages.jsonl"), "--complete-set", "pen=1.2", .. common]);
-            Check(alone.Code == 2 && alone.Err.Contains("--complete", StringComparison.Ordinal), $"settings with nothing to complete: exit {alone.Code}: {alone.Err}");
+            string Manifest(string name) => File.ReadAllText(Path.Combine(folder, name, "pages.manifest.jsonl"));
+            Check(without.Code == 0 && (int)JsonNode.Parse(without.Out)!["made"]!["U+2713"]! == 1 && Manifest("a").Contains("\"made\":[\"U+2713\"]", StringComparison.Ordinal), $"a tick no font has is made, counted and named: {without.Out} {without.Err}");
+            Check(with.Code == 0 && (int)JsonNode.Parse(with.Out)!["pages"]! == 1 && !Manifest("b").Contains("\"made\"", StringComparison.Ordinal), $"a tick the font was completed with: {with.Out} {with.Err}");
+            var none = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, "d", "pages.jsonl"), "--complete", "off", .. common]);
+            Check(none.Code != 0 && (none.Out + none.Err).Contains("no font has U+2713", StringComparison.Ordinal), $"--complete off leaves it out: exit {none.Code}: {none.Out} {none.Err}");
+            var set = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, "c", "pages.jsonl"), "--complete-set", "pen=1.6", .. common]);
+            Check(set.Code == 0 && !PageBytes("a").SequenceEqual(PageBytes("c")), $"settings for the characters made as a page needs them: exit {set.Code}: {set.Err}");
+            var wrong = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, "e", "pages.jsonl"), "--complete-set", "weight=3", .. common]);
+            var donor = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, "e", "pages.jsonl"), "--complete-from", fonts, .. common]);
+            Check(wrong.Code == 2 && wrong.Err.Contains("weight", StringComparison.Ordinal) && donor.Code == 2 && donor.Err.Contains("--complete", StringComparison.Ordinal), $"a setting it does not take, donors with nothing asked: exits {wrong.Code} and {donor.Code}: {wrong.Err} {donor.Err}");
+            byte[] PageBytes(string name) => File.ReadAllBytes(Directory.GetFiles(Path.Combine(folder, name, "pages")).Single());
+
+            // Many records, some with a character no font has: the same files on one thread and on several, and those of
+            // records that lack nothing the same with completion off.
+            string many = Path.Combine(folder, "many.jsonl");
+            File.WriteAllLines(many, Enumerable.Range(0, 12).Select(i => SyntheticPages.Json(new JsonObject
+            {
+                ["conversations"] = new JsonArray(new JsonObject { ["from"] = "human", ["value"] = "<image>Read the page." }, new JsonObject
+                {
+                    ["from"] = "gpt", ["value"] = SyntheticPages.Json(new JsonObject { ["full_text_extract"] = i % 3 == 0 ? $"Item {i} is done \u2713 and packed" : $"Item {i} is on its way" }),
+                }), ["id"] = $"r{i}",
+            })));
+            var small = new SyntheticPageOptions { Style = new PageStyle { Fonts = [new Few(SubsetFace(), 0x2713)], Width = 400, Height = 300, BodySize = (12, 16) }, Seed = 9, Scans = ["none"], Variants = 1 };
+            SyntheticPagesResult Pages(string name, SyntheticPageOptions o) => SyntheticPages.Write(many, Path.Combine(folder, name, "pages.jsonl"), o);
+            var (one, several, bare1) = (Pages("one", small with { Workers = 1 }), Pages("several", small with { Workers = 6 }), Pages("off", small with { Style = small.Style with { FontCompletion = FontCompletionOptions.Off } }));
+            Check(one.Pages == 12 && one.Made.Count == 1 && one.Made[0x2713] == 4 && several.Made[0x2713] == 4 && bare1.Pages == 8 && bare1.Made.Count == 0, $"{one.Pages} pages, made on {string.Join(", ", one.Made)}; off: {bare1.Pages}");
+            foreach (string file in Directory.GetFiles(Path.Combine(folder, "one"), "*", SearchOption.AllDirectories))
+            {
+                string at = Path.GetRelativePath(Path.Combine(folder, "one"), file), other = Path.Combine(folder, "off", at);
+                Check(File.ReadAllBytes(file).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(folder, "several", at))), $"{at}: the same on one thread and on six");
+                Check(at.EndsWith(".jsonl", StringComparison.Ordinal) || !File.Exists(other) || File.ReadAllBytes(file).AsSpan().SequenceEqual(File.ReadAllBytes(other)), $"{at}: the page of a record that lacks nothing, as with completion off");
+            }
         }
         finally
         {

@@ -126,6 +126,8 @@ internal sealed partial class PdfDocumentBuilder : IDocumentBuilder
 
     public int PageCount => _pages.Count + (_page is null ? 0 : 1);
 
+    public IReadOnlyList<DocumentIssue> Issues => _form?.Issues ?? [];
+
     public IDocumentPageBuilder AddPage(float width, float height)
     {
         ThrowIfDone();

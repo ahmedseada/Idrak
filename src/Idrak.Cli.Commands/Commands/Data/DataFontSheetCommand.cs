@@ -99,6 +99,7 @@ internal sealed class DataFontSheetCommand : Command
         var fonts = FontPages.Fonts(context.Options("--fonts"), "Give --fonts FONTS, a folder of fonts or a font file: the sheet's labels are printed in them");
         int dpi = context.IntOption("--dpi", 300);
         var unlabelled = sheet.Unlabelled(fonts);
+        var labels = sheet.MadeLabels(fonts);
         var files = new List<string>();
         try
         {
@@ -141,6 +142,17 @@ internal sealed class DataFontSheetCommand : Command
         var layout = sheet.Layout;
         context.Write(string.Create(CultureInfo.InvariantCulture,
             $"{sheet.Characters.Count:N0} cells ({sheet.Characters}) on {sheet.PageCount} page{(sheet.PageCount == 1 ? "" : "s")} of {layout.Columns} x {layout.Rows}: {string.Join(", ", files)}"));
+        if (labels.Made.Count > 0)
+        {
+            context.Write(Messages.T("{0} characters no font has were made to look like the fonts: {1}", labels.Made.Count.ToString("N0", CultureInfo.InvariantCulture),
+                string.Join(", ", labels.Made.Take(12).Select(c => $"U+{c:X4}")) + (labels.Made.Count > 12 ? ", …" : "")));
+        }
+
+        foreach (string reason in labels.Refused)
+        {
+            context.Write(reason);
+        }
+
         if (unlabelled.Count > 0)
         {
             context.Write(string.Create(CultureInfo.InvariantCulture,
@@ -162,7 +174,7 @@ internal sealed class DataFontSheetCommand : Command
         context.WriteJson(new JsonObject
         {
             ["files"] = new JsonArray([.. files.Select(f => (JsonNode)f)]), ["pages"] = sheet.PageCount, ["cells"] = sheet.Characters.Count, ["characters"] = sheet.Characters.ToString(),
-            ["columns"] = layout.Columns, ["rows"] = layout.Rows, ["unlabelled"] = new JsonArray([.. unlabelled.Select(i => (JsonNode)i.Codes)]), ["named"] = sheet.Mark(0).Sets is not null,
+            ["columns"] = layout.Columns, ["rows"] = layout.Rows, ["unlabelled"] = new JsonArray([.. unlabelled.Select(i => (JsonNode)i.Codes)]), ["made"] = new JsonArray([.. labels.Made.Select(c => (JsonNode)$"U+{c:X4}")]), ["named"] = sheet.Mark(0).Sets is not null,
         });
         return ExitCodes.Ok;
     }

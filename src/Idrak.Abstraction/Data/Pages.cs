@@ -60,6 +60,12 @@ public sealed record PageStyle
     /// <summary>Fonts for characters a page's font lacks (Latin, digits), tried in order.</summary>
     public IReadOnlyList<IFontFace> Fallbacks { get; init; } = [];
 
+    /// <summary>What makes a character none of the fonts has: a <see cref="FontCompleters"/> name (null: <see cref="FontCompleters.Matched"/>).</summary>
+    public string? FontCompleter { get; init; }
+
+    /// <summary>That completer's settings, or <see cref="FontCompletionOptions.Off"/> for no character made (null: the variable <see cref="FontCompletionOptions.SettingsVariable"/>'s).</summary>
+    public string? FontCompletion { get; init; }
+
     /// <summary>The page's width in pixels (1240: A4 at 150 dots per inch).</summary>
     public int Width { get; init; } = 1240;
 
@@ -214,6 +220,12 @@ public sealed record RenderedPage(ImageData Image, string Text, IReadOnlyList<Pa
 {
     /// <summary>The page as what it was drawn from, when its style asked (<see cref="PageStyle.Vectors"/>) and the layout keeps it; else null.</summary>
     public IPageVectors? Vectors { get; init; }
+
+    /// <summary>The characters none of the style's fonts has, whose shapes were made for the page (<see cref="FontCompleters.ForText"/>), ascending.</summary>
+    public IReadOnlyList<int> Made { get; init; } = [];
+
+    /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
+    public IReadOnlyList<string> Refused { get; init; } = [];
 }
 
 /// <summary>Draws a page's content in one arrangement (a letter, a plain page); register one with <see cref="PageLayouts.Register"/>.</summary>

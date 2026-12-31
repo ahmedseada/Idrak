@@ -10,12 +10,17 @@ namespace Idrak.Data.Pdf;
 /// The fonts a field's text may be shown in, chosen per text: the field's own simple font when it has a code for every
 /// character; else faces that show it: <see cref="DocumentFormOptions.Faces"/> and the faces of the fonts folder
 /// (<see cref="DocumentFormOptions.Fonts"/>, read once when first needed), and the field's embedded font program, those named
-/// as the field's font first, the first that shows every character leading and the others behind it for what it lacks.
+/// as the field's font first, the first that shows every character leading and the others behind it for what it lacks. A
+/// character none of them has is made to look like the one with the most of the text (<see cref="Completed"/>).
 /// Nothing here names a script or a language: a font shows a text or it does not.
 /// </summary>
 internal sealed class PdfFieldFonts(DocumentFormOptions options)
 {
     private IReadOnlyList<IFontFace>? _folder;
+    private readonly List<DocumentIssue> _issues = [];
+
+    /// <summary>The characters made for the fields' texts, a field each.</summary>
+    public IReadOnlyList<DocumentIssue> Issues => _issues;
 
     /// <summary>The faces of the fonts folder (none when it is not set or not there).</summary>
     public IReadOnlyList<IFontFace> Folder => _folder ??= options.Fonts is { Length: > 0 } path && Directory.Exists(path) ? FontFormats.ReadFolder(path) : [];
@@ -25,6 +30,60 @@ internal sealed class PdfFieldFonts(DocumentFormOptions options)
     /// <paramref name="name"/> before the others; null when they cannot.
     /// </summary>
     public IReadOnlyList<IFontFace>? Faces(string text, string? name, IFontFace? own)
+    {
+        var all = Asked(name, own);
+        if (all.Count == 0)
+        {
+            return null;
+        }
+
+        var missing = all.Select(f => Missing(f, text)).ToList();
+        int alone = missing.IndexOf(0);
+        if (alone >= 0)
+        {
+            var ordered = new List<IFontFace> { all[alone] };
+            ordered.AddRange(all.Where((_, i) => i != alone));
+            return ordered;
+        }
+
+        // None alone: together, each character in some face?
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Shows(rune.Value) && !all.Exists(f => f.Glyph(rune.Value) != 0))
+            {
+                return null;
+            }
+        }
+
+        return [.. all.Select((f, i) => (f, i)).OrderBy(p => missing[p.i]).ThenBy(p => p.i).Select(p => p.f)];
+    }
+
+    /// <summary>
+    /// Faces that show <paramref name="text"/> with the characters none of them has made (<see cref="FontCompleters.ForText"/>),
+    /// the completed one first, said in <see cref="Issues"/>; null when they cannot be made, and <paramref name="why"/>, a
+    /// sentence or "".
+    /// </summary>
+    public IReadOnlyList<IFontFace>? Completed(string text, string? name, IFontFace? own, string field, out string why)
+    {
+        var given = FontCompleters.ForText(Asked(name, own), text, options.FontCompleter, options.FontCompletion);
+        why = given.Refused.Count > 0 ? " " + string.Join(" ", given.Refused) : "";
+        if (given.Completed is not { } completed || given.Left.Count > 0)
+        {
+            return null;
+        }
+
+        string said = string.Create(CultureInfo.InvariantCulture,
+            $"field '{field}': {given.Made.Count} of its characters, which no font has, {(given.Made.Count == 1 ? "was" : "were")} made to look like {completed.Family} {completed.Style}: {string.Join(", ", given.Made.Select(c => $"U+{c:X4}"))}");
+        if (given.Made.Count > 0 && !_issues.Exists(i => i.Detail == said))
+        {
+            _issues.Add(new DocumentIssue(DocumentIssue.MadeCharacters, said, given.Made.Count));
+        }
+
+        return [completed, .. given.Fonts.Where(f => !ReferenceEquals(f, completed))];
+    }
+
+    // The faces a field's text may be set in, those named as its font first.
+    private List<IFontFace> Asked(string? name, IFontFace? own)
     {
         var all = new List<IFontFace>();
         string wanted = Plain(name);
@@ -57,30 +116,7 @@ internal sealed class PdfFieldFonts(DocumentFormOptions options)
             Add(face);
         }
 
-        if (all.Count == 0)
-        {
-            return null;
-        }
-
-        var missing = all.Select(f => Missing(f, text)).ToList();
-        int alone = missing.IndexOf(0);
-        if (alone >= 0)
-        {
-            var ordered = new List<IFontFace> { all[alone] };
-            ordered.AddRange(all.Where((_, i) => i != alone));
-            return ordered;
-        }
-
-        // None alone: together, each character in some face?
-        foreach (var rune in text.EnumerateRunes())
-        {
-            if (Shows(rune.Value) && !all.Exists(f => f.Glyph(rune.Value) != 0))
-            {
-                return null;
-            }
-        }
-
-        return [.. all.Select((f, i) => (f, i)).OrderBy(p => missing[p.i]).ThenBy(p => p.i).Select(p => p.f)];
+        return all;
     }
 
     /// <summary>The first visible character of <paramref name="text"/> that <paramref name="shown"/> says is not shown (for a message), or -1.</summary>
@@ -184,6 +220,9 @@ internal sealed class PdfFormEditor
     private readonly PdfForm _form;
     private readonly DocumentWriteOptions _options;
     private readonly PdfFieldFonts _fonts;
+
+    /// <summary>The characters made for the fields' texts.</summary>
+    public IReadOnlyList<DocumentIssue> Issues => _fonts.Issues;
     private readonly Dictionary<int, ObjectEdit> _edits = [];
     private readonly List<PdfMadeAppearance> _made = [];
     private readonly Dictionary<PdfFormWidget, PdfShownAppearance> _shown = [];
@@ -1392,9 +1431,14 @@ internal sealed class PdfFormEditor
             return simple ?? PdfFieldFont.Standard("Helv"u8.ToArray(), PdfFontTables.StandardFontIndex("Helvetica"), 0);   // nothing to show: no font named
         }
 
+        if (_fonts.Completed(text, font?.Name ?? resource, font?.Face, field.Name, out string why) is { } completed)
+        {
+            return PdfFieldFont.OfFaces(completed);
+        }
+
         int missing = PdfFieldFonts.FirstMissing(text, c => simple?.Encodes(char.ConvertFromUtf32(c)) == true);
         throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
-            $"Field '{field.Name}': no font shows \"{text}\" (U+{missing:X4} first): its font /{resource ?? "(none)"} has no code for it, and no face of DocumentWriteOptions.Forms.Faces or of the fonts folder (DocumentWriteOptions.Forms.Fonts, {DocumentDrawOptions.FontsVariable}{(_options.Forms.Fonts is null ? ": not set" : $": {_options.Forms.Fonts}")}) has its glyph."));
+            $"Field '{field.Name}': no font shows \"{text}\" (U+{missing:X4} first): its font /{resource ?? "(none)"} has no code for it, and no face of DocumentWriteOptions.Forms.Faces or of the fonts folder (DocumentWriteOptions.Forms.Fonts, {DocumentDrawOptions.FontsVariable}{(_options.Forms.Fonts is null ? ": not set" : $": {_options.Forms.Fonts}")}) has its glyph.{why}"));
     }
 
     // A widget's appearance for a state as its /AP /N holds it (the stream's reference), or null.
@@ -1797,8 +1841,13 @@ internal sealed class PdfNewField(DocumentField field, string partial, PdfNewNod
             return standard("Helv", PdfFontTables.StandardFontIndex("Helvetica"));
         }
 
+        if (fonts.Completed(text, field.Font, null, field.Name, out string why) is { } completed)
+        {
+            return PdfFieldFont.OfFaces(completed);
+        }
+
         throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
-            $"Field '{field.Name}': no font shows \"{text}\" (U+{PdfFieldFonts.FirstMissing(text, _ => false):X4} first): {(field.Font is null ? "no font is named" : $"its font '{field.Font}' is no standard font that has it")}, and no face of DocumentWriteOptions.Forms.Faces or of the fonts folder (DocumentWriteOptions.Forms.Fonts, {DocumentDrawOptions.FontsVariable}{(options.Fonts is null ? ": not set" : $": {options.Fonts}")}) has its glyph."));
+            $"Field '{field.Name}': no font shows \"{text}\" (U+{PdfFieldFonts.FirstMissing(text, _ => false):X4} first): {(field.Font is null ? "no font is named" : $"its font '{field.Font}' is no standard font that has it")}, and no face of DocumentWriteOptions.Forms.Faces or of the fonts folder (DocumentWriteOptions.Forms.Fonts, {DocumentDrawOptions.FontsVariable}{(options.Fonts is null ? ": not set" : $": {options.Fonts}")}) has its glyph.{why}"));
     }
 
     private static string Colour(DocumentColour colour)
@@ -2177,6 +2226,9 @@ internal sealed class PdfNewField(DocumentField field, string partial, PdfNewNod
 internal sealed class PdfFormBuilder(PdfFileWriter file, DocumentWriteOptions options, Func<IFontFace, PdfWriterFont> faceFont)
 {
     private readonly PdfFieldFonts _fonts = new(options.Forms);
+
+    /// <summary>The characters made for the fields' texts.</summary>
+    public IReadOnlyList<DocumentIssue> Issues => _fonts.Issues;
     private readonly List<PdfNewField> _fields = [];
     private readonly List<PdfNewNode> _nodes = [];
     private readonly List<PdfNewNode> _top = [];

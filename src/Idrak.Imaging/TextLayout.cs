@@ -35,6 +35,15 @@ public sealed record TextStyle(IFontFace Font, float Size)
     /// <summary>Fonts for a run whose characters the font does not all have, tried in order (Latin or digits in an Arabic font, say).</summary>
     public IReadOnlyList<IFontFace> Fallbacks { get; init; } = [];
 
+    /// <summary>What makes a character none of the fonts has: a <see cref="FontCompleters"/> name (null: <see cref="FontCompleters.Matched"/>).</summary>
+    public string? FontCompleter { get; init; }
+
+    /// <summary>
+    /// That completer's settings, <c>KEY=VALUE,...</c>, or <see cref="FontCompletionOptions.Off"/> for the font's sign of a
+    /// missing glyph instead (null: the variable <see cref="FontCompletionOptions.SettingsVariable"/>'s, its defaults unless set).
+    /// </summary>
+    public string? FontCompletion { get; init; }
+
     /// <summary>The distance between baselines as a multiple of the font's line height (1: as the font says).</summary>
     public float LineSpacing { get; init; } = 1f;
 
@@ -55,8 +64,32 @@ public sealed record TextStyle(IFontFace Font, float Size)
     /// </summary>
     public int Seed { get; init; }
 
+    /// <summary>The page this text is a part of: what its texts lack is made together, and what was made is gathered there; null for a text by itself.</summary>
+    internal PageLetters? Page { get; init; }
+
     /// <summary>Pixels per font unit of <paramref name="font"/> at this size.</summary>
     public float Scale(IFontFace font) => Size / font.Metrics.UnitsPerEm;
+}
+
+/// <summary>The characters made while a page's texts are set: made for the page's whole text at once, so its lines share a completed font.</summary>
+/// <param name="text">The page's text, read when a character is lacking.</param>
+internal sealed class PageLetters(Func<string> text)
+{
+    private readonly SortedSet<int> _made = [];
+    private readonly List<string> _refused = [];
+    private string? _text;
+
+    public string Text => _text ??= text();
+
+    public IReadOnlyList<int> Made => _made.Count == 0 ? [] : [.. _made];
+
+    public IReadOnlyList<string> Refused => _refused;
+
+    public void Add(TextFonts given)
+    {
+        _made.UnionWith(given.Made);
+        _refused.AddRange(given.Refused.Where(r => !_refused.Contains(r)));
+    }
 }
 
 /// <summary>A glyph placed on a line: its font, glyph, pen position (the baseline at y, pixels) and scale (pixels per font unit).</summary>
@@ -111,12 +144,19 @@ public sealed class TextBlock
 
     /// <summary>The text it was laid out from (each line of it a paragraph; its lines' starts index into it); "" for a block made otherwise.</summary>
     public string Text { get; init; } = "";
+
+    /// <summary>The characters none of the style's fonts has, whose shapes were made to look like the font of their run, ascending.</summary>
+    public IReadOnlyList<int> Made { get; init; } = [];
+
+    /// <summary>Why a character no font has was not made, a sentence each (a font's licence forbids changing it).</summary>
+    public IReadOnlyList<string> Refused { get; init; } = [];
 }
 
 /// <summary>
 /// Lays out text in any script: each paragraph (lines of the text) through the Unicode bidirectional algorithm, cut into
 /// runs of one script and direction, each shaped by its script's shaper (<see cref="TextShapers"/>) with the style's font
-/// or the first fallback that has its characters; lines broken at spaces (between CJK characters, and inside a word too
+/// or the first fallback that has its characters (a run no one font has is set in several, a character none has made to
+/// look like the font with the most of the run: <see cref="FontCompleters.ForText"/>); lines broken at spaces (between CJK characters, and inside a word too
 /// long for a line), each line's runs in visual order, aligned or justified.
 /// </summary>
 public static class TextLayout
@@ -142,6 +182,7 @@ public static class TextLayout
         float lineHeight = metrics.LineHeight * scale * style.LineSpacing;
         float ascent = metrics.Ascender * scale;
         var lines = new List<TextLine>();
+        var made = new Lacking(style, text);
         float baseline = ascent;
         int paragraphStart = 0;
         foreach (string paragraph in text.Split('\n'))
@@ -156,12 +197,12 @@ public static class TextLayout
 
             var (levels, classes, rtl) = Bidi.Resolve(p, rightToLeft);
             int seed = PageDrawing.Mix(style.Seed, paragraphStart);
-            var breaks = BreakLines(p, levels, style, maxWidth, seed);
+            var breaks = BreakLines(p, levels, style, maxWidth, seed, made);
             for (int b = 0; b < breaks.Count; b++)
             {
                 var (start, end) = breaks[b];
                 bool last = b == breaks.Count - 1;
-                lines.Add(SetLine(p, paragraphStart, start, end, levels, classes, rtl, style, maxWidth, alignment, last, baseline, seed));
+                lines.Add(SetLine(p, paragraphStart, start, end, levels, classes, rtl, style, maxWidth, alignment, last, baseline, seed, made));
                 baseline += lineHeight;
             }
 
@@ -169,7 +210,7 @@ public static class TextLayout
         }
 
         float height = lines.Count == 0 ? 0 : baseline - lineHeight - metrics.Descender * scale;
-        return new TextBlock { Lines = lines, Width = float.IsFinite(maxWidth) ? maxWidth : lines.Count == 0 ? 0 : lines.Max(l => l.Width), Height = height, Style = style, Text = text };
+        return new TextBlock { Lines = lines, Width = float.IsFinite(maxWidth) ? maxWidth : lines.Count == 0 ? 0 : lines.Max(l => l.Width), Height = height, Style = style, Text = text, Made = made.Made, Refused = made.Refused };
     }
 
     /// <summary>The width of <paramref name="text"/> set on one line (pixels).</summary>
@@ -177,16 +218,126 @@ public static class TextLayout
 
     // The shaped runs of [start, end) of a paragraph with its levels, in text order, each with the font that shapes it and
     // the paragraph's seed.
-    private static List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> Shape(string p, byte[] levels, int start, int end, TextStyle style, int seed)
+    private static List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> Shape(string p, byte[] levels, int start, int end, TextStyle style, int seed, Lacking made)
     {
         var shaped = new List<(TextRun, byte, IFontFace, ShapedGlyph[])>();
         foreach (var (run, level) in Itemizer.Runs(p, levels, start, end, style.Language))
         {
             var font = FontFor(p, run, style);
-            shaped.Add((run, level, font, TextShapers.Shape(font, p, run with { Seed = seed }, style.Features)));
+            var glyphs = TextShapers.Shape(font, p, run with { Seed = seed }, style.Features);
+            if (!Array.Exists(glyphs, g => g.Glyph == 0 && !char.IsControl(p[g.Cluster])) || made.IsOff)
+            {
+                shaped.Add((run, level, font, glyphs));
+                continue;
+            }
+
+            // The font has no glyph for some of it: in parts, each in a font that has it, or that is given it.
+            foreach (var (part, other) in made.Parts(p, run, font))
+            {
+                if (part == run && ReferenceEquals(other, font))
+                {
+                    shaped.Add((run, level, font, glyphs));
+                    continue;
+                }
+
+                shaped.Add((part, level, other, TextShapers.Shape(other, p, part with { Seed = seed }, style.Features)));
+            }
         }
 
         return shaped;
+    }
+
+    // What sets the characters a run's font has no glyph for: made when the first is met, for one layout's text (or its page's).
+    private sealed class Lacking(TextStyle style, string text)
+    {
+        private readonly PageLetters _letters = new(() => text);
+        private string? _settings;
+
+        public bool IsOff => FontCompletionOptions.IsOff(_settings ??= style.FontCompletion ?? Environment.GetEnvironmentVariable(FontCompletionOptions.SettingsVariable) ?? "");
+
+        public IReadOnlyList<int> Made => _letters.Made;
+
+        public IReadOnlyList<string> Refused => _letters.Refused;
+
+        // A run in one font where one has it all, else each word in the first font that has all of it, else each letter with
+        // its marks; the space after a word in the word's font; what no font has stays in `first`, the run's font.
+        public IReadOnlyList<(TextRun Part, IFontFace Font)> Parts(string p, TextRun run, IFontFace first)
+        {
+            var given = FontCompleters.ForText([style.Font, .. style.Fallbacks], p.Substring(run.Start, run.Length), style.FontCompleter, _settings, (style.Page ?? _letters).Text);
+            _letters.Add(given);
+            style.Page?.Add(given);
+            int end = run.Start + run.Length;
+            if (given.Fonts.FirstOrDefault(f => Has(f, p, run.Start, end)) is { } whole)
+            {
+                return [(run, whole)];
+            }
+
+            var parts = new List<(TextRun, IFontFace)>();
+            int from = run.Start;
+            IFontFace? font = null;
+            for (int at = run.Start, stop; at < end; at = stop)
+            {
+                bool space = char.IsWhiteSpace(p[at]);
+                for (stop = at + 1; stop < end && char.IsWhiteSpace(p[stop]) == space;)
+                {
+                    stop++;
+                }
+
+                if (space && font is not null && Has(font, p, at, stop))
+                {
+                    continue;
+                }
+
+                if (given.Fonts.FirstOrDefault(f => Has(f, p, at, stop)) is { } word)
+                {
+                    Put(at, word);
+                    continue;
+                }
+
+                for (int i = at, next; i < stop; i = next)
+                {
+                    int letter = UnicodeText.CodePointAt(p, i, out next);
+                    next += i;
+                    while (next < stop && UnicodeText.CodePointAt(p, next, out int width) is var c && (UnicodeText.IsMark(c) || UnicodeText.IsDefaultIgnorable(c)))
+                    {
+                        next += width;
+                    }
+
+                    int start = i, until = next;
+                    Put(i, given.Fonts.FirstOrDefault(f => Has(f, p, start, until)) ?? given.Fonts.FirstOrDefault(f => f.Glyph(letter) > 0) ?? first);
+                }
+            }
+
+            parts.Add((run with { Start = from, Length = end - from }, font!));
+            return parts;
+
+            // What starts at `at` is in `other`: a new part unless the one before is too.
+            void Put(int at, IFontFace other)
+            {
+                if (font is not null && !ReferenceEquals(other, font))
+                {
+                    parts.Add((run with { Start = from, Length = at - from }, font));
+                    from = at;
+                }
+
+                font = other;
+            }
+        }
+
+        private static bool Has(IFontFace font, string p, int start, int end)
+        {
+            for (int i = start; i < end;)
+            {
+                int c = UnicodeText.CodePointAt(p, i, out int width);
+                i += width;
+                if (font.Glyph(c) == 0 && !UnicodeText.IsDefaultIgnorable(c) && c is not ('\t' or '\r'))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
     }
 
     // The style's font when it has every visible character of the run, else the first fallback that has them all.
@@ -230,10 +381,10 @@ public static class TextLayout
 
     // Greedy breaks: the widths of each character's clusters from one shaping of the whole paragraph, a line ending after
     // the last space (or between CJK characters) that keeps it within the width, inside a word when no such place fits.
-    private static List<(int Start, int End)> BreakLines(string p, byte[] levels, TextStyle style, float maxWidth, int seed)
+    private static List<(int Start, int End)> BreakLines(string p, byte[] levels, TextStyle style, float maxWidth, int seed, Lacking made)
     {
         var widths = new float[p.Length];
-        foreach (var (_, _, font, glyphs) in Shape(p, levels, 0, p.Length, style, seed))
+        foreach (var (_, _, font, glyphs) in Shape(p, levels, 0, p.Length, style, seed, made))
         {
             float s = style.Scale(font);
             foreach (var g in glyphs)
@@ -296,7 +447,7 @@ public static class TextLayout
     }
 
     private static TextLine SetLine(string p, int paragraphStart, int start, int end, byte[] paragraphLevels, BidiClass[] classes, bool rtl, TextStyle style,
-        float maxWidth, TextAlignment alignment, bool lastOfParagraph, float baseline, int seed)
+        float maxWidth, TextAlignment alignment, bool lastOfParagraph, float baseline, int seed, Lacking made)
     {
         // Trailing spaces stay in the line but are not drawn or counted.
         int inkEnd = end;
@@ -307,7 +458,7 @@ public static class TextLayout
 
         var levels = (byte[])paragraphLevels.Clone();
         Bidi.Reorder(paragraphLevels, classes, start, inkEnd, rtl, Span<int>.Empty, levels.AsSpan(start, inkEnd - start));   // the line's levels after L1, in place
-        var runs = Shape(p, levels, start, inkEnd, style, seed);
+        var runs = Shape(p, levels, start, inkEnd, style, seed, made);
 
         // L2 over runs: from the highest level down to the lowest odd one, each sequence at or above it reversed.
         var order = Enumerable.Range(0, runs.Count).ToArray();

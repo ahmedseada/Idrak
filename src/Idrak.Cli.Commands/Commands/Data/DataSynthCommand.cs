@@ -71,11 +71,12 @@ internal sealed class DataSynthCommand : Command
                                   page, lines=N|rest, holds=paragraphs, valign=center|top|bottom|SHARE (where
                                   paragraphs sit); also text-grid-text, framed, circled; none)
               --complete SETS     complete the fonts first where they lack characters: character sets and U+XXXX between
-                                  commas (latin-digits,punctuation; idrak data font-complete --list), so a page
-                                  is not left out for a font without them (none: the fonts as they are)
+                                  commas (latin-digits,punctuation; idrak data font-complete --list); not given: the
+                                  characters of a page's text that no font has are made for it to match its font, and
+                                  counted; off: none is made, and a record no font can set is left out
               --complete-from F   a font lacking glyphs are taken from, restyled to match, again for more
-              --complete-set S    completion settings, KEY=VALUE,... (idrak data font-complete --set;
-                                  IDRAK_FONT_COMPLETION)
+              --complete-set S    completion settings, KEY=VALUE,..., with or without --complete (idrak data
+                                  font-complete --set; IDRAK_FONT_COMPLETION)
               --grey P            the share of pages in grey (0.3)
               --page SETTINGS     page settings, KEY=VALUE,...: width, height, size, spacing, margin, ink, justify,
                                   color, rule, emblem, stamp, blue-signature, header-font, crop (a chance
@@ -188,7 +189,7 @@ internal sealed class DataSynthCommand : Command
             var shapes = context.Options("--shapes").SelectMany(s => s.Contains('=') ? [s] : s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList();
             options = defaults with
             {
-                Style = SyntheticPages.Style(defaults.Style, context.Option("--page")),
+                Style = FontCompletionSettings.OnDemand(context, SyntheticPages.Style(defaults.Style, context.Option("--page")), "--complete", "--complete-set"),
                 Parts = context.Option("--parts") is { } parts ? SyntheticPageParts.Read(parts) : SyntheticPageParts.Empty,
                 Variants = context.IntOption("--count", defaults.Variants),
                 Layouts = layouts.Count > 0 ? layouts : defaults.Layouts,
@@ -252,6 +253,17 @@ internal sealed class DataSynthCommand : Command
                 $"{(g.Key.Length > 24 ? g.Key[..24] + "…" : g.Key)} {100.0 * g.Count() / Math.Max(1, result.Pages):F0}%"))));
         }
 
+        if (result.Made.Count > 0)
+        {
+            context.Write(Messages.T("{0} characters no font has were made to look like the fonts: {1}", result.Made.Count.ToString("N0", CultureInfo.InvariantCulture),
+                string.Join(", ", result.Made.Take(12).Select(m => string.Create(CultureInfo.InvariantCulture, $"U+{m.Key:X4} x{m.Value:N0}"))) + (result.Made.Count > 12 ? ", …" : "")));
+        }
+
+        foreach (string reason in result.Refused)
+        {
+            context.Write(reason);
+        }
+
         foreach (string skip in result.Skips.Take(5))
         {
             context.Write($"left out: {skip}");
@@ -273,6 +285,8 @@ internal sealed class DataSynthCommand : Command
             ["format"] = pageOutput switch { SyntheticPageOutput.ScannedDocuments => "pdf", SyntheticPageOutput.VectorDocuments => "pdf-vector", _ => options.ImageFormat },
             ["seconds"] = Math.Round(result.Elapsed.TotalSeconds, 2),
             ["skipped"] = new JsonArray([.. result.Skips.Select(s => (JsonNode)s)]),
+            ["made"] = new JsonObject(result.Made.Select(m => KeyValuePair.Create<string, JsonNode?>($"U+{m.Key:X4}", m.Value))),
+            ["refused"] = new JsonArray([.. result.Refused.Select(s => (JsonNode)s)]),
         });
         return ExitCodes.Ok;
     }

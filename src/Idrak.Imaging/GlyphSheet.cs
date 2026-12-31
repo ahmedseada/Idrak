@@ -64,6 +64,12 @@ public sealed record GlyphSheetOptions
     /// <summary>What the page's foot tells the writer.</summary>
     public string Note { get; init; } = "Write each character once in its cell, on the darker line, with a dark pen. Leave a cell empty to skip it. Scan or photograph the whole page, all four corner squares in view.";
 
+    /// <summary>What makes a label's character none of the fonts has: a <see cref="FontCompleters"/> name (null: <see cref="FontCompleters.Matched"/>).</summary>
+    public string? FontCompleter { get; init; }
+
+    /// <summary>That completer's settings, or <see cref="FontCompletionOptions.Off"/> for its code points instead (null: the variable <see cref="FontCompletionOptions.SettingsVariable"/>'s).</summary>
+    public string? FontCompletion { get; init; }
+
     /// <summary>The options <paramref name="settings"/> give over the defaults (keys: <see cref="Keys"/>).</summary>
     /// <exception cref="ArgumentException">A key it does not take (the message names them), or a bad value.</exception>
     public static GlyphSheetOptions Read(IReadOnlyDictionary<string, string> settings)
@@ -265,14 +271,21 @@ public sealed class GlyphSheet
 
     /// <summary>
     /// The characters whose cells are labelled with their code points, once each: none of <paramref name="fonts"/> draws their
-    /// label. A mark none of them has is drawn into the first that has what it stands on, or, when that cannot be, shown on a
-    /// letter written with it (Unicode's decomposition) that one of them has.
+    /// label. A character or mark none of them has is made to look like them (<see cref="MadeLabels"/>); a mark that cannot be
+    /// is shown on a letter written with it (Unicode's decomposition) that one of them has.
     /// </summary>
     public IReadOnlyList<CharacterSetItem> Unlabelled(IReadOnlyList<IFontFace> fonts)
     {
         ArgumentNullException.ThrowIfNull(fonts);
-        var marked = WithMarks(fonts);
-        return [.. Characters.Entries.Select(e => e.Item).Distinct().Where(item => LabelOf(item, fonts, marked) is null)];
+        var made = Labels(fonts).Completed;
+        return [.. Characters.Entries.Select(e => e.Item).Distinct().Where(item => LabelOf(item, fonts, made) is null)];
+    }
+
+    /// <summary>The characters of the cells' labels none of <paramref name="fonts"/> has, whose shapes are made to look like one of them (<see cref="FontCompleters.ForText"/>), and why a font was used as it is.</summary>
+    public TextFonts MadeLabels(IReadOnlyList<IFontFace> fonts)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        return Labels(fonts);
     }
 
     /// <summary>
@@ -386,7 +399,7 @@ public sealed class GlyphSheet
         }
 
         // The cells written on this page.
-        var marked = WithMarks(fonts);
+        var made = Labels(fonts).Completed;
         var texts = new List<(TextBlock, float, float)>();
         int rows = 0;
         float line = Math.Max(0.5f, layout.GuideWidth * unit), tone = Options.Guides;
@@ -446,7 +459,7 @@ public sealed class GlyphSheet
                 }
             }
 
-            Label(texts, item, Characters.Entries[i].Set.RightToLeft, fonts, marked, X(x), Y(y), layout.CellWidth * unit, layout.LabelHeight * unit);
+            Label(texts, item, Characters.Entries[i].Set.RightToLeft, fonts, made, X(x), Y(y), layout.CellWidth * unit, layout.LabelHeight * unit);
         }
 
         // The borders of the rows in use, and a dot at every corner of the grid.
@@ -492,47 +505,25 @@ public sealed class GlyphSheet
 
     private static bool IsMarks(CharacterSetItem item) => item.Text.EnumerateRunes().All(r => UnicodeText.IsMark(r.Value));
 
-    // The first of the fonts that has what the sheet's marks stand on in their labels, with the marks no font has a label's
-    // glyphs for drawn into it, in its own pen; null when no mark lacks one, no font has the rest, or its licence forbids it.
-    private IFontFace? WithMarks(IReadOnlyList<IFontFace> fonts)
-    {
-        IFontFace? on = null;
-        var lacked = new List<int>();
-        foreach (var item in Characters.Entries.Where(e => e.Copy == 0).Select(e => e.Item).Where(i => IsMarks(i) && FontOf(i.Label, fonts) is null))
-        {
-            on ??= fonts.FirstOrDefault(f => item.Label.EnumerateRunes().All(r => UnicodeText.IsMark(r.Value) || f.Glyph(r.Value) != 0));
-            lacked.AddRange(item.Text.EnumerateRunes().Select(r => r.Value));
-        }
-
-        if (on is null || FontCompleters.Find(FontCompleters.Matched) is not { } completer)
-        {
-            return null;
-        }
-
-        try
-        {
-            return completer.Complete(new FontCompletionRequest(on, [.. lacked.Distinct()], completer.Read(FontCompletionOptions.FromEnvironment()))).Face;
-        }
-        catch (NotSupportedException)
-        {
-            return null;                                                       // the font may not be changed: a letter that carries the mark
-        }
-    }
+    // The fonts, with what the labels no font has need made in one of them.
+    private TextFonts Labels(IReadOnlyList<IFontFace> fonts) =>
+        FontCompleters.ForText(fonts, string.Join('\n', Characters.Entries.Where(e => e.Copy == 0).Select(e => e.Item).Where(i => FontOf(i.Label, fonts) is null).Select(i => i.Label)),
+            Options.FontCompleter, Options.FontCompletion);
 
     // A label's text and the font it is drawn in; null when it is the code points that say it.
-    private static (string Text, IFontFace Font)? LabelOf(CharacterSetItem item, IReadOnlyList<IFontFace> fonts, IFontFace? marked)
+    private static (string Text, IFontFace Font)? LabelOf(CharacterSetItem item, IReadOnlyList<IFontFace> fonts, IFontFace? made)
     {
         if (FontOf(item.Label, fonts) is { } font)
         {
             return (item.Label, font);
         }
 
-        if (!IsMarks(item))
+        if (made is not null && FontOf(item.Label, [made]) is not null)
         {
-            return null;
+            return (item.Label, made);
         }
 
-        return marked is not null && FontOf(item.Label, [marked]) is not null ? (item.Label, marked) : Carrying(item.Text, fonts);
+        return IsMarks(item) ? Carrying(item.Text, fonts) : null;
     }
 
     // The first letter Unicode writes as a letter and these marks that one of the fonts has.
@@ -555,10 +546,10 @@ public sealed class GlyphSheet
 
     // A cell's label at the start of its strip, on a line common to every label, smaller where it would not fit, and its
     // note beside it at the other end where there is room.
-    private static void Label(List<(TextBlock, float, float)> texts, CharacterSetItem item, bool rightToLeft, IReadOnlyList<IFontFace> fonts, IFontFace? marked, float x, float y, float width, float height)
+    private static void Label(List<(TextBlock, float, float)> texts, CharacterSetItem item, bool rightToLeft, IReadOnlyList<IFontFace> fonts, IFontFace? made, float x, float y, float width, float height)
     {
         float inset = 0.06f * width, line = y + 0.72f * height;
-        var (text, font) = LabelOf(item, fonts, marked) is { } label ? (label.Text, (IFontFace?)label.Font) : (item.Label, null);
+        var (text, font) = LabelOf(item, fonts, made) is { } label ? (label.Text, (IFontFace?)label.Font) : (item.Label, null);
         float size = 0.86f * height;
         if (font is null)
         {

@@ -321,7 +321,7 @@ internal sealed class ReferenceFont
 
         // Letters a hand writes apart are not taken together because this font has one glyph for them; those that always
         // make one shape are set by themselves, with it.
-        _whole = new TextStyle(faces[0], Size) { Fallbacks = [.. faces.Skip(1)], Features = ["-liga", "-clig", "-dlig"] };
+        _whole = new TextStyle(faces[0], Size) { Fallbacks = [.. faces.Skip(1)], Features = ["-liga", "-clig", "-dlig"], FontCompletion = FontCompletionOptions.Off };   // what the fonts are like, nothing made
         _style = _whole with { Features = ["-liga", "-clig", "-dlig", "-rlig"] };
     }
 

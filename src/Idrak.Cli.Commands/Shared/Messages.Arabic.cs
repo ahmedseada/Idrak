@@ -351,6 +351,7 @@ internal static partial class Messages
         // idrak data font-complete, and data fonts by character set.
         ["Give fonts the characters they lack, in their own look, and report how each was made"] = "إكمال الخطوط بالمحارف التي تنقصها على هيئتها نفسها، مع تقرير يبين كيف صنع كل محرف",
         ["{0} is for completing fonts: give {1} too."] = "الخيار {0} لإكمال الخطوط: أضف {1} أيضا.",
+        ["{0} characters no font has were made to look like the fonts: {1}"] = "صنعت {0} من الأحرف التي لا يحويها أي خط على شكل الخطوط: {1}",
         ["The donor font {0} is not there."] = "الخط المانح {0} غير موجود.",
         ["No font was read from the donor {0}."] = "لم يقرأ أي خط من المانح {0}.",
         ["Set"] = "المجموعة",

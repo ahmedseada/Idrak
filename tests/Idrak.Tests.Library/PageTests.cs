@@ -112,8 +112,8 @@ internal abstract partial class Tests
         var line = TextLayout.Layout("abc Ωμέγα", new TextStyle(small, 24) { Fallbacks = [full] }).Lines.Single();
         Check(line.Glyphs.Take(3).All(g => ReferenceEquals(g.Font, small)), "Latin in the style's font");
         Check(line.Glyphs.TakeLast(5).All(g => ReferenceEquals(g.Font, full) && g.Glyph != 0), "Greek in the fallback");
-        var none = TextLayout.Layout("Ω", new TextStyle(small, 24)).Lines.Single();
-        Check(none.Glyphs.Single().Glyph == 0, "no fallback: the font's missing glyph");
+        var none = TextLayout.Layout("Ω", new TextStyle(small, 24) { FontCompletion = FontCompletionOptions.Off }).Lines.Single();
+        Check(none.Glyphs.Single().Glyph == 0, "no fallback and nothing made: the font's missing glyph");
     }
 
     internal static PageStyle TestPageStyle(bool color = true) => new() { Fonts = [SubsetFace()], Color = color };

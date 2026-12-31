@@ -100,7 +100,7 @@ foreach (var line in DocumentTextSetters.Get(DocumentTextSetters.Shaped).Set("Ou
         page.Glyphs(run.Face, run.Size, glyphs, run.Text, DocumentTextMode.Fill, DocumentColour.Black);
     }
 
-    baseline += 18 * 1.3f;
+    baseline += 18 * 1.3f;                                                // a character no face has is made to match them
 }
 
 builder.AddOutline(new DocumentOutline("Our new office") { Destination = new DocumentDestination(0) });

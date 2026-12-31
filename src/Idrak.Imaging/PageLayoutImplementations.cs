@@ -177,8 +177,8 @@ internal static class PageDrawing
     internal static bool Direction(PageContent content) =>
         content.RightToLeft ?? Bidi.Resolve(content.ReadingOrder().Replace('\n', ' ')).RightToLeft;
 
-    internal static TextStyle Style(PageStyle style, IFontFace font, float size, float spacing, string? language, IReadOnlyList<string>? hand = null, int seed = 0) =>
-        new(font, size) { Fallbacks = style.Fallbacks, LineSpacing = spacing, Language = language, Features = Asked(font, hand), Seed = Mix(seed, AlternateSeed) };
+    internal static TextStyle Style(PageStyle style, IFontFace font, float size, float spacing, string? language, PageLetters? letters = null, IReadOnlyList<string>? hand = null, int seed = 0) =>
+        new(font, size) { Fallbacks = style.Fallbacks, FontCompleter = style.FontCompleter, FontCompletion = style.FontCompletion, Page = letters, LineSpacing = spacing, Language = language, Features = Asked(font, hand), Seed = Mix(seed, AlternateSeed) };
 
     // The hand's features a page asks for that the font's own GSUB lists, each turned on ("+PAIR"), the hand's alternates
     // picked per glyph ("ALTS=random"); null for none. Read from the font, not from the map that made it, so a mapped face
@@ -319,10 +319,11 @@ internal sealed class LetterLayout : IPageLayout
         var headerFont = c.Chance(style.OtherHeaderFont) ? c.Font() : bodyFont;
         float bodySize = c.Between(style.BodySize), spacing = c.Between(style.LineSpacing);
         var pairs = Hand(seed);
-        var body = Style(style, bodyFont, bodySize, spacing, content.Language, pairs, seed);
-        var header = Style(style, headerFont, bodySize * c.Between(0.8f, 1.0f), c.Between(1.0f, 1.3f), content.Language, pairs, seed);
-        var title = Style(style, headerFont, bodySize * c.Between(1.1f, 1.4f), 1.1f, content.Language, pairs, seed);
-        var footer = Style(style, bodyFont, bodySize * c.Between(0.6f, 0.8f), 1.1f, content.Language, pairs, seed);
+        var letters = new PageLetters(content.ReadingOrder);
+        var body = Style(style, bodyFont, bodySize, spacing, content.Language, letters, pairs, seed);
+        var header = Style(style, headerFont, bodySize * c.Between(0.8f, 1.0f), c.Between(1.0f, 1.3f), content.Language, letters, pairs, seed);
+        var title = Style(style, headerFont, bodySize * c.Between(1.1f, 1.4f), 1.1f, content.Language, letters, pairs, seed);
+        var footer = Style(style, bodyFont, bodySize * c.Between(0.6f, 0.8f), 1.1f, content.Language, letters, pairs, seed);
         bool justify = c.Chance(style.Justify);
 
         // The parts, laid out first so the page's height follows from them.
@@ -432,7 +433,7 @@ internal sealed class LetterLayout : IPageLayout
 
         // The ornaments' texts: the page's first header line (or its title), in the header's font.
         string? name = content.HeaderStart.FirstOrDefault(l => l.Trim().Length > 0) ?? content.Title;
-        TextStyle Lettering(float size) => new(headerFont, size) { Fallbacks = style.Fallbacks, Language = content.Language };
+        TextStyle Lettering(float size) => new(headerFont, size) { Fallbacks = style.Fallbacks, FontCompleter = style.FontCompleter, FontCompletion = style.FontCompletion, Page = letters, Language = content.Language };
         string? emblemName = null;
         if (emblem)
         {
@@ -529,7 +530,10 @@ internal sealed class LetterLayout : IPageLayout
         var image = canvas.Compose(paper, darkness, blueInk, style.Color);
         string description = string.Create(CultureInfo.InvariantCulture,
             $"letter: body {Describe(body)}, header {Describe(header)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{(emblem ? $", emblem {emblemName}" : "")}{(rule ? ", rule" : "")}{(stamp ? $", stamp {stampName}" : "")}{(blueSignature ? ", blue signature" : "")}{(signed ? $", signed {signatureName}" : "")}{Paired(body)}{Posed(glyphs)}");
-        return new RenderedPage(image, content.ReadingOrder(), blocks, description) { Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color) };
+        return new RenderedPage(image, content.ReadingOrder(), blocks, description)
+        {
+            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Refused = letters.Refused,
+        };
     }
 
     // A profile's name in a description ("written" for one written as text).
@@ -635,7 +639,8 @@ internal sealed class PlainLayout : IPageLayout
         float margin = width * c.Between(style.Margin), inner = width - 2 * margin;
         var font = c.Font();
         float size = c.Between(style.BodySize), spacing = c.Between(style.LineSpacing);
-        var body = Style(style, font, size, spacing, content.Language, Hand(seed), seed);
+        var letters = new PageLetters(content.ReadingOrder);
+        var body = Style(style, font, size, spacing, content.Language, letters, Hand(seed), seed);
         bool justify = c.Chance(style.Justify);
         var parts = new List<(string Kind, IReadOnlyList<string> Lines, TextStyle Style, TextAlignment Alignment)>
         {
@@ -680,7 +685,7 @@ internal sealed class PlainLayout : IPageLayout
         return new RenderedPage(image, content.ReadingOrder(), blocks,
             string.Create(CultureInfo.InvariantCulture, $"plain: {Describe(body)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{Paired(body)}{Posed(glyphs)}"))
         {
-            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color),
+            Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Refused = letters.Refused,
         };
     }
 }

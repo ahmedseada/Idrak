@@ -542,7 +542,8 @@ internal static class PdfRichText
 /// The font a run of rich text is shown in: the field's own when the run asks nothing of it (no family, not bold, not
 /// italic); else the standard font of its family in its style (Helvetica, Times and Courier, by their names or the CSS
 /// generic families) when that has a code for every character; else faces of that family and style that show it
-/// (<see cref="PdfFieldFonts"/>), else any that do; else the field's own. Nothing here names a script.
+/// (<see cref="PdfFieldFonts"/>), else any that do; else the field's own; else a face given the characters it lacks. Nothing
+/// here names a script.
 /// </summary>
 internal static class PdfRichFonts
 {
@@ -580,8 +581,13 @@ internal static class PdfRichFonts
             return own;
         }
 
+        if (fonts.Completed(text, wanted.Length > 0 ? wanted : null, null, field, out string why) is { } completed)
+        {
+            return PdfFieldFont.OfFaces(completed);
+        }
+
         throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
-            $"Field '{field}': no font shows the rich text \"{text}\" (U+{PdfFieldFonts.FirstMissing(text, c => own.Encodes(char.ConvertFromUtf32(c))):X4} first): neither its font, a standard font of '{family}', nor a face of DocumentWriteOptions.Forms.Faces or of the fonts folder (DocumentWriteOptions.Forms.Fonts, {DocumentDrawOptions.FontsVariable}{(options.Fonts is null ? ": not set" : $": {options.Fonts}")}) has its glyphs."));
+            $"Field '{field}': no font shows the rich text \"{text}\" (U+{PdfFieldFonts.FirstMissing(text, c => own.Encodes(char.ConvertFromUtf32(c))):X4} first): neither its font, a standard font of '{family}', nor a face of DocumentWriteOptions.Forms.Faces or of the fonts folder (DocumentWriteOptions.Forms.Fonts, {DocumentDrawOptions.FontsVariable}{(options.Fonts is null ? ": not set" : $": {options.Fonts}")}) has its glyphs.{why}"));
     }
 
     /// <summary>The standard font of <paramref name="family"/> in a style (its index in the standard 14), or -1 when the family is none of theirs.</summary>

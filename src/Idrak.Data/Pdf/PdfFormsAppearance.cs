@@ -918,7 +918,7 @@ internal static class PdfFieldAppearances
             return new SetLine(text, (float)(font.Width(text) * size), null);
         }
 
-        var lines = DocumentTextSetters.Get(options.TextSetter).Set(text, new DocumentTextSetting(font.Faces!, size));
+        var lines = DocumentTextSetters.Get(options.TextSetter).Set(text, new DocumentTextSetting(font.Faces!, size) { FontCompleter = options.FontCompleter, FontCompletion = options.FontCompletion });
         return lines.Count == 0 ? new SetLine(text, 0f, []) : new SetLine(lines[0].Text, lines[0].Width, lines[0].Runs);
     }
 
@@ -929,7 +929,7 @@ internal static class PdfFieldAppearances
         var lines = new List<SetLine>();
         if (!font.IsSimple)
         {
-            var setting = new DocumentTextSetting(font.Faces!, size) { Width = Math.Max(width, 1e-3f) };
+            var setting = new DocumentTextSetting(font.Faces!, size) { Width = Math.Max(width, 1e-3f), FontCompleter = options.FontCompleter, FontCompletion = options.FontCompletion };
             foreach (var line in DocumentTextSetters.Get(options.TextSetter).Set(text, setting))
             {
                 lines.Add(new SetLine(line.Text, line.Width, line.Runs));

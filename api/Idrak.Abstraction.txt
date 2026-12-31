@@ -1695,6 +1695,8 @@ public sealed record Idrak.Abstraction.Data.DocumentFormOptions : System.IEquata
   public float MinFontSize { get; init; }
   public float Padding { get; init; }
   public string TextSetter { get; init; }
+  public string? FontCompleter { get; init; }
+  public string? FontCompletion { get; init; }
   public string? Fonts { get; init; }
 
 public sealed record Idrak.Abstraction.Data.DocumentFormSection : System.IEquatable<Idrak.Abstraction.Data.DocumentFormSection>
@@ -1821,6 +1823,7 @@ public readonly record struct Idrak.Abstraction.Data.DocumentIssue : System.IEqu
   public const string ColourProfile = "colour-profile"
   public const string DamagedStream = "damaged-stream"
   public const string ImageEncoding = "image-encoding"
+  public const string MadeCharacters = "made-characters"
   public const string MissingFont = "missing-font"
   public const string NotDrawn = "not-drawn"
   public const string NotSupported = "not-supported"
@@ -2251,6 +2254,8 @@ public sealed record Idrak.Abstraction.Data.DocumentTextSetting : System.IEquata
   public bool? RightToLeft { get; init; }
   public float Size { get; init; }
   public float Width { get; init; }
+  public string? FontCompleter { get; init; }
+  public string? FontCompletion { get; init; }
 
 public readonly record struct Idrak.Abstraction.Data.DocumentWidget : System.IEquatable<Idrak.Abstraction.Data.DocumentWidget>
   public DocumentWidget(int Page, Idrak.Abstraction.Data.DocumentBox Box, string? State = null)
@@ -2312,6 +2317,7 @@ public static class Idrak.Abstraction.Data.FontCompleters
   public static Idrak.Abstraction.Data.IFontCompleter Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IFontCompleter? Default(string name)
   public static Idrak.Abstraction.Data.IFontCompleter? Find(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.TextFonts ForText(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> fonts, string text, string? completer = null, string? settings = null, string? whole = null)
   public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
   public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Complete(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> faces, Idrak.Abstraction.Data.FontCompletionOptions options)
   public static System.Collections.Generic.IReadOnlyList<string> AllKeys()
@@ -2765,6 +2771,7 @@ public interface Idrak.Abstraction.Data.IDocument : System.IDisposable
   public string? PageLabel(int index)
 
 public interface Idrak.Abstraction.Data.IDocumentBuilder : System.IDisposable
+  public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentIssue> Issues { get; }
   public Idrak.Abstraction.Data.DocumentInfo Info { get; set; }
   public Idrak.Abstraction.Data.IDocumentPageBuilder AddPage(float width, float height)
   public Idrak.Abstraction.Data.IDocumentPageBuilder CopyPage(Idrak.Abstraction.Data.IDocument from, int index)
@@ -2779,6 +2786,7 @@ public interface Idrak.Abstraction.Data.IDocumentBuilder : System.IDisposable
 
 public interface Idrak.Abstraction.Data.IDocumentEditor : System.IDisposable
   public (default) Idrak.Abstraction.Data.DocumentRedactionResult Redact(int index, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentRedaction> areas)
+  public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentIssue> Issues { get; }
   public (default) void Flatten(scoped params System.ReadOnlySpan<string> names)
   public (default) void SetRichText(string name, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentFieldRun> runs)
   public Idrak.Abstraction.Data.IDocument Source { get; }
@@ -3543,6 +3551,8 @@ public sealed record Idrak.Abstraction.Data.PageStyle : System.IEquatable<Idrak.
   public int Height { get; init; }
   public int Width { get; init; }
   public required System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts { get; init; }
+  public string? FontCompleter { get; init; }
+  public string? FontCompletion { get; init; }
 
 public readonly record struct Idrak.Abstraction.Data.PenPoint : System.IEquatable<Idrak.Abstraction.Data.PenPoint>
   public PenPoint(float X, float Y, float Width, float Ink = 1f)
@@ -3609,6 +3619,8 @@ public sealed record Idrak.Abstraction.Data.RenderedPage : System.IEquatable<Idr
   public Idrak.Abstraction.Data.ImageData Image { get; init; }
   public RenderedPage(Idrak.Abstraction.Data.ImageData Image, string Text, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageBlock> Blocks, string Description)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageBlock> Blocks { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public string Description { get; init; }
   public string Text { get; init; }
 
@@ -3929,6 +3941,14 @@ public static class Idrak.Abstraction.Data.TextBindings
 public enum Idrak.Abstraction.Data.TextClusters : int
   Characters = 1
   Graphemes = 0
+
+public sealed record Idrak.Abstraction.Data.TextFonts : System.IEquatable<Idrak.Abstraction.Data.TextFonts>
+  public Idrak.Abstraction.Data.IFontFace? Completed { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Left { get; init; }
+  public System.Collections.Generic.IReadOnlyList<int> Made { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
+  public TextFonts(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts)
 
 public readonly record struct Idrak.Abstraction.Data.TextRun : System.IEquatable<Idrak.Abstraction.Data.TextRun>
   public Idrak.Abstraction.Data.TextClusters Clusters { get; init; }

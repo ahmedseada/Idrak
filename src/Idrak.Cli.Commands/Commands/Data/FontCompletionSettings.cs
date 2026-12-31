@@ -12,25 +12,44 @@ namespace Idrak.Cli.Commands.Data;
 /// </summary>
 internal static class FontCompletionSettings
 {
-    /// <summary>The completion a command's options ask for; null when <paramref name="charactersOption"/> is not given.</summary>
-    /// <exception cref="UsageException">A donor that is not read, or donors or settings with no characters asked for.</exception>
+    /// <summary>
+    /// The completion a command's options ask for before its work; null when <paramref name="charactersOption"/> is not given,
+    /// or is <see cref="FontCompletionOptions.Off"/>.
+    /// </summary>
+    /// <exception cref="UsageException">A donor that is not read, or donors with no characters asked for.</exception>
     public static FontCompletionOptions? Of(CommandContext context, string charactersOption, string donorsOption, string settingsOption)
     {
-        if (context.Option(charactersOption) is not { } characters)
+        if (context.Option(charactersOption) is not { } characters || FontCompletionOptions.IsOff(characters))
         {
-            foreach (string option in (string[])[donorsOption, settingsOption])
-            {
-                if (context.Option(option) is not null)
-                {
-                    throw new UsageException(Messages.T("{0} is for completing fonts: give {1} too.", option, charactersOption));
-                }
-            }
-
-            return null;
+            return context.Option(donorsOption) is null ? null
+                : throw new UsageException(Messages.T("{0} is for completing fonts: give {1} too.", donorsOption, charactersOption));
         }
 
         _ = CharacterList.Parse(characters);                                      // a wrong name is found before any work
         return new FontCompletionOptions(characters) { Donors = Donors(context.Options(donorsOption)), Settings = Settings(context.Options(settingsOption)) };
+    }
+
+    /// <summary>
+    /// <paramref name="style"/> with what the command says of characters made as a page needs them: none
+    /// (<paramref name="charactersOption"/> <see cref="FontCompletionOptions.Off"/>), or the settings given over the
+    /// variable's; itself when neither is given.
+    /// </summary>
+    /// <exception cref="ArgumentException">A setting the completer does not take.</exception>
+    public static PageStyle OnDemand(CommandContext context, PageStyle style, string charactersOption, string settingsOption)
+    {
+        if (FontCompletionOptions.IsOff(context.Option(charactersOption)))
+        {
+            return style with { FontCompletion = FontCompletionOptions.Off };
+        }
+
+        if (context.Options(settingsOption) is not { Count: > 0 } given)
+        {
+            return style;
+        }
+
+        var settings = Settings(given);
+        _ = FontCompleters.Get(FontCompleters.Matched).Read(settings);           // a wrong setting is found before any work
+        return style with { FontCompletion = string.Join(',', settings.Select(s => $"{s.Key}={s.Value}")) };
     }
 
     /// <summary>The faces of the donor files and folders, in the order given.</summary>

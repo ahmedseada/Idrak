@@ -481,8 +481,8 @@ internal abstract partial class DesktopTests
                 Check(!stderr.Contains("no font has", StringComparison.Ordinal) && !stdout.Contains("no font has", StringComparison.Ordinal), $"{Path.GetFileName(fonts)}: {stdout}");
             }
 
-            var off = SynthCli(["data", "synth", Path.Combine(folder, "text.txt"), "-o", Path.Combine(folder, "off", "pages.jsonl"), "--fonts", legacy, "--font-maps", "builtin=off", "-n", "1", "-j"]);
-            Check(off.Code != 0 || JsonNode.Parse(off.Out)!["skipped"]!.AsArray().Count > 0, $"the library's maps off: the legacy fonts draw nothing: exit {off.Code}");
+            var off = SynthCli(["data", "synth", Path.Combine(folder, "text.txt"), "-o", Path.Combine(folder, "off", "pages.jsonl"), "--fonts", legacy, "--font-maps", "builtin=off", "--complete", "off", "-n", "1", "-j"]);
+            Check(off.Code != 0 || JsonNode.Parse(off.Out)!["skipped"]!.AsArray().Count > 0, $"the library's maps off and no letter made: the legacy fonts draw nothing: exit {off.Code}");
             var bad = SynthCli(["data", "synth", Path.Combine(folder, "text.txt"), "-o", Path.Combine(folder, "bad", "pages.jsonl"), "--fonts", legacy, "--font-maps", "colour=red"]);
             Check(bad.Code == 2 && bad.Err.Contains("colour", StringComparison.Ordinal), $"an unknown setting: exit {bad.Code} {bad.Err}");
             Check(FontMaps.Builtin && FontMaps.Drawing == new FontMapDrawing(), "the command puts the settings back");
