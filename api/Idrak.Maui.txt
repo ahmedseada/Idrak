@@ -1090,12 +1090,14 @@ public sealed class Idrak.Maui.IdrakMauiOptions
   public long? GpuMemoryReserveMiB { get; set; }
   public long? GpuStackBytes { get; set; }
   public long? OffloadReturnHeadroomMiB { get; set; }
+  public long? SharingIdleSeconds { get; set; }
   public long? StorageHeadroomMiB { get; set; }
   public string Device { get; set; }
   public string? CacheFolder { get; set; }
   public string? ChatKeyValueFormat { get; set; }
   public string? ChatSystemPrompt { get; set; }
   public string? ChatWeights { get; set; }
+  public string? DeviceSharing { get; set; }
   public string? DocumentInput { get; set; }
   public string? FrameClock { get; set; }
   public string? HuggingFaceToken { get; set; }

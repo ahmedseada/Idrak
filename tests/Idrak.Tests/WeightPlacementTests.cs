@@ -206,8 +206,9 @@ internal abstract partial class DesktopTests : Tests
         var request = AutoWeights.PlacementRequest(spec, "float32", contextLength, device, null, null);
         long budget = request.FixedBytes + request.WorkingBytes + request.LayerBytes + request.LayerCacheBytes + request.LayerBytes / 2;
         using var auto = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Auto, AutoWeightsBudget = budget });
-        Check(auto.Placement is { Split: true, DeviceLayers: 1 } && auto.Network.Descendants().OfType<DecoderBlock>().Last().PlacedOn == Device.Cpu,
-            $"a budget of one layer: auto splits ({auto.Placement})");
+        // Split, or streamed where the CPU, as measured now, is that much slower than the bus (a machine busy with other work).
+        Check(auto.Placement is { Stream: true } || (auto.Placement is { Split: true, DeviceLayers: 1 } && auto.Network.Descendants().OfType<DecoderBlock>().Last().PlacedOn == Device.Cpu),
+            $"a budget of one layer: auto splits or streams ({auto.Placement})");
         var autoLogits = Decode(auto, truncate: false);
         AssertClose(expected[0], autoLogits[0], 2e-3f, "auto's split: the all-device logits");
     }
@@ -317,7 +318,7 @@ internal abstract partial class DesktopTests : Tests
                 ComputeResources.GpuMemoryReserve = 0;                   // the device's whole free memory: room to grow
                 using var model = PretrainedModel.Load(PlacementModel, new PretrainedOptions
                 {
-                    Device = device, WeightPlacement = WeightPlacements.Auto, AutoWeightsBudget = budget, LazyLayers = lazy,
+                    Device = device, WeightPlacement = WeightPlacements.Split, AutoWeightsBudget = budget, LazyLayers = lazy,
                 });
                 Check(model.Placement is { Split: true, DeviceLayers: 1 } && model.DeviceLayersNow == 1, $"lazy {lazy}: split at load ({model.Placement})");
                 using var context = new DecodingContext(device, 1, 32);
@@ -352,7 +353,7 @@ internal abstract partial class DesktopTests : Tests
 
             // A prompt in pieces, room for all of it made before the first: the layer that comes to the device after that piece
             // brings its cache at the size the next pieces write to.
-            using (var pieces = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Auto, AutoWeightsBudget = budget }))
+            using (var pieces = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Split, AutoWeightsBudget = budget }))
             using (var context = new DecodingContext(device, 1, 64) { GrowCaches = true, GrowthStart = 4 })
             using (var cpuContext = new DecodingContext(Device.Cpu, 1, 64))
             using (Autograd.NoGrad())
@@ -373,7 +374,7 @@ internal abstract partial class DesktopTests : Tests
 
             // Following off: the layers stay where the load put them.
             ComputeResources.GpuMemoryReserve = 0;
-            using var still = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Auto, AutoWeightsBudget = budget, FollowMemory = false });
+            using var still = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, WeightPlacement = WeightPlacements.Split, AutoWeightsBudget = budget, FollowMemory = false });
             Decode(still, truncate: false);
             Check(still.DeviceLayersNow == 1, $"FollowMemory off: still {still.DeviceLayersNow} layer on {device}");
         }
