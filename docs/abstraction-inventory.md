@@ -90,7 +90,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.CharacterSets` | registry | public | — |  | all, arabic, arabic-extended, arabic-indic-digits, arabic-letters, arabic-marks, arabic-more-letters, arabic-more-marks, +27 | Abstraction, Imaging, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.ColourProfiles` | registry | public | — |  | icc, none | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFontMatchers` | registry | public | — |  | likeness | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
-| `Idrak.Abstraction.Data.DocumentFontSources` | registry | public | — |  | completed, document, document-like, folders, machine | Imaging | Abstraction |
+| `Idrak.Abstraction.Data.DocumentFontSources` | registry | public | — |  | completed, document, document-family, document-like, folders, folders-like, machine, machine-like | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFormats` | registry | public | — |  | pdf | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentInks` | registry | public | — |  | plain, press | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentPageDrawers` | registry | public | — |  | coverage | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |

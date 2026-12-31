@@ -200,7 +200,11 @@ internal sealed class DocumentFontFace : IFontFace
 /// <param name="Font">The font as the document describes it.</param>
 /// <param name="Text">The characters the face should have.</param>
 /// <param name="Folders">The folders of font files, the first preferred.</param>
-public sealed record DocumentStandInRequest(DocumentFont Font, string Text, IReadOnlyList<string> Folders);
+public sealed record DocumentStandInRequest(DocumentFont Font, string Text, IReadOnlyList<string> Folders)
+{
+    /// <summary>Whether only the font itself is wanted, its name and style, and nothing like it (<see cref="DocumentStandIn.SameFont"/>).</summary>
+    public bool SameFontOnly { get; init; }
+}
 
 /// <summary>A face that stands in for a document's font.</summary>
 /// <param name="Face">The face.</param>
@@ -212,6 +216,9 @@ public sealed record DocumentStandIn(IFontFace Face, bool SameFont)
     /// completed font's): a drawing counts those it shows. Null when every shape is a font's own.
     /// </summary>
     public IReadOnlySet<int>? Made { get; init; }
+
+    /// <summary>Why this face was chosen, as a drawing's issue says it ("its family in another style"); "" when there is nothing to add to <see cref="SameFont"/>.</summary>
+    public string Why { get; init; } = "";
 }
 
 /// <summary>

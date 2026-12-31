@@ -357,18 +357,20 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
     }
 
     /// <summary>The places looked in, as an issue names them; "" when there is none.</summary>
-    public string PlacesLookedIn => string.Join(", ", Places().Select(p => p.Name));
+    public string PlacesLookedIn => string.Join(", ", Places().Select(p => p.Name).Distinct(StringComparer.Ordinal));
 
-    /// <summary>The place <paramref name="face"/> was found in to stand in for a font, as an issue names it.</summary>
-    public string PlaceOf(IFontFace face)
+    /// <summary>Where <paramref name="face"/> was found to stand in for <paramref name="font"/> and why it was chosen, as an issue says it: "from this machine's fonts: made to its widths".</summary>
+    public string Chosen(DocumentFont font, IFontFace face)
     {
         lock (_gate)
         {
-            return _placeOf.TryGetValue(face, out int place) ? Places()[place].Name : "";
+            // Letters shaped across runs may show a face found for the next run's font.
+            return _chosen.TryGetValue((font, face), out string? chosen) || _chosen.TryGetValue((null, face), out chosen) ? chosen : "";
         }
     }
 
-    private readonly Dictionary<IFontFace, int> _placeOf = new(ReferenceEqualityComparer.Instance);
+    // A face may be the font itself for one font and only like another.
+    private readonly Dictionary<(DocumentFont? Font, IFontFace Face), string> _chosen = [];
     private readonly Dictionary<IFontFace, IReadOnlySet<int>> _madeOf = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<(int Place, DocumentFont Font)> _refused = [];
 
@@ -417,7 +419,10 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
             _standIns[key] = found;
             if (found is not null)
             {
-                _placeOf.TryAdd(found.StandIn.Face, found.Place);
+                string why = found.StandIn.Why.Length > 0 ? found.StandIn.Why : found.StandIn.SameFont ? "the same font" : "like it";
+                string chosen = $"from {places[found.Place].Name}: {why}";
+                _chosen.TryAdd((font, found.StandIn.Face), chosen);
+                _chosen.TryAdd((null, found.StandIn.Face), chosen);
                 if (found.StandIn.Made is { Count: > 0 } made)
                 {
                     _madeOf.TryAdd(found.StandIn.Face, made);
@@ -540,7 +545,8 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
             string folder = $"give {(Options.Fonts is { Length: > 0 } ? "another" : "a")} folder of fonts with DocumentDrawOptions.Fonts ({DocumentDrawOptions.FontsVariable})";
             string machine = Options.MachineFonts ? "" : $", or let this machine's be used with MachineFonts ({DocumentDrawOptions.MachineFontsVariable}=on)";
             var listed = DocumentFontSources.Listed(Options.FontSources);
-            bool both = listed.Contains(DocumentFontSources.Folders, StringComparer.OrdinalIgnoreCase) && listed.Contains(DocumentFontSources.Machine, StringComparer.OrdinalIgnoreCase);
+            bool Named(string place, string like) => listed.Contains(place, StringComparer.OrdinalIgnoreCase) || listed.Contains(like, StringComparer.OrdinalIgnoreCase);
+            bool both = Named(DocumentFontSources.Folders, DocumentFontSources.FoldersLike) && Named(DocumentFontSources.Machine, DocumentFontSources.MachineLike);
             return folder + machine + (both ? "" : $"; only the places FontSources names are looked in ({DocumentDrawOptions.FontSourcesVariable}: {(listed.Count == 0 ? "none" : string.Join(", ", listed))})");
         }
     }

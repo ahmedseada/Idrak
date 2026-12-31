@@ -52,9 +52,9 @@ public interface IDocumentFontSource : IKind
 
 /// <summary>
 /// The sources of fonts for a document's text whose font has no face, by name (ignoring case). Built in (Idrak.Imaging):
-/// <see cref="Document"/>, <see cref="Completed"/>, <see cref="Folders"/> and <see cref="Machine"/>, and
-/// <see cref="DocumentLike"/>, which is asked only where an order names it. A drawing asks those
-/// <see cref="DocumentDrawOptions.FontSources"/> names, in its order. Register another with <see cref="Register"/>; one
+/// for the font itself <see cref="Document"/>, <see cref="Completed"/>, <see cref="Folders"/> and <see cref="Machine"/>; for
+/// one like it <see cref="DocumentFamily"/>, <see cref="FoldersLike"/>, <see cref="DocumentLike"/> and
+/// <see cref="MachineLike"/>. A drawing asks those <see cref="DocumentDrawOptions.FontSources"/> names, in its order. Register another with <see cref="Register"/>; one
 /// registered under a library name takes its place, which stays behind it (see <see cref="SetPolicy"/>).
 /// </summary>
 public static class DocumentFontSources
@@ -65,17 +65,29 @@ public static class DocumentFontSources
     /// <summary>"completed": that font, with the characters it lacks made to look like it by a font completer (<see cref="DocumentDrawOptions.FontCompleter"/>), in memory; a font whose licence forbids changing it is left as it is.</summary>
     public const string Completed = "completed";
 
-    /// <summary>"document-like": another font the document embeds, the most like it first (its family in another style, one made to its widths, its kind), for the characters that font's own program names. Not in <see cref="Order"/>: named where it is wanted.</summary>
-    public const string DocumentLike = "document-like";
-
-    /// <summary>"folders": what the matcher (<see cref="DocumentDrawOptions.FontMatcher"/>) finds in the folder given (<see cref="DocumentDrawOptions.Fonts"/>).</summary>
+    /// <summary>"folders": the font itself in the folders given (<see cref="DocumentDrawOptions.Fonts"/>), as the matcher (<see cref="DocumentDrawOptions.FontMatcher"/>) finds it by its name and style.</summary>
     public const string Folders = "folders";
 
-    /// <summary>"machine": what the matcher finds among this machine's fonts, only where <see cref="DocumentDrawOptions.MachineFonts"/> allows them.</summary>
+    /// <summary>"machine": the font itself among this machine's, the same way, where <see cref="DocumentDrawOptions.MachineFonts"/> allows them.</summary>
     public const string Machine = "machine";
 
-    /// <summary>The order a drawing asks in unless it is told another: "document, completed, folders, machine".</summary>
-    public const string Order = $"{Document}, {Completed}, {Folders}, {Machine}";
+    /// <summary>"document-family": the document's other fonts of its family, another style of it, for the characters the font's own program names.</summary>
+    public const string DocumentFamily = "document-family";
+
+    /// <summary>"folders-like": what the matcher finds most like it in the folders given: its family, one made to its widths, its look.</summary>
+    public const string FoldersLike = "folders-like";
+
+    /// <summary>"document-like": any other font the document embeds, the most like it first (one made to its widths, then its kind), for the characters that font's own program names.</summary>
+    public const string DocumentLike = "document-like";
+
+    /// <summary>"machine-like": what the matcher finds most like it among this machine's fonts, where <see cref="DocumentDrawOptions.MachineFonts"/> allows them.</summary>
+    public const string MachineLike = "machine-like";
+
+    /// <summary>
+    /// The order a drawing asks in unless it is told another: the font itself in every place, then one like it, the
+    /// machine's last: "document, completed, folders, machine, document-family, folders-like, document-like, machine-like".
+    /// </summary>
+    public const string Order = $"{Document}, {Completed}, {Folders}, {Machine}, {DocumentFamily}, {FoldersLike}, {DocumentLike}, {MachineLike}";
 
     private static readonly KindTable<IDocumentFontSource> Table = new(nameof(DocumentFontSources), "Document font source",
         "add it with DocumentFontSources.Register, or reference a package that registers one (DocumentDrawOptions.FontSources or IDRAK_DOCUMENT_FONT_SOURCES names those asked)",

@@ -34,7 +34,7 @@ public sealed partial record DocumentDrawOptions
     /// <summary>The variable that lets this machine's installed fonts stand in for those a document does not embed (<see cref="MachineFonts"/>; "on", off unless set): "IDRAK_DOCUMENT_MACHINE_FONTS".</summary>
     public const string MachineFontsVariable = "IDRAK_DOCUMENT_MACHINE_FONTS";
 
-    /// <summary>The variable that names the places another font is looked for in for text whose font is not there, in order (<see cref="FontSources"/>; "document, completed, folders, machine" unless set, "none": nowhere): "IDRAK_DOCUMENT_FONT_SOURCES".</summary>
+    /// <summary>The variable that names the places another font is looked for in for text whose font is not there, in order (<see cref="FontSources"/>; <see cref="DocumentFontSources.Order"/> unless set, "none": nowhere): "IDRAK_DOCUMENT_FONT_SOURCES".</summary>
     public const string FontSourcesVariable = "IDRAK_DOCUMENT_FONT_SOURCES";
 
     /// <summary>The variable that leaves annotations out ("off") or draws them as on screen ("screen", the default) or as printed ("print"): "IDRAK_DOCUMENT_ANNOTATIONS".</summary>

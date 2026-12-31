@@ -508,6 +508,11 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
         int most = 0;
         foreach (var ranked in ranking)
         {
+            if (request.SameFontOnly && ranked.Tier != Tier.SameFont)
+            {
+                break;                                                         // the ranking begins with the font itself
+            }
+
             // The font itself, of signs only it knows (its codes are its own), or asked for with no characters.
             if (ranked.Tier == Tier.SameFont && (ranked.Entry.Symbol || characters.IsEmpty) && ranked.Entry.Face is { } own)
             {
@@ -537,8 +542,16 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
             }
         }
 
-        return best is { } found ? new DocumentStandIn(found.Entry.Face!, found.Tier == Tier.SameFont) : null;
+        return best is { } found ? new DocumentStandIn(found.Entry.Face!, found.Tier == Tier.SameFont) { Why = Why(found.Tier) } : null;
     }
+
+    private static string Why(Tier tier) => tier switch
+    {
+        Tier.SameFont => "",
+        Tier.SameFamily => "its family in another style",
+        Tier.SameWidths => "made to its widths",
+        _ => "the most like it",
+    };
 
     // The distinct characters of the text a face must have a glyph of.
     private static int Characters(string text, Span<int> characters)

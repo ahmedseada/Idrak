@@ -1647,10 +1647,13 @@ public sealed record Idrak.Abstraction.Data.DocumentFontRequest : System.IEquata
 public static class Idrak.Abstraction.Data.DocumentFontSources
   public const string Completed = "completed"
   public const string Document = "document"
+  public const string DocumentFamily = "document-family"
   public const string DocumentLike = "document-like"
   public const string Folders = "folders"
+  public const string FoldersLike = "folders-like"
   public const string Machine = "machine"
-  public const string Order = "document, completed, folders, machine"
+  public const string MachineLike = "machine-like"
+  public const string Order = "document, completed, folders, machine, document-family, folders-like, document-like, machine-like"
   public static Idrak.Abstraction.Data.IDocumentFontSource Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Default(string name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Find(System.ReadOnlySpan<char> name)
@@ -2120,11 +2123,13 @@ public sealed record Idrak.Abstraction.Data.DocumentStandIn : System.IEquatable<
   public Idrak.Abstraction.Data.IFontFace Face { get; init; }
   public System.Collections.Generic.IReadOnlySet<int>? Made { get; init; }
   public bool SameFont { get; init; }
+  public string Why { get; init; }
 
 public sealed record Idrak.Abstraction.Data.DocumentStandInRequest : System.IEquatable<Idrak.Abstraction.Data.DocumentStandInRequest>
   public DocumentStandInRequest(Idrak.Abstraction.Data.DocumentFont Font, string Text, System.Collections.Generic.IReadOnlyList<string> Folders)
   public Idrak.Abstraction.Data.DocumentFont Font { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Folders { get; init; }
+  public bool SameFontOnly { get; init; }
   public string Text { get; init; }
 
 public readonly record struct Idrak.Abstraction.Data.DocumentTag : System.IEquatable<Idrak.Abstraction.Data.DocumentTag>

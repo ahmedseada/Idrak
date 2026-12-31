@@ -52,9 +52,12 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         {
             DocumentFontSources.Register(new DocumentOwnFontSource());
             DocumentFontSources.Register(new CompletedFontSource());
-            DocumentFontSources.Register(new DocumentLikeFontSource());
-            DocumentFontSources.Register(new MatchedFontSource(machine: false));
-            DocumentFontSources.Register(new MatchedFontSource(machine: true));
+            DocumentFontSources.Register(new DocumentLikeFontSource(family: true));
+            DocumentFontSources.Register(new DocumentLikeFontSource(family: false));
+            DocumentFontSources.Register(new MatchedFontSource(machine: false, like: false));
+            DocumentFontSources.Register(new MatchedFontSource(machine: true, like: false));
+            DocumentFontSources.Register(new MatchedFontSource(machine: false, like: true));
+            DocumentFontSources.Register(new MatchedFontSource(machine: true, like: true));
         },
         [typeof(DocumentTextSetters)] = () => DocumentTextSetters.Register(new ShapedTextSetter()),        // "shaped": a form field's text set in any script
         [typeof(OutlineTracers)] = () => OutlineTracers.Register(new ContourTracer()),     // contour

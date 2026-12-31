@@ -1479,7 +1479,7 @@ internal sealed class DocumentScene
                 {
                     last = g.Face;
                     slanted = italic && last is not EmbeddedFace { Own: true } && !FontNameParts.Of(last.Family + " " + last.Style).Italic ? m with { C = m.C + _slant * m.A, D = m.D + _slant * m.B } : m;
-                    if (had is not null && $"{last.Family} {last.Style} (from {context.PlaceOf(last)})" is var shown && !had.Faces.Contains(shown))
+                    if (had is not null && $"{last.Family} {last.Style} ({context.Chosen(font, last)})" is var shown && !had.Faces.Contains(shown))
                     {
                         had.Faces.Add(shown);
                     }
