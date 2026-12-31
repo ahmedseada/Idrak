@@ -161,8 +161,9 @@ internal sealed class DecoderLayers
         }
 
         // Beside other loaded models the device's sharing decides who gives under pressure (ModelShare; GiveUp when nobody else
-        // can): the placement only brings layers back to the device, into room asked for first.
-        if (Model is { } model && ModelShare.Of(model) is { HasCompany: true } share)
+        // can), and under a limit of the user's a refused step does: the placement only brings layers back to the device, into
+        // room asked for first.
+        if (Model is { } model && ModelShare.Of(model) is { MakesRoom: true } share)
         {
             if (DeviceLayers < Count && share.IsSole)
             {

@@ -872,7 +872,7 @@ internal sealed class DeviceRoom
         bool nested = me.InsideAnother;
         lock (Sync)
         {
-            if (Count <= 1 || failures > 60)
+            if ((Count <= 1 && me.Shrink is null) || failures > 60)
             {
                 return false;
             }

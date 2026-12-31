@@ -86,7 +86,7 @@ public sealed partial class DecodingContext
         if (!state.Touched && !(ComputeGraph.IsCapturing && state.Value.Device == Device))   // a recording changes nothing on the device: one that fails loses no state
         {
             state.Touched = true;
-            if (Cancellation.CanBeCanceled || Share is { HasCompany: true })  // withdrawn when cancelled, or when a shared device refuses memory
+            if (Cancellation.CanBeCanceled || Share is { MakesRoom: true })  // withdrawn when cancelled, or when a shared device refuses memory
             {
                 state.Before = LayerState.CopyOf(state.Value);
             }

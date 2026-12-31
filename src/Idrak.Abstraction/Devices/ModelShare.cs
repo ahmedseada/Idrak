@@ -392,6 +392,13 @@ public sealed class ModelShare : IDisposable
     /// <summary>Whether another model is loaded on the device: only then is anything asked of anyone.</summary>
     public bool HasCompany => Room.Count > 1;
 
+    /// <summary>
+    /// Whether a step the device refuses memory is run again after room was made (<see cref="ShareRun.Step"/>): beside other
+    /// models, and for a model alone whose layers can move (<see cref="Shrink"/>) under a limit of the user's
+    /// (<see cref="ComputeResources.DeviceMemoryLimit"/>), which may be less than the device had for its load.
+    /// </summary>
+    public bool MakesRoom => HasCompany || (Shrink is not null && ComputeResources.DeviceMemoryLimit(Device) is not null);
+
     /// <summary>Whether one thread alone is inside a step of the model: only then may its layers move between two steps.</summary>
     public bool IsSole
     {
@@ -489,7 +496,7 @@ public sealed class ModelShare : IDisposable
             {
                 try
                 {
-                    return HasCompany && !Autograd.IsEnabled && !ComputeGraph.IsCapturing ? Attempt(work) : work();
+                    return MakesRoom && !Autograd.IsEnabled && !ComputeGraph.IsCapturing ? Attempt(work) : work();
                 }
                 catch (ResourceLimitExceededException e) when (!Autograd.IsEnabled && !ComputeGraph.IsCapturing)
                 {
@@ -881,13 +888,13 @@ public sealed class ShareRun : IDisposable
     /// <summary>
     /// One step of the request, run again after room was made (<see cref="MakeRoom"/>) when the device refused it memory: it must
     /// leave nothing behind when it throws (a decoding context withdraws its step by itself; what the attempt made is freed).
-    /// Alone on the device it just runs.
+    /// Alone on the device it just runs (but for <see cref="ModelShare.MakesRoom"/>).
     /// </summary>
     /// <exception cref="ResourceLimitExceededException">Nothing more could be given; the message says who holds the device's memory.</exception>
     public T Step<T>(Func<T> step)
     {
         ArgumentNullException.ThrowIfNull(step);
-        if (!_share.HasCompany || ComputeGraph.IsCapturing)
+        if (!_share.MakesRoom || ComputeGraph.IsCapturing)
         {
             return step();                                                  // a recording is made again as a whole
         }

@@ -4852,6 +4852,7 @@ public sealed class Idrak.Abstraction.Devices.ModelShare : System.IDisposable
   public bool HasCompany { get; }
   public bool IsEntered { get; }
   public bool IsSole { get; }
+  public bool MakesRoom { get; }
   public bool Take(long bytes)
   public long GiveBack(long? bytes = null)
   public long Id { get; }

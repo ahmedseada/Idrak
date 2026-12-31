@@ -667,7 +667,15 @@ public sealed class PretrainedModel : IDisposable
 
         // The weight placement: on a device other than the CPU, where the layers go when the model may not fit.
         var placementTarget = options.Device ?? Idrak.Abstraction.Device.Default;
-        long? Room() => options.AutoWeightsBudget ?? (share is null ? placementTarget.Backend.AvailableMemory() : share.RoomToLoad());   // the others' room too, as they would give it
+        // The others' room too, as they would give it. A model alone under a limit of the user's whose weights fit there (UnderLimit)
+        // plans as without it: the whole context's caches and headroom may not fit beside them, but shorter runs do, a step that
+        // is refused makes room for itself (ModelShare.MakesRoom), and no layer leaves the device before one is.
+        bool roomy = false;
+        long? Room() => options.AutoWeightsBudget ?? (share is null ? placementTarget.Backend.AvailableMemory() : roomy ? placementTarget.Backend.FreeMemory() : share.RoomToLoad());
+        bool UnderLimit(long weights, int layers) => share is { HasCompany: false } && ComputeResources.DeviceMemoryLimit(placementTarget) is not null
+            && options.AutoWeightsBudget is null && (options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers) is null
+            && placementTarget.Backend.FreeMemory() is { } physical && share.RoomToLoad() is { } within && physical > within
+            && weights + weights / Math.Max(1, layers) <= within;              // and a layer's worth to run in
         string placementName = options.WeightPlacement ?? WeightPlacements.DefaultName;
         var placement = !options.Deferred && placementTarget.Type != DeviceType.Cpu ? WeightPlacements.Get(placementName) : null;
         bool mayLeaveDevice = placement is not null && !placement.Name.Equals(WeightPlacements.AllOnDevice, StringComparison.OrdinalIgnoreCase);
@@ -699,6 +707,10 @@ public sealed class PretrainedModel : IDisposable
             try
             {
                 weightsChoice = Fitting(within);
+                if (mayLeaveDevice && UnderLimit(0, 1) && Fitting(placementTarget.Backend.FreeMemory()) is { } whole && UnderLimit(whole.WeightBytes, spec.Layers))
+                {
+                    (roomy, weightsChoice) = (true, whole);
+                }
             }
             catch (InsufficientMemoryException) when (options.AutoWeightsBudget is null && placement is not null && !mayLeaveDevice
                 && placementTarget.Backend.GetMemoryUsage().Limit is not null && placementTarget.Backend.FreeMemory() is { } physical && physical > within)
@@ -751,6 +763,12 @@ public sealed class PretrainedModel : IDisposable
             int context = loadContext;
             var request = AutoWeights.PlacementRequest(spec, placedFormat, context, placementTarget, Room(),
                 options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, counted);
+            if (!roomy && mayLeaveDevice && UnderLimit(request.FixedBytes + request.Layers * request.LayerBytes, request.Layers))
+            {
+                roomy = true;
+                request = request with { AvailableBytes = Room() };
+            }
+
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
                 // A layer holds only the experts kept on the device: the others live in system memory.
@@ -836,7 +854,7 @@ public sealed class PretrainedModel : IDisposable
                 share.Add(made);
                 return made;
             });
-            if (network.Select(m => m is DecoderLayer block ? block.Layers : (m as LazyLayer)?.Layers).FirstOrDefault(l => l is not null) is { } layers)
+            if (network.Select(m => m is DecoderLayer block ? block.Layers : (m as LazyLayer)?.Layers).FirstOrDefault(l => l is not null) is { Follows: not null } layers)
             {
                 share.Shrink = layers.GiveUp;
             }

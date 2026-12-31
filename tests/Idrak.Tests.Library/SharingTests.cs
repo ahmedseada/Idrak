@@ -32,6 +32,7 @@ internal abstract partial class Tests
         ("sharing: a device's pool at its limit gives the driver its largest block only, and keeps the small ones every step takes again; so where given weights left holes between others", SharingPools),
         ("sharing: weights that leave and return by turns, with passing blocks between, leave no unused room behind: what the device holds stays within its limit", SharingTogether),
         ("sharing: a running model takes more than was known of it while another returns: the other waits for its end instead of being refused", SharingRefusedReturn),
+        ("sharing: a model alone under a limit its weights fit in loads as without the limit, and a step the limit refuses moves a layer and runs instead of failing", SharingUnderLimit),
         ("sharing: a step nobody else can make room for moves as few of the model's own layers as its refusal asks for, twice as many each time that was not enough", SharingSheds),
         ("sharing: a layer's cache and rows that move to another device hold as many positions as the context there counts on, and a refused move loses nothing", SharingMovedCaches),
         ("sharing: a sentence encoder's pass takes one block's working memory however many blocks it has, so a small request does not push a large model off the device", SharingEncoderPass),
@@ -77,7 +78,7 @@ internal abstract partial class Tests
 
         long? IMemoryReport.AvailableMemory() => GetMemoryUsage().Limit is { } limit ? Math.Max(0, limit - GetMemoryUsage().InUse) : CpuBackend.Instance.AvailableMemory();
 
-        long? IMemoryReport.FreeMemory() => null;
+        long? IMemoryReport.FreeMemory() => CpuBackend.Instance.AvailableMemory();      // as a device with far more than a test's limit
 
         void IMemoryReport.StartPeak() => _memory.MarkPeak();
 
@@ -730,8 +731,8 @@ internal abstract partial class Tests
         SharingWithin(device, work / 2, () =>
         {
             Check(one.MeasuredWork is null, $"nothing measured yet: {one.MeasuredWork}");
-            Answer();                                                       // refused on its way: the other gives, and the step runs again
-            Check(two.State.AwayBytes > 0 && one.MeasuredWork >= work && one.MeasuredWork < 2 * work, $"measured across the loan: {one.MeasuredWork} of {work}; {two.State}");
+            Answer();                                                       // refused on its way: the other gives, and the step runs again (a GPU may measure a kernel in it, with memory of its own)
+            Check(two.State.AwayBytes > 0 && one.MeasuredWork >= work && one.MeasuredWork < 3 * work, $"measured across the loan: {one.MeasuredWork} of {work}; {two.State}");
             Check(SharingPass(second, input, device).SequenceEqual(wantB), "the other's result");
             using var listening = new SharingListening(device);
             Answer();
@@ -985,6 +986,46 @@ internal abstract partial class Tests
 
             Check(two.State.Waited > TimeSpan.Zero, $"it waited: {two.State}");
         });
+    }
+
+    internal static void SharingUnderLimit(Device device)
+    {
+        device = SharingDevice(device);
+        var options = new GenerationOptions { Temperature = 0f, NumPredict = 12, Seed = 5 };
+        const string Prompt = "the fox";
+        string want;
+        long weights;
+        int layers;
+        device.Backend.ReleaseCachedMemory();
+        long before = SharingInUse(device);
+        using (var free = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device }))
+        {
+            weights = SharingInUse(device) - before;
+            layers = free.DeviceLayersNow!.Value;
+            var generator = free.CreateGenerator();
+            want = Settled(() => generator.Generate(Prompt, options).Text);
+        }
+
+        device.Backend.ReleaseCachedMemory();
+        using var listening = new SharingListening(device);
+        foreach (long room in new[] { 8 * weights, weights + weights / layers + 4096 })
+        {
+            SharingWithin(device, room, () =>
+            {
+                using var model = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device });
+                Check(model.DeviceLayersNow == layers && model.Share is { HasCompany: false, MakesRoom: true }, $"{room} bytes for {weights} of weights: every layer on the device ({model.Placement})");
+                using var stray = room > 2 * weights ? null : Tensor.Zeros([(int)(weights / layers / sizeof(float))], device);     // and little of it is left for a run
+                var generator = model.CreateGenerator();
+                for (int i = 0; i < 2; i++)
+                {
+                    string got = generator.Generate(Prompt, options).Text;
+                    Check(got == want, $"{room} bytes, answer {i}: '{got}', without the limit '{want}' ({model.DeviceLayersNow} layers on the device; {listening.Hook})");
+                }
+
+                int moves = listening.Hook.Count(model.Share!.Name, DeviceShareAction.LeftDevice);
+                Check(room > 2 * weights ? moves == 0 : moves > 0 || device.Backend is not SharingBackend, $"{room} bytes: layers left {moves} times: {listening.Hook}");
+            });
+        }
     }
 
     internal static void SharingSheds(Device device)

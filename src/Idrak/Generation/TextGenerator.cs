@@ -363,7 +363,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     // The step sampled from `logits`, likewise.
     private static void Sampled(ShareRun? run, ITokenSampler sampler, Tensor logits)
     {
-        if (run is not { Share.HasCompany: true })
+        if (run is not { Share.MakesRoom: true })
         {
             sampler.Sample(logits);
         }
