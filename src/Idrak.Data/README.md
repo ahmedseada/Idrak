@@ -284,8 +284,9 @@ font file they hold (a subset with no character map, tables missing or cut short
 document says which glyph each code shows. A font a file does not embed, or whose program cannot be read, is stood in for
 by the font itself where there is one: embedded elsewhere in the document (with the characters it lacks made to look like
 it), then in a folder (`DocumentDrawOptions.Fonts`, `IDRAK_DOCUMENT_FONTS`), then among the machine's own fonts, only when
-asked (`MachineFonts`, `IDRAK_DOCUMENT_MACHINE_FONTS=on`); then by one like it from the same places. `FontSources`
-(`IDRAK_DOCUMENT_FONT_SOURCES`) holds the order. Each stand-in is counted (`substituted-font`: which font, what stands in,
+asked (`MachineFonts`, `IDRAK_DOCUMENT_MACHINE_FONTS=on`); then by one like it from the same places, completed the same
+way so that no letter is missing from a word (`FontCompletion` "off", or `IDRAK_FONT_COMPLETION=off`, makes none).
+`FontSources` (`IDRAK_DOCUMENT_FONT_SOURCES`) holds the order. Each stand-in is counted (`substituted-font`: which font, what stands in,
 where it is from, why it was chosen and how many characters were made, not found), and text nothing can draw is left out and counted
 (`missing-font`), never drawn as boxes. Stamps, notes and form fields are drawn as a viewer shows them, their
 flags honoured (`Parts` without `DocumentParts.Annotations`, or `IDRAK_DOCUMENT_ANNOTATIONS=off`, leaves them out;

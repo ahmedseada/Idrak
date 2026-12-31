@@ -195,6 +195,12 @@ public sealed record FontCompletionOptions(string Characters)
     /// <summary>The variable holding the completer's settings where none are given (<c>KEY=VALUE,...</c>): "IDRAK_FONT_COMPLETION".</summary>
     public const string SettingsVariable = "IDRAK_FONT_COMPLETION";
 
+    /// <summary>What turns completion off, in place of settings, wherever fonts are completed without being asked to: "off".</summary>
+    public const string Off = "off";
+
+    /// <summary>Whether <paramref name="settings"/> is <see cref="Off"/>.</summary>
+    public static bool IsOff(string? settings) => string.Equals(settings?.Trim(), Off, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The wanted characters.</summary>
     public string Characters { get; init; } = !string.IsNullOrWhiteSpace(Characters) ? Characters
         : throw new ArgumentException("A completion names the characters it wants (a set's name, or characters as U+XXXX).", nameof(Characters));
@@ -208,10 +214,10 @@ public sealed record FontCompletionOptions(string Characters)
     /// <summary>The fonts glyphs may be taken from, in order; none unless given.</summary>
     public IReadOnlyList<IFontFace> Donors { get; init; } = [];
 
-    /// <summary>Settings written <c>KEY=VALUE,...</c> as options (the last of a key given twice wins).</summary>
+    /// <summary>Settings written <c>KEY=VALUE,...</c> as options (the last of a key given twice wins); none for <see cref="Off"/>.</summary>
     public static IReadOnlyDictionary<string, string> Parse(string? settings)
     {
-        var pairs = PageOptions.Split(settings);
+        var pairs = PageOptions.Split(IsOff(settings) ? null : settings);
         if (pairs.Count == 0)
         {
             return PageOptions.None;

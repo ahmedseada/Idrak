@@ -51,7 +51,8 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(DocumentFontSources)] = () =>                                    // where such a stand-in is looked for: the document's own font elsewhere in it, that font completed, its other fonts, the folder given, the machine's
         {
             DocumentFontSources.Register(new DocumentOwnFontSource());
-            DocumentFontSources.Register(new CompletedFontSource());
+            DocumentFontSources.Register(new CompletedFontSource(like: false));
+            DocumentFontSources.Register(new CompletedFontSource(like: true));
             DocumentFontSources.Register(new DocumentLikeFontSource(family: true));
             DocumentFontSources.Register(new DocumentLikeFontSource(family: false));
             DocumentFontSources.Register(new MatchedFontSource(machine: false, like: false));

@@ -90,7 +90,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.CharacterSets` | registry | public | — |  | all, arabic, arabic-extended, arabic-indic-digits, arabic-letters, arabic-marks, arabic-more-letters, arabic-more-marks, +27 | Abstraction, Imaging, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.ColourProfiles` | registry | public | — |  | icc, none | Abstraction, AspNetCore, Audio, Data, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFontMatchers` | registry | public | — |  | likeness | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
-| `Idrak.Abstraction.Data.DocumentFontSources` | registry | public | — |  | completed, document, document-family, document-like, folders, folders-like, machine, machine-like | Imaging | Abstraction |
+| `Idrak.Abstraction.Data.DocumentFontSources` | registry | public | — |  | completed, completed-like, document, document-family, document-like, folders, folders-like, machine, +1 | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.DocumentFormats` | registry | public | — |  | pdf | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentInks` | registry | public | — |  | plain, press | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
 | `Idrak.Abstraction.Data.DocumentPageDrawers` | registry | public | — |  | coverage | Abstraction, AspNetCore, Audio, Data, Imaging, Mcp, Text | Abstraction |
@@ -124,7 +124,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.IDocumentWriter` | interface | public | — | DocumentWriters.GuardedWriter, PdfWriter |  | Abstraction, Data, Text | Abstraction |
 | `Idrak.Abstraction.Data.IDownloader` | interface | public | — | Downloader |  | Abstraction, Data, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Data.IFontCompleter` | interface | public | — | FontCompleters.GuardedCompleter, MatchedFontCompleter |  | Abstraction, Imaging, Text | Abstraction |
-| `Idrak.Abstraction.Data.IFontFace` | interface | public | — | CffFace, CompletedFontFace, DocumentFontFace, EmbeddedFace, MadeFontFace, MappedFontFace, +3 |  | Abstraction, AspNetCore, Audio, Data, Imaging, Imaging.Plugins, Mcp, Text, Vision | Abstraction |
+| `Idrak.Abstraction.Data.IFontFace` | interface | public | — | CffFace, CompletedFontFace, DocumentFontFace, EmbeddedFace, LetterShapes.NoGlyphs, MadeFontFace, +4 |  | Abstraction, AspNetCore, Audio, Data, Imaging, Imaging.Plugins, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IFontFormat` | interface | public | — | CffFontFormat, FontFormats.GuardedFormat, OpenTypeFormat, Type1FontFormat, WoffFormat |  | Abstraction, Data, Imaging, Imaging.Plugins, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IFontMaker` | interface | public | — | FontMakers.GuardedMaker, TracedFontMaker |  | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.IFontMapper` | interface | public | — | FontMappers.GuardedMapper, OpenTypeFontMapper |  | Abstraction, Data, Imaging, Imaging.Plugins, Text, Vision | Abstraction |

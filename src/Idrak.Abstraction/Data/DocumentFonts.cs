@@ -207,6 +207,9 @@ public sealed record DocumentStandInRequest(DocumentFont Font, string Text, IRea
 {
     /// <summary>Whether only the font itself is wanted, its name and style, and nothing like it (<see cref="DocumentStandIn.SameFont"/>).</summary>
     public bool SameFontOnly { get; init; }
+
+    /// <summary>Whether the face is to be completed with the characters it lacks: one that has none of them will do, the most like the font.</summary>
+    public bool ToComplete { get; init; }
 }
 
 /// <summary>A face that stands in for a document's font.</summary>
@@ -222,6 +225,9 @@ public sealed record DocumentStandIn(IFontFace Face, bool SameFont)
 
     /// <summary>Why this face was chosen, as a drawing's issue says it ("its family in another style"); "" when there is nothing to add to <see cref="SameFont"/>.</summary>
     public string Why { get; init; } = "";
+
+    /// <summary>The place the face is from, as a drawing's issue names it, when another than the source that gives it (a font it completed); null for its own.</summary>
+    public string? From { get; init; }
 }
 
 /// <summary>

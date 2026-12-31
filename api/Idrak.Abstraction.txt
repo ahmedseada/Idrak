@@ -1656,12 +1656,16 @@ public sealed record Idrak.Abstraction.Data.DocumentFontRequest : System.IEquata
   public DocumentFontRequest(Idrak.Abstraction.Data.DocumentFont Font, string Text, Idrak.Abstraction.Data.DocumentDrawOptions Options)
   public Idrak.Abstraction.Data.DocumentDrawOptions Options { get; init; }
   public Idrak.Abstraction.Data.DocumentFont Font { get; init; }
+  public System.Func<Idrak.Abstraction.Data.DocumentStandIn?>? StandIn { get; init; }
   public System.Func<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.DocumentFont>>? DocumentFonts { get; init; }
+  public bool LastResort { get; init; }
+  public bool ToComplete { get; init; }
   public string PageText { get; init; }
   public string Text { get; init; }
 
 public static class Idrak.Abstraction.Data.DocumentFontSources
   public const string Completed = "completed"
+  public const string CompletedLike = "completed-like"
   public const string Document = "document"
   public const string DocumentFamily = "document-family"
   public const string DocumentLike = "document-like"
@@ -1669,7 +1673,7 @@ public static class Idrak.Abstraction.Data.DocumentFontSources
   public const string FoldersLike = "folders-like"
   public const string Machine = "machine"
   public const string MachineLike = "machine-like"
-  public const string Order = "document, completed, folders, machine, document-family, folders-like, document-like, machine-like"
+  public const string Order = "document, completed, folders, machine, completed-like, document-family, folders-like, document-like, machine-like"
   public static Idrak.Abstraction.Data.IDocumentFontSource Get(System.ReadOnlySpan<char> name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Default(string name)
   public static Idrak.Abstraction.Data.IDocumentFontSource? Find(System.ReadOnlySpan<char> name)
@@ -2140,12 +2144,14 @@ public sealed record Idrak.Abstraction.Data.DocumentStandIn : System.IEquatable<
   public System.Collections.Generic.IReadOnlySet<int>? Made { get; init; }
   public bool SameFont { get; init; }
   public string Why { get; init; }
+  public string? From { get; init; }
 
 public sealed record Idrak.Abstraction.Data.DocumentStandInRequest : System.IEquatable<Idrak.Abstraction.Data.DocumentStandInRequest>
   public DocumentStandInRequest(Idrak.Abstraction.Data.DocumentFont Font, string Text, System.Collections.Generic.IReadOnlyList<string> Folders)
   public Idrak.Abstraction.Data.DocumentFont Font { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Folders { get; init; }
   public bool SameFontOnly { get; init; }
+  public bool ToComplete { get; init; }
   public string Text { get; init; }
 
 public readonly record struct Idrak.Abstraction.Data.DocumentTag : System.IEquatable<Idrak.Abstraction.Data.DocumentTag>
@@ -2329,9 +2335,11 @@ public sealed record Idrak.Abstraction.Data.FontCompletionOptions : System.IEqua
   public FontCompletionOptions(string Characters)
   public System.Collections.Generic.IReadOnlyDictionary<string, string> Settings { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Donors { get; init; }
+  public const string Off = "off"
   public const string SettingsVariable = "IDRAK_FONT_COMPLETION"
   public static System.Collections.Generic.IReadOnlyDictionary<string, string> FromEnvironment()
   public static System.Collections.Generic.IReadOnlyDictionary<string, string> Parse(string? settings)
+  public static bool IsOff(string? settings)
   public string Characters { get; init; }
   public string Completer { get; init; }
 

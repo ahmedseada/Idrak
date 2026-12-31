@@ -21,6 +21,9 @@ internal abstract partial class Tests
         ("documents font sources: a font is completed only with what is certain: a glyph the font may not mean is made anew, never given; no letter that joins; the pen is the font's own, read from its other letters too; a font whose licence forbids changes is used as it is, and the reason and the folder's letters follow", FontSourcesLook),
         ("documents font sources: a letter made for a font is as wide as the document says it is, its strokes as thick as the font's: one that is all stroke stands in the middle of its place, a wider one is stretched as far as the options allow; a sign keeps its shape", FontSourcesFitted),
         ("documents font sources: the font itself is looked for in every place first, then one like it: its family in the document, the folder's, any other of the document's, each saying why it was chosen; the order without them leaves the text out", FontSourcesLike),
+        ("documents font sources: whichever font stands in is completed with the characters the page needs and it lacks, so a word is of one font without a gap: one of its family, any other, though it has none of them, a folder's; a real letter of the next font comes first where the order says so; off leaves the letter to the next place; text that lacks nothing asks no completer", FontSourcesOneFace),
+        ("documents font sources: letters that join, which no font has, are made and joined as a last resort; a font that has them comes first", FontSourcesJoining),
+        ("documents font sources: a font whose codes are not the letters they say, by its program and its document alike, stands in for no letter and is not completed; the font itself, with the same codes, still does", FontSourcesOtherCodes),
         ("documents font sources: a page whose fonts are all embedded never looks at the document's other fonts, one that misses a font looks once a document, and a page drawn after its document is closed is drawn with what is left, saying so", FontSourcesCost),
         ("documents font sources: the order is the options': reversed, shortened, turned off, with an app's own place in it or in the library's place; a name that is not registered is passed over and said once", FontSourcesOrder),
     ];
@@ -364,6 +367,173 @@ internal abstract partial class Tests
         }
 
         Check(failures.Count == 0, string.Join("\n      ", failures));
+    }
+
+    // A completer of an app's: the library's, counting the fonts it completes.
+    private sealed class CountedCompleter : IFontCompleter
+    {
+        private readonly IFontCompleter _library = FontCompleters.Default(FontCompleters.Matched)!;
+
+        public int Times;
+
+        public string Name => "counted";
+
+        public string Summary => "the library's, counted";
+
+        public IReadOnlySet<string> Keys => _library.Keys;
+
+        public FontCompleterSettings Read(IReadOnlyDictionary<string, string> options) => _library.Read(options);
+
+        public FontCompletion Complete(FontCompletionRequest request)
+        {
+            Interlocked.Increment(ref Times);
+            return _library.Complete(request);
+        }
+    }
+
+    // One line of `text` in the font `name`, with no program, each character 0.6 em wide: a page of a document that embeds `others`.
+    private static DocumentDrawing FontLine(string text, string name, DocumentDrawOptions options, params DocumentFont[] others) => FontLine(text, name, 0.6f, options, others);
+
+    private static DocumentDrawing FontLine(string text, string name, float advance, DocumentDrawOptions options, params DocumentFont[] others)
+    {
+        var font = new DocumentFont(name, null, () => [.. text.Distinct().Select((c, i) => new DocumentFontGlyph(i + 1, c.ToString(), advance))]);
+        return DocumentPageDrawers.Draw(new DocumentPage(0, 200f, 40f) { Runs = [FontRun(text, font, 10f, 30f, 20f, advance)], DocumentFonts = () => [font, .. others] }, options);
+    }
+
+    // A font a document embeds with only `letters`, each a glyph of `face` its program and the document name.
+    private static DocumentFont FontWith(string name, IFontFace face, string letters)
+    {
+        var few = new Faced(face) { Hidden = face.Characters!.Where(c => c > 0xFFFF || !letters.Contains((char)c)).ToHashSet() };
+        return new DocumentFont("ABCDEF+" + name, () => (few, null), () => [.. letters.Select(c => new DocumentFontGlyph(face.Glyph(c), c.ToString(), face.Advance(face.Glyph(c)) / (float)face.Metrics.UnitsPerEm))]) { Embedded = true };
+    }
+
+    private static void FontSourcesOneFace(Device device)
+    {
+        CpuOnly(device);
+        string folder = FontFolder();
+        var sample = SubsetFace();
+        var mono = FontFormats.Read(Path.Combine(folder, "JetBrainsMono-Regular.ttf")).Single();
+        var failures = new List<string>();
+        void Expect(string what, DocumentDrawing drawn, int count, string[] has, params string[] lacks)
+        {
+            string said = FontIssues(drawn.Issues);
+            if (drawn.Issues.Count != count || !has.All(t => said.Contains(t, StringComparison.Ordinal)) || lacks.Any(t => said.Contains(t, StringComparison.Ordinal)))
+            {
+                failures.Add($"{what}: {said}");
+            }
+        }
+
+        const string Text = "levied", Family = "its family in another style", Place = "the document's other fonts";
+        DocumentFont family = FontWith("DejaVuSans", sample, "leid"), other = FontWith("Specimen", mono, "levied"), few = FontWith("Specimen", mono, "xyz");
+        string made = $"(from {Place}: {Family}, completed); 1 of its characters was made to look like it, not found: U+0076";
+        Expect("its family, without one letter, before another font with them all", FontLine(Text, "DejaVuSans-Bold", SourceOptions, family, other), 1, [made], "Specimen");
+        Expect("the same, a real letter of the next font first", FontLine(Text, "DejaVuSans-Bold", SourceOptions with { FontSources = "document, completed, document-family, document-like, completed-like" }, family, other), 1, [Family + ")", "Specimen"], "made to look");
+        Expect("a font with none of the letters", FontLine(Text, "DejaVuSans-Bold", SourceOptions, few), 1, ["Specimen", "the most like it, completed", "5 of its characters were made"]);
+        Expect("another with half of them before the one most like it, with none", FontLine(Text, "Courier", SourceOptions, few, FontWith("Sample", sample, "levi")), 1, ["Sample Book", "the most like it, completed", "U+0064"], "Specimen");
+        Expect("a folder's font without one character", FontLine("a\u2192", "DejaVuSans", SourceOptions with { Fonts = folder }), 1, [$"(from {folder}: the same font, completed)", "U+2192"]);
+        Expect("completion off: the next font's letter", FontLine(Text, "DejaVuSans-Bold", SourceOptions with { FontCompletion = " Off " }, family, other), 1, [Family + ")", "Specimen"], "made to look");
+        Expect("completion off, nowhere else to look", FontLine(Text, "DejaVuSans-Bold", SourceOptions with { FontCompletion = FontCompletionOptions.Off }, family), 2, [DocumentIssue.MissingFont, "U+0076"], "made to look");
+
+        // The word has ink where each letter is, and the made letter is the font's weight: as the font itself draws it, or near.
+        byte[] whole = PdfInterleaved(FontLine(Text, "DejaVuSans-Bold", SourceOptions, FontWith("DejaVuSans", sample, "levied")).Image), completed = PdfInterleaved(FontLine(Text, "DejaVuSans-Bold", SourceOptions, family).Image);
+        int width = whole.Length / 80, column = (int)(2 * (10 + 2 * 12)), mine = 0, theirs = 0, elsewhere = 0;
+        for (int i = 0; i < whole.Length; i++)
+        {
+            bool there = i % width >= column && i % width < column + 24;
+            mine += there && completed[i] < 128 ? 1 : 0;
+            theirs += there && whole[i] < 128 ? 1 : 0;
+            elsewhere += !there && completed[i] != whole[i] ? 1 : 0;
+        }
+
+        Check(elsewhere == 0 && theirs > 30 && mine > theirs * 0.7 && mine < theirs * 1.4, $"the v made has {mine} dark pixels, the font's own {theirs}; {elsewhere} differ elsewhere");
+
+        var counted = new CountedCompleter();
+        FontCompleters.Register(counted);
+        try
+        {
+            var options = SourceOptions with { FontCompleter = counted.Name, Fonts = folder };
+            _ = FontLine(Text, "DejaVuSans-Bold", options, FontWith("DejaVuSans", sample, "levied"));
+            _ = FontLine(Text, "DejaVuSans", options);
+            Check(counted.Times == 0, $"a font that lacks nothing was completed {counted.Times} times");
+            _ = FontLine(Text, "DejaVuSans-Bold", options, family);
+            Check(counted.Times == 1, $"one that lacks a letter was completed {counted.Times} times");
+        }
+        finally
+        {
+            FontCompleters.Unregister(counted.Name);
+        }
+
+        Check(failures.Count == 0, string.Join("\n      ", failures));
+    }
+
+    private static void FontSourcesJoining(Device device)
+    {
+        CpuOnly(device);
+        string folder = FontFolder();
+        var mono = FontFormats.Read(Path.Combine(folder, "JetBrainsMono-Regular.ttf")).Single();
+        const string Word = "\u0628\u064A\u062A";                            // beh, yeh, teh, as wide as such letters are inside a word
+        var latin = FontWith("Specimen", mono, "abcde");
+        var made = FontLine(Word, "Amiri", SourceOptions, latin);
+        string said = FontIssues(made.Issues);
+        Check(made.Issues.Count == 1 && said.Contains("Specimen", StringComparison.Ordinal) && said.Contains("3 of its characters were made", StringComparison.Ordinal), $"letters no font has: {said}");
+
+        // Joined, the word is one piece of ink along its line but for its dots; its letters alone are three.
+        static int Along(DocumentDrawing drawn)
+        {
+            byte[] pixels = PdfInterleaved(drawn.Image);
+            int width = drawn.Image.Width, most = 0;
+            for (int y = 0; y < drawn.Image.Height; y++)
+            {
+                for (int x = 0, run = 0; x < width; x++)
+                {
+                    run = pixels[(y * width) + x] < 128 ? run + 1 : 0;
+                    most = Math.Max(most, run);
+                }
+            }
+
+            return most;
+        }
+
+        int joined = Along(FontLine(Word, "Amiri", 0.35f, SourceOptions, latin)), apart = Along(FontLine("\u0628 \u064A \u062A", "Amiri", 0.35f, SourceOptions, latin));
+        Check(joined > apart * 1.3, $"the longest stroke of the word is {joined} pixels, of its letters apart {apart}");
+        string real = FontIssues(FontLine(Word, "Amiri", SourceOptions with { Fonts = folder }, latin).Issues);
+        Check(real.Contains($"Amiri Regular (from {folder}: the same font)", StringComparison.Ordinal) && !real.Contains("made to look", StringComparison.Ordinal), $"a font that has them: {real}");
+        string off = FontIssues(FontLine(Word, "Amiri", SourceOptions with { FontCompletion = FontCompletionOptions.Off }, latin).Issues);
+        Check(off.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal) && !off.Contains("made to look", StringComparison.Ordinal), $"completion off: {off}");
+    }
+
+    private static void FontSourcesOtherCodes(Device device)
+    {
+        CpuOnly(device);
+        var sample = SubsetFace();
+        const string Letters = "abcdefghijklmnopqrstuvwxyz";
+
+        // Each letter's code gives the letter seven on: the program says so, and the document with it.
+        var codes = Letters.Select((c, i) => (Code: (int)c, Glyph: sample.Glyph(Letters[(i + 7) % 26]))).ToDictionary(c => c.Code, c => c.Glyph);
+        var coded = new Recoded(new Faced(sample) { Hidden = sample.Characters!.Where(c => c is >= 'a' and <= 'z').ToHashSet() }, codes);
+        DocumentFontGlyph[] glyphs = [.. Letters.Select(c => new DocumentFontGlyph(codes[c], c.ToString(), sample.Advance(codes[c]) / (float)sample.Metrics.UnitsPerEm))];
+        DocumentFont Coded(string name) => new("ABCDEF+" + name, () => (coded, null), () => glyphs) { Embedded = true };
+        string alone = FontIssues(FontLine("word", "Verdana", SourceOptions, Coded("Specimen")).Issues);
+        Check(alone.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal) && !alone.Contains(DocumentIssue.SubstitutedFont, StringComparison.Ordinal), $"a font of other codes alone: {alone}");
+        string beside = FontIssues(FontLine("word", "Verdana", SourceOptions, Coded("Specimen"), FontWith("Sample", sample, "word")).Issues);
+        Check(beside.Contains("Sample Book", StringComparison.Ordinal) && !beside.Contains("Specimen", StringComparison.Ordinal) && !beside.Contains(DocumentIssue.MissingFont, StringComparison.Ordinal), $"beside another: {beside}");
+
+        // The font itself, elsewhere in the document: its codes are the missing font's.
+        DocumentStandIn? Found(string source)
+        {
+            var missing = new DocumentFont("Specimen", null, () => [.. glyphs.Select((g, i) => g with { Glyph = i + 1 }), new DocumentFontGlyph(90, "W", 0.9f)]);
+            return DocumentFontSources.Get(source).Find(new DocumentFontRequest(missing, "wordW", SourceOptions) { DocumentFonts = () => [missing, Coded("Specimen")], PageText = "wordW" });
+        }
+
+        Check(Found(DocumentFontSources.Document) is { SameFont: true } same && same.Face.Glyph('w') == codes['w'] && Found(DocumentFontSources.Completed) is null, "the font itself gives its own glyphs, and no letter is made beside them");
+        foreach (var face in new[] { sample, new Faced(sample) { Lean = 0.2 }, new Faced(sample) { Heavier = 45 }, FontFormats.Read(FontData("extension/source-sans-3.ttf")).Single() })
+        {
+            Check(LetterShapes.Of(face, face.Glyph).All && LetterShapes.Of(face, c => "Mdr".Contains((char)c) ? face.Glyph(c) : 0).All, $"{face.Family} {face.Style} is a font of letters, with all of them or three");
+        }
+
+        var other = LetterShapes.Of(coded, coded.Glyph);
+        Check(!other.All && !other.Is('a') && !other.Is('\u00E9') && !other.Is('+') && other.Is('A') && other.Is('7') && !LetterShapes.Of(coded, c => "abc".Contains((char)c) ? coded.Glyph(c) : 0).All && LetterShapes.Of(sample, _ => 0).All,
+            "one whose small letters are others keeps its capitals and digits alone; so with three of them; one with no letter may be of letters");
     }
 
     private static void FontSourcesFitted(Device device)

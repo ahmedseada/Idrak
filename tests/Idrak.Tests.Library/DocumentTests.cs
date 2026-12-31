@@ -116,7 +116,7 @@ internal abstract partial class Tests
             var draw = new DocumentDrawOptions();
             Check(MathF.Abs(draw.Dpi - 150f) < 1e-3f && MathF.Abs(draw.PixelsPerPoint - 150f / 72f) < 1e-6f && draw.Fonts is null && draw.Colour == DocumentDrawColour.Rgb
                   && draw.Parts == (DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths | DocumentParts.Annotations) && !draw.Printed && !draw.MachineFonts
-                  && draw.FontMatcher == DocumentFontMatchers.Likeness && draw.FontFolders.Count == 0 && draw.FontSources == "document, completed, folders, machine, document-family, folders-like, document-like, machine-like" && draw.FontCompleter == FontCompleters.Matched && draw.FontCompletion.Length == 0 && !draw.Hidden && draw.Drawer == DocumentPageDrawers.Coverage, $"the drawing defaults: {draw}");
+                  && draw.FontMatcher == DocumentFontMatchers.Likeness && draw.FontFolders.Count == 0 && draw.FontSources == "document, completed, folders, machine, completed-like, document-family, folders-like, document-like, machine-like" && draw.FontCompleter == FontCompleters.Matched && draw.FontCompletion.Length == 0 && !draw.Hidden && draw.Drawer == DocumentPageDrawers.Coverage, $"the drawing defaults: {draw}");
             Check(!new SignatureCheckOptions().Online && new FontWriteOptions().CurveTolerance == 1f && new FontWriteOptions().KeepLayout, "a check is offline, curves within one unit");
             Check(new SignatureCheckOptions().MinimumRsaKeyBits == 2048 && new SignatureCheckOptions().MaxChainLength == 12, "a check takes RSA keys of 2048 bits or more, paths of 12 certificates or fewer");
             var trust = new SignatureCheckOptions();

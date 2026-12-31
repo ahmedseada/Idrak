@@ -137,6 +137,8 @@ ImageEncoders.Save("out/hand-whole.png", FontProof.Draw(made));            // lo
   letters only, is given the missing ones. What the font has (glyphs, advances, rules, places) is not changed.
 - **Refused:** a font (or donor) whose licence bits (OS/2 `fsType`) forbid changing it, unless `rights=on` says you have
   the right.
+- **Weight:** the pen is read from any letters the font has, though it be one: small ones, capitals, digits, another
+  script's; from the weight the font says it has when there is nothing to read.
 - **Settings:** `FontCompletionOptions.Settings`, or `IDRAK_FONT_COMPLETION` (`pen=1.1,ends=round`). The same font,
   characters and settings make the same bytes on any number of threads.
 - **Elsewhere:** `SyntheticPageOptions.Completion` completes the fonts pages are drawn with, and the font maker's
@@ -200,11 +202,20 @@ The font itself is looked for in every place first, then one like it:
    (`IDRAK_DOCUMENT_FONTS`), as a font matcher finds it (`DocumentFontMatchers`, "likeness" built in,
    `DocumentDrawOptions.FontMatcher`).
 4. "machine": the font itself among the machine's own, the same way, only when asked (`MachineFonts`).
-5. "document-family": another style of its family the document embeds, for the characters that font's own program names.
-6. "folders-like": what the matcher finds most like it in the folder: its family, else a font made to its widths, else
+5. "completed-like": whichever font stands in, completed the same way, so that a word is of one font and has no gap: the
+   font itself where a folder or the machine has it, else the first of the places below that has half of the characters
+   the page shows in it (the most like it, though it have none, when no place has any). A letter its family has in the
+   document is taken from there and made to match; the others are drawn. Named after the places below instead, a real
+   letter of the next font comes before a made one. `FontCompletion` "off" (`IDRAK_FONT_COMPLETION=off`) makes none.
+6. "document-family": another style of its family the document embeds, for the characters that font's own program names.
+7. "folders-like": what the matcher finds most like it in the folder: its family, else a font made to its widths, else
    the one most like it (fixed pitch, serifs, weight, slant) that has its characters.
-7. "document-like": any other font the document embeds, the most like it first, for the characters its program names.
-8. "machine-like": what the matcher finds most like it among the machine's own, only when asked.
+8. "document-like": any other font the document embeds, the most like it first, for the characters its program names.
+9. "machine-like": what the matcher finds most like it among the machine's own, only when asked.
+
+An embedded font whose glyphs are not the letters its codes say (an old font that keeps another script's letters at them, a
+subset numbered from "A") stands in for no letter: its letters are compared with letters. Letters that join and that no
+font has are made last of all, and joined.
 
 The very font the document names draws its glyph ids as they are; any other draws its characters, letters that join
 shaped across the glyphs and runs they were stored in, each glyph fitted to the document's width (a dot or a dash never
@@ -221,7 +232,7 @@ that can be read is drawn as the file has it, its sign for a missing glyph inclu
 | `Fonts` | `IDRAK_DOCUMENT_FONTS` | none | A folder of fonts for text whose font is not embedded or cannot be read |
 | `MachineFonts` | `IDRAK_DOCUMENT_MACHINE_FONTS` | off | Whether this machine's fonts stand in too, after `Fonts` (off: a page is drawn the same everywhere) |
 | `FontSources` | `IDRAK_DOCUMENT_FONT_SOURCES` | the order above | Where a face for such text is looked for, in order; a name left out turns that place off ("none": all) |
-| `FontCompleter`, `FontCompletion` | `IDRAK_FONT_COMPLETION` (the settings) | "matched", its defaults | What makes the characters a document's own font lacks, by name, and its settings, `KEY=VALUE,...` |
+| `FontCompleter`, `FontCompletion` | `IDRAK_FONT_COMPLETION` (the settings) | "matched", its defaults | What makes the characters a font that stands in lacks, by name, and its settings, `KEY=VALUE,...` ("off": none is made) |
 | `FontMatcher` | | "likeness" | What finds the stand-in in a folder, by name |
 | `BandPixels` | `IDRAK_DOCUMENT_BAND_PIXELS` | 131,072 | About how many pixels a band holds (1 to 67,108,864); `MinBandRows` 8 and `MaxBandRows` 1,024 bound its rows |
 | `ShadingSteps` | `IDRAK_DOCUMENT_SHADING_STEPS` | 1,024 | The table axial and radial shadings are drawn through (2 to 1,048,576) |

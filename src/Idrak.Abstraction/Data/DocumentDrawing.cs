@@ -89,10 +89,10 @@ public sealed partial record DocumentDrawOptions
     /// </summary>
     public string FontSources { get; init; } = DocumentSettings.Text(FontSourcesVariable) ?? DocumentFontSources.Order;
 
-    /// <summary>What makes the characters a document's own font lacks (<see cref="DocumentFontSources.Completed"/>): a <see cref="FontCompleters"/> name (<see cref="FontCompleters.Matched"/>).</summary>
+    /// <summary>What makes the characters a font that stands in lacks (<see cref="DocumentFontSources.Completed"/>, <see cref="DocumentFontSources.CompletedLike"/>): a <see cref="FontCompleters"/> name (<see cref="FontCompleters.Matched"/>).</summary>
     public string FontCompleter { get; init; } = FontCompleters.Matched;
 
-    /// <summary>That completer's settings, written <c>KEY=VALUE,...</c> ("": its defaults; <see cref="FontCompletionOptions.SettingsVariable"/>'s unless set).</summary>
+    /// <summary>That completer's settings, written <c>KEY=VALUE,...</c>, or <see cref="FontCompletionOptions.Off"/> for no character made ("": its defaults; <see cref="FontCompletionOptions.SettingsVariable"/>'s unless set).</summary>
     public string FontCompletion { get; init; } = DocumentSettings.Text(FontCompletionOptions.SettingsVariable) ?? "";
 
     /// <summary>

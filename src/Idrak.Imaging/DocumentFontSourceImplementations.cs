@@ -2,11 +2,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
-using Idrak.Imaging.Completion;
 using Idrak.Imaging.Shaping;
 
 namespace Idrak.Imaging;
@@ -25,8 +23,11 @@ internal sealed class EmbeddedFace(IFontFace face, Func<int, int> glyphOf, bool 
     /// <summary>Why it was chosen, for a font that is not the one named (<see cref="DocumentStandIn.Why"/>).</summary>
     public string Why { get; init; } = "";
 
-    /// <summary>What its look is measured by; null for a font that is not completed.</summary>
+    /// <summary>What its look is measured by; null for a font that is not to be completed.</summary>
     public Lazy<FontLook>? Look { get; init; }
+
+    /// <summary>The fonts of its family the document embeds, the most like it first, which a letter it lacks may be taken from; null for none.</summary>
+    public Func<IReadOnlyList<IFontFace>>? Kin { get; init; }
 
     /// <summary>The face it is named after, when not its own: the document's for a completed one, whose program may call itself otherwise.</summary>
     public IFontFace? Named { get; init; }
@@ -88,17 +89,22 @@ internal sealed class EmbeddedFonts
     // What each font without a face has elsewhere in its document (a document's fonts live as long as the document).
     private static readonly ConditionalWeakTable<DocumentFont, EmbeddedFonts> Known = [];
 
-    private readonly Lazy<Dictionary<int, float>> _widths;
+    // The widths a document gives a font's characters.
+    private static readonly ConditionalWeakTable<DocumentFont, IReadOnlyDictionary<int, float>> KnownWidths = [];
+
+    private readonly DocumentFont _font;
+    private readonly string _family;
+    private readonly (string Kin, DocumentFont Font, Lazy<EmbeddedFace?> Face)[] _others;   // every font the document embeds, the most like it first
     private readonly Lazy<EmbeddedFace?> _fullest;
 
     private EmbeddedFonts(DocumentFont font, IReadOnlyList<DocumentFont> all)
     {
-        _widths = new Lazy<Dictionary<int, float>>(() => WidthsOf(font), LazyThreadSafetyMode.ExecutionAndPublication);
+        _font = font;
         _fullest = new Lazy<EmbeddedFace?>(Fullest, LazyThreadSafetyMode.ExecutionAndPublication);
         var name = FontNameParts.Of(font.Name);
         var style = Style(font, name);
         List<Lazy<EmbeddedFace?>> same = [], alike = [];
-        var like = new List<(int Rank, bool Family, string Why, DocumentFont Font)>();
+        var like = new List<(int Rank, string Why, DocumentFont Font, string Kin)>();
         foreach (var other in all)
         {
             if (!other.Embedded || ReferenceEquals(other, font))
@@ -115,15 +121,20 @@ internal sealed class EmbeddedFonts
 
             bool family = candidate.Family == name.Family;
             string why = !family ? "the most like it" : its == style ? "its family" : "its family in another style";
-            like.Add((Unlikeness(font, name, style, other, candidate, its), family, why, other));
+            like.Add((Unlikeness(font, name, style, other, candidate, its), why, other, candidate.Family));
         }
 
         SameFont = [.. same, .. alike];
-        Lazy<EmbeddedFace?>[] Ranked(bool family) =>
-            [.. like.Where(l => l.Family == family).OrderBy(l => l.Rank).Select(l => new Lazy<EmbeddedFace?>(() => Other(l.Font, l.Why), LazyThreadSafetyMode.ExecutionAndPublication))];
-        Family = Ranked(family: true);
-        Like = Ranked(family: false);
+        _others = [.. like.OrderBy(l => l.Rank).Select(l => (l.Kin, l.Font, new Lazy<EmbeddedFace?>(() => Other(l.Font, l.Why, () => KinOf(l.Kin, l.Font)), LazyThreadSafetyMode.ExecutionAndPublication)))];
+        _family = name.Family;
+        Family = [.. _others.Where(o => o.Kin == _family).Select(o => o.Face)];
+        Like = [.. _others.Where(o => o.Kin != _family).Select(o => o.Face)];
     }
+
+    // The letters and digits of the fonts the document embeds of a family, but for one, the most like the font first. (A
+    // sign is drawn to the font's own pen and dot nearer than another's is brought to them.)
+    private IReadOnlyList<IFontFace> KinOf(string family, DocumentFont? but) =>
+        [.. _others.Where(o => o.Kin == family && !ReferenceEquals(o.Font, but)).Select(o => o.Face.Value).OfType<EmbeddedFace>().Select(f => new EmbeddedFace(f, c => Rune.IsLetterOrDigit(new Rune(c)) ? f.Glyph(c) : 0, own: false))];
 
     /// <summary>The fonts of the same name and style, then those of its family, weight and slant, in the document's order; null for one whose program cannot be read.</summary>
     public Lazy<EmbeddedFace?>[] SameFont { get; }
@@ -137,8 +148,11 @@ internal sealed class EmbeddedFonts
     /// <summary>The one of <see cref="SameFont"/> with the most characters, then with the most to measure its look by; null when none has any.</summary>
     public EmbeddedFace? FullestSame => _fullest.Value;
 
-    /// <summary>The width the document gives a character of the font, in ems; NaN for one with glyphs of several widths, whose shape its character does not tell.</summary>
-    public IReadOnlyDictionary<int, float> Widths => _widths.Value;
+    /// <summary>The width the document gives a character of the font (<see cref="WidthsOf"/>).</summary>
+    public IReadOnlyDictionary<int, float> Widths => WidthsOf(_font);
+
+    /// <summary>The width the document gives a character of <paramref name="font"/>, in ems; NaN for one with glyphs of several widths, whose shape its character does not tell.</summary>
+    public static IReadOnlyDictionary<int, float> WidthsOf(DocumentFont font) => KnownWidths.GetValue(font, ReadWidths);
 
     /// <summary>What the document of <paramref name="request"/>'s font has for it; null for a font without a name, or of no document.</summary>
     public static EmbeddedFonts? Of(DocumentFontRequest request)
@@ -163,16 +177,7 @@ internal sealed class EmbeddedFonts
                 continue;
             }
 
-            int has = 0, asked = 0;
-            foreach (var rune in text.EnumerateRunes())
-            {
-                if (Shows(rune))
-                {
-                    asked++;
-                    has += face.Glyph(rune.Value) > 0 ? 1 : 0;
-                }
-            }
-
+            var (has, asked) = Count(face, text);
             if (has > most)
             {
                 (best, most) = (face, has);
@@ -186,6 +191,51 @@ internal sealed class EmbeddedFonts
         return best;
     }
 
+    /// <summary>
+    /// The first of <paramref name="faces"/>, the most like the font first, with half of the characters of <paramref name="text"/>
+    /// that show, else the one with the most, else the first there is anything to measure in: one that is to be completed.
+    /// </summary>
+    public static EmbeddedFace? Likest(Lazy<EmbeddedFace?>[] faces, string text)
+    {
+        EmbeddedFace? likest = null;
+        int most = -1;
+        foreach (var candidate in faces)
+        {
+            if (candidate.Value is not { Look: { } look } face)
+            {
+                continue;
+            }
+
+            var (has, asked) = Count(face, text);
+            if (has > most && (has > 0 || look.Value.Measurable > 0))
+            {
+                (likest, most) = (face, has);
+                if (2 * has >= asked)
+                {
+                    break;
+                }
+            }
+        }
+
+        return likest;
+    }
+
+    /// <summary>How many of the characters of <paramref name="text"/> that show a face has, and how many there are.</summary>
+    public static (int Has, int Asked) Count(IFontFace face, string text)
+    {
+        int has = 0, asked = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Shows(rune))
+            {
+                asked++;
+                has += face.Glyph(rune.Value) > 0 ? 1 : 0;
+            }
+        }
+
+        return (has, asked);
+    }
+
     /// <summary>Whether a character has a look of its own.</summary>
     public static bool Shows(Rune rune) => !Rune.IsWhiteSpace(rune) && !Rune.IsControl(rune) && rune.Value != 0xFFFD && !UnicodeText.IsDefaultIgnorable(rune.Value);
 
@@ -196,7 +246,10 @@ internal sealed class EmbeddedFonts
     public static float Ems(IFontFace face, int glyph) => face.Advance(glyph) / (float)(face.Metrics.UnitsPerEm > 0 ? face.Metrics.UnitsPerEm : 1000);
 
     /// <summary>Whether a glyph is as wide as the document says the character is in the font it stands for.</summary>
-    public bool AsWide(IFontFace face, int glyph, int codePoint) => Widths.TryGetValue(codePoint, out float width) && MathF.Abs(Ems(face, glyph) - width) <= Tolerance;
+    public bool AsWide(IFontFace face, int glyph, int codePoint) => AsWide(Widths, face, glyph, codePoint);
+
+    /// <summary>The same, of the document's <paramref name="widths"/>.</summary>
+    public static bool AsWide(IReadOnlyDictionary<int, float> widths, IFontFace face, int glyph, int codePoint) => widths.TryGetValue(codePoint, out float width) && MathF.Abs(Ems(face, glyph) - width) <= Tolerance;
 
     // The same font: a character's glyph draws something, is as wide as the document says the character is, and is not
     // another's by the program's own map. Where that map does not know the character (a subset often has none), the
@@ -225,8 +278,16 @@ internal sealed class EmbeddedFonts
         }
 
         // A completer gives a glyph it finds: of the characters that are not certain, those the program's own map names too.
-        int Seen(int c) => Certain(c) is > 0 and var sure ? sure : mapped.Glyph(c) is > 0 and var glyph && (!OneShape(c) || (program.Glyph(c) == glyph && !mapped.Outline(glyph).Verbs.IsEmpty)) ? glyph : 0;
-        return new EmbeddedFace(mapped, Certain, own: true) { Look = new Lazy<FontLook>(() => LookOf(font, mapped, Seen), LazyThreadSafetyMode.ExecutionAndPublication) };
+        int Named(int c) => mapped.Glyph(c) is > 0 and var glyph && program.Glyph(c) == glyph && !mapped.Outline(glyph).Verbs.IsEmpty ? glyph : 0;
+        int Seen(int c) => Certain(c) is > 0 and var sure ? sure : OneShape(c) ? Named(c) : mapped.Glyph(c);
+        if (LetterShapes.Of(mapped, Named) is { All: false } shapes)
+        {
+            // Its codes are not the letters they say: right where the missing font's are the same codes, and no letter is made
+            // to stand beside them.
+            return new EmbeddedFace(mapped, alike.Value ? Certain : c => shapes.Is(c) ? Certain(c) : 0, own: true);
+        }
+
+        return new EmbeddedFace(mapped, Certain, own: true) { Kin = () => KinOf(_family, font), Look = new Lazy<FontLook>(() => LookOf(font, mapped, Seen), LazyThreadSafetyMode.ExecutionAndPublication) };
     }
 
     // How many of the characters the document gives a font, or its program lists, say how it is drawn.
@@ -243,8 +304,9 @@ internal sealed class EmbeddedFonts
         return new FontLook(look, measurable);
     }
 
-    // Another font: its widths say nothing, so only the characters its program's own map names, as the document does.
-    private static EmbeddedFace? Other(DocumentFont font, string why)
+    // Another font: its widths say nothing, so only the characters its program's own map names, as the document does, of a
+    // font whose letters are letters.
+    private static EmbeddedFace? Other(DocumentFont font, string why, Func<IReadOnlyList<IFontFace>> kin)
     {
         if (font.MappedFace() is not { } mapped)
         {
@@ -252,7 +314,11 @@ internal sealed class EmbeddedFonts
         }
 
         var program = font.Face!;
-        return new EmbeddedFace(mapped, c => mapped.Glyph(c) is > 0 and var glyph && OneShape(c) && program.Glyph(c) == glyph && !mapped.Outline(glyph).Verbs.IsEmpty ? glyph : 0, own: false) { Why = why };
+        int Named(int c) => mapped.Glyph(c) is > 0 and var glyph && OneShape(c) && program.Glyph(c) == glyph && !mapped.Outline(glyph).Verbs.IsEmpty ? glyph : 0;
+        var shapes = LetterShapes.Of(mapped, Named);                           // its codes may not be the letters they say
+        int Sure(int c) => shapes.Is(c) ? Named(c) : 0;
+        int Seen(int c) => OneShape(c) ? Sure(c) : mapped.Glyph(c);
+        return new EmbeddedFace(mapped, Sure, own: false) { Why = why, Kin = kin, Look = new Lazy<FontLook>(() => LookOf(font, mapped, Seen), LazyThreadSafetyMode.ExecutionAndPublication) };
     }
 
     private EmbeddedFace? Fullest()
@@ -281,7 +347,7 @@ internal sealed class EmbeddedFonts
                + (itsStyle.Italic == style.Italic ? 0 : 4) + (itsStyle.Bold == style.Bold ? 0 : 2);
     }
 
-    private static Dictionary<int, float> WidthsOf(DocumentFont font)
+    private static IReadOnlyDictionary<int, float> ReadWidths(DocumentFont font)
     {
         var widths = new Dictionary<int, float>();
         foreach (var (_, text, advance) in font.Glyphs)
@@ -360,34 +426,35 @@ internal sealed class DocumentLikeFontSource(bool family) : IDocumentFontSource
     public DocumentStandIn? Find(DocumentFontRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return request.Text.Length > 0 && EmbeddedFonts.Of(request) is { } fonts && EmbeddedFonts.Best(family ? fonts.Family : fonts.Like, request.Text) is { } face
-            ? new DocumentStandIn(face, SameFont: false) { Why = face.Why } : null;
+        if (request.Text.Length == 0 || EmbeddedFonts.Of(request) is not { } fonts)
+        {
+            return null;
+        }
+
+        var faces = family ? fonts.Family : fonts.Like;
+        return (request.ToComplete ? EmbeddedFonts.Likest(faces, request.Text) : EmbeddedFonts.Best(faces, request.Text)) is { } face ? new DocumentStandIn(face, SameFont: false) { Why = face.Why } : null;
     }
 }
 
 /// <summary>
-/// "completed" (<see cref="DocumentFontSources.Completed"/>): the document's own font (the fullest embedded elsewhere in
-/// it), with the characters it lacks made to look like it by the font completer the options name. A font is completed in
-/// memory, with the characters its pages need, and kept as long as the document; each made character is told
-/// (<see cref="DocumentStandIn.Made"/>). A character the completer finds in the font under another name is taken only when
-/// it is as wide as the document says; a letter it makes is made as wide, its strokes as thick as they were. A font whose
-/// licence forbids changing it is refused, which the drawing says.
+/// "completed" and "completed-like" (<see cref="DocumentFontSources.Completed"/>, <see cref="DocumentFontSources.CompletedLike"/>):
+/// the document's own font (the fullest embedded elsewhere in it), or whichever font stands in, with the characters it lacks
+/// made to look like it by the font completer the options name (<see cref="StandInCompletion"/>).
 /// </summary>
-internal sealed class CompletedFontSource : IDocumentFontSource
+internal sealed class CompletedFontSource(bool like) : IDocumentFontSource
 {
-    // How a font is completed: by what, and how far a letter may be stretched to the document's width.
-    private readonly record struct Way(string Completer, string Settings, float Least, float Most);
+    public string Name => like ? DocumentFontSources.CompletedLike : DocumentFontSources.Completed;
 
-    // Each font's completions, one for each way (a document's fonts live as long as the document).
-    private static readonly ConditionalWeakTable<DocumentFont, ConcurrentDictionary<Way, Completion>> Known = [];
-
-    public string Name => DocumentFontSources.Completed;
-
-    public string Summary => "the document's own font, with the characters it lacks made to look like it by a font completer";
+    public string Summary => (like ? "the font that stands in" : "the document's own font") + ", with the characters it lacks made to look like it by a font completer";
 
     public string? Place(DocumentDrawOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (FontCompletionOptions.IsOff(options.FontCompletion))
+        {
+            return null;
+        }
+
         _ = FontCompleters.Get(options.FontCompleter);                         // not registered: refused here, once a drawing
         return EmbeddedFonts.Place;
     }
@@ -395,113 +462,13 @@ internal sealed class CompletedFontSource : IDocumentFontSource
     public DocumentStandIn? Find(DocumentFontRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Text.Length == 0 || !Wanted(request.Text).Any() || EmbeddedFonts.Of(request) is not { FullestSame: { } own } fonts)
+        if (request.Text.Length == 0)
         {
             return null;
         }
 
-        var options = request.Options;
-        var way = new Way(options.FontCompleter.ToLowerInvariant(), options.FontCompletion, options.MinSubstituteStretch, options.MaxSubstituteStretch);
-        return Known.GetValue(request.Font, static _ => new ConcurrentDictionary<Way, Completion>()).GetOrAdd(way, w => new Completion(fonts, own, w)).With(Wanted(request.Text), Wanted(request.PageText));
-    }
-
-    // The characters of a text a font may be completed with: those of one shape wherever they stand.
-    private static IEnumerable<int> Wanted(string text) => text.EnumerateRunes().Where(r => EmbeddedFonts.Shows(r) && EmbeddedFonts.OneShape(r.Value)).Select(r => r.Value);
-
-    // One font's completion, which grows with the characters its pages ask for. How a character is made depends on the font
-    // alone, not on what else was asked: a page is drawn the same whichever was drawn before it.
-    private sealed class Completion(EmbeddedFonts fonts, EmbeddedFace own, Way way)
-    {
-        private readonly Lock _gate = new();
-        private HashSet<int> _asked = [];                                      // the characters it was last completed with
-        private FontCompleterSettings? _settings;
-        private DocumentStandIn? _made;
-        private string? _refused;
-
-        public DocumentStandIn? With(IEnumerable<int> text, IEnumerable<int> page)
-        {
-            lock (_gate)
-            {
-                if (_refused is null && !_asked.IsSupersetOf(text))
-                {
-                    HashSet<int> asked = [.. _asked, .. text, .. page];
-                    Complete(asked);
-                    _asked = asked;
-                }
-
-                return _refused is { } why ? throw new NotSupportedException(why) : _made is { } made && text.Any(c => made.Face.Glyph(c) > 0) ? made : null;
-            }
-        }
-
-        private void Complete(HashSet<int> asked)
-        {
-            var completer = FontCompleters.Get(way.Completer);
-            int[] characters = [.. asked.Order()];
-            var look = own.Look!.Value;
-            FontCompletion done;
-            try
-            {
-                _settings ??= completer.Read(FontCompletionOptions.Parse(way.Settings));
-                done = completer.Complete(new FontCompletionRequest(look.Face, characters, _settings));
-            }
-            catch (NotSupportedException e)
-            {
-                _refused = e.Message;
-                return;
-            }
-
-            // The characters it answers for (all of one shape): the font's own, those made, and those found under another
-            // name that are as wide as the document says.
-            var made = new HashSet<int>();
-            var given = new Dictionary<int, int>();
-            var fitted = new List<AddedGlyph>();
-            foreach (var character in done.Characters)
-            {
-                int c = character.CodePoint;
-                switch (character.Way)
-                {
-                    case FontCompletionWay.Present when look.Face.Glyph(c) is > 0 and var had:
-                        given[c] = had;
-                        break;
-                    case FontCompletionWay.Found when fonts.AsWide(done.Face, character.Glyph, c):
-                        given[c] = character.Glyph;
-                        break;
-                    case FontCompletionWay.Composed or FontCompletionWay.Taken or FontCompletionWay.Drawn when character.Glyph > 0:
-                        given[c] = character.Glyph;
-                        made.Add(c);
-                        if (Fitted(done.Face, character.Glyph, c) is { } glyph)
-                        {
-                            given[c] = done.Face.GlyphCount + fitted.Count;
-                            fitted.Add(glyph);
-                        }
-
-                        break;
-                }
-            }
-
-            var face = fitted.Count == 0 ? done.Face : new CompletedFontFace(done.Face, given, fitted);
-            _made = new DocumentStandIn(new EmbeddedFace(face, given.ToFrozenDictionary().GetValueOrDefault, own: true) { Named = own }, SameFont: true)
-            {
-                Made = made.Count > 0 ? made.ToFrozenSet() : null, Why = made.Count > 0 ? "the same font, completed" : "",
-            };
-        }
-
-        // A made letter or digit as wide as the document says the character is: stretched as far as the options let it be, its
-        // strokes as thick as they were (an I is all stroke: only its place grows), in the middle of what is left; null when it
-        // is so already, or the width is not known. A sign keeps its shape: the drawer places it.
-        private AddedGlyph? Fitted(IFontFace face, int glyph, int codePoint)
-        {
-            double advance = face.Advance(glyph), units = face.Metrics.UnitsPerEm > 0 ? face.Metrics.UnitsPerEm : 1000;
-            if (!Rune.IsLetterOrDigit(new Rune(codePoint)) || !fonts.Widths.TryGetValue(codePoint, out float width) || !(width > 0f) || !(advance > 0) || fonts.AsWide(face, glyph, codePoint)
-                || GlyphShape.Of(face.Outline(glyph)) is not { IsEmpty: false } shape)
-            {
-                return null;
-            }
-
-            double wide = Math.Round(width * units), stretch = Math.Clamp(wide / advance, way.Least, way.Most), stroke = FontStyle.Thickness(shape, down: false) ?? 0;
-            var stretched = shape.Scaled(stretch, 1).Offset((1 - stretch) * stroke / 2, 0).Moved((wide - advance * stretch) / 2, 0);
-            return new AddedGlyph(stretched.ToOutline(), (int)wide, $"u{codePoint:X4}.fitted");
-        }
+        return like ? request.StandIn?.Invoke() is { } standIn ? StandInCompletion.Of(request, standIn) : null
+            : EmbeddedFonts.Of(request) is { FullestSame: { } own } ? StandInCompletion.Of(request, new DocumentStandIn(own, SameFont: true)) : null;
     }
 }
 
@@ -532,7 +499,7 @@ internal sealed class MatchedFontSource(bool machine, bool like) : IDocumentFont
         }
 
         // An app's matcher may not know the wish: what it gives is held to it.
-        var found = DocumentFontMatchers.Get(request.Options.FontMatcher).Match(new DocumentStandInRequest(request.Font, request.Text, folders) { SameFontOnly = !like });
+        var found = DocumentFontMatchers.Get(request.Options.FontMatcher).Match(new DocumentStandInRequest(request.Font, request.Text, folders) { SameFontOnly = !like, ToComplete = request.ToComplete });
         return like || found is { SameFont: true } ? found : null;
     }
 

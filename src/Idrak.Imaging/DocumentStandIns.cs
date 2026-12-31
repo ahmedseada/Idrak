@@ -103,6 +103,16 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             if (joined?[i] is { } shaped)
             {
                 placed.AddRange(shaped);
+                if (shaped.Length > 0)
+                {
+                    foreach (var rune in texts[i].Normalize(NormalizationForm.FormKC).EnumerateRunes())
+                    {
+                        if (context.IsMade(shaped[0].Face, rune.Value))
+                        {
+                            _made.Add(rune.Value);
+                        }
+                    }
+                }
             }
             else if (texts[i].Length == 0)
             {

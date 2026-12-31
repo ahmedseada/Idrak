@@ -504,7 +504,7 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
         var ranking = Ranking(request.Font, request.Folders);
         Span<int> characters = request.Text.Length <= 256 ? stackalloc int[256] : new int[request.Text.Length];
         characters = characters[..Characters(request.Text, characters)];
-        Ranked? best = null;
+        Ranked? best = null, first = null;
         int most = 0;
         foreach (var ranked in ranking)
         {
@@ -522,6 +522,11 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
             if (characters.IsEmpty)
             {
                 break;
+            }
+
+            if (request.ToComplete && first is null && !ranked.Entry.Symbol && ranked.Entry.Face is not null)
+            {
+                first = ranked;
             }
 
             int has = 0;
@@ -542,7 +547,7 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
             }
         }
 
-        return best is { } found ? new DocumentStandIn(found.Entry.Face!, found.Tier == Tier.SameFont) { Why = Why(found.Tier) } : null;
+        return (best ?? first) is { } found ? new DocumentStandIn(found.Entry.Face!, found.Tier == Tier.SameFont) { Why = Why(found.Tier) } : null;
     }
 
     private static string Why(Tier tier) => tier switch

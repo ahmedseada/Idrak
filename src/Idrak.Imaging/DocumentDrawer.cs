@@ -330,6 +330,7 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
             }
 
             var places = new List<FontPlace>();
+            var unregistered = new HashSet<string>(StringComparer.Ordinal);
             foreach (string name in DocumentFontSources.Listed(Options.FontSources))
             {
                 if (DocumentFontSources.Find(name) is not { } source)
@@ -344,6 +345,10 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
                         {
                             places.Add(new FontPlace(source, place));
                         }
+                    }
+                    catch (NotRegisteredException e) when (!unregistered.Add(e.Message))
+                    {
+                        // Said for another place that needs the same.
                     }
                     catch (NotRegisteredException e)
                     {
@@ -407,11 +412,17 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
             }
         }
 
-        var request = new DocumentFontRequest(font, text, Options) { DocumentFonts = documentFonts, PageText = pageText };
+        var request = new DocumentFontRequest(font, text, Options) { DocumentFonts = documentFonts, PageText = pageText, StandIn = () => ToComplete(places, font, pageText.Length > 0 ? pageText : text) };
         FoundFace? found = null;
         for (int i = 0; i < places.Length && found is null; i++)
         {
             found = Ask(places, i, request) is { } standIn ? new FoundFace(standIn, i) : null;
+        }
+
+        // Nowhere: what a place held back for the others.
+        if (found is null && text.Length > 0 && Array.FindIndex(places, p => Is(p, DocumentFontSources.CompletedLike)) is >= 0 and var last && Ask(places, last, request with { LastResort = true }) is { } made)
+        {
+            found = new FoundFace(made, last);
         }
 
         lock (_gate)
@@ -420,17 +431,63 @@ internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyLis
             if (found is not null)
             {
                 string why = found.StandIn.Why.Length > 0 ? found.StandIn.Why : found.StandIn.SameFont ? "the same font" : "like it";
-                string chosen = $"from {places[found.Place].Name}: {why}";
+                string chosen = $"from {found.StandIn.From ?? places[found.Place].Name}: {why}";
                 _chosen.TryAdd((font, found.StandIn.Face), chosen);
                 _chosen.TryAdd((null, found.StandIn.Face), chosen);
-                if (found.StandIn.Made is { Count: > 0 } made)
+                if (found.StandIn.Made is { Count: > 0 } characters)
                 {
-                    _madeOf.TryAdd(found.StandIn.Face, made);
+                    _madeOf.TryAdd(found.StandIn.Face, characters);
                 }
             }
         }
 
         return found;
+    }
+
+    private static bool Is(FontPlace place, string name) => place.Source.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
+
+    private readonly Dictionary<(DocumentFont Font, string Text), DocumentStandIn?> _toComplete = [];
+
+    // The font that stands in for one on the page, to be completed: the font itself where a place has it, else the first
+    // place's that has half of the characters the page shows in it, else the one with the most, though that be none.
+    private DocumentStandIn? ToComplete(FontPlace[] places, DocumentFont font, string text)
+    {
+        lock (_gate)
+        {
+            if (_toComplete.TryGetValue((font, text), out var known))
+            {
+                return known;
+            }
+        }
+
+        var request = new DocumentFontRequest(font, text, Options) { DocumentFonts = documentFonts, PageText = text, ToComplete = true };
+        bool own = Array.Exists(places, p => Is(p, DocumentFontSources.Completed));
+        DocumentStandIn? chosen = null;
+        int most = -1;
+        for (int i = 0; i < places.Length; i++)
+        {
+            // The document's own font is completed in its own place, where the order has it.
+            if (Is(places[i], DocumentFontSources.Completed) || (own && Is(places[i], DocumentFontSources.Document)) || Ask(places, i, request) is not { } standIn)
+            {
+                continue;
+            }
+
+            var (has, asked) = EmbeddedFonts.Count(standIn.Face, text);
+            if (has > most)
+            {
+                (chosen, most) = (standIn with { From = standIn.From ?? places[i].Name }, has);
+            }
+
+            if (standIn.SameFont || 2 * has >= asked)
+            {
+                break;
+            }
+        }
+
+        lock (_gate)
+        {
+            return _toComplete[(font, text)] = chosen;
+        }
     }
 
     // A place asked for a face. One that cannot be looked in (a damaged document, one closed since its page was read) is
