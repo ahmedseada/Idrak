@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("made fonts: marks written together (a shadda with a fatha over it) are a mark placed in place of its marks, in whichever order the text has them, when the single marks were written and when they are drawn in; marks on both sides of the letter are placed each by itself, and said", MadeFontMarksTogether),
         ("made fonts: a letter written only joined shows its other forms by the ones it has, so a word has no gap, and the maker says which; a letter written by itself needs none", MadeFontStandIns),
         ("made fonts: joined strokes run over each other: no light line where two letters meet, at small and large sizes, with cut and round stroke ends; the overlap is a setting, measured from none to a wide one", MadeFontJoins),
+        ("made fonts: joined forms written one by one, their strokes long, slanted and at different heights, meet as one stroke in every pair of letters, no body, tooth or dot cut; a length asked for is kept to, strokes left as written on request, and forms whose strokes meet already are not touched", MadeFontWrittenApart),
         ("made fonts: a ligature whose second letter was written only by itself (lam and an alef with hamza) is made with that glyph, alone and after a letter; two ligatures of the same glyphs are told and the first kept", MadeFontPlainPart),
         ("made fonts: second fills are alternates: the GSUB lists them under aalt, salt and ALTS; +salt takes the second fill; ALTS=random picks per glyph from the run's seed (the same seed the same picks, other seeds others, both fills seen), none without it; a page drawn in the made font picks them from its seed and says so (the same seed, the same page; off when the chance is 0); a font with no alternates asks for none", MadeFontAlternates),
         ("made fonts: the made faces written as TrueType through FontWriters read back through FontFormats with the same outlines (every point), advances, characters, GSUB, GDEF and GPOS, and shape the sample lines the same (with alternates picked too); a fonts folder holding one reads it as any font; written to test-output/fonts/made for check_font.py", MadeFontExport),
@@ -131,7 +132,7 @@ internal abstract partial class Tests
         CpuOnly(device);
         var library = FontMakers.Get(FontMakers.Traced);
         Check(FontMakers.Names.Contains(FontMakers.Traced) && FontMakers.Origin(FontMakers.Traced) == Overrides.Library && library is TracedFontMaker
-              && ReferenceEquals(FontMakers.Default("TRACED"), library) && library.Keys.Contains(TracedFontMaker.UnitsKey) && library.Keys.Count == 15
+              && ReferenceEquals(FontMakers.Default("TRACED"), library) && library.Keys.Contains(TracedFontMaker.UnitsKey) && library.Keys.Count == 16
               && FontMakers.Describe().Contains("traced: each glyph traced", StringComparison.Ordinal), $"the library's maker: {FontMakers.Describe()}");
 
         var mine = new BrokenMaker(library, "none", "test-hand");
@@ -173,6 +174,7 @@ internal abstract partial class Tests
         Refused(TracedFontMaker.UnitsKey, "8", "units-per-em", "from 16 to 16384");
         Refused(TracedFontMaker.SideBearingKey, "0.7", "side-bearing", "from 0 to 0.5");
         Refused(TracedFontMaker.JoinOverlapKey, "0.5", "join-overlap", "from 0 to 0.2");
+        Refused(TracedFontMaker.JoinLengthKey, "0.7", "join-length", "from 0.01 to 0.5");
         Refused(TracedFontMaker.InkShareKey, "0.2", "ink-share", "from 0.5 to 1");
         Refused(TracedFontMaker.ScriptsKey, "latin", "scripts", "'latin'", "four printable characters");
         Refused(TracedFontMaker.LigatureFeatureKey, "lig", "ligature-feature", "'lig'");
@@ -553,6 +555,238 @@ internal abstract partial class Tests
             int advance = plain.Face.Advance(glyph.Glyph);
             Check((glyph.Form == "fina" ? stroke.MinX >= -1 : Math.Abs(stroke.MinX) <= 1) && (glyph.Form == "init" ? stroke.MaxX <= advance + 1 : Math.Abs(stroke.MaxX - advance) <= 1),
                 string.Create(CultureInfo.InvariantCulture, $"an overlap of 0 is strokes that touch: '{glyph.Text}' {glyph.Form}: {stroke.MinX:0.#} to {stroke.MaxX:0.#}, advance {advance}"));
+        }
+    }
+
+    // A joining font's forms as a hand writes them one by one, each in a box of its own: where a form joins, its stroke runs
+    // on by up to a third of the em, rising or falling, and the whole stands a little over or under the line. With each, the
+    // form as the font has it, at the same place.
+    private static List<(LabelledGlyph Written, float[] Font)> WrittenApart(IFontFace font, string letters, float em, bool uneven, out int width, out int height, out float line, out (float Row, float Thick) join)
+    {
+        (width, height, line) = ((int)(4.5f * em), (int)(3 * em), 1.7f * em);
+        var random = new Random(11);
+        var all = new List<(LabelledGlyph, float[])>();
+        var style = new TextStyle(font, em);
+
+        float[] Drawn(string text, int w, int h, float baseline)
+        {
+            var ink = new float[w * h];
+            var set = TextLayout.Layout(text, style).Lines[0];
+            foreach (var g in set.Glyphs.Where(g => !g.Font.Outline(g.Glyph).IsEmpty))
+            {
+                OutlineRasterizers.Get().Fill(g.Font.Outline(g.Glyph), g.Scale, 1.7f * em + g.X, baseline + g.Y - set.Baseline, ink, w, h);
+            }
+
+            return [.. ink.Select(v => Math.Clamp(v, 0f, 1f))];
+        }
+
+        // The run of ink nearest the line in a column.
+        (int Top, int Bottom)? Run(float[] ink, int w, int h, int x, float row)
+        {
+            (int, int)? best = null;
+            float least = float.MaxValue;
+            for (int y = 0; y < h; y++)
+            {
+                if (ink[y * w + x] >= 0.5f)
+                {
+                    int top = y;
+                    while (y < h && ink[y * w + x] >= 0.5f)
+                    {
+                        y++;
+                    }
+
+                    float off = Math.Abs((top + y) / 2f - row);
+                    (best, least) = off < least ? ((top, y), off) : (best, least);
+                }
+            }
+
+            return best;
+        }
+
+        // Where the font's strokes meet: the end of a first form's.
+        var stroke = Drawn("\u0633" + Zwj, width, height, line);
+        int wide = width, left = Enumerable.Range(0, stroke.Length).Where(i => stroke[i] >= 0.5f).Min(i => i % wide);
+        var (t, b) = Run(stroke, width, height, left + 3, line)!.Value;
+        join = ((t + b) / 2f, b - t);
+        foreach (char letter in letters)
+        {
+            foreach (string form in new[] { "init", "medi", "fina" })
+            {
+                if (form != "fina" && UnicodeText.Joining(letter) != JoiningType.D)
+                {
+                    continue;                                                  // it joins no letter after it
+                }
+
+                string text = (form == "init" ? "" : Zwj) + letter.ToString() + (form == "fina" ? "" : Zwj);
+                var own = Drawn(text, width, height, line);
+                var ink = (float[])own.Clone();
+                foreach (bool right in new[] { false, true })
+                {
+                    if (right ? form == "init" : form == "fina")
+                    {
+                        continue;
+                    }
+
+                    // Its end: the last column with ink where strokes meet.
+                    int end = -1;
+                    for (int x = 0; x < width; x++)
+                    {
+                        end = own[(int)join.Row * width + x] >= 0.5f && (right || end < 0) ? x : end;
+                    }
+
+                    if (end >= 0)
+                    {
+                        float way = right ? 1 : -1, length = (0.18f + 0.15f * random.NextSingle()) * em, slope = uneven ? 0.3f * random.NextSingle() - 0.05f : 0;
+                        Stroke(ink, width, height, end - way * 3, join.Row, end + way * length, join.Row - way * slope * length, join.Thick);
+                    }
+                }
+
+                float lift = uneven ? 0.14f * (random.NextSingle() - 0.5f) * em : 0;
+                var box = new PixelBox(0, 0, width, height);
+                all.Add((new LabelledGlyph(letter.ToString(), form, new GlyphCoverage(ink, width, height), box, box, line + lift, em), own));
+            }
+        }
+
+        return all;
+    }
+
+    internal static void MadeFontWrittenApart(Device device)
+    {
+        CpuOnly(device);
+        const string Letters = "\u0628\u062A\u062C\u062D\u0633\u0634\u0635\u0637\u0639\u0641\u0642\u0643\u0644\u0645\u0646\u0647\u064A", After = Letters + "\u062F\u0631\u0648";
+        const float Em = 100;
+        foreach (string name in new[] { "arabic/FS_Hand_Style.ttf", "arabic/mohareb-hand.ttf", "extension/harmattan.ttf" })
+        {
+            var font = HandFace(name);
+            var written = WrittenApart(font, After, Em, true, out int width, out int height, out float line, out var join);
+            var found = new FoundGlyphs([.. written.Select(w => w.Written)], []);
+            MadeFont Make(string length) =>
+                FontMakers.Get(FontMakers.Traced).Make(new FontMakerRequest(found, "Apart", FontMakers.Get(FontMakers.Traced).Read(PageOptionsOf([(TracedFontMaker.JoinLengthKey, length)]))));
+            var made = Make("auto");
+            var asWritten = Make("written");
+            int Glyph(MadeFont of, string text, string form) => of.Glyphs.Single(g => g.Text == text && g.Form == form).Glyph;
+
+            // Every letter before every other, in the forms each can take: the ink where the two meet is one level stroke.
+            double least = double.MaxValue, most = 0, step = 0;
+            int pairs = 0;
+            var bad = new List<string>();
+            foreach (char a in Letters)
+            {
+                foreach (char b in After)
+                {
+                    foreach (string first in new[] { "init", "medi" })
+                    {
+                        string text = (first == "medi" ? Zwj.ToString() : "") + a + b;
+                        int at = first == "medi" ? 1 : 0;
+                        var set = TextLayout.Layout(text, new TextStyle(made.Face, 2 * Em)).Lines[0];
+                        const int W = 900, H = 600;
+                        var ink = new float[W * H];
+                        foreach (var g in set.Glyphs.Where(g => !g.Font.Outline(g.Glyph).IsEmpty))
+                        {
+                            OutlineRasterizers.Get().Fill(g.Font.Outline(g.Glyph), g.Scale, 150 + g.X, 350 + g.Y - set.Baseline, ink, W, H);
+                        }
+
+                        // From where the first letter's glyph begins (the line runs to the left), a little to both sides.
+                        float meet = 150 + set.Glyphs.Single(g => g.Cluster == at).X;
+                        double? before = null;
+                        double thin = double.MaxValue, thick = 0, jump = 0;
+                        for (int x = (int)(meet - 0.03f * 2 * Em); x <= meet + 0.03f * 2 * Em; x++)
+                        {
+                            double nearest = double.MaxValue, middle = 0, wide = 0, row = 350 - (line - join.Row) * 2;
+                            for (int y = 0; y < H; y++)
+                            {
+                                if (ink[y * W + x] >= 0.5f)
+                                {
+                                    int top = y;
+                                    while (y < H && ink[y * W + x] >= 0.5f)
+                                    {
+                                        y++;
+                                    }
+
+                                    if (Math.Abs((top + y) / 2.0 - row) < nearest)
+                                    {
+                                        (nearest, middle, wide) = (Math.Abs((top + y) / 2.0 - row), (top + y) / 2.0, y - top);
+                                    }
+                                }
+                            }
+
+                            (thin, thick) = (Math.Min(thin, wide), Math.Max(thick, wide));
+                            jump = before is { } last ? Math.Max(jump, Math.Abs(middle - last)) : jump;
+                            before = middle;
+                        }
+
+                        pairs++;
+                        (thin, thick, jump) = (thin / (2 * join.Thick), thick / (2 * join.Thick), jump / (2 * Em));
+                        (least, most, step) = (Math.Min(least, thin), Math.Max(most, thick), Math.Max(step, jump));
+                        if (thin < 0.6 || jump > 0.03)
+                        {
+                            bad.Add(string.Create(CultureInfo.InvariantCulture, $"{a}{b} ({first}): {thin:0.00} of the stroke thick, a step of {jump:0.000}"));
+                        }
+                    }
+                }
+            }
+
+            // Nothing of a letter but its joining strokes is lost: every other pixel the font has has ink of the made glyph
+            // beside it, the two laid over each other where they agree best (a letter moves up or down with its joins).
+            double lost = 0;
+            string worst = "";
+            foreach (var (glyph, own) in written)
+            {
+                var outline = made.Face.Outline(Glyph(made, glyph.Text, glyph.Form!));
+                var ink = new float[width * height];
+                OutlineRasterizers.Get().Fill(outline, Em / made.Face.Metrics.UnitsPerEm, 1.7f * Em, line, ink, width, height);
+                var body = Enumerable.Range(0, own.Length).Where(i => own[i] >= 0.6f && Math.Abs(i / width + 0.5f - join.Row) > 0.9f * join.Thick).Select(i => (X: i % width, Y: i / width)).ToList();
+                double best = double.MaxValue;
+                for (int dy = -12; dy <= 12; dy++)
+                {
+                    for (int dx = -(int)Em; dx <= (int)Em; dx++)
+                    {
+                        // The farthest pixel left uncovered, looked for only where the others already agree.
+                        int missing = 0;
+                        foreach (var (x, y) in body)
+                        {
+                            missing += (uint)(x + dx) < (uint)width && (uint)(y + dy) < (uint)height && ink[(y + dy) * width + x + dx] >= 0.4f ? 0 : 1;
+                            if (missing >= best)
+                            {
+                                break;
+                            }
+                        }
+
+                        best = Math.Min(best, missing);
+                    }
+                }
+
+                double share = best / Math.Max(1, body.Count);
+                if (share > lost)
+                {
+                    // As the font has it, as it was written, as it was made.
+                    (lost, worst) = (share, $"{glyph.Text} {glyph.Form}");
+                    var seen = new float[3 * width * height];
+                    for (int y = 0; y < height; y++)
+                    {
+                        own.AsSpan(y * width, width).CopyTo(seen.AsSpan(3 * y * width));
+                        glyph.Ink.Row(y).CopyTo(seen.AsSpan((3 * y + 1) * width));
+                        ink.AsSpan(y * width, width).CopyTo(seen.AsSpan((3 * y + 2) * width));
+                    }
+
+                    ImageEncoders.Save(Path.Combine(Directory.CreateDirectory(Path.Combine(TestPaths.Root ?? Path.GetTempPath(), "test-output", "fonts", "made")).FullName, $"joins-{Path.GetFileNameWithoutExtension(name)}.png"),
+                        new ImageData([.. seen.Select(v => 1 - Math.Clamp(v, 0f, 1f))], 1, height, 3 * width));
+                }
+            }
+
+            double Wide(MadeFont of) => of.Glyphs.Where(g => g.Form is "medi").Average(g => of.Face.Advance(g.Glyph)) / (double)of.Face.Metrics.UnitsPerEm;
+            var longer = Make("0.15");
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"    {name}: {pairs} pairs meet with {least:0.00} to {most:0.00} of the stroke's thickness, no step over {step:0.000} of the em; at most {lost:P1} of a letter's body off ({worst}); a middle form is {Wide(asWritten):0.00} of the em wide as written, {Wide(made):0.00} made to meet, {Wide(longer):0.00} with strokes of 0.15"));
+            Check(bad.Count == 0, $"{name}: {bad.Count} of {pairs} pairs do not meet: {string.Join("; ", bad.Take(8))}");
+            Check(lost < 0.12, $"{name}: {lost:P1} of the body of {worst} is not in the made glyph");
+            Check(Wide(asWritten) > Wide(made) + 0.25 && Wide(longer) > Wide(made) + 0.05, $"{name}: middle forms {Wide(asWritten):0.00} wide as written, {Wide(made):0.00} made to meet, {Wide(longer):0.00} with longer strokes");
+
+            // The font's own forms meet already: made as they are.
+            var ready = new FoundGlyphs([.. written.Select(w => new LabelledGlyph(w.Written.Text, w.Written.Form, new GlyphCoverage(w.Font, w.Written.Box.Width, w.Written.Box.Height), w.Written.Box, w.Written.Box, 1.7f * Em, Em))], []);
+            var maker = FontMakers.Get(FontMakers.Traced);
+            var (own1, own2) = (maker.Make(new FontMakerRequest(ready, "Ready", maker.Read(PageOptions.None))), maker.Make(new FontMakerRequest(ready, "Ready", maker.Read(PageOptionsOf([(TracedFontMaker.JoinLengthKey, "written")])))));
+            Check(own1.Glyphs.Zip(own2.Glyphs).All(p => own1.Face.Advance(p.First.Glyph) == own2.Face.Advance(p.Second.Glyph) && own1.Face.Outline(p.First.Glyph).Points.ToArray().SequenceEqual(own2.Face.Outline(p.Second.Glyph).Points.ToArray())), $"{name}: forms that meet were changed");
         }
     }
 

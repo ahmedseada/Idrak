@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("glyph sheet: read through scan looks (an office scan, upside down, sideways, tilted on a desk, uneven light and shadow, a curled page, low resolution, a hard black and white copy): every glyph found under its label, its outline within the stated distance", SheetScanLooks),
         ("glyph sheet: pages put through a scanning app's filter (local contrast raised, sharpened with a halo, the faint lines dark, uneven and broken, bent a little, JPEG) at three strengths: every cell read, each glyph the shape that was written, no printed line left on it", SheetFilteredScans),
         ("glyph sheet: pages photographed at an angle, dim and unevenly lit, bent, their black printed grey: the four corner marks and every cell's corner found, every cell read as written; and pages of one sheet read alike when one is a photo and one came out of a filter", SheetPhotos),
+        ("glyph sheet: pages with only a few cells written in, and with none: just those are read and nothing else, from filtered pages and photos", SheetFewCells),
         ("glyph sheet: the sheets printed before (digits, letters and marks; every set) are still their lists: the same sets under the same numbers, the same page marks to the bit, and each page filled in and read back untold", SheetPrintedBefore),
         ("glyph sheet: a mark the label fonts lack is drawn in the pen of the font that has its place, or shown on a letter that carries it where that font may not be changed; only then its code; the cells and the page mark are the same either way", SheetMarkLabels),
         ("glyph sheet: pens across the guides: strokes over every line keep their width and stay whole; a coloured pen told from black print; a pencil's grey", SheetPens),
@@ -924,13 +925,14 @@ internal abstract partial class Tests
     // The pages of the full sheet through a look, read and held against what was written: what is wrong, or nothing. The
     // limits, in shares of the size (78 pixels at 180 dots an inch): 0.04 is three pixels, half a pen's width, which the
     // smallest marks written over the printed shape need; a leftover piece of a line or a lost end of a stroke is over 0.08.
-    private static List<FoundGlyphs> ReadLooks(string name, float dpi, float uneven, float black, Func<ImageData, int, ImageData> look, double typicalMost, double mostMost, List<string> wrong)
+    // `few`: only one cell in so many is written in (0: all; the largest number: none).
+    private static List<FoundGlyphs> ReadLooks(string name, float dpi, float uneven, float black, Func<ImageData, int, ImageData> look, double typicalMost, double mostMost, List<string> wrong, int few = 0)
     {
         var (sheet, labels, hand, second) = FullSheet();
         var pages = new List<FoundGlyphs>();
         for (int page = 0; page < sheet.PageCount; page++)
         {
-            var (image, cells, empty) = FillPage(sheet, page, labels, hand, dpi, second: second, print: blank => Printed(blank, uneven, black, 10 * page + 3));
+            var (image, cells, empty) = FillPage(sheet, page, labels, hand, dpi, second: second, skip: i => few == int.MaxValue || few > 0 && i % few != 7, print: blank => Printed(blank, uneven, black, 10 * page + 3));
             var scan = look(image, page);
             string file = $"{name.Replace(' ', '-')}-{page + 1}";
             ImageEncoders.Save(Path.Combine(SheetFolder(), file + ".png"), scan);
@@ -947,6 +949,12 @@ internal abstract partial class Tests
             if (read < cells.Count || found.Glyphs.Count != cells.Count || found.LeftOut.Count != empty.Count || found.Notes.Count > 0)
             {
                 wrong.Add($"{name}, page {page + 1}: {read} of {cells.Count} cells read, {found.Glyphs.Count} glyphs; {string.Join("; ", found.Notes.Concat(found.LeftOut.Take(4).Select(l => l.ToString())))}");
+                continue;
+            }
+
+            if (cells.Count == 0)
+            {
+                Console.WriteLine($"    {name}, page {page + 1}: a blank page, nothing read");
                 continue;
             }
 
@@ -983,10 +991,27 @@ internal abstract partial class Tests
         Check(wrong.Count == 0, string.Join("; ", wrong));
     }
 
+    private static ImageData Look(ImageData page, string look) => ImageTransformPipeline.Parse(look).Apply(page);
+
+    internal static void SheetFewCells(Device device)
+    {
+        CpuOnly(device);
+        var wrong = new List<string>();
+
+        // A few cells written in, to write some letters again; then none at all.
+        foreach (var (some, few) in new[] { ("a few cells", 37), ("no cell", int.MaxValue) })
+        {
+            ReadLooks($"{some} on filtered pages", 180, 0.7f, 1f, (page, i) => Enhanced(Waved(page, 2.5, 75), 3.5f, 1.4f, 70 + i), 0.04, 0.08, wrong, few);
+            ReadLooks($"{some} on strongly filtered pages", 180, 0.9f, 1f, (page, i) => Enhanced(Waved(page, 2.5, 75), 6f, 2.2f, 80 + i), 0.045, 0.09, wrong, few);
+            ReadLooks($"{some} on photos", 185, 0.2f, 0.5f, (page, i) => Look(OnTable(page, 1.5, 50, 120), $"perspective=0.03,seed={i + 2},curl=0.3,seed={i + 3},light=0.3,seed={i + 1},noise=3,seed={i + 4},jpeg=80"), 0.04, 0.08, wrong, few);
+        }
+
+        Check(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
     internal static void SheetPhotos(Device device)
     {
         CpuOnly(device);
-        ImageData Look(ImageData page, string look) => ImageTransformPipeline.Parse(look).Apply(page);
         var wrong = new List<string>();
         ReadLooks("a dim photo", 185, 0.2f, 0.5f, (page, i) => Look(OnTable(page, i == 1 ? -2.5 : 1.5, 50, 120), $"perspective=0.04,seed={i + 2},curl=0.35,seed={i + 3},light=0.35,seed={i + 1},blur=0.5,noise=3,seed={i + 4},jpeg=80"), 0.04, 0.08, wrong);
 

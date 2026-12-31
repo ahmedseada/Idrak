@@ -15,7 +15,8 @@ internal abstract partial class DesktopTests
         ("cli: hand font: data font-sheet writes the blank sheet as page images and as one PDF, lists the character sets, and says which characters no font labels", CliFontSheet),
         ("cli: hand font: data font-from reads a filled sheet's pages given in the wrong order (one a photo on its side) and writes the font, the report and the proof; data fonts and data synth read the font like any other", CliFontFrom),
         ("cli: hand font: data font-from reads PDFs: scanned pages as stored, pages drawn as vectors on a tablet, and pen strokes kept as ink annotations", CliFontFromPdf),
-        ("cli: hand font: a missing page, a page given twice (its copies are alternates), characters left out by name and by confidence, WOFF out", CliFontFromChoices),
+        ("cli: hand font: a missing page, a page given twice whose copies are kept as alternates, characters left out by name and by confidence, WOFF out", CliFontFromChoices),
+        ("cli: hand font: a page given again with a few boxes filled in: only those are replaced, the later file wins, what was replaced is said and in the report; the empty boxes change nothing", CliFontFromAgain),
         ("cli: hand font: usage errors: no output, no name, no fonts, a character set and a source nobody registered, settings they do not take, what is no page, a page that is no sheet", CliHandFontUsage),
         ("cli: hand font: data font-from without a sheet: figures written apart (--source cells) on two pages, their text between lines of ---, and joined words with vowel marks (--source words) read with --reference; another page's text writes no font", CliFontFromWriting),
     ];
@@ -217,13 +218,67 @@ internal abstract partial class DesktopTests
         string page = Path.Combine(folder, "one.png"), again = Path.Combine(folder, "again.png"), font = Path.Combine(folder, "part.woff"), report = Path.Combine(folder, "part.json");
         ImageEncoders.Save(page, one);
         ImageEncoders.Save(again, ImageTransformPipeline.Parse("noise=3,seed=4").Apply(one));
-        var (code, output, error) = RedactCli("data", "font-from", page, again, "--name", "Part", "-o", font, "--leave-out", "ab", "--report", report);
+        var (code, output, error) = RedactCli("data", "font-from", page, again, "--again", "alternates", "--name", "Part", "-o", font, "--leave-out", "ab", "--report", report);
         Check(code == 0 && output.Contains("page 2 of 2 not among the pages given", StringComparison.Ordinal) && output.Contains("page 1 was read 2 times", StringComparison.Ordinal), $"a page missing and one twice: exit {code}: {error}{output}");
         var face = FontFormats.Read(font).Single();
         Check(face.Glyph('a') == 0 && face.Glyph('b') == 0 && face.Glyph('c') != 0, "the characters left out by name");
         Check(output.Contains("--leave-out names it", StringComparison.Ordinal), $"said: {output}");
         (code, output, error) = RedactCli("data", "font-from", page, "--name", "Part", "-o", font, "--confidence", "0.9");
         Check(code == 0 && output.Contains("under --confidence 0.9", StringComparison.Ordinal), $"--confidence: exit {code}: {error}{output}");
+    }
+
+    private static void CliFontFromAgain(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateDirectory(Path.Combine(HandFontFolder(), "again")).FullName;
+        string File(string name) => Path.Combine(folder, name);
+
+        // Two pages; then the first again with three boxes written in (two letters, and one of the two boxes of a digit) in
+        // another hand, a photo this time; then once more with one of the letters.
+        var sheet = SheetOf("latin-digits*2,latin-letters,arabic-letters");
+        IFontFace[] labels = [HandFace("arabic/amiri.ttf"), SubsetFace()];
+        var second = FontFormats.Read(FontData("extension/source-sans-3.ttf")).Single();
+        int Entry(string text, int copy) => sheet.Characters.Entries.Select((e, i) => (e, i)).First(e => e.e.Item.Text == text && e.e.Copy == copy).i;
+        int[] three = [Entry("A", 0), Entry("g", 0), Entry("5", 1)];
+        for (int page = 0; page < 2; page++)
+        {
+            ImageEncoders.Save(File($"page-{page + 1}.png"), FillPage(sheet, page, labels, SubsetFace(), 180, second: HandFace("arabic/amiri.ttf")).Page);
+        }
+
+        ImageEncoders.Save(File("some.png"), ImageTransformPipeline.Parse("perspective=0.02,seed=3,light=0.2,seed=2,noise=3,seed=5").Apply(OnTable(FillPage(sheet, 0, labels, second, 180, skip: i => !three.Contains(i)).Page, 3, 40)));
+        ImageEncoders.Save(File("one.png"), FillPage(sheet, 0, labels, second, 180, skip: i => i != three[0], also: Crossed(three[0], 180)).Page);
+        (JsonNode Report, IFontFace Face, string Output) Run(string name, params string[] pages)
+        {
+            string font = File(name + ".ttf"), report = File(name + ".json");
+            var (code, output, error) = RedactCli([ "data", "font-from", .. pages.Select(File), "--name", "Again", "-o", font, "--report", report, "--proof", File(name + "-proof.png")]);
+            Check(code == 0, $"{name}: exit {code}: {error}{output}");
+            return (JsonNode.Parse(System.IO.File.ReadAllText(report))!, FontFormats.Read(font).Single(), output);
+        }
+
+        // How wide a letter is, a share of the em: the two fonts' differ.
+        static double Wide(IFontFace face, char c)
+        {
+            var b = face.Outline(face.Glyph(c)).Bounds();
+            return (b.MaxX - b.MinX) / face.Metrics.UnitsPerEm;
+        }
+
+        var (_, first, _) = Run("first", "page-1.png", "page-2.png");
+        var (report, face, said) = Run("some", "page-1.png", "page-2.png", "some.png");
+        var replaced = report["replaced"]!.AsArray().Select(r => (Text: r!["text"]!.GetValue<string>(), Of: Path.GetFileName(r["of"]!.GetValue<string>()), By: Path.GetFileName(r["by"]!.GetValue<string>()))).ToList();
+        Check(replaced.OrderBy(r => r.Text, StringComparer.Ordinal).SequenceEqual([("5", "page-1.png", "some.png"), ("A", "page-1.png", "some.png"), ("g", "page-1.png", "some.png")]), $"replaced: {string.Join(", ", replaced)}");
+        Check(said.Contains("replaced, written again in", StringComparison.Ordinal) && !said.Contains("alternates", StringComparison.Ordinal) && !said.Contains("no ink in its cell", StringComparison.Ordinal), $"said: {said}");
+        Check(report["pages"]!.AsArray().Sum(p => p!["glyphs"]!.AsArray().Count) == sheet.Characters.Count && report["pages"]!.AsArray().All(p => p!["leftOut"]!.AsArray().Count == 0), "each box read once, none missing for being empty in the later file");
+        Check(Math.Abs(Wide(face, 'A') - Wide(first, 'A')) > 0.03 && Math.Abs(Wide(face, 'g') - Wide(first, 'g')) > 0.02 && Math.Abs(Wide(face, 'B') - Wide(first, 'B')) < 0.01 && Math.Abs(Wide(face, 'h') - Wide(first, 'h')) < 0.01,
+            string.Create(CultureInfo.InvariantCulture, $"A {Wide(first, 'A'):0.000} to {Wide(face, 'A'):0.000}, g {Wide(first, 'g'):0.000} to {Wide(face, 'g'):0.000}; B {Wide(first, 'B'):0.000} to {Wide(face, 'B'):0.000}, h {Wide(first, 'h'):0.000} to {Wide(face, 'h'):0.000}"));
+
+        // The last file wins; given first, the full page replaces what was written before it.
+        var (third, crossed, _) = Run("one", "page-1.png", "page-2.png", "some.png", "one.png");
+        Check(third["replaced"]!.AsArray().Count == 4 && Math.Abs(Wide(crossed, 'A') - Wide(face, 'A')) > 0.03 && Math.Abs(Wide(crossed, 'g') - Wide(face, 'g')) < 0.005, $"the last file: {third["replaced"]!.ToJsonString()}, A {Wide(crossed, 'A'):0.000}");
+        var (back, full, _) = Run("back", "some.png", "page-1.png", "page-2.png");
+        Check(back["replaced"]!.AsArray().Count == 3 && Math.Abs(Wide(full, 'A') - Wide(first, 'A')) < 0.005, $"the full page last: {back["replaced"]!.ToJsonString()}");
+
+        var (wrong, _, why) = RedactCli("data", "font-from", File("page-1.png"), "--again", "sometimes", "--name", "Again", "-o", File("no.ttf"));
+        Check(wrong != 0 && why.Contains("replace", StringComparison.Ordinal), $"--again sometimes: exit {wrong}: {why}");
     }
 
     private static void CliFontFromWriting(Device device)

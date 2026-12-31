@@ -30,12 +30,15 @@ Gemma 3 (`Idrak.Vision.Plugins`) and IdrakVision plug-ins build their towers fro
 (`OutlineTracers`, `FontMakers`; `idrak data font-from` runs the whole path). This package registers:
 
 - **"sheet"**: a filled `GlyphSheet` (Idrak.Imaging) from a scan, a phone's photo or a drawn PDF page. The page is found
-  whichever way up it lies, seen at an angle, mildly curled or unevenly lit, and with one corner mark missing; its ink is
-  straightened at the image's own scale; each guide, label and carrier is taken out by the tone measured on the page, so
-  a stroke across a guide is neither cut nor thickened (on a hard black and white copy a guide goes except where a
-  stroke passes through it). Each glyph keeps the sheet's baseline and size. Empty cells, cells filled over and cells
-  whose ink runs into the next are left out by name, page, row and column; a glyph unlike the other copies of its
-  character gets a lower `Confidence` and says so in `Doubt`. Its settings: `chars` and `chars-file` (what the sheet asks
+  whichever way up it lies, seen at an angle, mildly curled, dim or unevenly lit, and with one corner mark missing; its
+  ink is straightened at the image's own scale. Each printed line is followed along the page and its place, width and tone
+  measured where nothing is written on it, so it is taken out of the ink over it whether it came out pale (a scan, a
+  phone's photo), dark, uneven and broken (a scanning app's filter) or as dark as ink (a hard black and white copy), and a
+  stroke across or along it is neither cut nor thickened. Nobody has to say which kind of picture a page is. Each glyph
+  keeps the sheet's baseline and size. Empty cells and cells filled over are left out by name, page, row and column;
+  writing that touches the next cell's is cut from it; a glyph cut so, one that may still have print on it and one unlike
+  the other copies of its character get a lower `Confidence` and say so in `Doubt`. `LabelledGlyph.Cell` and
+  `FoundGlyphs.Set` tell the same cell read from two images. Its settings: `chars` and `chars-file` (what the sheet asks
   for, when its mark does not name it), `times`, `page`, `ink` (any, dark or coloured), `level`, `strong`, `speck`,
   `overlap`, `overfull`, `likeness`, `straightened`.
 - **"cells"**: characters written apart (digits, printed letters, the entries of a table) on any page, with the page's

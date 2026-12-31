@@ -306,7 +306,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
                 var (glyphs, left) = Cells(clean, tint);
                 return new FoundGlyphs(glyphs, left)
                 {
-                    Notes = notes, Page = _map.Mark.Page, Pages = _map.Mark.Pages,
+                    Notes = notes, Page = _map.Mark.Page, Pages = _map.Mark.Pages, Set = _map.Mark.Hash.ToString("X8", CultureInfo.InvariantCulture),
                     Straightened = _own.Straightened ? Upright && IsFlat() ? _image : Straight() : null,
                 };
             }
@@ -437,9 +437,11 @@ internal sealed class SheetGlyphSource : IGlyphSource
                 }
 
                 // What is left is the writing, the labels, the dots and scraps of the lines beside them: how wide the pen is
-                // is told by the pieces larger than a dot.
+                // is told by the pieces larger than a dot that do not lie along a line. None: nothing on a line is writing.
                 var pieces = InkPieces.Find(clean.AsSpan(0, size), width, new PixelBox(0, 0, width, height), tones.Edge);
-                tones = _tones = tones with { Width = InkShapes.PenWidth(pieces, p => pieces.Areas[p] >= 1.3 * _unit * _unit && !Printed(pieces, p, CellOf(pieces.Boxes[p]), clean)) };
+                bool Writing(int p) => pieces.Areas[p] >= 1.3 * _unit * _unit && !Printed(pieces, p, CellOf(pieces.Boxes[p]), clean) && !OnLine(pieces.Boxes[p], line => line.Holds(pieces.Boxes[p]));
+                bool any = Enumerable.Range(0, pieces.Count).Any(Writing);
+                tones = _tones = tones with { Width = any ? InkShapes.PenWidth(pieces, Writing) : 0 };
 
                 // The dots go before it is asked what lies beside a line: they stand on the borders' ends.
                 Dots(clean, tones);
@@ -726,7 +728,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
                         double wide = run * step * around, angle = (free + k - (run + 1) / 2.0) * step;
                         bool border = around * Math.Min(Math.Abs(PortableMath.Cos(angle)), Math.Abs(PortableMath.Sin(angle))) < 0.35 * _unit;
-                        if (wide >= (border ? 0.8 : 0.45) * tones.Width && run > 0)
+                        if (wide >= (border ? 0.8 : 0.45) * tones.Width && run > 0 && tones.Width > 0)
                         {
                             strokes.Add((x + around * PortableMath.Cos(angle), y + around * PortableMath.Sin(angle), wide / 2 + 0.5));
                         }
@@ -775,15 +777,20 @@ internal sealed class SheetGlyphSource : IGlyphSource
             byte pen = Pen(clean), level = (byte)Math.Clamp((int)(_own.Level * pen), 1, 255), strong = (byte)Math.Clamp((int)(_own.Strong * pen), 1, 255);
             var pieces = InkPieces.Find(clean.AsSpan(0, width * height), width, new PixelBox(0, 0, width, height), level);
 
-            // The pen's width from the writing alone: the labels are printed thinner than a pen writes.
-            double stroke = InkShapes.PenWidth(pieces, p => Reaches(clean, pieces.Runs(p), strong) && !Printed(pieces, p, CellOf(pieces.Boxes[p]), clean));
+            // The pen's width from the writing alone: the labels are printed thinner than a pen writes. A page nothing is
+            // written on has scraps of its lines at most.
+            bool Scrap(PixelBox box) => _tones.Width == 0 && OnLine(box, line => line.Holds(box));
+            double stroke = InkShapes.PenWidth(pieces, p => Reaches(clean, pieces.Runs(p), strong) && !Scrap(pieces.Boxes[p]) && !Printed(pieces, p, CellOf(pieces.Boxes[p]), clean));
+
+            // With no pen to go by, as wide as most write.
+            stroke = Math.Max(stroke, _tones.Width > 0 ? _tones.Width : 0.6 * _unit);
 
             // A speck is told against the pen its own cell was written with, as several may have been used.
             var (inks, edges) = (new long[cells], new long[cells]);
             for (int p = 0; p < pieces.Count; p++)
             {
                 int cell = CellOf(pieces.Boxes[p]);
-                if (pieces.Areas[p] >= 8 && Reaches(clean, pieces.Runs(p), strong) && !Printed(pieces, p, cell, clean) && !Hugs(pieces.Boxes[p], 0.6 * stroke))
+                if (pieces.Areas[p] >= 8 && Reaches(clean, pieces.Runs(p), strong) && !Printed(pieces, p, cell, clean) && !Hugs(pieces.Boxes[p], 0.6 * stroke) && !Scrap(pieces.Boxes[p]))
                 {
                     inks[cell] += pieces.Areas[p];
                     edges[cell] += pieces.Runs(p).Length;
@@ -792,7 +799,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
             double Least(int cell)
             {
-                double wide = edges[cell] > 0 ? Math.Min(stroke, 2.0 * inks[cell] / (Math.PI * edges[cell])) : stroke;
+                double wide = edges[cell] > 0 && _tones.Width > 0 ? Math.Min(stroke, 2.0 * inks[cell] / (Math.PI * edges[cell])) : stroke;
                 return Math.Max(2, _own.Speck * wide * wide);
             }
 
@@ -807,7 +814,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
             for (int p = 0; p < pieces.Count; p++)
             {
                 double least = Least(CellOf(pieces.Boxes[p]));
-                if (pieces.Areas[p] < least || Held(clean, pieces.Runs(p)) < least * pen || Hugs(pieces.Boxes[p], 0.6 * stroke) || !Reaches(clean, pieces.Runs(p), strong) || tint is not null && !Wanted(clean, tint, pieces.Runs(p), strong))
+                if (pieces.Areas[p] < least || Held(clean, pieces.Runs(p)) < least * pen || Hugs(pieces.Boxes[p], 0.6 * stroke) || Scrap(pieces.Boxes[p]) || !Reaches(clean, pieces.Runs(p), strong) || tint is not null && !Wanted(clean, tint, pieces.Runs(p), strong))
                 {
                     continue;
                 }
@@ -940,7 +947,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
                 }
                 else
                 {
-                    left.Add(new GlyphLeftOut(item.Text, item.Form, $"{reasons[cell]} ({Where(cell)})"));
+                    left.Add(new GlyphLeftOut(item.Text, item.Form, $"{reasons[cell]} ({Where(cell)})") { Cell = _entry[cell] });
                 }
             }
 
@@ -1068,14 +1075,17 @@ internal sealed class SheetGlyphSource : IGlyphSource
         }
 
         // Whether a piece is a sliver of a printed line of its cell.
-        private bool Hugs(PixelBox box, double thin)
+        private bool Hugs(PixelBox box, double thin) => OnLine(box, line => line.Hugs(box, thin, _tones));
+
+        // Whether one of the lines printed in and around a box's cell is as asked.
+        private bool OnLine(PixelBox box, Func<SheetGuide, bool> asked)
         {
             int row = CellAt(_rowAt, box.Y + box.Height / 2), column = CellAt(_columnAt, box.X + box.Width / 2);
             foreach (var lines in (ReadOnlySpan<List<SheetGuide>>)[_across[row], _across[row + 1], _down[column], _down[column + 1]])
             {
                 foreach (var line in lines)
                 {
-                    if (line.Hugs(box, thin, _tones))
+                    if (asked(line))
                     {
                         return true;
                     }
@@ -1231,7 +1241,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
                 : cut ? ("its ink reaches the edge of its cell", 0.7f) : ((string?)null, 1f);
             return (new LabelledGlyph(item.Text, item.Form, new GlyphCoverage(ink, box.Width, box.Height), place, region, (float)(_top + (y + _layout.Baseline) * _unit), (float)(_layout.Size * _unit))
             {
-                Doubt = doubt, Confidence = sure,
+                Doubt = doubt, Confidence = sure, Cell = _entry[cell],
             }, null);
         }
     }

@@ -21,7 +21,8 @@ namespace Idrak.Imaging;
 /// least half the median ink height (a dot, a comma or a dash is neither), split by Otsu's level of their tops, and the
 /// pen is the strokes' median thickness (<see cref="Heights"/>). Each glyph is placed with a side bearing either
 /// side of its ink (<see cref="SideBearingKey"/>: half the pen unless set), none for the forms that join their neighbours
-/// (<see cref="JoinedFormsKey"/>) and for marks; its advance reaches the bearing past its ink. A joined form's stroke runs a
+/// (<see cref="JoinedFormsKey"/>) and for marks; its advance reaches the bearing past its ink. Joined forms written one by
+/// one have their strokes shortened and made to meet (<see cref="JoinLengthKey"/>). A joined form's stroke runs a
 /// little over its neighbour's where they meet (<see cref="JoinOverlapKey"/>), so no light shows between them. A letter whose
 /// plain glyph was not among the glyphs is shown by one of its joined forms (<see cref="MadeFont.StandIns"/>). Marks written
 /// together are a mark, given in place of its marks. The outlines are kept as TrueType gives them back (whole units;
@@ -51,6 +52,15 @@ internal sealed class TracedFontMaker : IFontMaker
     /// ends touch) to 0.2, half of it each.
     /// </summary>
     internal const string JoinOverlapKey = "join-overlap";
+
+    /// <summary>
+    /// How far a joined form's stroke reaches from its letter's body to where it meets its neighbour's: "auto" (as written
+    /// when the strokes are short and end at one height, as in a font or in written words; else, as when each form was
+    /// written by itself, a little over a pen's width, meeting at the hand's own median height, slope and thickness; the
+    /// default), "written" (as written, always) or a share of the em from 0.01 to 0.5. A letter's body, teeth, dots and marks
+    /// are never changed (<see cref="JoinStrokes"/>).
+    /// </summary>
+    internal const string JoinLengthKey = "join-length";
 
     // How far each of two joined strokes reaches past where it is full, the most it reaches past its end, and the most a
     // letter's dots stand over its neighbour, shares of the em. The first is measured on joined words drawn at 20 to 96 pixels
@@ -113,7 +123,7 @@ internal sealed class TracedFontMaker : IFontMaker
     private static readonly (string Form, string[] By)[] StandInOrder =
         [("isol", ["fina", "init", "medi"]), ("init", ["medi", "fina"]), ("medi", ["init", "fina"]), ("fina", ["medi", "init"])];
 
-    private static readonly OptionKeys Own = new(UnitsKey, SideBearingKey, JoinedFormsKey, JoinOverlapKey, InkShareKey, LineGapKey, SpaceKey, ScriptsKey, LigatureFeatureKey, AlternatesKey,
+    private static readonly OptionKeys Own = new(UnitsKey, SideBearingKey, JoinedFormsKey, JoinOverlapKey, JoinLengthKey, InkShareKey, LineGapKey, SpaceKey, ScriptsKey, LigatureFeatureKey, AlternatesKey,
         MeasureKey, MarkGapKey, MarkWindowKey, ThreadsKey, CompleteKey);
 
     private static readonly Settings Defaults = new(PageOptions.None);
@@ -122,7 +132,7 @@ internal sealed class TracedFontMaker : IFontMaker
     public string Name => FontMakers.Traced;
 
     /// <inheritdoc/>
-    public string Summary => "each glyph traced at its baseline and size; ascender, descender, x-height and pen measured from the ink; side bearings from the pen; forms, ligatures, "
+    public string Summary => "each glyph traced at its baseline and size; ascender, descender, x-height and pen measured from the ink; side bearings from the pen; joining strokes made to meet; forms, ligatures, "
                              + "marks and a character's other fills (alternates) made into a font map's GSUB, GDEF and GPOS; the digits and marks the glyphs lack drawn";
 
     /// <inheritdoc/>
@@ -149,7 +159,19 @@ internal sealed class TracedFontMaker : IFontMaker
         int upem = own.UnitsPerEm;
         double window = own.MarkWindow * upem;
         var tracer = OutlineTracers.Get(request.Tracer);
-        var tracerSettings = tracer.Read(request.TracerOptions ?? PageOptions.None);
+        var tracerSettings = tracer.Read(Closely(request.TracerOptions ?? PageOptions.None, tracer, found));
+
+        // Each glyph's role: its text composed, its codes, its form (a single character's isol is its plain glyph).
+        var roles = new Role[found.Count];
+        for (int i = 0; i < found.Count; i++)
+        {
+            string text = UnicodeNormalization.Normalize(found[i].Text);         // the library's own tables: the same on every platform
+            int[] codes = [.. text.EnumerateRunes().Select(r => r.Value)];
+            string? form = codes.Length == 1 && found[i].Form == "isol" ? null : found[i].Form;
+            roles[i] = new Role(text, codes, form, codes.All(UnicodeText.IsMark));
+        }
+
+        found = Meeting(found, roles, own);
 
         // Every glyph traced and its ink measured, independent of the others: on several threads (rule 79).
         var outlines = new GlyphOutline[found.Count];
@@ -172,16 +194,6 @@ internal sealed class TracedFontMaker : IFontMaker
             {
                 Trace(i);
             }
-        }
-
-        // Each glyph's role: its text composed, its codes, its form (a single character's isol is its plain glyph).
-        var roles = new Role[found.Count];
-        for (int i = 0; i < found.Count; i++)
-        {
-            string text = UnicodeNormalization.Normalize(found[i].Text);         // the library's own tables: the same on every platform
-            int[] codes = [.. text.EnumerateRunes().Select(r => r.Value)];
-            string? form = codes.Length == 1 && found[i].Form == "isol" ? null : found[i].Form;
-            roles[i] = new Role(text, codes, form, codes.All(UnicodeText.IsMark));
         }
 
         var metrics = MeasureInk(own, roles, inks);
@@ -387,14 +399,68 @@ internal sealed class TracedFontMaker : IFontMaker
         return standing;
     }
 
-    // A joined form placed: where it joins, its stroke runs past the glyph's side into its neighbour's; elsewhere its ink
-    // starts at the side. The first and middle forms join the letter after them, the middle and last the one before; which
-    // side that is follows from the way the letter's script runs. Measured on the ink: an outline's curves stay inside their
-    // control points, and strokes placed by those would stand apart.
-    private static (GlyphOutline Outline, int Advance) Joined(Role role, GlyphOutline outline, Settings own, int pen, double tolerance)
+    // How far an outline may stray from the ink, a share of the em, where a tracer's own half a pixel is more: letters written
+    // small on their page, as in a photo of it, would come out in facets.
+    private const double Astray = 0.003;
+
+    // The tracer's options, its simplification held to that unless they say what it is.
+    private static IReadOnlyDictionary<string, string> Closely(IReadOnlyDictionary<string, string> options, IOutlineTracer tracer, IReadOnlyList<LabelledGlyph> found)
+    {
+        const string Key = ContourTracer.SimplifyKey;
+        double pixels = Astray * InkMeasure.Median([.. found.Select(g => (double)g.Size)]);
+        return pixels >= 0.5 || !tracer.Keys.Contains(Key) || options.Keys.Contains(Key, StringComparer.OrdinalIgnoreCase) ? options
+            : new Dictionary<string, string>(options, StringComparer.OrdinalIgnoreCase) { [Key] = pixels.ToString("0.###", CultureInfo.InvariantCulture) };
+    }
+
+    // Which sides a joined form's stroke meets a neighbour on: the first and middle forms join the letter after them, the
+    // middle and last the one before; which side that is follows from the way the letter's script runs.
+    private static (bool Left, bool Right) Joins(Role role)
     {
         bool rightToLeft = UnicodeText.Bidi(role.Codes[0]) is BidiClass.R or BidiClass.AL;
         bool after = role.Form is "init" or "medi", before = role.Form is "medi" or "fina";
+        return rightToLeft ? (after, before) : (before, after);
+    }
+
+    // The joined forms with their strokes made to meet, where the hand's need it; the others as they are.
+    private static IReadOnlyList<LabelledGlyph> Meeting(IReadOnlyList<LabelledGlyph> found, Role[] roles, Settings own)
+    {
+        bool Joined(int i) => !roles[i].Mark && roles[i].Form is { } form && own.JoinedForms.Contains(form) && Joins(roles[i]) is not (false, false);
+        int[] joined = [.. Enumerable.Range(0, found.Count).Where(Joined)];
+        if (own.JoinsAsWritten || joined.Length == 0)
+        {
+            return found;
+        }
+
+        var pens = joined.Select(i => JoinStrokes.Pen(found[i].Ink) / found[i].Size).Where(p => p > 0).ToList();
+        double pen = pens.Count > 0 ? InkMeasure.Median(pens) : 0;
+        var strokes = new List<(JoinStrokes.Stroke, double)>();
+        foreach (int i in joined)
+        {
+            var (left, right) = Joins(roles[i]);
+            strokes.AddRange(JoinStrokes.Of(found[i], left, right, pen * found[i].Size).Select(s => (s, (double)found[i].Size)));
+        }
+
+        if (JoinStrokes.Measure(strokes, pen, own.JoinLength) is not { } join)
+        {
+            return found;
+        }
+
+        var settled = found.ToArray();
+        foreach (int i in joined)
+        {
+            var (left, right) = Joins(roles[i]);
+            settled[i] = JoinStrokes.Settled(found[i], left, right, join, pen * found[i].Size);
+        }
+
+        return settled;
+    }
+
+    // A joined form placed: where it joins, its stroke runs past the glyph's side into its neighbour's; elsewhere its ink
+    // starts at the side. Measured on the ink: an outline's curves stay inside their
+    // control points, and strokes placed by those would stand apart.
+    private static (GlyphOutline Outline, int Advance) Joined(Role role, GlyphOutline outline, Settings own, int pen, double tolerance)
+    {
+        var (joinsLeft, joinsRight) = Joins(role);
         var shape = GlyphShape.Of(outline);
         var letter = shape.Pieces().MaxBy(p => p.Bounds.Width * p.Bounds.Height) ?? shape;          // apart from its dots
         Extent ink = shape.Bounds, stroke = letter.Bounds;
@@ -411,7 +477,7 @@ internal sealed class TracedFontMaker : IFontMaker
             return right ? Math.Max(stroke.MaxX - reach, ink.MaxX - over) : Math.Min(stroke.MinX + reach, ink.MinX + over);
         }
 
-        double left = Side(rightToLeft ? after : before, right: false), end = Side(rightToLeft ? before : after, right: true);
+        double left = Side(joinsLeft, right: false), end = Side(joinsRight, right: true);
         return (GlyphEncoder.Whole(Shifted(outline, (float)-left), tolerance), Math.Clamp((int)Math.Round(end - left), 0, MadeFontFaceBuilder.MostAdvance));
     }
 
@@ -782,6 +848,10 @@ internal sealed class TracedFontMaker : IFontMaker
                     case JoinOverlapKey:
                         JoinOverlap = Auto(value) ? null : PageOptions.Number($"{what} (auto, or a share of the em)", value, 0f, 0.2f);
                         break;
+                    case JoinLengthKey:
+                        JoinsAsWritten = value.Trim().Equals("written", StringComparison.OrdinalIgnoreCase);
+                        JoinLength = JoinsAsWritten || Auto(value) ? null : PageOptions.Number($"{what} (auto, written, or a share of the em)", value, 0.01f, 0.5f);
+                        break;
                     case InkShareKey:
                         InkShare = PageOptions.Number(what, value, 0.5f, 1f);
                         break;
@@ -829,6 +899,10 @@ internal sealed class TracedFontMaker : IFontMaker
         public IReadOnlyList<string> JoinedForms { get; } = ["init", "medi", "fina"];
 
         public float? JoinOverlap { get; }
+
+        public float? JoinLength { get; }
+
+        public bool JoinsAsWritten { get; }
 
         public float InkShare { get; } = 0.95f;
 

@@ -49,9 +49,12 @@ internal sealed class DataFontFromCommand : Command
               --confidence N    keep only glyphs the source is at least this sure of, 0 to 1 (0: all it gives; cells and
                                 words themselves leave out those under their own setting confidence, 0.5 and 0.6)
               --leave-out CHARS characters not to make, though found (their glyphs came out badly)
+              --again WHAT      sheet: a page given again: replace (the boxes written in it take the place of the same boxes
+                                in the files before it, the empty ones change nothing: to rewrite a few letters, fill in
+                                only those) or alternates (its copies are kept beside the first) (replace)
               --maker NAME      how the font is made (traced)
-              --maker-options S  the maker's settings, KEY=VALUE,... (units-per-em, side-bearing, join-overlap, line-gap,
-                                space, alternates, complete, ...)
+              --maker-options S  the maker's settings, KEY=VALUE,... (units-per-em, side-bearing, join-length,
+                                join-overlap, line-gap, space, alternates, complete, ...)
               --tracer NAME     how ink becomes outlines (contour), and --tracer-options S its settings
               --dpi N           the resolution document pages without a scan are drawn at (300)
               --password PW     the password of encrypted documents
@@ -67,6 +70,7 @@ internal sealed class DataFontFromCommand : Command
           idrak data font-from scan-1.jpg scan-2.jpg --name "My Hand" -o my-hand.ttf --proof proof.png
           idrak data font-from filled.pdf --name "My Hand" -o my-hand.woff --report report.json
           idrak data font-from photos/ --name "My Hand" -o my-hand.ttf --source-options ink=coloured
+          idrak data font-from page-1.jpg page-2.jpg page-2-again.jpg --name "My Hand" -o my-hand.ttf
           idrak data font-from table.png --source cells --text table.txt --name "My Digits" -o my-digits.ttf
           idrak data font-from letter.png --source words --text letter.txt --reference amiri.ttf -n "My Hand" -o my-hand.ttf
         """;
@@ -82,7 +86,7 @@ internal sealed class DataFontFromCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
     [
-        "--out", "--name", "--style", "--source", "--source-options", "--chars", "--chars-file", "--times", "--text", "--reference", "--confidence", "--leave-out", "--maker", "--maker-options", "--tracer",
+        "--out", "--name", "--style", "--source", "--source-options", "--chars", "--chars-file", "--times", "--text", "--reference", "--confidence", "--leave-out", "--again", "--maker", "--maker-options", "--tracer",
         "--tracer-options", "--dpi", "--password", "--report", "--proof", "--proof-text", "--pages",
     ];
 
@@ -90,6 +94,9 @@ internal sealed class DataFontFromCommand : Command
 
     // A page as it was read.
     private sealed record PageRead(string Name, FoundGlyphs Found, double Seconds);
+
+    // A box written again: the character, the file whose writing went and the one it was replaced from.
+    private readonly record struct Replacement(string Text, string? Form, string Of, string By);
 
     public override int Run(CommandContext context)
     {
@@ -126,6 +133,16 @@ internal sealed class DataFontFromCommand : Command
             throw new UsageException(e.Message);
         }
 
+        bool replace;
+        try
+        {
+            replace = PageOptions.Choice("--again", context.Option("--again") ?? "replace", "replace", "alternates") == "replace";
+        }
+        catch (ArgumentException e)
+        {
+            throw new UsageException(e.Message);
+        }
+
         var leaveOut = (context.Option("--leave-out") ?? "").EnumerateRunes().Where(r => !Rune.IsWhiteSpace(r)).Select(r => r.ToString()).ToHashSet(StringComparer.Ordinal);
         using var pages = FontPages.Open(context.Positional, context.IntOption("--dpi", 300), context.Option("--password"));
         if (texts is not null && texts.Count != pages.Count)
@@ -134,6 +151,7 @@ internal sealed class DataFontFromCommand : Command
         }
 
         var read = new List<PageRead>();
+        List<Replacement> replaced = [];
         MadeFont font;
         double makeSeconds;
         using (var line = new ProgressLine(context, $"reading {source.Name} pages", pages.Count))
@@ -150,11 +168,16 @@ internal sealed class DataFontFromCommand : Command
             // A sheet's pages in their own order, whichever way they were given; pages without a number stay as given.
             read = [.. read.OrderBy(p => p.Found.Page ?? int.MaxValue)];
             Save(context, read);
+            if (replace)
+            {
+                (read, replaced) = Again(read);
+            }
+
             var found = new FoundGlyphs([.. read.SelectMany(p => p.Found.Glyphs)], [.. read.SelectMany(p => p.Found.LeftOut)]);
             if (found.Glyphs.Count == 0)
             {
                 line.Clear();
-                Report(context, read, null, 0, output);
+                Report(context, read, replaced, null, 0, output);
                 throw new UsageException($"No glyph was found. {string.Join(" ", read.Select(p => $"{p.Name}: {Said(p.Found)}."))}{(texts is null && source.Name != GlyphSources.Sheet ? " A page's text is given with --text FILE." : "")}");
             }
 
@@ -184,8 +207,8 @@ internal sealed class DataFontFromCommand : Command
             line.Finish();
         }
 
-        Tell(context, read, font, output);
-        Report(context, read, font, makeSeconds, output);
+        Tell(context, read, replaced, font, output);
+        Report(context, read, replaced, font, makeSeconds, output);
         return ExitCodes.Ok;
     }
 
@@ -271,7 +294,51 @@ internal sealed class DataFontFromCommand : Command
             : g.Confidence < least ? string.Create(CultureInfo.InvariantCulture, $"sure to {g.Confidence:0.00}, under --confidence {least:0.##}{(g.Doubt is null ? "" : ": " + g.Doubt)}") : null;
         var dropped = found.Glyphs.Where(g => Why(g) is not null).ToHashSet();
         return dropped.Count == 0 ? found
-            : found with { Glyphs = [.. found.Glyphs.Where(g => !dropped.Contains(g))], LeftOut = [.. found.LeftOut, .. dropped.Select(g => new GlyphLeftOut(g.Text, g.Form, Why(g)!))] };
+            : found with { Glyphs = [.. found.Glyphs.Where(g => !dropped.Contains(g))], LeftOut = [.. found.LeftOut, .. dropped.Select(g => new GlyphLeftOut(g.Text, g.Form, Why(g)!) { Cell = g.Cell })] };
+    }
+
+    // A page given again: each box written in a later file takes the place of the same box in the files before it, and a box
+    // that any of them holds writing in is not missing for being empty in another.
+    private static (List<PageRead> Read, List<Replacement> Replaced) Again(List<PageRead> read)
+    {
+        var pages = read.ToArray();
+        var replaced = new List<Replacement>();
+        foreach (var same in Enumerable.Range(0, pages.Length).Where(i => pages[i].Found is { Page: not null, Set: not null }).GroupBy(i => (pages[i].Found.Set, pages[i].Found.Page)).Where(g => g.Count() > 1))
+        {
+            var from = new Dictionary<int, int>();                              // each box's last file with writing in it
+            foreach (int i in same)
+            {
+                foreach (var glyph in pages[i].Found.Glyphs)
+                {
+                    if (glyph.Cell is { } cell)
+                    {
+                        if (from.TryGetValue(cell, out int before))
+                        {
+                            replaced.Add(new Replacement(glyph.Text, glyph.Form, pages[before].Name, pages[i].Name));
+                        }
+
+                        from[cell] = i;
+                    }
+                }
+            }
+
+            // Empty in every file: said once, by the first.
+            var said = new HashSet<int>();
+            foreach (int i in same)
+            {
+                var found = pages[i].Found;
+                pages[i] = pages[i] with
+                {
+                    Found = found with
+                    {
+                        Glyphs = [.. found.Glyphs.Where(g => g.Cell is not { } cell || from[cell] == i)],
+                        LeftOut = [.. found.LeftOut.Where(l => l.Cell is not { } cell || !from.ContainsKey(cell) && said.Add(cell))],
+                    },
+                };
+            }
+        }
+
+        return ([.. pages], replaced);
     }
 
     // --pages: each page as the source straightened it.
@@ -295,7 +362,7 @@ internal sealed class DataFontFromCommand : Command
     private static string Said(FoundGlyphs found) => found.Notes.Count > 0 ? string.Join("; ", found.Notes) : string.Create(CultureInfo.InvariantCulture, $"{found.Glyphs.Count} glyphs, {found.LeftOut.Count} left out");
 
     // What the user reads: each page, what was left out by its reason, the doubts, and the font.
-    private static void Tell(CommandContext context, List<PageRead> read, MadeFont font, string output)
+    private static void Tell(CommandContext context, List<PageRead> read, List<Replacement> replaced, MadeFont font, string output)
     {
         foreach (var page in read)
         {
@@ -304,9 +371,14 @@ internal sealed class DataFontFromCommand : Command
             context.Write(string.Create(CultureInfo.InvariantCulture, $"{page.Name}{number}: {page.Found.Glyphs.Count:N0} glyphs, {page.Found.LeftOut.Count:N0} left out in {page.Seconds:0.00} s{notes}"));
         }
 
-        foreach (string note in Missing(read))
+        foreach (string note in Missing(read, replaced.Count == 0))
         {
             context.Write(note);
+        }
+
+        foreach (var by in replaced.GroupBy(r => (r.By, r.Of)))
+        {
+            context.Write(string.Create(CultureInfo.InvariantCulture, $"replaced, written again in {by.Key.By}: {by.Count():N0} of {by.Key.Of}: {string.Join(", ", by.Select(r => r.Text + (r.Form is null ? "" : $" {r.Form}")).Take(48))}{(by.Count() > 48 ? ", ..." : "")}"));
         }
 
         var have = read.SelectMany(p => p.Found.Glyphs).Select(g => (g.Text, g.Form)).ToHashSet();
@@ -336,7 +408,7 @@ internal sealed class DataFontFromCommand : Command
     private static string Reason(string reason) => reason.EndsWith(')') && reason.LastIndexOf(" (", StringComparison.Ordinal) is > 0 and var at ? reason[..at] : reason;
 
     // The numbered pages that are not there, and those given more than once.
-    private static IEnumerable<string> Missing(List<PageRead> read)
+    private static IEnumerable<string> Missing(List<PageRead> read, bool alternates)
     {
         var numbered = read.Where(p => p.Found.Page is not null).GroupBy(p => p.Found.Page!.Value).ToDictionary(g => g.Key, g => g.Count());
         int pages = read.Max(p => p.Found.Pages ?? 0);
@@ -346,7 +418,7 @@ internal sealed class DataFontFromCommand : Command
             yield return string.Create(CultureInfo.InvariantCulture, $"page{(missing.Count == 1 ? "" : "s")} {string.Join(", ", missing)} of {pages} not among the pages given: the characters asked for there are not in the font");
         }
 
-        foreach (var (page, count) in numbered.Where(p => p.Value > 1).OrderBy(p => p.Key))
+        foreach (var (page, count) in numbered.Where(p => p.Value > 1 && alternates).OrderBy(p => p.Key))
         {
             yield return string.Create(CultureInfo.InvariantCulture, $"page {page} was read {count} times: its further copies became alternates");
         }
@@ -364,7 +436,7 @@ internal sealed class DataFontFromCommand : Command
     }
 
     // The report: the pages, each glyph and each character left out, and the font's metrics (null when none was made).
-    private static void Report(CommandContext context, List<PageRead> read, MadeFont? font, double makeSeconds, string output)
+    private static void Report(CommandContext context, List<PageRead> read, List<Replacement> replaced, MadeFont? font, double makeSeconds, string output)
     {
         static JsonArray Left(IEnumerable<GlyphLeftOut> left) => new([.. left.Select(l =>
         {
@@ -391,7 +463,13 @@ internal sealed class DataFontFromCommand : Command
                 })]),
                 ["leftOut"] = Left(p.Found.LeftOut),
             })]),
-            ["missing"] = new JsonArray([.. Missing(read).Select(m => (JsonNode)m)]),
+            ["missing"] = new JsonArray([.. Missing(read, replaced.Count == 0).Select(m => (JsonNode)m)]),
+            ["replaced"] = new JsonArray([.. replaced.Select(r =>
+            {
+                var item = Item(r.Text, r.Form);
+                (item["of"], item["by"]) = (r.Of, r.By);
+                return (JsonNode)item;
+            })]),
         };
         if (font is not null)
         {

@@ -2600,6 +2600,7 @@ public sealed record Idrak.Abstraction.Data.FoundGlyphs : System.IEquatable<Idra
   public int? Page { get; init; }
   public int? Pages { get; init; }
   public static Idrak.Abstraction.Data.FoundGlyphs None { get; }
+  public string? Set { get; init; }
 
 public sealed class Idrak.Abstraction.Data.GlyphCoverage
   public GlyphCoverage(float[] values, int width, int height)
@@ -2615,6 +2616,7 @@ public sealed class Idrak.Abstraction.Data.GlyphCoverage
 
 public readonly record struct Idrak.Abstraction.Data.GlyphLeftOut : System.IEquatable<Idrak.Abstraction.Data.GlyphLeftOut>
   public GlyphLeftOut(string Text, string? Form, string Reason)
+  public int? Cell { get; init; }
   public string Reason { get; init; }
   public string Text { get; init; }
   public string? Form { get; init; }
@@ -3135,6 +3137,7 @@ public sealed record Idrak.Abstraction.Data.LabelledGlyph : System.IEquatable<Id
   public float Baseline { get; }
   public float Confidence { get; init; }
   public float Size { get; }
+  public int? Cell { get; init; }
   public override string ToString()
   public string Text { get; }
   public string? Doubt { get; init; }

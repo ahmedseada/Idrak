@@ -622,8 +622,13 @@ character, traces it and writes the font, which `idrak data synth --fonts` and `
   characters none of them has are labelled by their code, and the command says which.
 - How it is printed: `--sheet page=letter,cell=22x26,size=12,guides=0.25` (page, margin, cell, writing size, guides,
   title, note); `-o sheet.pdf` writes vector pages, `-o sheet.png` one image a page (`--dpi`).
-- What came of it: the command names the characters left out and why (an empty cell, ink in two cells, a cell filled
-  over), `--report FILE.json` lists every page and character, `--proof FILE.png` sets each glyph's own ink beside the
+- Photographs of the pages and a scanning app's exports, its filter on or off, are read alike, mixed as they come; keep
+  all four corner squares in view.
+- To write a few letters again, fill in only their boxes on another print of the same page and give it after the others:
+  `idrak data font-from page-1.jpg page-2.jpg page-2-again.jpg ...`. The boxes written in it take the place of the same
+  boxes before it, the empty ones change nothing, and the command and the report name what was replaced
+  (`--again alternates` keeps both copies instead).
+- What came of it: the command names the characters left out and why (an empty cell, a cell filled over), `--report FILE.json` lists every page and character, `--proof FILE.png` sets each glyph's own ink beside the
   font's, and `--pages DIR` keeps the straightened pages. A page written on a tablet over the PDF works too, drawn or as
   ink annotations.
 - Without a sheet: `--source cells --text FILE` reads characters written apart (digits, printed letters, a table's
@@ -633,6 +638,9 @@ character, traces it and writes the font, which `idrak data synth --fonts` and `
   Letters cut out of words are less even than a sheet's and some are left out: prefer the sheet where the writer can fill
   one, and on a page of words write each letter once by itself too: a letter never written alone is shown by one of its
   joined forms, and the command names them.
+- Joined letters written one by one in their boxes have long joining strokes at uneven heights. They are shortened to
+  what running writing has and made to meet at one height, the letters themselves untouched; `--maker-options
+  join-length=0.12` sets how far a stroke reaches (a share of the em), `join-length=written` leaves them as they are.
 - Marks written together (a shadda with a vowel mark over it) become one mark of the font. Joined letters run a little
   over each other so no light shows between them; `--maker-options join-overlap=0.03` sets how far (a share of the em;
   `auto` measures it from the strokes' ends).

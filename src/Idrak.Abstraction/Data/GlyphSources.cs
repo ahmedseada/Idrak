@@ -84,6 +84,9 @@ public sealed record LabelledGlyph
     /// <summary>What the source doubts about the glyph, in words ("written far above its line"), or null for nothing.</summary>
     public string? Doubt { get; init; }
 
+    /// <summary>Which place it was asked for in, by the source's own count (a sheet's cell, numbered through all its pages), so the same place read from another image can be told; null when the source has no such places.</summary>
+    public int? Cell { get; init; }
+
     /// <summary>
     /// Where <see cref="Ink"/> sits against the font units of a face of <paramref name="unitsPerEm"/> units per em: a
     /// tracer's placement (<see cref="IOutlineTracer.Trace"/>) with the ink's left edge at x = 0 and the baseline at y = 0.
@@ -118,7 +121,11 @@ public sealed record LabelledGlyph
 /// <param name="Text">The character.</param>
 /// <param name="Form">The joining form it was asked in, or null.</param>
 /// <param name="Reason">Why it was left out ("no ink in its cell", "two ink pieces for one character").</param>
-public readonly record struct GlyphLeftOut(string Text, string? Form, string Reason);
+public readonly record struct GlyphLeftOut(string Text, string? Form, string Reason)
+{
+    /// <summary>Which place it was asked for in (<see cref="LabelledGlyph.Cell"/>), or null.</summary>
+    public int? Cell { get; init; }
+}
 
 /// <summary>What a glyph source found in an image: its glyphs, and the characters it was asked for and left out, with why.</summary>
 /// <param name="Glyphs">The glyphs found, each labelled once.</param>
@@ -142,6 +149,9 @@ public sealed record FoundGlyphs(IReadOnlyList<LabelledGlyph> Glyphs, IReadOnlyL
 
     /// <summary>How many pages belong together with <see cref="Page"/>, or null when the source knows none.</summary>
     public int? Pages { get; init; }
+
+    /// <summary>What the pages that belong together share and no others do (a sheet's own mark), or null when the source knows none: two images of the same page of the same set hold the same places (<see cref="LabelledGlyph.Cell"/>).</summary>
+    public string? Set { get; init; }
 
     /// <summary>
     /// The image the glyphs' boxes are in when it is not the one given: the page as the source straightened it (turned

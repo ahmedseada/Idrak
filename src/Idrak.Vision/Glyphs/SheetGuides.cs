@@ -746,7 +746,8 @@ internal sealed class SheetGuide : IDisposable
         {
             int until = i;
             float most = 0;
-            while (until < end && _along[until] >= 0.66 * tones.Width)
+            double thick = Math.Max(0.66 * tones.Width, _usualThick + 0.9);
+            while (until < end && _along[until] >= thick)
             {
                 most = Math.Max(most, _along[until++]);
             }
@@ -960,12 +961,18 @@ internal sealed class SheetGuide : IDisposable
     /// Whether ink in <paramref name="box"/> is no more than what stood out of the line where it came out thicker than along
     /// the rest of the page: thinner across it than <paramref name="thin"/>, which no stroke is, and close along it.
     /// </summary>
-    public bool Hugs(PixelBox box, double thin, InkTones tones)
+    public bool Hugs(PixelBox box, double thin, InkTones tones) => IsOn(box, thin, out int place) && !Pale(place / _piece, tones);
+
+    // Whether a box no thicker than `thin` lies along the line, at the place of its middle.
+    private bool IsOn(PixelBox box, double thin, out int place)
     {
         var (from, to, low, high) = _down ? (box.Y, box.Bottom, box.X, box.Right) : (box.X, box.Right, box.Y, box.Bottom);
-        int place = Math.Clamp((from + to) / 2, 0, _length - 1);
-        return high - low <= thin && !float.IsNaN(_at[place]) && !Pale(place / _piece, tones) && Math.Abs((low + high) / 2.0 - _at[place]) <= _reach + 2;
+        place = Math.Clamp((from + to) / 2, 0, _length - 1);
+        return high - low <= thin && !float.IsNaN(_at[place]) && Math.Abs((low + high) / 2.0 - _at[place]) <= _reach + 2;
     }
+
+    /// <summary>Whether ink in <paramref name="box"/> lies all along the line, as a piece of the line itself does; what is written leaves it somewhere.</summary>
+    public bool Holds(PixelBox box) => IsOn(box, 2 * _reach + 4, out _);
 
     // The ink that, over print of a tone, looks like v.
     private static byte Without(byte v, float print) => v <= print ? (byte)0 : (byte)(255 - (255 - v) * 255 / Math.Max(1f, 255 - print));
