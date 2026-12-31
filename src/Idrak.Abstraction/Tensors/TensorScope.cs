@@ -105,6 +105,21 @@ public sealed class TensorScope : IDisposable
         return tensors;
     }
 
+    // Closes the scope and gives its tensors to the enclosing one, as if this scope had not been (work that may be undone
+    // runs in a scope of its own: ModelShare.Run).
+    internal void HandOver()
+    {
+        if (t_current != this)
+        {
+            throw new InvalidOperationException("Only the innermost TensorScope can be handed over.");
+        }
+
+        _disposed = true;
+        t_current = _parent;
+        _parent?._tensors.AddRange(_tensors);
+        _tensors.Clear();
+    }
+
     /// <summary>Disposes the tensors created in this scope and restores the enclosing scope.</summary>
     public void Dispose()
     {

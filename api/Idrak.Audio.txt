@@ -903,6 +903,7 @@ public sealed record Idrak.Audio.Abstractions.SpeechForwardOptions : System.IEqu
 
 public sealed record Idrak.Audio.Abstractions.SpeechModelOptions : System.IEquatable<Idrak.Audio.Abstractions.SpeechModelOptions>
   public Idrak.Abstraction.Device? Device { get; init; }
+  public Idrak.Abstraction.Devices.ShareOptions? Share { get; init; }
   public Idrak.Abstraction.Generation.EncoderWeights Weights { get; init; }
   public Idrak.Abstraction.Generation.IKeyValueLayout Layout { get; }
   public Idrak.Abstraction.Generation.IKeyValueLayout? CacheLayout { get; init; }
@@ -1712,6 +1713,7 @@ public sealed record Idrak.Audio.SpeechCreateOptions : System.IEquatable<Idrak.A
   public string? Architecture { get; init; }
 
 public static class Idrak.Audio.SpeechModels
+  public static Idrak.Abstraction.Devices.ModelShare? ShareOf(Idrak.Audio.Abstractions.ISpeechRecognizer recognizer)
   public static Idrak.Audio.Abstractions.ISpeechRecognizer Create(string folder, System.Text.Json.Nodes.JsonObject spec, Idrak.Abstraction.Generation.ITokenizer tokenizer, Idrak.Audio.SpeechCreateOptions? options = null)
   public static Idrak.Audio.Abstractions.ISpeechRecognizer Load(string path, Idrak.Audio.Abstractions.SpeechModelOptions? options = null)
 

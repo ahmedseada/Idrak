@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Diagnostics;
 
 namespace Idrak.Abstraction.Generation;
@@ -29,7 +30,7 @@ public readonly record struct KeyValuePageStats(int PageTokens, int Pages, int I
 /// Published pages no context reads stay for a later prompt, up to <see cref="IdlePageLimit"/> (least recently used go
 /// first), so the pool's memory does not grow with use. Thread-safe: concurrent generations share one pool.
 /// </summary>
-public sealed class KeyValuePages : IDisposable
+public sealed class KeyValuePages : IDisposable, IHeldMemory
 {
     /// <summary>The variable giving the positions a page holds: "IDRAK_KV_PAGE_TOKENS".</summary>
     public const string PageTokensVariable = "IDRAK_KV_PAGE_TOKENS";
@@ -231,6 +232,21 @@ public sealed class KeyValuePages : IDisposable
                 Forget(page);
             }
         }
+    }
+
+    /// <inheritdoc />
+    IEnumerable<Storage> IHeldMemory.HeldStorages()
+    {
+        lock (_gate)
+        {
+            return [.. _live.SelectMany(page => page.Blocks.Values).SelectMany(block => new[] { block.Keys, block.Values, block.KeyScales, block.ValueScales })
+                .OfType<Tensor>().Select(tensor => tensor.Held)];
+        }
+    }
+
+    // No recorded step reads a page (each copies its rows).
+    void IHeldMemory.StoragesMoved()
+    {
     }
 
     /// <summary>Frees the idle pages and opens no more contexts; contexts opened before keep their pages until disposed.</summary>

@@ -104,6 +104,14 @@ internal sealed class ServeCommand : Command
               --beams N              an encoder-decoder's beam search for every request (default 1: the sampler); a
                                      /v1/completions request or an MCP generate call gives its own as num_beams
               --length-penalty F     the beams' length penalty (default 1: the mean log-probability; 0: the sum)
+              --sharing POLICY       how models loaded together share the GPU: turns (the default: the one that runs
+                                     gets the room it needs from the others, long answers take turns), idle (only
+                                     models without a request give room), none (each keeps what it has) or one a
+                                     plug-in registers (IDRAK_DEVICE_SHARING)
+              --share [NAME:]OPTIONS a served model's part of the GPU beside the others (repeatable): priority=N
+                                     (lower gives room first), least=MIB and most=MIB (kept, at most taken) and
+                                     keep (never gives any), separated by commas, such as chat:priority=1 (without
+                                     NAME: every model; an alias can keep it as "share"; IDRAK_MODEL_SHARE)
           -w, --weights FORMAT       int8, int4, bf16 or a registered packed format
               --head-weights F       the output head's format beside -w (bf16: the checkpoint's own scores, less
                                      memory than int8/int4 heads, slower)
@@ -173,6 +181,7 @@ internal sealed class ServeCommand : Command
           idrak serve Qwen/Qwen3-0.6B
           idrak serve qwen -p 11434                      # for clients that expect the chat API on port 11434
           idrak s qwen phi -p 8080 --api-key $KEY        # two models on one port
+          idrak serve chat=qwen words=phi --share chat:priority=1   # words gives its room on the GPU to chat first
           idrak serve tiny=./tiny.gguf -d vulkan:0 -k int8 --keep-alive 30m --cors http://localhost:3000
           idrak serve ocr=your-org/your-ocr-model -d cuda:0 -w bf16 --grayscale
           idrak serve qwen --max-documents 2 --document-option max_pages=20

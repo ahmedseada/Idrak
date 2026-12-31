@@ -22,7 +22,7 @@ public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, 
         $"in use {Format(InUse)}, cached {Format(Cached)}" + (Limit is { } l ? $", limit {Format(l)}" : "")
         + (Offloaded > 0 ? $", offloaded to system memory {Format(Offloaded)}" : "");
 
-    private static string Format(long bytes) => bytes switch
+    internal static string Format(long bytes) => bytes switch
     {
         >= 1L << 30 => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):F2} GiB"),
         >= 1L << 20 => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 20):F1} MiB"),
@@ -31,8 +31,27 @@ public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, 
     };
 }
 
-/// <summary>Thrown when an allocation would exceed a limit set on <see cref="ComputeResources"/>.</summary>
-public sealed class ResourceLimitExceededException(string message) : Exception(message);
+/// <summary>Thrown when an allocation would exceed a limit set on <see cref="ComputeResources"/>, or finds the device full.</summary>
+public sealed class ResourceLimitExceededException : Exception
+{
+    /// <summary>An allocation was refused.</summary>
+    /// <param name="message">What was refused, and what to change.</param>
+    public ResourceLimitExceededException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>An allocation was refused, with more to say than its own error (<paramref name="innerException"/>).</summary>
+    /// <param name="message">What was refused, who holds the memory, and what to change.</param>
+    /// <param name="innerException">The allocation's own error.</param>
+    public ResourceLimitExceededException(string message, Exception? innerException)
+        : base(message, innerException)
+    {
+    }
+
+    /// <summary>The bytes the refused allocation asked for (0 when the device did not say): what a caller that makes room needs.</summary>
+    public long RequestedBytes { get; init; }
+}
 
 /// <summary>
 /// Controls how much of the machine Idrak may use, and where it keeps its caches (<see cref="CacheFolder"/>). By default
@@ -90,6 +109,140 @@ public static class ComputeResources
 
     /// <summary>Maximum bytes of tensor memory on each GPU (null = unlimited, up to what the card has). IDRAK_GPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? GpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_LIMIT_MB");
+
+    // Limits of single devices by their name ("cuda:1"), over GpuMemoryLimit; null when none is set (one field read an allocation).
+    private static Dictionary<string, long>? s_deviceMemoryLimits = ParseDeviceMemoryLimits(Environment.GetEnvironmentVariable("IDRAK_DEVICE_MEMORY_LIMITS_MB"), "IDRAK_DEVICE_MEMORY_LIMITS_MB");
+
+    /// <summary>
+    /// The most bytes of tensor memory on <paramref name="device"/>: its own limit (<see cref="SetDeviceMemoryLimit"/>), else
+    /// <see cref="GpuMemoryLimit"/> (<see cref="CpuMemoryLimit"/> for the CPU); null when neither is set.
+    /// </summary>
+    public static long? DeviceMemoryLimit(Device device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        return device.Type == DeviceType.Cpu ? CpuMemoryLimit : GpuMemoryLimitOf(device.ToString());
+    }
+
+    /// <summary>
+    /// Limits the tensor memory of one GPU to <paramref name="bytes"/>, whatever <see cref="GpuMemoryLimit"/> says for the
+    /// others; null gives it back to that. IDRAK_DEVICE_MEMORY_LIMITS_MB sets several at start, in MiB: "cuda:0=6000,cuda:1=12000".
+    /// </summary>
+    /// <exception cref="ArgumentException">The device is the CPU (<see cref="CpuMemoryLimit"/> is its limit).</exception>
+    public static void SetDeviceMemoryLimit(Device device, long? bytes)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (device.Type == DeviceType.Cpu)
+        {
+            throw new ArgumentException("The CPU's memory limit is ComputeResources.CpuMemoryLimit.", nameof(device));
+        }
+
+        if (bytes is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(bytes), bytes, "A memory limit is 0 bytes or more.");
+        }
+
+        var limits = Volatile.Read(ref s_deviceMemoryLimits) is { } set ? new Dictionary<string, long>(set, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
+        if (bytes is { } limit)
+        {
+            limits[device.ToString()] = limit;
+        }
+        else
+        {
+            limits.Remove(device.ToString());
+        }
+
+        Volatile.Write(ref s_deviceMemoryLimits, limits.Count == 0 ? null : limits);
+    }
+
+    /// <summary>The limit a GPU backend holds its allocations to: that of the device named <paramref name="device"/> ("cuda:1"), else <see cref="GpuMemoryLimit"/>.</summary>
+    public static long? GpuMemoryLimitOf(string device) =>
+        Volatile.Read(ref s_deviceMemoryLimits) is { } limits && limits.TryGetValue(device, out long limit) ? limit : GpuMemoryLimit;
+
+    /// <summary>
+    /// Device memory limits written "device=MiB,device=MiB" as bytes by device name, or null when nothing is given;
+    /// <paramref name="where"/> names the setting in the error.
+    /// </summary>
+    /// <exception cref="ArgumentException">A part is not a device name, "=" and a count of MiB.</exception>
+    internal static Dictionary<string, long>? ParseDeviceMemoryLimits(string? value, string where)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var limits = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (string part in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int equals = part.IndexOf('=', StringComparison.Ordinal);
+            if (equals <= 0 || !long.TryParse(part.AsSpan(equals + 1).Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long megabytes)
+                || megabytes > long.MaxValue >> 20)
+            {
+                throw new ArgumentException($"{where} '{value}': a device, '=' and its limit in MiB, several separated by commas (cuda:0=6000,cuda:1=12000).");
+            }
+
+            limits[part[..equals].Trim()] = megabytes << 20;
+        }
+
+        return limits.Count == 0 ? null : limits;
+    }
+
+    /// <summary>
+    /// The most of the time models that take turns on a full device may spend moving weights (<see cref="Devices.SharingPolicies.Turns"/>):
+    /// a model keeps the device for as long as makes the moves its turn costs, as they are measured, this share of the
+    /// whole. In (0, 1); a tenth by default. Smaller: longer turns, more tokens a second in all; larger: the other models
+    /// wait less. IDRAK_SHARING_MOVE_SHARE sets it.
+    /// </summary>
+    public static double SharingMoveShare
+    {
+        get => s_sharingMoveShare;
+        set
+        {
+            if (!(value > 0) || value >= 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The share of the time spent moving is in (0, 1).");
+            }
+
+            s_sharingMoveShare = value;
+        }
+    }
+
+    private static double s_sharingMoveShare = EnvironmentDouble("IDRAK_SHARING_MOVE_SHARE") is { } moving && moving > 0 && moving < 1 ? moving : 0.1;
+
+    /// <summary>
+    /// Whether weights a loaded model gave back stay in system memory too once they are on the device again, so giving them
+    /// back another time copies nothing: true keeps them, false drops them (each time they are copied again), null (the
+    /// default) keeps them while an eighth of the system's memory stays available. IDRAK_SHARING_HOST_COPIES sets it: keep, drop or auto.
+    /// </summary>
+    public static bool? SharingHostCopies { get; set; } = ParseHostCopies(Environment.GetEnvironmentVariable("IDRAK_SHARING_HOST_COPIES"), "IDRAK_SHARING_HOST_COPIES");
+
+    /// <summary>A host copies setting: true for keep, false for drop, null for auto or nothing given; <paramref name="where"/> names it in the error.</summary>
+    /// <exception cref="ArgumentException">None of the three.</exception>
+    internal static bool? ParseHostCopies(string? value, string where) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "auto" => null,
+        "keep" => true,
+        "drop" => false,
+        _ => throw new ArgumentException($"{where} '{value}': whether weights given back stay in system memory once they return, keep, drop or auto (kept while system memory has room)."),
+    };
+
+    /// <summary>
+    /// After this long without a request, a loaded model gives its device memory back to the driver, for other programs too:
+    /// it stays loaded, its weights in system memory, and takes them back at its next request. Null (the default): only when
+    /// another model needs the room. IDRAK_SHARING_IDLE_SECONDS sets it.
+    /// </summary>
+    public static TimeSpan? SharingIdleRelease
+    {
+        get;
+        set
+        {
+            if (value is { } time && time < TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The idle time is 0 or more.");
+            }
+
+            field = value;
+        }
+    } = EnvironmentDouble("IDRAK_SHARING_IDLE_SECONDS") is { } idle && idle >= 0 && idle < 1e9 ? TimeSpan.FromSeconds(idle) : null;
 
     /// <summary>
     /// The share of the memory a device reports available that one operation's working buffers may take at once (the

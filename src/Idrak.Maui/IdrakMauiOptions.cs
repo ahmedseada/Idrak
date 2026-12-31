@@ -70,6 +70,12 @@ public sealed class IdrakMauiOptions
     /// <summary>The most tensor memory on each GPU, in MiB (<see cref="ComputeResources.GpuMemoryLimit"/>); null: what the device has.</summary>
     public long? GpuMemoryLimitMiB { get; set; }
 
+    /// <summary>The policy models loaded together share a GPU by (<see cref="Idrak.Abstraction.Devices.SharingPolicies"/>: turns, idle, none or a registered one); null: IDRAK_DEVICE_SHARING, else turns.</summary>
+    public string? DeviceSharing { get; set; }
+
+    /// <summary>The seconds without a request after which a loaded model gives its GPU memory back, its values kept in system memory (<see cref="ComputeResources.SharingIdleRelease"/>); null: only when another model needs it.</summary>
+    public long? SharingIdleSeconds { get; set; }
+
     /// <summary>GPU memory left free for the system, in MiB (<see cref="ComputeResources.GpuMemoryReserve"/>); null: measured from the device.</summary>
     public long? GpuMemoryReserveMiB { get; set; }
 

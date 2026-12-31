@@ -642,6 +642,10 @@ internal sealed unsafe partial class CudaBackend
         return null;
     }
 
+    void IMemoryReport.StartPeak() => _memory.MarkPeak();
+
+    long? IMemoryReport.PeakSinceStart() => _memory.PeakSinceMark;
+
     long? IMemoryReport.FreeMemory()
     {
         MakeCurrent();

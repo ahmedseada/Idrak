@@ -339,6 +339,18 @@ public interface IMemoryReport
     /// the driver reports none.
     /// </summary>
     long? FreeMemory();
+
+    /// <summary>
+    /// Starts a second peak of the bytes in use from what is in use now (<see cref="Backend.MarkMemoryPeak"/>;
+    /// <see cref="MemoryAccountant.MarkPeak"/>). By default nothing: the device keeps no such peak. (Named apart from the
+    /// backend's own public method, which would implement it and call itself.)
+    /// </summary>
+    void StartPeak()
+    {
+    }
+
+    /// <summary>The most bytes in use since <see cref="StartPeak"/>, or null (the default) when the device keeps no such peak.</summary>
+    long? PeakSinceStart() => null;
 }
 
 /// <summary>A device that places long-lived allocations (weights, attention caches) together (<see cref="Backend.LongLivedAllocations"/>).</summary>

@@ -177,6 +177,8 @@ internal static partial class MauiTests
         CpuMemoryLimitMiB = 512,
         GpuMemoryLimitMiB = 1024,
         GpuMemoryReserveMiB = 64,
+        DeviceSharing = SharingPolicies.Idle,
+        SharingIdleSeconds = 90,
         OffloadToHostMemory = !ComputeResources.OffloadToHostMemory,
         OffloadReturnHeadroomMiB = 32,
         GpuChunkMiB = 8,
@@ -212,6 +214,8 @@ internal static partial class MauiTests
             Check(ComputeResources.WorkspaceShare == 0.25 && ComputeResources.TuningBudget == TimeSpan.FromMilliseconds(200) && ComputeResources.TuningChangeGain == 0.25
                   && ComputeResources.TuningNeighbourOctaves == 2,
                 "workspace and tuning");
+            Check(SharingPolicies.NameFor(Device.Cpu) == SharingPolicies.Idle && ComputeResources.SharingIdleRelease == TimeSpan.FromSeconds(90),
+                $"sharing {SharingPolicies.NameFor(Device.Cpu)}, idle after {ComputeResources.SharingIdleRelease}");
             Check(ComputeResources.LookupTables == LookupTablePlacement.HostMemory, $"lookup tables {ComputeResources.LookupTables}");
             Check(ComputeResources.CpuVectors == CpuVectorPaths.Portable, $"vector paths {ComputeResources.CpuVectors}");
             Check(ComputeResources.PackedWeightCache == !packed && ComputeResources.PackedWeightCacheFolder == PackedFolder,
@@ -235,6 +239,8 @@ internal static partial class MauiTests
         int threads = ComputeResources.MaxCpuThreads;
         long? cpuLimit = ComputeResources.CpuMemoryLimit;
         double share = ComputeResources.WorkspaceShare;
+        string policy = SharingPolicies.NameFor(Device.Cpu);
+        var idle = ComputeResources.SharingIdleRelease;
         var lookup = ComputeResources.LookupTables;
         var vectors = ComputeResources.CpuVectors;
         bool packed = ComputeResources.PackedWeightCache;
@@ -249,6 +255,7 @@ internal static partial class MauiTests
                   && ComputeResources.LookupTables == lookup && ComputeResources.CpuVectors == vectors
                   && ComputeResources.PackedWeightCache == packed && ComputeResources.PackedWeightCacheFolder != PackedFolder,
                 $"the library's values back: threads {ComputeResources.MaxCpuThreads} (was {threads}), vector paths {ComputeResources.CpuVectors} (was {vectors})");
+            Check(SharingPolicies.NameFor(Device.Cpu) == policy && ComputeResources.SharingIdleRelease == idle, $"sharing back to {policy}: {SharingPolicies.NameFor(Device.Cpu)}");
             Check(ComputeResources.CacheFolder == folder && report.CacheFolder == folder, "the cache folder changed before a restart");
             Check(Environment.GetEnvironmentVariable("HF_TOKEN") is null, "the app's token is gone from the process");
             Check(IdrakMauiSettings.NeedRestart(first, empty).Contains("Cache and models folder"), "the restart is named");

@@ -298,6 +298,10 @@ internal sealed partial class VulkanBackend : IMemoryReport
         return AvailableBytes(StorageHeapBytes, usage.InUse, usage.Cached, MemoryReserve, StorageHeapBudget());
     }
 
+    void IMemoryReport.StartPeak() => _memory.MarkPeak();
+
+    long? IMemoryReport.PeakSinceStart() => _memory.PeakSinceMark;
+
     // The driver's free memory: with the memory-budget extension, what its budget leaves this process on the storage heap
     // (budget less usage, never below 0); without it Vulkan reports none.
     long? IMemoryReport.FreeMemory() => StorageHeapBudget() is { } budget ? Math.Max(0, budget.Budget - budget.Usage) : null;

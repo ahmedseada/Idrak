@@ -475,7 +475,9 @@ public sealed partial class Tensor : IDisposable
     public void Load(ReadOnlySpan<float> values)
     {
         ThrowIfDisposed();
-        Backend.Upload(values, Storage);
+        var storage = Storage;
+        Backend.Upload(values, storage);
+        storage.Copy?.Outdate();                                          // a loaded model's copy in system memory holds the values before
     }
 
     /// <summary>
@@ -486,7 +488,7 @@ public sealed partial class Tensor : IDisposable
     public static Tensor Empty(ReadOnlySpan<int> shape, Device device, bool zeroed = false, bool track = true)
     {
         int size = ElementCount(shape);
-        return new Tensor(shape.ToArray(), device.Backend.Allocate(size, zeroed), device, track);
+        return new Tensor(shape.ToArray(), DeviceRoom.Allocate(device, null, size, zeroed), device, track);
     }
 
     /// <summary>
@@ -498,7 +500,7 @@ public sealed partial class Tensor : IDisposable
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(type);
         int size = ElementCount(shape);
-        return new Tensor(shape.ToArray(), device.Backend.Allocate(type, size, zeroed), device, track);
+        return new Tensor(shape.ToArray(), DeviceRoom.Allocate(device, type, size, zeroed), device, track);
     }
 
     // A tensor of `shape` over `storage`, which it takes (its one reference), made by the device outside Allocate (a file's

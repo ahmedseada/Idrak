@@ -194,6 +194,36 @@ var reply = chat.Chat(new ChatRequest([new ChatMessage("user", "Explain gradient
 Console.WriteLine(reply.Message!.Content);
 ```
 
+### Several models on one device
+
+Load them as if each were alone. Every model a loader reads (`PretrainedModel`, `PretrainedEncoderModel`,
+`PretrainedSeq2SeqModel`, and a speech model of `Idrak.Audio` whose recognizer lists its layers) joins its device: while
+they fit together, each keeps its place; when they do not, the one that runs takes the room it needs from those that run
+nothing, whose weights and caches wait in system memory word for word and return before their next step. Nothing is taken
+from a model while one of its steps runs, a long answer lets a waiting model have its turn between two steps, and a step
+the device refused memory is run again once there is room, so a request fails only when its model does not fit the device
+by itself. Results do not depend on any of it, and a model alone on its device is not affected.
+
+```csharp
+using Idrak.Abstraction.Devices;
+
+using var chat = PretrainedModel.Load(chatFolder, new PretrainedOptions { Share = new ShareOptions { Name = "chat", Priority = 1 } });
+using var words = PretrainedEncoderModel.Load(wordsFolder);         // it gives its room to the chat first (priority 0)
+
+foreach (var model in DeviceShares.On())                            // what each holds now, for a status page
+{
+    Console.WriteLine($"{model.Name}: {model.Activity}, {model.DeviceBytes >> 20} MiB on {model.Device}, {model.AwayBytes >> 20} MiB away");
+}
+
+DeviceShares.GiveBack();                                            // before another program needs the GPU: they stay loaded
+```
+
+`ShareOptions` say what one model gives (`Priority`, `LeastBytes`, `MostBytes`, `Keep`); `SharingPolicies` who gives to whom
+(`turns`, `idle`, `none`, or an app's `ISharingPolicy`), for every device or one; a network of an app's own joins with
+`ModelShare.Join`. `Telemetry` reports every move and wait at `TelemetryLevel.Sharing`. The variables are
+`IDRAK_DEVICE_SHARING`, `IDRAK_MODEL_SHARE`, `IDRAK_DEVICE_MEMORY_LIMITS_MB`, `IDRAK_SHARING_MOVE_SHARE`,
+`IDRAK_SHARING_HOST_COPIES` and `IDRAK_SHARING_IDLE_SECONDS`.
+
 ## Related packages
 
 | Package | What it adds |

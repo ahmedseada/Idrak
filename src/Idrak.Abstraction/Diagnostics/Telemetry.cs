@@ -87,8 +87,14 @@ public enum TelemetryLevel
     /// </summary>
     Mcp = 1 << 13,
 
+    /// <summary>
+    /// Loaded models sharing a device (<see cref="DeviceShareEvent"/>): each one that joins or leaves, every byte one gives back for
+    /// another and takes back, and every wait and pause for it. Nothing is measured for it beyond what the sharing itself measures.
+    /// </summary>
+    Sharing = 1 << 14,
+
     /// <summary>Everything.</summary>
-    All = Training | Batches | Gradients | Layers | Operations | Inference | Tools | Engine | Devices | Overrides | Suggestions | Network | Stages | Mcp,
+    All = Training | Batches | Gradients | Layers | Operations | Inference | Tools | Engine | Devices | Overrides | Suggestions | Network | Stages | Mcp | Sharing,
 }
 
 /// <summary>
@@ -273,6 +279,11 @@ public interface ITelemetryHook
 
     /// <summary>An MCP server or client reported a session, request, tool call, refusal or cancellation (<see cref="TelemetryLevel.Mcp"/>).</summary>
     void OnMcp(in McpEvent e)
+    {
+    }
+
+    /// <summary>Loaded models shared a device: one joined, gave memory back, took it back, waited, paused or left (<see cref="TelemetryLevel.Sharing"/>).</summary>
+    void OnDeviceShare(in DeviceShareEvent e)
     {
     }
 }
@@ -604,6 +615,18 @@ public static class Telemetry
             if ((h.Levels & TelemetryLevel.Mcp) != 0)
             {
                 h.OnMcp(in e);
+            }
+        }
+    }
+
+    /// <summary>Reports a step of loaded models sharing a device, to the hooks listening at <see cref="TelemetryLevel.Sharing"/>; check <see cref="IsEnabled"/> first.</summary>
+    public static void DeviceShare(in DeviceShareEvent e)
+    {
+        foreach (var h in s_hooks)
+        {
+            if ((h.Levels & TelemetryLevel.Sharing) != 0)
+            {
+                h.OnDeviceShare(in e);
             }
         }
     }

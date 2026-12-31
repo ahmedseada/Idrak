@@ -103,6 +103,11 @@ public sealed class SequenceEncoder : Module, ISequenceEncoder, IWordEmbeddings
     public Tensor Encode(Tensor ids, IReadOnlyList<int>? lengths = null, Tensor? tokenTypes = null)
     {
         ArgumentNullException.ThrowIfNull(ids);
+        if (ModelShare.Of(this) is { IsEntered: false } share)
+        {
+            return share.Run(() => Encode(ids, lengths, tokenTypes), trains: IsTraining);    // one run, not one a layer
+        }
+
         if (ids.Rank != 2 || ids.Shape[1] == 0)
         {
             throw new ArgumentException($"An encoder takes token ids [batch, time] with at least one position, got {Tensor.FormatShape(ids.Shape)}.", nameof(ids));

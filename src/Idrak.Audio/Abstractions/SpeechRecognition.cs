@@ -228,6 +228,13 @@ public sealed record SpeechModelOptions
     /// the checkpoint's own (generation_config.json's "task"), else "transcribe".
     /// </summary>
     public string? Task { get; init; }
+
+    /// <summary>
+    /// How the model shares its device with the other models loaded there (<see cref="ModelShare"/>); null takes
+    /// <see cref="ShareOptions.Default"/> (IDRAK_MODEL_SHARE). It applies to a recognizer that names its layers
+    /// (<see cref="ITrainableSpeechModel.Network"/>).
+    /// </summary>
+    public ShareOptions? Share { get; init; }
 }
 
 /// <summary>What a speech family reads a checkpoint from (<see cref="ISpeechFamily.Read"/>).</summary>

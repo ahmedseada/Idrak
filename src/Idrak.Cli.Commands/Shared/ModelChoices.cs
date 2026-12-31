@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using Idrak.Abstraction.Devices;
 using Idrak.Models;
 using Idrak.Text;
 
@@ -105,6 +106,12 @@ internal static class ModelChoices
         /// <summary>Where <see cref="Dtype"/> came from when a command set it itself ("check: the reference is float32"), or null for --dtype.</summary>
         public string? DtypeSource { get; init; }
 
+        /// <summary>
+        /// How the model shares its device with the others a command keeps loaded (<c>serve --share</c>, or the alias's "share":
+        /// "priority=1,least=2000,most=6000,keep"), or null for IDRAK_MODEL_SHARE, else as an equal among equals.
+        /// </summary>
+        public ShareOptions? Share { get; init; }
+
         /// <summary>The transforms every image goes through: <c>grayscale</c> first when asked (and not already a step), then <see cref="ImageTransforms"/>.</summary>
         public ImageTransformPipeline Transforms => Grayscale && ImageTransforms?.Contains("grayscale") != true
             ? ImageTransformPipeline.Parse("grayscale").Then(ImageTransforms)
@@ -116,6 +123,7 @@ internal static class ModelChoices
     {
         string model = name;
         string? weights = null, kv = null, headWeights = null, deviceLayers = null, dtype = null, moeExperts = null;
+        ShareOptions? share = null;
         bool grayscale = false;
         var vision = VisionOptions.Empty;
         ImageTransformPipeline? transforms = null;
@@ -128,6 +136,7 @@ internal static class ModelChoices
             deviceLayers = alias["device_layers"]?.ToString();
             dtype = (string?)alias["dtype"];
             moeExperts = (string?)alias["moe_experts"];
+            share = (string?)alias["share"] is { } shared ? Parsed(() => ShareOptions.Parse(shared, $"the alias {name}'s \"share\""), $"the alias {name}'s \"share\"") : null;
             grayscale = alias["grayscale"] is System.Text.Json.Nodes.JsonValue grey && grey.TryGetValue(out bool value) && value;
             if (alias["vision_options"] is System.Text.Json.Nodes.JsonObject saved)
             {
@@ -160,6 +169,7 @@ internal static class ModelChoices
             DeviceLayers = Parsed(() => Idrak.Models.Abstractions.WeightPlacements.ParseDeviceLayers(context.Option(DeviceLayersOption) ?? deviceLayers, DeviceLayersOption), DeviceLayersOption),
             Dtype = context.Option(DtypeOption) ?? dtype,
             MoeExperts = MoeExpertsOf(context.Option(MoeExpertsOption) ?? moeExperts),
+            Share = share,
         };
     }
 
@@ -376,6 +386,7 @@ internal static class ModelChoices
                 DeviceLayers = choice.DeviceLayers,
                 ElementType = choice.Dtype,
                 ExpertPlacement = choice.MoeExperts,
+                Share = choice.Share,
                 ElementTypeSource = choice.DtypeSource ?? DtypeOption,
             }.WithWeights(weights is null ? null : choice.Weights, "--weights"));
             progress.Clear();

@@ -28,12 +28,13 @@ internal sealed class TraceCommand : Command
         ["overrides"] = TelemetryLevel.Overrides,
         ["network"] = TelemetryLevel.Network,
         ["mcp"] = TelemetryLevel.Mcp,
+        ["sharing"] = TelemetryLevel.Sharing,
         ["all"] = TelemetryLevel.All,
     };
 
     /// <summary>What is traced without <c>--levels</c>: everything but the per-operation events and gradient norms.</summary>
     public const TelemetryLevel DefaultLevels = TelemetryLevel.Training | TelemetryLevel.Batches | TelemetryLevel.Layers
-        | TelemetryLevel.Inference | TelemetryLevel.Tools | TelemetryLevel.Engine | TelemetryLevel.Devices | TelemetryLevel.Overrides | TelemetryLevel.Suggestions | TelemetryLevel.Network | TelemetryLevel.Mcp;
+        | TelemetryLevel.Inference | TelemetryLevel.Tools | TelemetryLevel.Engine | TelemetryLevel.Devices | TelemetryLevel.Overrides | TelemetryLevel.Suggestions | TelemetryLevel.Network | TelemetryLevel.Mcp | TelemetryLevel.Sharing;
 
     public override string Name => "trace";
 
@@ -53,7 +54,8 @@ internal sealed class TraceCommand : Command
         "                      devices (GPU failures and operations retried on the CPU),\n" +
         "                      overrides (an app's implementation falling back or compared in shadow),\n" +
         "                      network (a cluster's transfers, collectives, ranks and faults),\n" +
-        "                      mcp (MCP sessions, requests, tool calls, refusals, cancellations sent), all\n" +
+        "                      mcp (MCP sessions, requests, tool calls, refusals, cancellations sent),\n" +
+        "                      sharing (device memory loaded models give each other, take back and wait for), all\n" +
         "                      (default: all but operations and gradients)\n" +
         "      --sync          synchronize the device before each timing (true GPU times, slower)\n\n" +
         "Examples:\n" +
@@ -175,7 +177,7 @@ internal sealed class TraceCommand : Command
     private sealed class Counter(TelemetryLevel levels) : ITelemetryHook
     {
         // The kinds in the order the summary and the JSON list them.
-        private static readonly string[] Kinds = ["training", "epochs", "batches", "layers", "operations", "inference", "tools", "engine", "devices", "mcp"];
+        private static readonly string[] Kinds = ["training", "epochs", "batches", "layers", "operations", "inference", "tools", "engine", "devices", "mcp", "sharing"];
 
         private readonly int[] _counts = new int[Kinds.Length];
 
@@ -214,5 +216,7 @@ internal sealed class TraceCommand : Command
         public void OnDeviceFailed(in DeviceFailed e) => Interlocked.Increment(ref _counts[8]);
 
         public void OnMcp(in McpEvent e) => Interlocked.Increment(ref _counts[9]);
+
+        public void OnDeviceShare(in DeviceShareEvent e) => Interlocked.Increment(ref _counts[10]);
     }
 }

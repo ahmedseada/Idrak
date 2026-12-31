@@ -343,8 +343,8 @@ internal abstract partial class Tests
 
         void Same(string what, int prompt, int? offset, int first, int last)
         {
-            var grown = Run(prompt, 0, offset);
-            var whole = Run(prompt, 16384, offset);
+            // Compared bit for bit, so by the same kernels: on a busy device a comparison of kernels else ends between the two runs.
+            var (grown, whole) = Settled(() => (Run(prompt, 0, offset), Run(prompt, 16384, offset)));
             Check(grown.First == first && grown.Last == last && whole.Last == 16384, $"{what}: {grown.First} rows after the prompt, {grown.Last} at the end ({whole.Last} made at once)");
             for (int i = 0; i < whole.Logits.Count; i++)
             {

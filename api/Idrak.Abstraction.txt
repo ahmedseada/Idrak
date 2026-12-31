@@ -1081,12 +1081,15 @@ public static class Idrak.Abstraction.ComputeResources
   public static Idrak.Abstraction.MemoryUsage GetMemoryUsage(Idrak.Abstraction.Device device)
   public static System.Threading.Tasks.ParallelOptions ParallelOptions { get; }
   public static System.TimeSpan TuningBudget { get; set; }
+  public static System.TimeSpan? SharingIdleRelease { get; set; }
   public static bool AllowParallel { get; }
   public static bool OffloadColdFirst { get; set; }
   public static bool OffloadToHostMemory { get; set; }
   public static bool PackedWeightCache { get; set; }
   public static bool PrefetchOffloadedWeights { get; set; }
   public static bool ReturnOffloadedTensors { get; set; }
+  public static bool? SharingHostCopies { get; set; }
+  public static double SharingMoveShare { get; set; }
   public static double TuningChangeGain { get; set; }
   public static double TuningNeighbourOctaves { get; set; }
   public static double WorkspaceShare { get; set; }
@@ -1096,8 +1099,10 @@ public static class Idrak.Abstraction.ComputeResources
   public static int WeightPieceRows(long rowBytes, int rows, int multiple = 1)
   public static long WeightPieceBytes { get; set; }
   public static long? CpuMemoryLimit { get; set; }
+  public static long? DeviceMemoryLimit(Idrak.Abstraction.Device device)
   public static long? GpuChunkBytes { get; set; }
   public static long? GpuMemoryLimit { get; set; }
+  public static long? GpuMemoryLimitOf(string device)
   public static long? GpuMemoryReserve { get; set; }
   public static long? GpuStackBytes { get; set; }
   public static long? OffloadReturnHeadroom { get; set; }
@@ -1105,6 +1110,7 @@ public static class Idrak.Abstraction.ComputeResources
   public static string PackedWeightCacheFolder { get; set; }
   public static void ReleaseCachedMemory(Idrak.Abstraction.Device? device = null)
   public static void ResetPeakMemoryUsage(Idrak.Abstraction.Device device)
+  public static void SetDeviceMemoryLimit(Idrak.Abstraction.Device device, long? bytes)
 
 public sealed record Idrak.Abstraction.Data.AnnotatedDataset : System.IEquatable<Idrak.Abstraction.Data.AnnotatedDataset>
   public AnnotatedDataset(System.Collections.Generic.IReadOnlyList<string> Classes, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageAnnotations> Images)
@@ -4018,6 +4024,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   protected bool AttentionSegmentedOnHost(Idrak.Abstraction.Devices.Storage q, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage? logSumExp, Idrak.Abstraction.Devices.Storage starts, Idrak.Abstraction.Devices.Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale, Idrak.Abstraction.Devices.AttentionVariant variant)
   protected bool BeginMove(bool wait, bool lookupTablesOnly = false)
   protected bool HoldsAddresses { get; }
+  protected static bool BringBack(Idrak.Abstraction.Devices.Storage storage)
   protected static long TuningBegan()
   protected virtual bool BuildsKernelsWhenUsed { get; }
   protected virtual bool LivesForProcess { get; }
@@ -4130,6 +4137,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public bool SupportsSegmentedAttention(int dim, Idrak.Abstraction.Devices.AttentionVariant variant = default)
   public long? AvailableMemory()
   public long? FreeMemory()
+  public long? MemoryPeakSinceMark()
   public virtual Idrak.Abstraction.Devices.BackendHardware Hardware { get; }
   public virtual Idrak.Abstraction.Devices.IHostStaging? CreateHostStaging(int slots, int slotFloats)
   public virtual System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Devices.LiveStorage> LiveStorages(System.Func<Idrak.Abstraction.Devices.Storage, string?>? name = null)
@@ -4386,6 +4394,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   public void LeakyRelu(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, int n, float slope)
   public void LeakyReluBackward(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage dy, Idrak.Abstraction.Devices.Storage dx, int n, float slope)
   public void LogSoftmaxTopK(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage indices, int rows, int cols, int k)
+  public void MarkMemoryPeak()
   public void MatMul(Idrak.Abstraction.Devices.Storage a, Idrak.Abstraction.Devices.Storage b, Idrak.Abstraction.Devices.Storage c, int m, int n, int k, bool transA, bool transB, float beta)
   public void MatMulMany(Idrak.Abstraction.Devices.Storage a, int m, int k, System.ReadOnlySpan<(Idrak.Abstraction.Devices.Storage, Idrak.Abstraction.Devices.Storage?, Idrak.Abstraction.Devices.Storage, int)> products)
   public void MaxPool(Idrak.Abstraction.Devices.Storage x, Idrak.Abstraction.Devices.Storage y, Idrak.Abstraction.Devices.Storage argmax, in Idrak.Abstraction.Devices.ConvGeometry g)
@@ -4539,6 +4548,10 @@ public static class Idrak.Abstraction.Devices.DeviceProviders
   public static string? Origin(string kind)
   public static void Register(Idrak.Abstraction.Devices.IDeviceProvider provider)
 
+public static class Idrak.Abstraction.Devices.DeviceShares
+  public static System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Devices.ModelShareState> On(Idrak.Abstraction.Device? device = null)
+  public static long GiveBack(Idrak.Abstraction.Device? device = null)
+
 public static class Idrak.Abstraction.Devices.EightBitMoments
   public const int BlockSize = 256
   public static byte Nearest(System.ReadOnlySpan<float> map, float x)
@@ -4618,6 +4631,10 @@ public interface Idrak.Abstraction.Devices.IGraphCaptureBackend
   public void DestroyGraph(nint executable, nint graph)
   public void ReplayGraph(nint executable)
 
+public interface Idrak.Abstraction.Devices.IHeldMemory
+  public System.Collections.Generic.IEnumerable<Idrak.Abstraction.Devices.Storage> HeldStorages()
+  public void StoragesMoved()
+
 public interface Idrak.Abstraction.Devices.IHostStaging : System.IDisposable
   public System.Span<float> Slot(int slot)
   public int SlotFloats { get; }
@@ -4677,6 +4694,8 @@ public interface Idrak.Abstraction.Devices.IMemoryOffload
   public void SetPriority(Idrak.Abstraction.Devices.Storage storage, Idrak.Abstraction.Devices.OffloadPriority priority)
 
 public interface Idrak.Abstraction.Devices.IMemoryReport
+  public (default) long? PeakSinceStart()
+  public (default) void StartPeak()
   public long? AvailableMemory()
   public long? FreeMemory()
 
@@ -4717,6 +4736,11 @@ public interface Idrak.Abstraction.Devices.ISegmentedAttentionBackend
 
 public interface Idrak.Abstraction.Devices.ISeparableDeviceProvider : Idrak.Abstraction.Devices.IDeviceProvider, Idrak.Abstraction.IKind
   public Idrak.Abstraction.Devices.Backend CreateSeparate(int ordinal, Idrak.Abstraction.Devices.SeparateBackendOptions options)
+
+public interface Idrak.Abstraction.Devices.ISharingPolicy : Idrak.Abstraction.IKind
+  public (default) bool Waits { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Devices.ShareGift> Choose(Idrak.Abstraction.Devices.ShareNeed need)
+  public System.TimeSpan? Turn(Idrak.Abstraction.Devices.ModelShareState running, Idrak.Abstraction.Devices.ShareNeed waiting)
 
 public interface Idrak.Abstraction.Devices.ISlotStaging : Idrak.Abstraction.Devices.IHostStaging, System.IDisposable
   public void Download(Idrak.Abstraction.Devices.Storage source, int offset, int slot, int slotOffset, int floats)
@@ -4806,12 +4830,65 @@ public sealed class Idrak.Abstraction.Devices.MemoryAccountant
   public Idrak.Abstraction.MemoryUsage Usage { get; }
   public MemoryAccountant(System.Func<long?> limit, string deviceName)
   public bool MustReleaseCacheFor(long bytes)
+  public long Excess(long bytes)
+  public long PeakSinceMark { get; }
   public void Allocated(long bytes)
   public void Freed(long bytes)
+  public void MarkPeak()
   public void Offloaded(long bytes)
   public void ResetPeak()
   public void Returned(long bytes)
   public void Reused(long bytes)
+
+public sealed class Idrak.Abstraction.Devices.ModelShare : System.IDisposable
+  public Idrak.Abstraction.Device Device { get; }
+  public Idrak.Abstraction.Devices.ModelShareState State { get; }
+  public Idrak.Abstraction.Devices.ShareOptions Options { get; set; }
+  public Idrak.Abstraction.Devices.ShareRun Open(System.Threading.CancellationToken cancellationToken = default)
+  public System.Func<long, long>? Shrink { get; set; }
+  public T Load<T>(long expected, System.Func<T> load)
+  public T Run<T>(System.Func<T> work, bool trains = false)
+  public bool HasCompany { get; }
+  public bool IsEntered { get; }
+  public bool IsSole { get; }
+  public bool Take(long bytes)
+  public long GiveBack(long? bytes = null)
+  public long Id { get; }
+  public long? MeasuredWork { get; }
+  public long? RoomNow()
+  public long? RoomToLoad()
+  public long? WorkLeft { get; }
+  public static Idrak.Abstraction.Devices.ModelShare? Join(string name, Idrak.Abstraction.Device device, Idrak.Abstraction.Devices.ShareOptions? options = null)
+  public static Idrak.Abstraction.Devices.ModelShare? Join(string name, Idrak.Abstraction.Devices.ShareOptions? options, scoped params System.ReadOnlySpan<Idrak.Abstraction.Module> networks)
+  public static Idrak.Abstraction.Devices.ModelShare? Of(Idrak.Abstraction.Module network)
+  public static Idrak.Abstraction.Devices.ShareRun? Open(Idrak.Abstraction.Module network, System.Threading.CancellationToken cancellationToken = default)
+  public static string NameOf(string path)
+  public string Name { get; }
+  public void Add(Idrak.Abstraction.Module network)
+  public void Adopt(Idrak.Abstraction.Module part)
+  public void Changed()
+  public void Dispose()
+  public void Expect(long bytes)
+  public void Hold(Idrak.Abstraction.Devices.IHeldMemory memory)
+
+public sealed record Idrak.Abstraction.Devices.ModelShareState : System.IEquatable<Idrak.Abstraction.Devices.ModelShareState>
+  public Idrak.Abstraction.Device Device { get; init; }
+  public Idrak.Abstraction.Devices.ShareActivity Activity { get; init; }
+  public ModelShareState(long Id, string Name, Idrak.Abstraction.Device Device, Idrak.Abstraction.Devices.ShareActivity Activity, int Priority, long DeviceBytes, long AwayBytes, long CanGiveBytes, long ExpectedBytes, long HostBytes, System.TimeSpan Idle, long Requests, long GivenBytes, long TakenBytes, System.TimeSpan Waited)
+  public System.TimeSpan Idle { get; init; }
+  public System.TimeSpan Waited { get; init; }
+  public int Priority { get; init; }
+  public long AwayBytes { get; init; }
+  public long CanGiveBytes { get; init; }
+  public long DeviceBytes { get; init; }
+  public long ExpectedBytes { get; init; }
+  public long GivenBytes { get; init; }
+  public long HostBytes { get; init; }
+  public long Id { get; init; }
+  public long Requests { get; init; }
+  public long TakenBytes { get; init; }
+  public override string ToString()
+  public string Name { get; init; }
 
 public enum Idrak.Abstraction.Devices.OffloadPriority : byte
   Frozen = 1
@@ -4862,6 +4939,63 @@ public sealed record Idrak.Abstraction.Devices.SeparateBackendOptions : System.I
   public long? MemoryLimit { get; init; }
   public string Name { get; init; }
 
+public enum Idrak.Abstraction.Devices.ShareActivity : int
+  Idle = 0
+  Loading = 4
+  Resting = 2
+  Running = 1
+  Waiting = 3
+
+public sealed record Idrak.Abstraction.Devices.ShareGift : System.IEquatable<Idrak.Abstraction.Devices.ShareGift>
+  public Idrak.Abstraction.Devices.ModelShareState Model { get; init; }
+  public ShareGift(Idrak.Abstraction.Devices.ModelShareState Model, long Bytes)
+  public long Bytes { get; init; }
+
+public sealed record Idrak.Abstraction.Devices.ShareNeed : System.IEquatable<Idrak.Abstraction.Devices.ShareNeed>
+  public Idrak.Abstraction.Devices.ModelShareState Model { get; init; }
+  public ShareNeed(Idrak.Abstraction.Devices.ModelShareState Model, long Bytes, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Devices.ModelShareState> Givers, System.TimeSpan MoveTime)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Devices.ModelShareState> Givers { get; init; }
+  public System.TimeSpan MoveTime { get; init; }
+  public long Bytes { get; init; }
+
+public sealed record Idrak.Abstraction.Devices.ShareOptions : System.IEquatable<Idrak.Abstraction.Devices.ShareOptions>
+  public ShareOptions()
+  public bool Keep { get; init; }
+  public const string EnvironmentVariable = "IDRAK_MODEL_SHARE"
+  public int Priority { get; init; }
+  public long? LeastBytes { get; init; }
+  public long? MostBytes { get; init; }
+  public static Idrak.Abstraction.Devices.ShareOptions Default { get; }
+  public static Idrak.Abstraction.Devices.ShareOptions Parse(string? text, string where)
+  public string? Name { get; init; }
+
+public sealed class Idrak.Abstraction.Devices.ShareRun : System.IDisposable
+  public Idrak.Abstraction.Devices.ModelShare Share { get; }
+  public Idrak.Abstraction.ResourceLimitExceededException Explain(Idrak.Abstraction.ResourceLimitExceededException failure)
+  public T Step<T>(System.Func<T> step)
+  public bool Boundary()
+  public bool MakeRoom(Idrak.Abstraction.ResourceLimitExceededException failure)
+  public void Dispose()
+  public void Rest()
+  public void Resume()
+
+public static class Idrak.Abstraction.Devices.SharingPolicies
+  public const string EnvironmentVariable = "IDRAK_DEVICE_SHARING"
+  public const string Idle = "idle"
+  public const string None = "none"
+  public const string Turns = "turns"
+  public static Idrak.Abstraction.Devices.ISharingPolicy For(Idrak.Abstraction.Device device)
+  public static Idrak.Abstraction.Devices.ISharingPolicy Get(string name)
+  public static Idrak.Abstraction.Devices.ISharingPolicy? Default(string name)
+  public static Idrak.Abstraction.Devices.ISharingPolicy? Find(string name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string NameFor(Idrak.Abstraction.Device device)
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Devices.ISharingPolicy policy)
+  public static void Use(string? name, Idrak.Abstraction.Device? device = null)
+
 public abstract class Idrak.Abstraction.Devices.Storage
   protected Storage(Idrak.Abstraction.Devices.Backend backend, int length)
   public Idrak.Abstraction.Devices.Backend Backend { get; }
@@ -4871,6 +5005,7 @@ public abstract class Idrak.Abstraction.Devices.Storage
   public System.Action<Idrak.Abstraction.Devices.Storage>? Recompute { get; }
   public System.Action? Released { get; }
   public bool Alive { get; }
+  public bool Away { get; }
   public bool Evicted { get; }
   public bool KeepOnHost { get; set; }
   public bool Streamed { get; }
@@ -4965,6 +5100,7 @@ public sealed class Idrak.Abstraction.Diagnostics.ChannelTelemetry : Idrak.Abstr
   public void OnCollective(in Idrak.Abstraction.Diagnostics.CollectiveCompleted e)
   public void OnDeviceFailed(in Idrak.Abstraction.Diagnostics.DeviceFailed e)
   public void OnDeviceListed(in Idrak.Abstraction.Diagnostics.DeviceListed e)
+  public void OnDeviceShare(in Idrak.Abstraction.Diagnostics.DeviceShareEvent e)
   public void OnElementTypeChosen(in Idrak.Abstraction.Diagnostics.ElementTypeChosen e)
   public void OnElementsConverted(in Idrak.Abstraction.Diagnostics.ElementsConverted e)
   public void OnEngine(in Idrak.Abstraction.Diagnostics.EngineEvent e)
@@ -5018,6 +5154,7 @@ public sealed class Idrak.Abstraction.Diagnostics.ConsoleLogger : Idrak.Abstract
   public void OnCollective(in Idrak.Abstraction.Diagnostics.CollectiveCompleted e)
   public void OnDeviceFailed(in Idrak.Abstraction.Diagnostics.DeviceFailed e)
   public void OnDeviceListed(in Idrak.Abstraction.Diagnostics.DeviceListed e)
+  public void OnDeviceShare(in Idrak.Abstraction.Diagnostics.DeviceShareEvent e)
   public void OnElementTypeChosen(in Idrak.Abstraction.Diagnostics.ElementTypeChosen e)
   public void OnElementsConverted(in Idrak.Abstraction.Diagnostics.ElementsConverted e)
   public void OnEngine(in Idrak.Abstraction.Diagnostics.EngineEvent e)
@@ -5063,6 +5200,27 @@ public readonly record struct Idrak.Abstraction.Diagnostics.DeviceListed : Syste
   public bool Cold { get; init; }
   public string Device { get; init; }
   public string? Error { get; init; }
+
+public enum Idrak.Abstraction.Diagnostics.DeviceShareAction : int
+  GaveBack = 1
+  Joined = 0
+  Left = 6
+  LeftDevice = 5
+  Paused = 4
+  TookBack = 2
+  Waited = 3
+
+public readonly record struct Idrak.Abstraction.Diagnostics.DeviceShareEvent : System.IEquatable<Idrak.Abstraction.Diagnostics.DeviceShareEvent>
+  public DeviceShareEvent(string Device, string Model, Idrak.Abstraction.Diagnostics.DeviceShareAction Action, long Bytes, System.TimeSpan Duration, string? Other, long DeviceBytes, long AwayBytes)
+  public Idrak.Abstraction.Diagnostics.DeviceShareAction Action { get; init; }
+  public System.TimeSpan Duration { get; init; }
+  public long AwayBytes { get; init; }
+  public long Bytes { get; init; }
+  public long DeviceBytes { get; init; }
+  public string Describe()
+  public string Device { get; init; }
+  public string Model { get; init; }
+  public string? Other { get; init; }
 
 public readonly record struct Idrak.Abstraction.Diagnostics.ElementTypeChosen : System.IEquatable<Idrak.Abstraction.Diagnostics.ElementTypeChosen>
   public ElementTypeChosen(string Device, string ElementType, string How, string Native = "", string Role = "element type")
@@ -5191,6 +5349,7 @@ public interface Idrak.Abstraction.Diagnostics.ITelemetryHook
   public (default) void OnCollective(in Idrak.Abstraction.Diagnostics.CollectiveCompleted e)
   public (default) void OnDeviceFailed(in Idrak.Abstraction.Diagnostics.DeviceFailed e)
   public (default) void OnDeviceListed(in Idrak.Abstraction.Diagnostics.DeviceListed e)
+  public (default) void OnDeviceShare(in Idrak.Abstraction.Diagnostics.DeviceShareEvent e)
   public (default) void OnElementTypeChosen(in Idrak.Abstraction.Diagnostics.ElementTypeChosen e)
   public (default) void OnElementsConverted(in Idrak.Abstraction.Diagnostics.ElementsConverted e)
   public (default) void OnEngine(in Idrak.Abstraction.Diagnostics.EngineEvent e)
@@ -5269,6 +5428,7 @@ public sealed class Idrak.Abstraction.Diagnostics.JsonLinesLogger : Idrak.Abstra
   public void OnCollective(in Idrak.Abstraction.Diagnostics.CollectiveCompleted e)
   public void OnDeviceFailed(in Idrak.Abstraction.Diagnostics.DeviceFailed e)
   public void OnDeviceListed(in Idrak.Abstraction.Diagnostics.DeviceListed e)
+  public void OnDeviceShare(in Idrak.Abstraction.Diagnostics.DeviceShareEvent e)
   public void OnElementTypeChosen(in Idrak.Abstraction.Diagnostics.ElementTypeChosen e)
   public void OnElementsConverted(in Idrak.Abstraction.Diagnostics.ElementsConverted e)
   public void OnEngine(in Idrak.Abstraction.Diagnostics.EngineEvent e)
@@ -5676,6 +5836,7 @@ public static class Idrak.Abstraction.Diagnostics.Telemetry
   public static void Collective(in Idrak.Abstraction.Diagnostics.CollectiveCompleted e)
   public static void DeviceFailed(in Idrak.Abstraction.Diagnostics.DeviceFailed e)
   public static void DeviceListed(in Idrak.Abstraction.Diagnostics.DeviceListed e)
+  public static void DeviceShare(in Idrak.Abstraction.Diagnostics.DeviceShareEvent e)
   public static void Engine(in Idrak.Abstraction.Diagnostics.EngineEvent e)
   public static void EpochCompleted(in Idrak.Abstraction.Diagnostics.EpochCompleted e)
   public static void Fault(in Idrak.Abstraction.Diagnostics.FaultInjected e)
@@ -5709,7 +5870,7 @@ public static class Idrak.Abstraction.Diagnostics.TelemetryJson
   public static void Write(System.Text.Json.Utf8JsonWriter w, Idrak.Abstraction.Diagnostics.TelemetryRecord record)
 
 [Flags] public enum Idrak.Abstraction.Diagnostics.TelemetryLevel : int
-  All = 16383
+  All = 32767
   Batches = 2
   Devices = 256
   Engine = 128
@@ -5721,6 +5882,7 @@ public static class Idrak.Abstraction.Diagnostics.TelemetryJson
   None = 0
   Operations = 16
   Overrides = 512
+  Sharing = 16384
   Stages = 4096
   Suggestions = 1024
   Tools = 64
@@ -6453,7 +6615,7 @@ public sealed record Idrak.Abstraction.Generation.DecoderSpec : System.IEquatabl
   public static bool IsDescription(System.Text.Json.Nodes.JsonObject json)
   public void Describe(Idrak.Abstraction.Module model)
 
-public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDisposable
+public sealed class Idrak.Abstraction.Generation.DecodingContext : Idrak.Abstraction.Devices.IHeldMemory, System.IDisposable
   public (Idrak.Abstraction.Tensor, Idrak.Abstraction.Tensor)? MemoryOf(object owner)
   public DecodingContext(Idrak.Abstraction.Device device, int batch, int capacity, Idrak.Abstraction.Generation.IKeyValueLayout layout)
   public DecodingContext(Idrak.Abstraction.Device device, int batch, int capacity, Idrak.Abstraction.Generation.KeyValueFormat format = (Idrak.Abstraction.Generation.KeyValueFormat)0)
@@ -7523,7 +7685,7 @@ public readonly record struct Idrak.Abstraction.Generation.KeyValuePageStats : S
   public long Bytes { get; init; }
   public long SavedBytes { get; init; }
 
-public sealed class Idrak.Abstraction.Generation.KeyValuePages : System.IDisposable
+public sealed class Idrak.Abstraction.Generation.KeyValuePages : Idrak.Abstraction.Devices.IHeldMemory, System.IDisposable
   public Idrak.Abstraction.Device Device { get; }
   public Idrak.Abstraction.Generation.DecodingContext Open(int capacity, System.Collections.Generic.IReadOnlyList<int> ids, int limit)
   public Idrak.Abstraction.Generation.IKeyValueLayout Layout { get; }
@@ -9753,6 +9915,8 @@ public sealed record Idrak.Abstraction.Reinforcement.UpdateStats : System.IEquat
 
 public sealed class Idrak.Abstraction.ResourceLimitExceededException : System.Exception
   public ResourceLimitExceededException(string message)
+  public ResourceLimitExceededException(string message, System.Exception? innerException)
+  public long RequestedBytes { get; init; }
 
 public interface Idrak.Abstraction.Retrieval.IEmbedder
   public System.Threading.Tasks.ValueTask<float[][]> EmbedAsync(System.Collections.Generic.IReadOnlyList<string> texts, System.Threading.CancellationToken cancellationToken = default)

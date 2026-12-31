@@ -267,6 +267,22 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         lock (_gate)
         {
             var pipeline = PipelineOf(kernel);
+            foreach (var storage in storages)                                  // values that wait in system memory return before the command's blocks are listed
+            {
+                if (storage.Evicted)
+                {
+                    BlockOf(storage);
+                }
+            }
+
+            foreach (var storage in reads)
+            {
+                if (storage is { Evicted: true })
+                {
+                    BlockOf(storage);
+                }
+            }
+
             var blocks = _commandBlocks.AsSpan(0, bindings + (counts is null ? 0 : 1));
             if (counts is not null)
             {

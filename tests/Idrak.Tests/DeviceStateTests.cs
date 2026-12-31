@@ -89,6 +89,26 @@ internal abstract partial class DesktopTests : Tests
             var values = new float[4];
             cuda.Download(y, values);
             Check(values.All(v => v == 2.5f), $"the next launch runs with its own settings: [{string.Join(", ", values)}]");
+
+            // A product whose workspace the device refuses is never launched: its shared memory is not left either (a step that
+            // is run again after room was made began with another kernel's).
+            var before = ComputeResources.DeviceMemoryLimit(device);
+            bool full = false;
+            try
+            {
+                ComputeResources.SetDeviceMemoryLimit(device, 1);
+                cuda.LaunchTensorSharing(IntPtr.Zero, 64, 64, 128, 2, 2, 4096, []);
+            }
+            catch (ResourceLimitExceededException)
+            {
+                full = true;
+            }
+            finally
+            {
+                ComputeResources.SetDeviceMemoryLimit(device, before == ComputeResources.GpuMemoryLimit ? null : before);
+            }
+
+            Check(full && CudaBackend.PendingLaunchSettings == (0u, false), $"a product refused its workspace leaves nothing: refused {full}, {CudaBackend.PendingLaunchSettings}");
         }
         finally
         {

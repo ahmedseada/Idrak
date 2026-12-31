@@ -35,12 +35,22 @@ public abstract class Module : ITensorOwner
     /// </summary>
     public bool StreamsWeights { get; protected set; } = TensorOffloading.Streaming;
 
+    // The loaded model it belongs to and its part of the device (ModelShare.Add), or null.
+    internal ModelShare? Share;
+
     /// <summary>
     /// Computes the module's output for a batch of inputs, recording gradients when autograd is on.
-    /// Publishes a <see cref="LayerForward"/> event when <see cref="TelemetryLevel.Layers"/> is enabled.
+    /// Publishes a <see cref="LayerForward"/> event when <see cref="TelemetryLevel.Layers"/> is enabled. A module of a loaded
+    /// model sharing its device runs once its memory is there (<see cref="ModelShare"/>).
     /// </summary>
     public Tensor Forward(Tensor input)
     {
+        // One field read for a module of no loaded model, one thread-static more within a request of its model.
+        if (Share is { } share && !share.IsEntered)
+        {
+            return ForwardIn(share, input);
+        }
+
         // A model that streams its weights does so for its own passes only (one field read for every other).
         using var streaming = StreamsWeights ? TensorOffloading.Stream() : default;
 
@@ -181,14 +191,36 @@ public abstract class Module : ITensorOwner
         }
 
         // A deferred tensor is read from its source here, or stays unread on the device inside
-        // DeferredTensors.StayDeferred.
-        var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device)
+        // DeferredTensors.StayDeferred; one a loaded model gave back is read from system memory, where it waits.
+        var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device) ?? MovedAway(tensor, device)
             ?? (tensor.IsFloat32 ? Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad) : MovedWords(tensor, device));
         if (kept is null || !kept.Keep(tensor, moved))
         {
             tensor.Dispose();
         }
 
+        return moved;
+    }
+
+    // A pass of its own on a shared device (apart: the closure is made only here, not at every layer's call).
+    private Tensor ForwardIn(ModelShare share, Tensor input) => share.Run(() => Forward(input), trains: IsTraining);
+
+    // A tensor whose values wait in system memory (ModelShare), made on `device` from them; null when it is not one.
+    private static Tensor? MovedAway(Tensor tensor, Device device)
+    {
+        if (!tensor.Held.Away)
+        {
+            return null;
+        }
+
+        var moved = Tensor.Empty(tensor.Shape, device, tensor.ElementType, track: false);
+        if (!HostCopy.TryCopy(tensor, moved))
+        {
+            moved.Dispose();
+            return null;
+        }
+
+        moved.RequiresGrad = tensor.RequiresGrad;
         return moved;
     }
 
@@ -256,6 +288,7 @@ public abstract class Module : ITensorOwner
     public Module To(Device device)
     {
         MoveTo(device);
+        Share?.Changed();                                                     // a loaded model's: what it holds on its device is counted again
         return this;
     }
 
@@ -287,6 +320,7 @@ public abstract class Module : ITensorOwner
             tensor.Dispose();
         }
 
+        Share?.PartDisposed(this);                                            // the last network of a loaded model: it leaves its device
         GC.SuppressFinalize(this);
     }
 }

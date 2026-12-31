@@ -138,7 +138,7 @@ internal sealed class ServerPsCommand : Command
             (bool)m["loaded"]! ? ((int)m["running"]! > 0 ? "running" : "loaded") : "not loaded",
             (string?)m["device"] ?? "",
             m["parameters"] is { } p ? Count((long)p) : "-",
-            (long)m["memory_bytes"]! > 0 ? Units.Bytes((long)m["memory_bytes"]!) : "-",
+            Memory(m),
             m["context_length"]?.ToString() ?? "-",
             (bool)m["loaded"]! ? When((string?)m["expires_at"], future: true) ?? "never" : "-",
             When((string?)m["last_used"], future: false) ?? "never",
@@ -146,12 +146,19 @@ internal sealed class ServerPsCommand : Command
         ]));
         foreach (var d in answer["devices"]?.AsArray() ?? [])
         {
-            context.Write($"{d!["device"]}: {Units.Bytes((long)d["memory_in_use"]!)} in use" + (d["memory_limit"] is { } limit ? $" of {Units.Bytes((long)limit)}" : ""));
+            context.Write($"{d!["device"]}: {Units.Bytes((long)d["memory_in_use"]!)} in use" + (d["memory_limit"] is { } limit ? $" of {Units.Bytes((long)limit)}" : "")
+                + (models.Count > 1 && d["sharing"] is { } sharing ? $", shared by {sharing}" : ""));
         }
 
         return ExitCodes.Ok;
     }
 
+    // Its bytes on the device, and those waiting in system memory while another model has the room.
+    private static string Memory(JsonNode m)
+    {
+        long here = (long)m["memory_bytes"]!, away = (long?)m["share"]?["away_bytes"] ?? 0;
+        return here <= 0 && away <= 0 ? "-" : Units.Bytes(here) + (away > 0 ? $" + {Units.Bytes(away)} away" : "");
+    }
 
     private static string Count(long n) => n >= 1_000_000_000 ? string.Create(CultureInfo.InvariantCulture, $"{n / 1e9:0.#}B")
         : n >= 1_000_000 ? string.Create(CultureInfo.InvariantCulture, $"{n / 1e6:0.#}M")

@@ -285,6 +285,13 @@ public sealed record PretrainedOptions
     public string? WeightPlacement { get; init; }
 
     /// <summary>
+    /// How the model shares its device with the other models loaded there (<see cref="ModelShare"/>): its name, its priority, what
+    /// it may keep. Null takes <see cref="ShareOptions.Default"/> (IDRAK_MODEL_SHARE; an equal among equals). A model alone on
+    /// its device is not affected.
+    /// </summary>
+    public ShareOptions? Share { get; init; }
+
+    /// <summary>
     /// The decoder layers on the device for a split (<see cref="WeightPlacement"/> split or auto): a count, or null for
     /// <see cref="WeightPlacements.DefaultDeviceLayers"/> (IDRAK_DEVICE_LAYERS; sized from the measured free memory when not set).
     /// </summary>
@@ -579,6 +586,13 @@ public sealed class PretrainedModel : IDisposable
     public Device Device { get; }
 
     /// <summary>
+    /// The model's part of its device beside the other models loaded there (<see cref="PretrainedOptions.Share"/>): what it
+    /// holds now (<see cref="ModelShare.State"/>), its priority, its requests. Null on the CPU and for a deferred load. It ends
+    /// with the model.
+    /// </summary>
+    public ModelShare? Share => ModelShare.Of(Network);
+
+    /// <summary>
     /// The vision part of a vision-language model as its family's registration read it (<see cref="VisionFamilies"/>: the
     /// encoder it builds, its prompt format and attention rule; read and checked but not built), or null for a text-only
     /// model. <see cref="Network"/> is the text decoder alone.
@@ -590,10 +604,28 @@ public sealed class PretrainedModel : IDisposable
     /// <see cref="CheckpointFormats"/> reads). Every weight is read from disk one tensor at a time and (with
     /// <see cref="PretrainedOptions.Int8"/>) quantized on the host, so the model is never held twice.
     /// </summary>
+    /// <remarks>
+    /// On a device other than the CPU the model shares it with every other model loaded there (<see cref="Share"/>): the load may
+    /// count on the room the others give, and takes it only while none of their steps runs.
+    /// </remarks>
     public static PretrainedModel Load(string folder, PretrainedOptions? options = null)
     {
-        long started = Stopwatch.GetTimestamp();
         options ??= new PretrainedOptions();
+        var share = options.Deferred ? null : ModelShare.Join(ModelShare.NameOf(folder), options.Device ?? Idrak.Abstraction.Device.Default, options.Share);
+        try
+        {
+            return LoadShared(folder, options, share);
+        }
+        catch
+        {
+            share?.Dispose();
+            throw;
+        }
+    }
+
+    private static PretrainedModel LoadShared(string folder, PretrainedOptions options, ModelShare? share)
+    {
+        long started = Stopwatch.GetTimestamp();
         if (options.Deferred && (options.Int8 || options.Int4 || options.MergeAdapter is not null))
         {
             throw new ArgumentException("A deferred load (PretrainedOptions.Deferred) reads each weight a block of rows at a time when its layer is placed: load without Int8, Int4 "
@@ -635,6 +667,7 @@ public sealed class PretrainedModel : IDisposable
 
         // The weight placement: on a device other than the CPU, where the layers go when the model may not fit.
         var placementTarget = options.Device ?? Idrak.Abstraction.Device.Default;
+        long? Room() => options.AutoWeightsBudget ?? (share is null ? placementTarget.Backend.AvailableMemory() : share.RoomToLoad());   // the others' room too, as they would give it
         string placementName = options.WeightPlacement ?? WeightPlacements.DefaultName;
         var placement = !options.Deferred && placementTarget.Type != DeviceType.Cpu ? WeightPlacements.Get(placementName) : null;
         bool mayLeaveDevice = placement is not null && !placement.Name.Equals(WeightPlacements.AllOnDevice, StringComparison.OrdinalIgnoreCase);
@@ -658,10 +691,24 @@ public sealed class PretrainedModel : IDisposable
             IReadOnlyList<string> formats = options.AutoWeightsFormats ?? AutoWeights.EnvironmentFormats
                 ?? (sixteenBits || reader.Names.Select(reader.FormatOf).OfType<WeightFormat>().GroupBy(f => f).MaxBy(g => g.Count())?.Key == WeightFormat.BFloat16
                     ? [.. AutoWeights.Formats.Where(f => f != "float32")] : AutoWeights.Formats);
-            weightsChoice = AutoWeights.Choose(spec, context, options.AutoWeightsBudget ?? target.Backend.AvailableMemory(), ComputeResources.OffloadToHostMemory || mayLeaveDevice,
-                options.AutoWeightsHeadroom, formats, $"{name} on {target}",
-                options.AutoWeightsFormats is null && AutoWeights.EnvironmentFormats is null && kept?.KeepsMost(spec, target) == true
-                    ? AutoWeights.WeightBytes(spec, "float32", kept, target) : null);
+            long? stored = options.AutoWeightsFormats is null && AutoWeights.EnvironmentFormats is null && kept?.KeepsMost(spec, target) == true
+                ? AutoWeights.WeightBytes(spec, "float32", kept, target) : null;
+            WeightsChoice Fitting(long? room) => AutoWeights.Choose(spec, context, room, ComputeResources.OffloadToHostMemory || mayLeaveDevice,
+                options.AutoWeightsHeadroom, formats, $"{name} on {target}", stored);
+            long? within = Room();
+            try
+            {
+                weightsChoice = Fitting(within);
+            }
+            catch (InsufficientMemoryException) when (options.AutoWeightsBudget is null && placement is not null && !mayLeaveDevice
+                && placementTarget.Backend.GetMemoryUsage().Limit is not null && placementTarget.Backend.FreeMemory() is { } physical && physical > within)
+            {
+                // Every layer on the device was asked for, and only the user's limit is in the way of a run with the whole
+                // context: shorter ones may fit, and the limit still refuses what goes beyond it.
+                weightsChoice = Fitting(physical);
+                notes.Add($"the memory limit of {placementTarget} leaves {AutoWeights.Gigabytes(within ?? 0)}: a run of {context} tokens may be refused memory; a shorter context, or placement auto or split, needs less there.");
+            }
+
             options = weightsChoice.Format == AutoWeights.AsStored ? options : options.WithWeights(weightsChoice.Format, "the weights chosen");
             notes.Add($"weights {weightsChoice}.");
         }
@@ -681,7 +728,7 @@ public sealed class PretrainedModel : IDisposable
         ExpertPlacementRequest? expertRequest = null;
         if (spec.Experts > 0 && !options.Deferred && architecture is not INetworkBuildingArchitecture)
         {
-            expertRequest = AutoWeights.ExpertRequest(spec, loadFormat, loadContext, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
+            expertRequest = AutoWeights.ExpertRequest(spec, loadFormat, loadContext, placementTarget, Room(),
                 options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom, counted);
             expertPlan = ExpertPlacements.Get(options.ExpertPlacement ?? ExpertPlacements.DefaultName).Place(expertRequest);
             expertPlan = expertPlan with { HostCopies = expertPlan.HostCopies ?? options.ExpertHostCopies ?? ExpertPlacements.DefaultHostCopies };
@@ -702,7 +749,7 @@ public sealed class PretrainedModel : IDisposable
         {
             string placedFormat = loadFormat;
             int context = loadContext;
-            var request = AutoWeights.PlacementRequest(spec, placedFormat, context, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
+            var request = AutoWeights.PlacementRequest(spec, placedFormat, context, placementTarget, Room(),
                 options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, counted);
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
@@ -759,12 +806,12 @@ public sealed class PretrainedModel : IDisposable
             WeightMapping = weightMapping, RowTables = rowTables, PlacedOn = options.Deferred ? placementTarget : null };
         long building = Stopwatch.GetTimestamp();
         var fileTime = reader.ReadTime;
-        Sequential network;
-        using ((buildDevice ?? Idrak.Abstraction.Device.Default).Backend.LongLivedAllocations())
-        using (options.Deferred ? DeferredTensors.Build() : null)
+        Sequential Built()
         {
             // The weights live as long as the model: the device may place them together (Backend.LongLivedAllocations).
-            network = architecture is INetworkBuildingArchitecture ownNetwork
+            using var together = (buildDevice ?? Idrak.Abstraction.Device.Default).Backend.LongLivedAllocations();
+            using var deferred = options.Deferred ? DeferredTensors.Build() : null;
+            return architecture is INetworkBuildingArchitecture ownNetwork
                 ? ownNetwork.Build(new PretrainedBuildContext(config, spec, weights, reader, buildOptions, notes)) switch
                 {
                     null => throw new InvalidOperationException($"The architecture '{name}' built no network."),
@@ -772,6 +819,27 @@ public sealed class PretrainedModel : IDisposable
                     var layers => new Sequential(layers) { Name = "decoder" },
                 }
                 : spec.Build(buildWeights, buildOptions);
+        }
+
+        Sequential network;
+        if (share is null)
+        {
+            network = Built();
+        }
+        else
+        {
+            // Room for the weights the plan puts on the device, from the models there that run no step; its own from then on.
+            long expected = plan is null || placedRequest is null || plan.Stream ? 0 : placedRequest.FixedBytes + plan.DeviceLayers * placedRequest.LayerBytes;
+            network = share.Load(expected, () =>
+            {
+                var made = Built();
+                share.Add(made);
+                return made;
+            });
+            if (network.Select(m => m is DecoderLayer block ? block.Layers : (m as LazyLayer)?.Layers).FirstOrDefault(l => l is not null) is { } layers)
+            {
+                share.Shrink = layers.GiveUp;
+            }
         }
 
         long buildEnded = Stopwatch.GetTimestamp();
@@ -1281,17 +1349,20 @@ public sealed class PretrainedModel : IDisposable
         }
 
         using var streaming = TensorOffloading.StreamFor(Network);              // the encoder of a model that streams streams too
-        IVisionEncoder encoder;
-        using (options.Device!.Backend.LongLivedAllocations())                  // the encoder's weights live as long as it
+        IVisionEncoder Made()
         {
-            encoder = vision.CreateEncoder(options);
+            using var together = options.Device!.Backend.LongLivedAllocations();   // the encoder's weights live as long as it
+            return vision.CreateEncoder(options);
         }
+
+        var share = options.Device == Device ? Share : null;                    // the encoder is part of the model on its device
+        var encoder = share is null ? Made() : share.Load(0, Made);
 
         try
         {
             if (_vision.Count == 0)
             {
-                return Packed(encoder);
+                return Shared(Packed(encoder));
             }
 
             var tuning = vision as IVisionTuningPart
@@ -1307,12 +1378,22 @@ public sealed class PretrainedModel : IDisposable
                 ImportVision(tuning, encoder);
             }
 
-            return Packed(encoder);
+            return Shared(Packed(encoder));
         }
         catch
         {
             encoder.Dispose();
             throw;
+        }
+
+        IVisionEncoder Shared(IVisionEncoder made)
+        {
+            if (share is not null && made as Module is { } network)
+            {
+                share.Add(network);
+            }
+
+            return made;
         }
 
         // Its projections in the type named for them, once every value is in place.

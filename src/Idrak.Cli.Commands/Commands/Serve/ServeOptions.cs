@@ -9,6 +9,7 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Devices;
 using Idrak.Cli.Shared;
 using Idrak.Datasets;
 using Idrak.Generation;
@@ -152,7 +153,13 @@ internal static class ServeOptions
 
     /// <summary>The options of serve and ui (besides the model options).</summary>
     public static readonly string[] ValueOptions = ["--host", "--port", "--api-key", "--cors", "--control-origins", "--max-concurrency", "--keep-alive", "--log-requests",
-        "--max-request-mb", "--max-images", MaxDocumentsOption, DocumentInputs.SettingOption, ModelChoices.VisionOption, ModelChoices.ImageTransformOption, Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption];
+        "--max-request-mb", "--max-images", MaxDocumentsOption, DocumentInputs.SettingOption, ModelChoices.VisionOption, ModelChoices.ImageTransformOption, Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption, SharingOption, ShareOption];
+
+    /// <summary>The option naming the policy the served models share the device by (<see cref="SharingPolicies"/>), over IDRAK_DEVICE_SHARING.</summary>
+    public const string SharingOption = "--sharing";
+
+    /// <summary>The option giving a served model's part of the device (<see cref="ShareOptions"/>; repeatable): NAME:OPTIONS, or OPTIONS for every model.</summary>
+    public const string ShareOption = "--share";
 
     /// <summary>The flags of serve and ui.</summary>
     public static readonly string[] Flags = ["--metrics", "--log-content", "--grayscale", "--allow-image-urls", "--allow-private-image-urls", "--refuse-proxied-image-urls", "--require-key", "--any-content-type"];
@@ -314,7 +321,65 @@ internal static class ServeOptions
                 + $"--api-key KEY or {ApiKeyVariable} (or add one with 'idrak server keys add'), or listen on 127.0.0.1.");
         }
 
+        UseSharing(context);
         return settings;
+    }
+
+    // --sharing POLICY: how the served models share this server's device from now on (a name nobody registered is refused at once).
+    private static void UseSharing(CommandContext context)
+    {
+        if (context.Option(SharingOption) is { } policy)
+        {
+            try
+            {
+                SharingPolicies.Use(policy.Trim(), context.Device);
+            }
+            catch (NotSupportedException e)
+            {
+                throw new UsageException($"{SharingOption}: {e.Message}");
+            }
+        }
+    }
+
+    // IDRAK_MODEL_SHARE's options.
+    private static ShareOptions Shares()
+    {
+        try
+        {
+            return ShareOptions.Default;
+        }
+        catch (ArgumentException e)
+        {
+            throw new UsageException(e.Message);
+        }
+    }
+
+    // --share [NAME:]OPTIONS for the model served as `name`: the one that names it, else the one for every model, else null.
+    private static ShareOptions? ShareOf(CommandContext context, string name)
+    {
+        ShareOptions? all = null, own = null;
+        foreach (string text in context.Options(ShareOption))
+        {
+            int colon = text.LastIndexOf(':');
+            try
+            {
+                var options = ShareOptions.Parse(text[(colon + 1)..], ShareOption);
+                if (colon < 0)
+                {
+                    all = options;
+                }
+                else if (text[..colon] == name)
+                {
+                    own = options;
+                }
+            }
+            catch (ArgumentException e)
+            {
+                throw new UsageException(e.Message);
+            }
+        }
+
+        return own ?? all;
     }
 
     /// <summary>
@@ -410,6 +475,7 @@ internal static class ServeOptions
             }
 
             var choice = ModelChoices.Choose(context, source);
+            choice = choice with { Share = (ShareOf(context, name) ?? choice.Share ?? Shares()) with { Name = name } };   // listed under the name it is served as
             if (choice.Kv is { } kv)
             {
                 _ = KeyValueLayouts.Get(kv);                    // an unknown format fails now, not on the first request
@@ -443,6 +509,14 @@ internal static class ServeOptions
             }
 
             models.Add(new ServedModel(name, source, choice, path, folder, template, config) { EncoderDecoder = encoderDecoder });
+        }
+
+        foreach (string text in context.Options(ShareOption))
+        {
+            if (text.LastIndexOf(':') is >= 0 and var colon && models.All(m => m.Name != text[..colon]))
+            {
+                throw new UsageException($"{ShareOption} {text}: no model is served as '{text[..colon]}' ({string.Join(", ", models.Select(m => m.Name))}).");
+            }
         }
 
         foreach (string option in new[] { Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption })

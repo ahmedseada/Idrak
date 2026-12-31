@@ -205,6 +205,15 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
     {
         ArgumentOutOfRangeException.ThrowIfNegative(layers);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(layers, _modules.Count);
+        if (ModelShare.Of(this) is { } share)
+        {
+            share.Hold(context);                                            // the context's caches move with the model's weights
+            if (!share.IsEntered && !context.InStep)
+            {
+                return ForwardIn(share, input, context, layers, before);
+            }
+        }
+
         int steps = input.Shape[1];
         using var streaming = TensorOffloading.StreamFor(this);
         using var precision = MixedPrecision.Prefer(Precision);            // the run's element type, unless the caller chose
@@ -234,6 +243,10 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
         step.Complete();
         return x;
     }
+
+    // The pass as a run of its own on a shared device (apart: the closure is made only here, not at every step's call).
+    private Tensor ForwardIn(ModelShare share, Tensor input, DecodingContext context, int layers, Func<int, Tensor, Tensor>? before) =>
+        share.Run(() => ForwardCached(input, context, layers, before), trains: IsTraining);
 
     /// <inheritdoc />
     public IEnumerator<Module> GetEnumerator() => _modules.GetEnumerator();

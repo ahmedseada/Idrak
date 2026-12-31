@@ -9,6 +9,7 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Devices;
 using Idrak.AspNetCore;
 using Idrak.Cli.Shared;
 using Idrak.Datasets;
@@ -394,7 +395,7 @@ internal sealed class ServeHost
         var device = _context.Device;
         long before = ComputeResources.GetMemoryUsage(device).InUse;
         var watch = Stopwatch.StartNew();
-        var loaded = PretrainedSeq2SeqModel.Load(model.Folder, new PretrainedEncoderOptions { Device = device });
+        var loaded = PretrainedSeq2SeqModel.Load(model.Folder, new PretrainedEncoderOptions { Device = device, Share = model.Choice.Share });
         Seq2SeqGenerator generator;
         try
         {
@@ -956,6 +957,21 @@ internal sealed class ServeHost
 
     // ------------------------------------------------------------------ control endpoints
 
+    // The served model's part of the device now, or null (not loaded, on the CPU).
+    private ModelShareState? ShareOf(string name) => DeviceShares.On(_context.Device).FirstOrDefault(s => s.Name == name);
+
+    private static JsonObject? Share(ModelShareState? share) => share is null ? null : new JsonObject
+    {
+        ["activity"] = share.Activity.ToString().ToLowerInvariant(),
+        ["priority"] = share.Priority,
+        ["away_bytes"] = share.AwayBytes,
+        ["host_bytes"] = share.HostBytes,
+        ["expected_bytes"] = share.ExpectedBytes,
+        ["given_bytes"] = share.GivenBytes,
+        ["taken_bytes"] = share.TakenBytes,
+        ["waited_seconds"] = Math.Round(share.Waited.TotalSeconds, 3),
+    };
+
     private JsonObject Processes(InferenceEngine engine)
     {
         var models = new JsonArray();
@@ -963,6 +979,7 @@ internal sealed class ServeHost
         {
             var status = engine.Models.First(s => s.Name == model.Name);
             var description = status.Loaded ? Describe(engine, model.Name) : null;
+            var share = status.Loaded ? ShareOf(model.Name) : null;
             models.Add(new JsonObject
             {
                 ["name"] = model.Name,
@@ -971,7 +988,8 @@ internal sealed class ServeHost
                 ["loaded"] = status.Loaded,
                 ["device"] = description?.Device.ToString() ?? _context.Device.ToString(),
                 ["parameters"] = description?.Parameters,
-                ["memory_bytes"] = status.Loaded ? _memory.GetValueOrDefault(model.Name) : 0,
+                ["memory_bytes"] = share?.DeviceBytes ?? (status.Loaded ? _memory.GetValueOrDefault(model.Name) : 0),
+                ["share"] = Share(share),
                 ["context_length"] = description?.ContextLength,
                 ["running"] = status.Running,
                 ["queued"] = status.Queued,
@@ -985,7 +1003,7 @@ internal sealed class ServeHost
         foreach (var device in new[] { _context.Device })
         {
             var memory = ComputeResources.GetMemoryUsage(device);
-            devices.Add(new JsonObject { ["device"] = device.ToString(), ["memory_in_use"] = memory.InUse, ["memory_limit"] = memory.Limit });
+            devices.Add(new JsonObject { ["device"] = device.ToString(), ["memory_in_use"] = memory.InUse, ["memory_limit"] = memory.Limit, ["sharing"] = SharingPolicies.NameFor(device) });
         }
 
         return new JsonObject { ["models"] = models, ["devices"] = devices, ["keep_alive"] = Settings.KeepAliveText };
@@ -1056,6 +1074,8 @@ internal sealed class ServeHost
         Family("idrak_model_loaded", "gauge", "1 when the model is loaded.", rows.Select(r => (r.Name, r.Status.Loaded ? 1.0 : 0.0)));
         Family("idrak_model_memory_bytes", "gauge", "Device memory the model took when it loaded.",
             rows.Select(r => (r.Name, r.Status.Loaded ? (double)_memory.GetValueOrDefault(r.Model.Name) : 0)));
+        Family("idrak_model_memory_away_bytes", "gauge", "Memory the model gave to others on the device, its values in system memory until its next request.",
+            rows.Select(r => (r.Name, r.Status.Loaded ? (double)(ShareOf(r.Model.Name)?.AwayBytes ?? 0) : 0)));
         var memory = ComputeResources.GetMemoryUsage(_context.Device);
         string device = Label("device", _context.Device.ToString());
         Family("idrak_device_memory_in_use_bytes", "gauge", "Memory in use on the serving device.", [(device, memory.InUse)]);

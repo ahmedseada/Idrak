@@ -114,7 +114,7 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
             throw new ArgumentException($"GCN kernel '{kernel.Name}': storage argument {i} ({kernel.ParameterNames[i]}) is not on {Name}.", "arguments");
         }
 
-        if (storage.Pointer == 0)
+        if (storage.Pointer == 0 && !BringBack(storage))
         {
             throw new InvalidOperationException($"GCN kernel '{kernel.Name}': storage argument {i} ({kernel.ParameterNames[i]}) was evicted (its memory was given back); restore it first.");
         }

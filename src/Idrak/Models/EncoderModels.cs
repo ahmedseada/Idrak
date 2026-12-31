@@ -333,6 +333,12 @@ public sealed record PretrainedEncoderOptions
 
     /// <summary>The pooler (a name in <see cref="SequencePoolers"/>) instead of the family's (encoders only).</summary>
     public string? Pooler { get; init; }
+
+    /// <summary>
+    /// How the model shares its device with the other models loaded there (<see cref="ModelShare"/>); null takes
+    /// <see cref="ShareOptions.Default"/> (IDRAK_MODEL_SHARE).
+    /// </summary>
+    public ShareOptions? Share { get; init; }
 }
 
 // What both loaders read first: the folder prepared by its checkpoint format, its config.json and architecture name.
@@ -347,6 +353,35 @@ internal static class EncoderCheckpoints
         string name = architecture ?? (string?)config["architectures"]?[0]
             ?? throw new InvalidDataException("config.json names no architecture; pass the options' Architecture.");
         return (folder, config, name, format);
+    }
+
+    // Builds a model's networks as a part of `device` beside the models loaded there: room is made for the checkpoint's
+    // values first, in float32 as encoders are built.
+    public static T Shared<T>(string folder, ShareOptions? options, Device device, ITensorStore weights, Func<T> build, Func<T, IEnumerable<Module>> networks)
+    {
+        if (ModelShare.Join(ModelShare.NameOf(folder), device, options) is not { } share)
+        {
+            return build();
+        }
+
+        try
+        {
+            return share.Load(weights.Names.Sum(n => weights.ShapeOf(n).Aggregate((long)sizeof(float), (bytes, size) => bytes * size)), () =>
+            {
+                var made = build();
+                foreach (var network in networks(made))
+                {
+                    share.Add(network);
+                }
+
+                return made;
+            });
+        }
+        catch
+        {
+            share.Dispose();
+            throw;
+        }
     }
 }
 
@@ -408,17 +443,21 @@ public sealed class PretrainedEncoderModel : IDisposable
         IReadOnlyList<EncoderHead> heads;
         using (var reader = format.Open(prepared))
         {
-            var checkpoint = new PretrainedCheckpoint(name, config, reader, prepared, options.Device ?? Device.Default, notes);
-            encoder = family.Build(checkpoint) ?? throw new InvalidOperationException($"The encoder family '{name}' built no encoder.");
-            try
+            var device = options.Device ?? Device.Default;
+            var checkpoint = new PretrainedCheckpoint(name, config, reader, prepared, device, notes);
+            (encoder, heads) = EncoderCheckpoints.Shared(folder, options.Share, device, reader, () =>
             {
-                heads = family.Heads(checkpoint, encoder);
-            }
-            catch
-            {
-                encoder.Dispose();
-                throw;
-            }
+                var built = family.Build(checkpoint) ?? throw new InvalidOperationException($"The encoder family '{name}' built no encoder.");
+                try
+                {
+                    return (built, family.Heads(checkpoint, built));
+                }
+                catch
+                {
+                    built.Dispose();
+                    throw;
+                }
+            }, made => [made.built.Network, .. made.Item2]);
         }
 
         var byKind = new Dictionary<string, EncoderHead>(StringComparer.Ordinal);
@@ -430,6 +469,9 @@ public sealed class PretrainedEncoderModel : IDisposable
         var tokenizer = PretrainedTokenizers.TryLoad(prepared, options.Tokenizer);
         return new PretrainedEncoderModel(prepared, config, name, encoder, byKind, pooler, tokenizer, notes);
     }
+
+    /// <summary>The model's part of its device beside the other models loaded there (<see cref="PretrainedEncoderOptions.Share"/>); null on the CPU.</summary>
+    public ModelShare? Share => ModelShare.Of(Encoder.Network);
 
     /// <summary>The hidden states [batch, time, width] (see <see cref="ISequenceEncoder.Encode"/>).</summary>
     public Tensor Hidden(Tensor ids, IReadOnlyList<int>? lengths = null, Tensor? tokenTypes = null) => Encoder.Encode(ids, lengths, tokenTypes);
@@ -498,6 +540,9 @@ public sealed class PretrainedSeq2SeqModel : IDisposable
     /// <summary>Where it runs.</summary>
     public Device Device => Model.Device;
 
+    /// <summary>The model's part of its device beside the other models loaded there (<see cref="PretrainedEncoderOptions.Share"/>); null on the CPU.</summary>
+    public ModelShare? Share => ModelShare.Of(Model.Network);
+
     /// <summary>Reads the model in <paramref name="folder"/> with the family registered under its architecture name.</summary>
     /// <exception cref="NotSupportedException">No encoder-decoder family is registered under the architecture's name (the message says how to register one).</exception>
     public static PretrainedSeq2SeqModel Load(string folder, PretrainedEncoderOptions? options = null)
@@ -510,8 +555,10 @@ public sealed class PretrainedSeq2SeqModel : IDisposable
         ISeq2SeqModel model;
         using (var reader = format.Open(prepared))
         {
-            model = family.Build(new PretrainedCheckpoint(name, config, reader, prepared, options.Device ?? Device.Default, notes))
-                    ?? throw new InvalidOperationException($"The encoder-decoder family '{name}' built no model.");
+            var device = options.Device ?? Device.Default;
+            model = EncoderCheckpoints.Shared(folder, options.Share, device, reader, () =>
+                family.Build(new PretrainedCheckpoint(name, config, reader, prepared, device, notes))
+                    ?? throw new InvalidOperationException($"The encoder-decoder family '{name}' built no model."), made => [made.Network]);
         }
 
         var tokenizer = PretrainedTokenizers.TryLoad(prepared, options.Tokenizer);

@@ -69,7 +69,50 @@ public static class SpeechModels
         var notes = new List<string>(format.Notes(folder));
         using var tensors = format.Open(folder);
         var checkpoint = new SpeechCheckpoint(architecture, config, path, folder, tensors, options, notes);
-        return family.Read(checkpoint) ?? throw new InvalidOperationException($"Speech family '{architecture}' read {path} as nothing.");
+        ISpeechRecognizer Read() => family.Read(checkpoint) ?? throw new InvalidOperationException($"Speech family '{architecture}' read {path} as nothing.");
+        if (ModelShare.Join(ModelShare.NameOf(path), options.Device ?? Device.Default, options.Share) is not { } share)
+        {
+            return Read();
+        }
+
+        bool shared = false;
+        try
+        {
+            // Room for the values as the checkpoint stores them, or widened: the model is a part of the device beside the others from then on.
+            int each = options.Weights == EncoderWeights.Float32 ? sizeof(float) : sizeof(ushort);
+            return share.Load(tensors.Names.Sum(n => tensors.ShapeOf(n).Aggregate((long)(tensors.FormatOf(n) is WeightFormat.Float16 or WeightFormat.BFloat16 ? each : sizeof(float)),
+                (bytes, size) => bytes * size)), () =>
+            {
+                var recognizer = Read();
+                if (recognizer is ITrainableSpeechModel { Network: { } network })
+                {
+                    // Each part by itself: a recognizer disposes those, not always what lists them.
+                    foreach (var part in network.Children().DefaultIfEmpty(network))
+                    {
+                        share.Add(part);
+                    }
+
+                    share.Adopt(network);
+                    shared = true;
+                }
+
+                return recognizer;
+            });
+        }
+        finally
+        {
+            if (!shared)
+            {
+                share.Dispose();                                              // not read, or its layers are its own business
+            }
+        }
+    }
+
+    /// <summary>The part of its device a loaded speech model has beside the other models there (<see cref="SpeechModelOptions.Share"/>), or null.</summary>
+    public static ModelShare? ShareOf(ISpeechRecognizer recognizer)
+    {
+        ArgumentNullException.ThrowIfNull(recognizer);
+        return recognizer is ITrainableSpeechModel { Network: { } network } ? ModelShare.Of(network) : null;
     }
 
     /// <summary>

@@ -738,6 +738,7 @@ internal abstract partial class Tests
 
             Check(sizes.Count == 4 && sizes.Smallest(1025, 1280) == 0 && sizes.Smallest(1025, 1300) == 1300 && sizes.Smallest(1301, 4096) == 2048
                   && sizes.Smallest(4097, 5000) == 0 && sizes.Smallest(1, 1024) == 1024, "pool sizes: the smallest held size within a range, 0 when none");
+            Check(sizes.Largest == 4096, "pool sizes: the largest, the first to go back to the driver");
             Check(sizes.Remove(1300) && !sizes.Remove(1300) && sizes.Smallest(1025, 1300) == 0 && sizes.Count == 3, "pool sizes: a removed size is gone");
             long before = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < 1000; i++)
@@ -749,7 +750,7 @@ internal abstract partial class Tests
             long churn = GC.GetAllocatedBytesForCurrentThread() - before;
             Check(churn == 0, $"pool sizes: a size removed and added again 1000 times allocated {churn} bytes (a SortedSet allocates a node on every add)");
             sizes.Clear();
-            Check(sizes.Count == 0 && sizes.Smallest(1, int.MaxValue) == 0, "pool sizes: cleared");
+            Check(sizes.Count == 0 && sizes.Smallest(1, int.MaxValue) == 0 && sizes.Largest == 0, "pool sizes: cleared");
         }
     }
 

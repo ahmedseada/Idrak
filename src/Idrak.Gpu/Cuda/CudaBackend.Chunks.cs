@@ -127,7 +127,17 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
             }
         }
 
+        // Within the user's limit too: a chunk beyond it would hold room that cached blocks then make way for in vain.
         long chunkBytes = Math.Max(ChunkSize, (size + Page - 1) / Page * Page);
+        if (_memory.Excess(chunkBytes) is > 0 and var over)
+        {
+            FreeCached(over - ChunkHoles());
+            if (_memory.Excess(chunkBytes) > ChunkHoles())
+            {
+                return 0;
+            }
+        }
+
         if (cuMemGetInfo(out nuint free, out _) != 0 || (long)free - chunkBytes < MemoryReserve || cuMemAlloc(out ulong address, (nuint)chunkBytes) != 0)
         {
             return 0;
@@ -164,6 +174,22 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         return 0;
     }
 
+    // The free room inside chunks that hold other blocks: counted as cached, and not to be given to the driver. Blocks go into it
+    // first when memory is short (after other weights left it: a model's that made room), and it is no reason to empty the pool.
+    private long ChunkHoles()
+    {
+        lock (_pool)
+        {
+            long free = 0;
+            foreach (var chunk in _chunks)
+            {
+                free += chunk.FreeBytes;
+            }
+
+            return free;
+        }
+    }
+
     // The first free range of `chunk` that holds `size` bytes, taken from its start; 0 when none does. Under the pool lock.
     private ulong TakeFrom(Chunk chunk, long size)
     {
@@ -192,8 +218,12 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
 
     // Gives a cached block back to its chunk (merged with the free ranges beside it), and the chunk back to the driver
     // when nothing in it is taken; false when the block is not a chunk's. Under the pool lock, the work stream synchronized.
-    private bool ChunkRelease(ulong pointer)
+    private bool ChunkRelease(ulong pointer) => ChunkRelease(pointer, out _);
+
+    // The same, with the bytes the driver got back: the chunk's when it was the last block in it, else 0.
+    private bool ChunkRelease(ulong pointer, out long freed)
     {
+        freed = 0;
         if (_chunkBlocks.Count == 0 || !_chunkBlocks.Remove(pointer, out var block))
         {
             return false;
@@ -223,6 +253,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
             Check(cuMemFree(chunk.Address), nameof(cuMemFree));
             _chunks.Remove(chunk);
             _memory.Freed(chunk.Bytes);
+            freed = chunk.Bytes;
         }
 
         return true;

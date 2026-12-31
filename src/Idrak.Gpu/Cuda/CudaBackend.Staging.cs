@@ -47,6 +47,7 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
+        ulong target = P(destination) + ((ulong)destinationOffset * sizeof(float));      // first: values that return from system memory use the ring too
         lock (_staging)
         {
             if (_stagingHost == IntPtr.Zero)
@@ -66,7 +67,7 @@ internal sealed unsafe partial class CudaBackend
                 Buffer.MemoryCopy(p, staging, size, size);
             }
 
-            Check(cuMemcpyHtoDAsync(P(destination) + ((ulong)destinationOffset * sizeof(float)), staging, (nuint)size, _stream), nameof(cuMemcpyHtoDAsync));
+            Check(cuMemcpyHtoDAsync(target, staging, (nuint)size, _stream), nameof(cuMemcpyHtoDAsync));
             IntPtr done = _spareEvents.Count > 0 ? _spareEvents.Pop() : CreateEvent();
             Check(cuEventRecord(done, _stream), nameof(cuEventRecord));
             _staged.Enqueue((offset, size, done));

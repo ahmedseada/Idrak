@@ -643,8 +643,7 @@ internal sealed unsafe partial class CudaBackend
                     args = plain;
                 }
 
-                t_sharedBytes = shared;
-                LaunchTensor(function, columnTiles, (count + tile - 1) / tile, tile, splits, (uint)splits, args);
+                LaunchTensorSharing(function, columnTiles, (count + tile - 1) / tile, tile, splits, (uint)splits, shared, args);
             }
 
             Run(TensorSplits(count, call.Outputs, call.Inner, call.Beta, to, call.Outputs, call.SplitsOf, Run), to);

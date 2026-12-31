@@ -232,6 +232,11 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             o => Text(o.CpuMemoryLimitMiB), (o, t) => o.CpuMemoryLimitMiB = Whole(t, 1), placeholder: "no limit"),
         new("gpu_memory_limit_mb", "GPU memory limit (MiB)", "The most tensor memory on each GPU (ComputeResources.GpuMemoryLimit, IDRAK_GPU_MEMORY_LIMIT_MB).", IdrakSettingKind.Number,
             o => Text(o.GpuMemoryLimitMiB), (o, t) => o.GpuMemoryLimitMiB = Whole(t, 1), placeholder: "what the device has"),
+        new("device_sharing", "Models sharing the GPU", "How models loaded together share GPU memory (SharingPolicies, IDRAK_DEVICE_SHARING): turns (the one that runs gets its room from the others), idle or none.",
+            IdrakSettingKind.Text, o => o.DeviceSharing ?? "", (o, t) => o.DeviceSharing = t.Length == 0 ? null : Idrak.Abstraction.Devices.SharingPolicies.Find(t)?.Name
+                ?? throw new FormatException($"'{t}' is not a sharing policy: {string.Join(", ", Idrak.Abstraction.Devices.SharingPolicies.Names)}."), placeholder: "turns"),
+        new("sharing_idle_seconds", "Idle model leaves the GPU (seconds)", "After this long without a request a loaded model gives its GPU memory back and keeps its values in system memory (ComputeResources.SharingIdleRelease, IDRAK_SHARING_IDLE_SECONDS).",
+            IdrakSettingKind.Number, o => Text(o.SharingIdleSeconds), (o, t) => o.SharingIdleSeconds = Whole(t, 0), placeholder: "when another model needs it"),
         new("gpu_memory_reserve_mb", "GPU memory kept free (MiB)", "GPU memory left for the system and other apps (ComputeResources.GpuMemoryReserve, IDRAK_GPU_MEMORY_RESERVE_MB).",
             IdrakSettingKind.Number, o => Text(o.GpuMemoryReserveMiB), (o, t) => o.GpuMemoryReserveMiB = Whole(t, 0), placeholder: "measured"),
         new("offload", "Offload to system memory", "Whether a full GPU places tensors in system memory (ComputeResources.OffloadToHostMemory, IDRAK_OFFLOAD).",

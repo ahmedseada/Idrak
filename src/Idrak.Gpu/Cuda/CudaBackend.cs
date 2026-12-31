@@ -404,7 +404,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         _deviceName = Marshal.PtrToStringAnsi((IntPtr)name) ?? "";
         Name = $"{_deviceName} ({memory / (1024 * 1024)} MiB, {_multiprocessors} SMs, compute {_computeMajor}.{_computeMinor}{cuda})";
         long? cap = separate?.MemoryLimit;
-        _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimit, separate?.Name ?? $"cuda:{ordinal}");
+        string named = $"cuda:{ordinal}";
+        _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimitOf(named), separate?.Name ?? named);
         if (separate is not null)
         {
             Name = $"{separate.Name}: {Name}";
@@ -673,23 +674,23 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
 
         if (pointer == 0)
         {
-            if (releaseCache && _captureFree is null)
-            {
-                ReleaseCachedMemory();
-            }
-
             if (Chunked(bytes) && ChunkTake(bytes, out int chunkCapacity) is var chunkBlock && chunkBlock != 0)
             {
                 (pointer, capacity) = (chunkBlock, chunkCapacity);              // a long-lived block in a shared chunk
                 _memory.Reused(BlockBytes(capacity));
             }
-            else if (_chunkBlocks.Count > 0 && Chunkable(bytes) && ChunkRoom(bytes, out int roomCapacity) is var room && room != 0)
+            else if (_chunkBlocks.Count > 0 && (Chunkable(bytes) || (releaseCache && _captureFree is null)) && ChunkRoom(bytes, out int roomCapacity) is var room && room != 0)
             {
                 (pointer, capacity) = (room, roomCapacity);                     // a chunk's free room before new memory
                 _memory.Reused(BlockBytes(capacity));
             }
             else
             {
+                if (releaseCache && _captureFree is null)
+                {
+                    FreeCached(_memory.Excess(bytes) - ChunkHoles());
+                }
+
                 ulong last = 0;
                 int lastCapacity = 0;
                 try
@@ -799,7 +800,14 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
                     break;
                 }
 
-                // Give back cached blocks and anything held only by unreachable tensors, then retry once.
+                // As many cached blocks as are missing; not enough: every one, and anything held only by unreachable tensors.
+                long missing = cuMemGetInfo(out nuint left, out _) == 0 ? (long)bytes + MemoryReserve - (long)left : (long)bytes;
+                if (FreeCached(missing) >= missing && Fits() && cuMemAlloc(out pointer, bytes) == 0)
+                {
+                    result = 0;
+                    break;
+                }
+
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 ReleaseCachedMemory();
@@ -826,7 +834,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             throw new ResourceLimitExceededException(
                 $"{Name} is out of memory: {bytes:N0} more bytes needed, {free:N0} of {total:N0} free with {MemoryReserve:N0} kept in reserve " +
                 $"({usage}; {other:N0} held outside the library: the driver's context and kernels, other programs). Use smaller batches or shorter sequences, or set ComputeResources.OffloadToHostMemory (IDRAK_OFFLOAD=1) " +
-                "to keep what does not fit in system memory (slower).");
+                "to keep what does not fit in system memory (slower).") { RequestedBytes = (long)bytes };
         }
 
         Check(result, nameof(cuMemAlloc));
@@ -935,6 +943,52 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
                     _hostBlocks.Remove(pointer);
                 }
             }
+        }
+    }
+
+    // Gives cached blocks back to the driver until `missing` bytes are free there, the largest first (PoolSizes.Largest); the
+    // bytes given back. Not while a graph is recorded.
+    private long FreeCached(long missing)
+    {
+        if (missing <= 0 || IsDisposed)
+        {
+            return 0;
+        }
+
+        DestroyAbandonedGraphs();
+        MakeCurrent();
+        using var use = UseStream();                                       // as ReleaseCachedMemory: after another thread's recording
+        if (_captureFree is not null)
+        {
+            return 0;
+        }
+
+        Check(cuStreamSynchronize(_stream), nameof(cuStreamSynchronize));  // kernels queued earlier may still use them
+        lock (_pool)
+        {
+            long freed = 0;
+            while (freed < missing && _poolSizes.Largest is var size and > 0)
+            {
+                var bucket = _pool[size];
+                ulong pointer = bucket.Pop();
+                if (bucket.Count == 0)
+                {
+                    _poolSizes.Remove(size);
+                }
+
+                if (ChunkRelease(pointer, out long chunk))                 // a chunk's block goes back to its chunk
+                {
+                    freed += chunk;
+                    continue;
+                }
+
+                Check(cuMemFree(pointer), nameof(cuMemFree));
+                _deviceBlocks.Remove(pointer);
+                _memory.Freed(BlockBytes(size));
+                freed += BlockBytes(size);
+            }
+
+            return freed;
         }
     }
 
@@ -1843,7 +1897,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     // after the launch (stream order keeps it until the kernel is done), and the last block of each output tile, counted in
     // the shared split counters (which it leaves zero), adds them in split order: the same sums on every run and for every
     // row (rule 86), where atomic additions summed in the order the blocks finished.
-    private void LaunchTensor(IntPtr function, int columnTiles, int rowTiles, int tileRows, int splits, uint gridZ, params ReadOnlySpan<ulong> args)
+    private void LaunchTensor(IntPtr function, int columnTiles, int rowTiles, int tileRows, int splits, uint gridZ, params ReadOnlySpan<ulong> args) =>
+        LaunchTensorSharing(function, columnTiles, rowTiles, tileRows, splits, gridZ, 0, args);
+
+    // The same with `shared` bytes of dynamic shared memory. They are named here, not before the call: the workspace may be
+    // refused, and a setting left on the thread would go to whatever launches next.
+    internal void LaunchTensorSharing(IntPtr function, int columnTiles, int rowTiles, int tileRows, int splits, uint gridZ, uint shared, ReadOnlySpan<ulong> args)
     {
         Span<ulong> all = stackalloc ulong[args.Length + 2];
         args.CopyTo(all);
@@ -1860,6 +1919,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
 
         try
         {
+            t_sharedBytes = shared;
             Launch(function, (uint)columnTiles, (uint)rowTiles, gridZ, (uint)PtxKernels.TensorThreadsOf(tileRows), 1, all);
         }
         finally
@@ -2460,25 +2520,26 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             return;
         }
 
-        Check(cooperative
-                ? cuLaunchCooperativeKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers)
-                : cuLaunchKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers, null), nameof(cuLaunchKernel));
-        if (DebugLaunches && _captureFree is null)
+        int result = cooperative
+            ? cuLaunchCooperativeKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers)
+            : cuLaunchKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers, null);
+        bool refused = result != 0;
+        if (!refused && DebugLaunches && _captureFree is null)
         {
-            // Debugging aid: wait for every kernel so a fault is reported by the kernel that caused it.
-            int result = cuStreamSynchronize(_stream);
-            if (result != 0)
-            {
-                string name = _signatures.TryGetValue(function, out var failed) ? failed.Name : $"0x{function:X}";
-                var shown = new List<string>();
-                for (int i = 0; i < args.Length; i++)
-                {
-                    shown.Add($"0x{args[i]:X}");
-                }
+            result = cuStreamSynchronize(_stream);                         // debugging aid: every kernel waited for, so the one that faults is named
+        }
 
-                throw new CudaException($"Kernel {name} failed (grid {gridX}×{gridY}×{gridZ}, block {blockX}×{blockY}×{blockZ}; arguments {string.Join(", ", shown)}): "
-                    + CudaDriver.Describe(result));
+        if (result != 0)
+        {
+            string name = _signatures.TryGetValue(function, out var failed) ? failed.Name : $"0x{function:X}";
+            var shown = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                shown.Add($"0x{args[i]:X}");
             }
+
+            throw new CudaException($"Kernel {name} {(refused ? "was refused" : "failed")} (grid {gridX}×{gridY}×{gridZ}, block {blockX}×{blockY}×{blockZ}, "
+                + $"{shared} shared bytes{(cooperative ? ", cooperative" : "")}; arguments {string.Join(", ", shown)}): {CudaDriver.Describe(result)}");
         }
     }
 
@@ -2506,6 +2567,18 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             throw new InvalidOperationException("A storage's address was read outside an operation or a move: a move on another thread may give its block up before the work using it is queued.");
         }
 
+        ulong pointer = storage.Pointer;
+        return pointer != 0 || !storage.Evicted ? pointer : Returned(storage);
+    }
+
+    // The address of a storage whose values wait in system memory, back on the device. It may be an argument of a launch whose
+    // settings are named already: they are kept for it, and dropped with it when the device has no room.
+    private static ulong Returned(CudaStorage storage)
+    {
+        var settings = (t_sharedBytes, t_cooperative);
+        (t_sharedBytes, t_cooperative) = (0, false);
+        BringBack(storage);
+        (t_sharedBytes, t_cooperative) = settings;
         return storage.Pointer;
     }
 

@@ -251,6 +251,24 @@ public abstract class Storage
     /// <summary>Adds a reference: the block stays until <see cref="Release"/> has been called once more than this.</summary>
     public void AddRef() => Interlocked.Increment(ref _refs);
 
+    // Adds a reference unless the last one is gone already (another thread may be releasing it): false then.
+    internal bool TryAddRef()
+    {
+        int refs = Volatile.Read(ref _refs);
+        while (refs > 0)
+        {
+            int seen = Interlocked.CompareExchange(ref _refs, refs + 1, refs);
+            if (seen == refs)
+            {
+                return true;
+            }
+
+            refs = seen;
+        }
+
+        return false;
+    }
+
     /// <summary>Drops a reference; the last one gives the memory back to the device.</summary>
     public void Release()
     {
@@ -306,6 +324,15 @@ public abstract class Storage
     /// kernels that read bfloat16 inputs use without unpacking it; null when there is none.
     /// </summary>
     public Storage? Packed { get; internal set; }
+
+    // Its values kept in system memory while a loaded model lends its place on the device (HostCopy, ModelShare), or null.
+    internal HostCopy? Copy;
+
+    /// <summary>
+    /// Whether its values wait in system memory because the loaded model holding it gave its place on the device to another
+    /// (<see cref="ModelShare"/>); they return before that model runs again.
+    /// </summary>
+    public bool Away => Evicted && Copy is { Holds: true };
 
     /// <summary>Whether a tensor still holds the storage (it has not been released for good).</summary>
     public bool Alive => Volatile.Read(ref _refs) > 0;
@@ -990,6 +1017,18 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         storage.Evicted = false;
         storage.Recompute!(storage);
         return true;
+    }
+
+    /// <summary>
+    /// For a backend about to read the address of a storage that has none: takes its values back from system memory when a
+    /// loaded model's give-back left them there (<see cref="Storage.Away"/>), for work on that model's weights outside its
+    /// runs (<see cref="ModelShare"/>); the storage then stays on the device. False when it holds nothing to take back.
+    /// </summary>
+    /// <exception cref="ResourceLimitExceededException">The device has no room for it.</exception>
+    protected static bool BringBack(Storage storage)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        return storage.Copy?.TakeBackAlone(storage) == true;
     }
 
     /// <summary>
@@ -2850,7 +2889,17 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// keeps for reuse, within <see cref="ComputeResources.GpuMemoryLimit"/>), or null when it reports none. Guards paths
     /// that need much memory at once (the composed attention's scores). Read from <see cref="IMemoryReport"/>.
     /// </summary>
-    public long? AvailableMemory() => _memoryReport?.AvailableMemory();
+    public long? AvailableMemory()
+    {
+        if (_memoryReport?.AvailableMemory() is not { } free)
+        {
+            return null;
+        }
+
+        // Within the user's limit: what is planned (a load's placement, a prompt's pieces) then fits what may be allocated.
+        var usage = GetMemoryUsage();
+        return usage.Limit is { } limit ? Math.Min(free, Math.Max(0, limit - usage.InUse)) : free;
+    }
 
     /// <summary>
     /// Bytes of device memory the device's driver reports free now (outside every pool, before any reserve), or null when
@@ -2858,6 +2907,16 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// library does not hold: the driver's context, its loaded kernels and other programs. Read from <see cref="IMemoryReport"/>.
     /// </summary>
     public long? FreeMemory() => _memoryReport?.FreeMemory();
+
+    /// <summary>
+    /// Starts a second peak of the bytes in use from what is in use now, apart from <see cref="MemoryUsage.Peak"/>: what one
+    /// run of a model takes at most is read with <see cref="MemoryPeakSinceMark"/>. Nothing on a device that keeps none
+    /// (<see cref="IMemoryReport.StartPeak"/>).
+    /// </summary>
+    public void MarkMemoryPeak() => _memoryReport?.StartPeak();
+
+    /// <summary>The most bytes in use since <see cref="MarkMemoryPeak"/>, or null on a device that keeps no such peak.</summary>
+    public long? MemoryPeakSinceMark() => _memoryReport?.PeakSinceStart();
 
     /// <summary>Starts counting the peak of the bytes in use (<see cref="MemoryUsage.Peak"/>) again from what is in use now.</summary>
     public virtual void ResetPeakMemoryUsage()
@@ -2970,7 +3029,14 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
     private long _cached;
     private long _offloaded;
     private long _peak;
+    private long _marked;
     private long _largest;
+
+    /// <summary>Starts the peak of <see cref="PeakSinceMark"/> from the bytes in use now (<see cref="Backend.MarkMemoryPeak"/>).</summary>
+    public void MarkPeak() => Interlocked.Exchange(ref _marked, Interlocked.Read(ref _inUse));
+
+    /// <summary>The most bytes in use since <see cref="MarkPeak"/> (since the start before the first).</summary>
+    public long PeakSinceMark => Math.Max(Interlocked.Read(ref _marked), Interlocked.Read(ref _inUse));
 
     /// <summary>The bytes in use, cached and offloaded, the limit and the peak in use, as <see cref="Backend.GetMemoryUsage"/> reports them.</summary>
     public MemoryUsage Usage => new(Interlocked.Read(ref _inUse), Interlocked.Read(ref _cached), limit(), Interlocked.Read(ref _offloaded),
@@ -2999,19 +3065,25 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
         }
     }
 
-    // Raises the peak to `inUse` when higher.
+    // Raises the peaks to `inUse` when higher.
     private void Peak(long inUse)
     {
-        long peak = Interlocked.Read(ref _peak);
-        while (inUse > peak)
+        Raise(ref _peak, inUse);
+        Raise(ref _marked, inUse);
+    }
+
+    private static void Raise(ref long peak, long inUse)
+    {
+        long highest = Interlocked.Read(ref peak);
+        while (inUse > highest)
         {
-            long seen = Interlocked.CompareExchange(ref _peak, inUse, peak);
-            if (seen == peak)
+            long seen = Interlocked.CompareExchange(ref peak, inUse, highest);
+            if (seen == highest)
             {
                 return;
             }
 
-            peak = seen;
+            highest = seen;
         }
     }
 
@@ -3035,11 +3107,18 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
         {
             throw new ResourceLimitExceededException(
                 $"Allocating {bytes:N0} bytes on {deviceName} would exceed its memory limit of {max:N0} bytes ({inUse:N0} in use). " +
-                "Raise the limit in ComputeResources, use smaller batches, or dispose tensors you no longer need.");
+                "Raise the limit in ComputeResources, use smaller batches, or dispose tensors you no longer need.") { RequestedBytes = bytes };
         }
 
         return inUse + Interlocked.Read(ref _cached) + bytes > max;
     }
+
+    /// <summary>
+    /// The cached bytes to free before <paramref name="bytes"/> of new memory fit under the limit; 0 when they do. A pool that
+    /// frees these alone keeps the blocks its next step takes again, where an emptied one asks the driver for each of them.
+    /// </summary>
+    public long Excess(long bytes) =>
+        limit() is { } max ? Math.Max(0, Interlocked.Read(ref _inUse) + Interlocked.Read(ref _cached) + bytes - max) : 0;
 
     /// <summary>Counts newly allocated bytes as in use.</summary>
     public void Allocated(long bytes)

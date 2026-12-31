@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using Idrak.Abstraction.Devices;
 
 namespace Idrak.Abstraction.Generation;
 
@@ -85,7 +86,7 @@ public sealed partial class DecodingContext
         if (!state.Touched && !(ComputeGraph.IsCapturing && state.Value.Device == Device))   // a recording changes nothing on the device: one that fails loses no state
         {
             state.Touched = true;
-            if (Cancellation.CanBeCanceled)
+            if (Cancellation.CanBeCanceled || Share is { HasCompany: true })  // withdrawn when cancelled, or when a shared device refuses memory
             {
                 state.Before = LayerState.CopyOf(state.Value);
             }
@@ -363,6 +364,8 @@ public sealed partial class DecodingContext
 
         public Tensor? Before { get; set; }
 
+        public IEnumerable<Tensor> Tensors => Before is { } before ? [Value, before, .. _saved.Select(s => s.Copy)] : [Value, .. _saved.Select(s => s.Copy)];
+
         public long Bytes => sizeof(float) * ((long)Value.Size * (1 + _saved.Count) + (Before?.Size ?? 0));
 
         // A copy of its own, outside any TensorScope.
@@ -484,7 +487,10 @@ public sealed partial class DecodingContext
                 var to = Tensor.Empty(from.Shape, device, track: false);
                 try
                 {
-                    to.Load(from.ToArray());
+                    if (!HostCopy.TryCopy(from, to))
+                    {
+                        to.Load(from.ToArray());
+                    }
                 }
                 catch
                 {

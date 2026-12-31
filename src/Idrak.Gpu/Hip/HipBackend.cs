@@ -88,7 +88,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             Name = $"{separate.Name}: {Name}";
         }
 
-        _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimit, separate?.Name ?? $"hip:{Ordinal}");
+        string named = $"hip:{Ordinal}";
+        _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimitOf(named), separate?.Name ?? named);
     }
 
     /// <summary>The number of HIP devices found (0 when there is no runtime or no device).</summary>
@@ -284,7 +285,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         {
             if (releaseCache)
             {
-                ReleaseCachedMemory();
+                FreeCached(_memory.Excess(bytes));
             }
 
             pointer = AllocateDevice(bytes);
@@ -367,6 +368,15 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         {
             if (attempt == 1)
             {
+                // As many cached blocks as are missing; not enough: every one, and what unreachable tensors hold.
+                nuint left, all;
+                long missing = hipMemGetInfo(&left, &all) == Success ? bytes + MemoryReserve - (long)left : bytes;
+                if (FreeCached(missing) >= missing && Fits() && hipMalloc(&pointer, (nuint)bytes) == Success)
+                {
+                    result = Success;
+                    break;
+                }
+
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 ReleaseCachedMemory();
@@ -381,7 +391,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             hipMemGetInfo(&free, &total);
             throw new ResourceLimitExceededException(
                 $"{Name} is out of memory: {bytes:N0} more bytes needed, {free:N0} of {total:N0} free with {MemoryReserve:N0} kept in reserve " +
-                $"({_memory.Usage}). Use smaller batches or shorter sequences.");
+                $"({_memory.Usage}). Use smaller batches or shorter sequences.") { RequestedBytes = bytes };
         }
 
         Check(result, nameof(hipMalloc));
@@ -458,6 +468,39 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
             _poolSizes.Clear();
         }
+    }
+
+    // Gives cached blocks back to the driver until `missing` bytes are free there, the largest first (PoolSizes.Largest); the
+    // bytes given back.
+    private long FreeCached(long missing)
+    {
+        if (missing <= 0 || IsDisposed)
+        {
+            return 0;
+        }
+
+        MakeCurrent();
+        WaitStream();
+        long freed = 0;
+        lock (_pool)
+        {
+            while (freed < missing && _poolSizes.Largest is var size and > 0)
+            {
+                var bucket = _pool[size];
+                ulong pointer = bucket.Pop();
+                if (bucket.Count == 0)
+                {
+                    _poolSizes.Remove(size);
+                }
+
+                Check(hipFree(pointer), nameof(hipFree));
+                _deviceBlocks.Remove(pointer);
+                _memory.Freed(BlockBytes(size));
+                freed += BlockBytes(size);
+            }
+        }
+
+        return freed;
     }
 
     public override void Upload(ReadOnlySpan<float> source, Storage destination)
@@ -568,6 +611,10 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         Check(hipStreamSynchronize(_stream), nameof(hipStreamSynchronize));
     }
 
+    void IMemoryReport.StartPeak() => _memory.MarkPeak();
+
+    long? IMemoryReport.PeakSinceStart() => _memory.PeakSinceMark;
+
     long? IMemoryReport.FreeMemory()
     {
         MakeCurrent();
@@ -591,7 +638,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     private static ulong P(Storage s)
     {
         ulong pointer = ((HipStorage)s).Pointer;
-        return pointer != 0 ? pointer : throw new InvalidOperationException("The storage was evicted (its memory was given back) and not restored.");
+        return pointer != 0 ? pointer
+            : BringBack(s) ? ((HipStorage)s).Pointer : throw new InvalidOperationException("The storage was evicted (its memory was given back) and not restored.");
     }
 }
 

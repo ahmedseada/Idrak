@@ -183,6 +183,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             {
                 _pages?.Dispose();
                 _pages = new KeyValuePages(Device, Layout, PageTokens);
+                ModelShare.Of(Model)?.Hold(_pages);
             }
 
             pool = _pages;
@@ -276,15 +277,11 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             return Math.Min(set, length);
         }
 
-        if (length <= 1 || PositionWidth <= 0 || Device.Backend.AvailableMemory() is not { } free)
+        // Beside other loaded models: the room those that run nothing give when it is asked for counts too.
+        long? available = ModelShare.Of(Model) is { HasCompany: true } share && share.Device == Device ? share.RoomNow() : Device.Backend.AvailableMemory();
+        if (length <= 1 || PositionWidth <= 0 || available is not { } free)
         {
             return length;
-        }
-
-        var usage = Device.Backend.GetMemoryUsage();
-        if (usage.Limit is { } limit)
-        {
-            free = Math.Min(free, limit - usage.InUse);
         }
 
         long room = (long)((free - CachesToCome(decoding, length)) * ComputeResources.WorkspaceShare);
@@ -319,13 +316,14 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     // shapes), the rows' ids [rows, length] read from the host: each piece's keys and values are cached before the next
     // piece attends to them, so the pass holds one piece's activations at a time instead of the whole prompt's. The pieces
     // before the last stop at the last cached layer (their logits are never sampled); the last one's logits are returned
-    // as one pass returns them. The caller's arithmetic (PrefillScope) and gradient mode apply.
-    internal Tensor ForwardPieces(ReadOnlySpan<float> ids, int rows, int length, DecodingContext decoding, int piece)
+    // as one pass returns them. The caller's arithmetic (PrefillScope) and gradient mode apply. Within a request (`run`) a
+    // piece the device refused memory is run again after room was made, and another model may have its turn between two.
+    internal Tensor ForwardPieces(ReadOnlySpan<float> ids, int rows, int length, DecodingContext decoding, int piece, ShareRun? run = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(piece);
         int layers = CachedLayers;
         var (_, size) = PieceShape(length, piece);
-        decoding.Reserve(decoding.Length + length);                        // caches that grow do so once for the whole prompt
+        Computed(run, () => decoding.Reserve(decoding.Length + length));   // caches that grow do so once for the whole prompt
         float[] buffer = ArrayPool<float>.Shared.Rent(rows * size);
         try
         {
@@ -337,14 +335,19 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     ids.Slice(r * length + from, count).CopyTo(buffer.AsSpan(r * count, count));
                 }
 
+                if (from > 0 && run is { Share.HasCompany: true } && !decoding.Cancellation.IsCancellationRequested)
+                {
+                    run.Boundary();
+                }
+
                 using var part = TokenIds.Of(buffer.AsSpan(0, rows * count), [rows, count], Device);
                 if (from + count >= length)
                 {
-                    return Model.ForwardCached(part, decoding);
+                    return Computed(run, () => Model.ForwardCached(part, decoding));
                 }
 
                 using var scope = new TensorScope();
-                Model.ForwardCached(part, decoding, layers);
+                Computed(run, () => Model.ForwardCached(part, decoding, layers));
             }
         }
         finally
@@ -352,6 +355,29 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             ArrayPool<float>.Shared.Return(buffer);
         }
     }
+
+    // One step of a request, run again after room was made when a device shared with other models refused it memory
+    // (ShareRun.Step); as it is without a share.
+    private static T Computed<T>(ShareRun? run, Func<T> step) => run is null ? step() : run.Step(step);
+
+    // The step sampled from `logits`, likewise.
+    private static void Sampled(ShareRun? run, ITokenSampler sampler, Tensor logits)
+    {
+        if (run is not { Share.HasCompany: true })
+        {
+            sampler.Sample(logits);
+        }
+        else
+        {
+            SampledBeside(run, sampler, logits);
+        }
+    }
+
+    private static void SampledBeside(ShareRun run, ITokenSampler sampler, Tensor logits) => run.Step(() =>
+    {
+        sampler.Sample(logits);
+        return true;
+    });
 
     // The pieces a prompt's pass of `length` positions goes through at most `piece` at a time (ForwardPieces) and the
     // positions of each (as equal as they can be: few shapes); one pass when nothing is cached between pieces.
@@ -751,7 +777,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             ? [.. Enumerable.Range(0, rows).SelectMany(r => ImagePrefill.Locate(tokens[r], given.Token, given.Features[r], sequence: r)
                 .Select(i => i with { Position = i.Position + starts[r] }))]
             : [];
-        using var sampler = NewSampler(new SamplerRequest(Device, rows, SampledVocabulary(), limit + 1, 1, options) { Tokenizer = Tokenizer });   // no penalties here
+        using var run = ModelShare.Open(Model, cancellationToken);                // the model's part of a device shared with other models, or null
+        using var sampler = Computed(run, () => NewSampler(new SamplerRequest(Device, rows, SampledVocabulary(), limit + 1, 1, options) { Tokenizer = Tokenizer }));   // no penalties here
         // Rows of different lengths need a cache whose format attends from per-row starts (IRowStartsLayout: every built-in
         // but int8, and every element type's); another format decodes them in float32.
         var batchLayout = !padded || Layout is IRowStartsLayout ? Layout : KeyValueLayouts.For(KeyValueFormat.Float32);
@@ -788,16 +815,16 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             {
                 if (prefillPiece < promptLength)
                 {
-                    logits = ForwardPieces(input, rows, promptLength, decoding, prefillPiece);
+                    logits = ForwardPieces(input, rows, promptLength, decoding, prefillPiece, run);
                 }
                 else
                 {
                     using var ids = TokenIds.Of(input, [rows, promptLength], Device);
-                    logits = images.Count == 0 ? Model.ForwardCached(ids, decoding) : Model.ForwardCached(ids, images, imageInput!.Value.Attention, decoding);
+                    logits = Computed(run, () => images.Count == 0 ? Model.ForwardCached(ids, decoding) : Model.ForwardCached(ids, images, imageInput!.Value.Attention, decoding));
                 }
             }
 
-            sampler.Sample(logits);
+            Sampled(run, sampler, logits);
         }
 
         if (prefillStart != 0)
@@ -883,18 +910,44 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         // The decoding step: run as it is first (the device measures its choices for these shapes, which it cannot while
         // recording), then recorded once and replayed, rows of one length and rows with starts alike (a one-token step's
         // positions advance on the device).
+        Func<Tensor> forward = () => Model.ForwardCached(sampler.Ids.Reshape(rows, 1), decoding);
         void Step()
         {
             using var streaming = TensorOffloading.StreamFor(Model);
-            sampler.Sample(Model.ForwardCached(sampler.Ids.Reshape(rows, 1), decoding));
+            Sampled(run, sampler, Computed(run, forward));
         }
 
         ComputeGraph? graph = null;
         bool steppedOnce = false;
+
+        // The step as recorded and current, recorded now when it can be; null: it runs as it is. Caches that grew, or
+        // memory that moved, since the step was recorded are new storage: it is recorded again (log2 times a reply).
+        ComputeGraph? Recorded()
+        {
+            if (graph is not null && (decoding.Reserve(decoding.Length + 1) | !decoding.IsCurrent(graph)))
+            {
+                graph.Dispose();
+                graph = null;
+            }
+
+            if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable(decoding))
+            {
+                graph = decoding.CaptureStep(Step);
+            }
+
+            return graph;
+        }
+
+        Func<ComputeGraph?> recorded = Recorded;
         try
         {
             while (produced < limit && !cancellationToken.IsCancellationRequested)
             {
+                if (run?.Boundary() == true && cancellationToken.IsCancellationRequested)
+                {
+                    break;                                                     // cancelled while another model had its turn
+                }
+
                 if (produced % Math.Max(1, options.ChunkSize) == 0)
                 {
                     bool done = Finished(final: false);
@@ -904,34 +957,29 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     }
 
                     (chunkFrom, chunkStart) = (produced, Telemetry.StartStage());
-                    foreach (var piece in pieces)
+                    if (pieces.Count > 0)
                     {
-                        yield return piece;
+                        run?.Rest();                                           // the reader has the pieces: another model may use the device meanwhile
+                        foreach (var piece in pieces)
+                        {
+                            yield return piece;
+                        }
+
+                        run?.Resume();
+                        pieces.Clear();
                     }
 
-                    pieces.Clear();
-                    if (done)
+                    if (done || cancellationToken.IsCancellationRequested)
                     {
                         break;
                     }
                 }
 
-                // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply).
-                if (graph is not null && (decoding.Reserve(decoding.Length + 1) | !decoding.IsCurrent(graph)))
-                {
-                    graph.Dispose();
-                    graph = null;
-                }
-
-                if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable(decoding))
-                {
-                    graph = decoding.CaptureStep(Step);
-                }
-
+                var step = Computed(run, recorded);
                 steppedOnce = true;
-                if (graph is not null)
+                if (step is not null)
                 {
-                    decoding.ReplayStep(graph, sampler.Ids);
+                    decoding.ReplayStep(step, sampler.Ids);
                 }
                 else
                 {
@@ -956,6 +1004,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             Telemetry.InferenceStage(InferenceStageKind.DecodeChunk, Device, chunkStart, (long)(produced - chunkFrom) * rows, 0, rows);
         }
 
+        run?.Dispose();                                                        // nothing more is computed: the device is the others' while the reader reads
         foreach (var piece in pieces)
         {
             yield return piece;
@@ -1082,14 +1131,16 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         IReadOnlyList<PromptImage> ImagesFrom(int start) =>
             images.Count == 0 ? images : [.. images.Where(i => i.Position >= start).Select(i => i with { Position = i.Position - start })];
 
+        using var run = ModelShare.Open(Model, cancellationToken);              // the model's part of a device shared with other models, or null
+
         // A prefill (cached when a decoding context is given) with these images, attending by the family's rule; none: the
         // plain one. In PrefillPrecision's arithmetic.
         Tensor WithImages(Tensor ids, IReadOnlyList<PromptImage> from, DecodingContext? cached)
         {
             using (PrefillScope())
             {
-                return from.Count == 0 ? cached is null ? Model.Forward(ids) : Model.ForwardCached(ids, cached)
-                    : cached is null ? Model.Forward(ids, from, attention!) : Model.ForwardCached(ids, from, attention!, cached);
+                return Computed(run, () => from.Count == 0 ? cached is null ? Model.Forward(ids) : Model.ForwardCached(ids, cached)
+                    : cached is null ? Model.Forward(ids, from, attention!) : Model.ForwardCached(ids, from, attention!, cached));
             }
         }
 
@@ -1118,7 +1169,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         }
         else
         {
-            sampler = NewSampler(request);
+            sampler = Computed(run, () => NewSampler(request));
             (held.Sampler, held.Request) = (sampler, request);
         }
 
@@ -1153,7 +1204,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             // NoGrad is entered per compute call, never held across a yield (it is thread-local state of the caller).
             // A shared, paged cache (SharePrefix) in place of the kept one: the pages of a prompt that starts alike are read.
             bool paged = options.UseCache && KeepCache && SharePrefix && images.Count == 0 && PagesApply;
-            var (kept, keptIds) = paged ? OpenPaged(context, history) : options.UseCache && KeepCache ? TakeCache(context) : (null, []);
+            var (kept, keptIds) = paged ? Computed(run, () => OpenPaged(context, history)) : options.UseCache && KeepCache ? TakeCache(context) : (null, []);
             // A cache kept for the next turn holds the whole window; otherwise it holds what this reply can reach (the
             // prompt and its most tokens, as the batched path), less memory to hold and to clear on every call. Only a
             // reply that can outgrow the window re-reads its last half, at the window's size as before.
@@ -1214,7 +1265,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                     using (PrefillScope())
                     {
-                        return ForwardPieces(WindowValues(keep), 1, keep, decoding, prefillPiece);
+                        return ForwardPieces(WindowValues(keep), 1, keep, decoding, prefillPiece, run);
                     }
                 }
 
@@ -1228,20 +1279,41 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     if (options.UseCache)
                     {
                         decoding.Reset();
-                        sampler.Sample(Feed(keep, start));
+                        Sampled(run, sampler, Feed(keep, start));
                     }
                     else
                     {
                         fed = keep;
-                        sampler.Sample(WithImages(Window(keep), ImagesFrom(start), null));
+                        Sampled(run, sampler, WithImages(Window(keep), ImagesFrom(start), null));
                     }
                 }
 
+                Func<Tensor> forward = () => Model.ForwardCached(sampler.Ids.Reshape(1, 1), decoding);
                 void Step()
                 {
                     using var streaming = TensorOffloading.StreamFor(Model);
-                    sampler.Sample(Model.ForwardCached(sampler.Ids.Reshape(1, 1), decoding));
+                    Sampled(run, sampler, Computed(run, forward));
                 }
+
+                // The step as recorded and current, recorded now when it can be; null: it runs as it is.
+                ComputeGraph? Recorded()
+                {
+                    // Caches that grew, or memory that moved, since the step was recorded are new storage: it is recorded again (log2 times a reply).
+                    if (graph is not null && (decoding.Reserve(decoding.Length + 1) | !decoding.IsCurrent(graph)))
+                    {
+                        graph.Dispose();
+                        graph = null;
+                    }
+
+                    if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable(decoding))
+                    {
+                        graph = decoding.CaptureStep(Step);
+                    }
+
+                    return graph;
+                }
+
+                Func<ComputeGraph?> recorded = Recorded;
 
                 void RunStep()
                 {
@@ -1269,7 +1341,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                         using var noGrad = Autograd.NoGrad();
                         using var scope = new TensorScope();
                         decoding.Truncate(shared);
-                        sampler.Sample(Feed(history.Count - shared, shared));
+                        Sampled(run, sampler, Feed(history.Count - shared, shared));
                         cachedTokens = shared;
                     }
                     else
@@ -1321,6 +1393,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                 long chunkStart = Telemetry.StartStage();
                 while (reply.DoneReason is null && !cancellationToken.IsCancellationRequested)
                 {
+                    run?.Boundary();                                                // another model that waits may have its turn here
                     bool flush = produced % Math.Max(1, options.ChunkSize) == 0 || produced >= limit;
                     if (flush)
                     {
@@ -1329,7 +1402,9 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                         (chunkFrom, chunkStart) = (produced, Telemetry.StartStage());
                         if (piece.Length > 0)
                         {
+                            run?.Rest();                                            // the reader has the chunk: another model may use the device meanwhile
                             yield return new GenerationChunk(piece) { Generated = generated.Count };
+                            run?.Resume();
                         }
                     }
 
@@ -1345,10 +1420,12 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                         string piece = Collect(produced, final: false);
                         if (piece.Length > 0)
                         {
+                            run?.Rest();
                             yield return new GenerationChunk(piece) { Generated = generated.Count };
+                            run?.Resume();
                         }
 
-                        if (reply.DoneReason is not null)
+                        if (reply.DoneReason is not null || (run is not null && cancellationToken.IsCancellationRequested))
                         {
                             break;
                         }
@@ -1369,23 +1446,11 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     {
                         // The first step runs as it is: the device measures its card-dependent choices for these
                         // shapes (which it cannot while recording), and the graph recorded from the second step keeps them.
-                        // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply).
-                        if (graph is not null && (decoding.Reserve(decoding.Length + 1) | !decoding.IsCurrent(graph)))
-                        {
-                            graph.Dispose();
-                            graph = null;
-                        }
-
-                        if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable(decoding))
-                        {
-                            graph = decoding.CaptureStep(Step);
-                        }
-
+                        var step = Computed(run, recorded);
                         steppedOnce = true;
-
-                        if (graph is not null)
+                        if (step is not null)
                         {
-                            decoding.ReplayStep(graph, sampler.Ids);
+                            decoding.ReplayStep(step, sampler.Ids);
                         }
                         else
                         {
@@ -1399,7 +1464,9 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                 string rest = Collect(produced, final: true);
                 if (rest.Length > 0)
                 {
+                    run?.Rest();
                     yield return new GenerationChunk(rest) { Generated = generated.Count };
+                    run?.Resume();
                 }
 
                 // The cache holds the keys and values of history[..Length] (the last sampled token was never fed).
@@ -1442,6 +1509,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
         reply.DoneReason ??= "length";
         Device.Synchronize();
+        run?.Dispose();                                                         // the request is over while its reader reads the end
         var stats = new GenerationStats(promptTokens, promptDuration, generated.Count, total.Elapsed - promptDuration,
             total.Elapsed, resets) { CachedTokens = cachedTokens };
         yield return new GenerationChunk("", Done: true, DoneReason: reply.DoneReason, Stats: stats)

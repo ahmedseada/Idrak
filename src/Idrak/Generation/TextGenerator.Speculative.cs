@@ -120,6 +120,7 @@ public sealed partial class TextGenerator
         int[] proposals = ArrayPool<int>.Shared.Rent(most);
         IDraftSession? session = null;
 
+        using var run = ModelShare.Open(Model, cancellationToken);                // the model's part of a device shared with other models, or null
         Model.Eval();
         TensorOffloading.BeforeInference(Device, Model);                          // with offloading: room for the pass on the device
         var (kept, keptIds) = KeepCache ? TakeCache(context) : (null, []);
@@ -157,11 +158,11 @@ public sealed partial class TextGenerator
                         if (count <= piece)
                         {
                             using var input = TokenIds.Of(values.AsSpan(0, count), [1, count], Device);
-                            logits = Model.ForwardCached(input, decoding);
+                            logits = Computed(run, () => Model.ForwardCached(input, decoding));
                         }
                         else
                         {
-                            logits = ForwardPieces(values.AsSpan(0, count), 1, count, decoding, piece);
+                            logits = ForwardPieces(values.AsSpan(0, count), 1, count, decoding, piece, run);
                         }
                     }
 
@@ -227,6 +228,7 @@ public sealed partial class TextGenerator
             long chunkStart = Telemetry.StartStage();
             while (reply.DoneReason is null && !cancellationToken.IsCancellationRequested)
             {
+                run?.Boundary();                                            // another model that waits may have its turn here
                 if (produced - chunkFrom >= Math.Max(1, options.ChunkSize) || produced >= limit)
                 {
                     string piece = reply.Take(final: false);
@@ -234,7 +236,9 @@ public sealed partial class TextGenerator
                     (chunkFrom, chunkStart) = (produced, Telemetry.StartStage());
                     if (piece.Length > 0)
                     {
+                        run?.Rest();
                         yield return new GenerationChunk(piece) { Generated = reply.Generated.Count };
+                        run?.Resume();
                     }
                 }
 
@@ -305,7 +309,7 @@ public sealed partial class TextGenerator
                     decoding.LastPositionOnly = false;
                     try
                     {
-                        var logits = Model.ForwardCached(tensor, decoding);
+                        var logits = Computed(run, () => Model.ForwardCached(tensor, decoding));
                         int count = (proposed + 1) * vocabulary;
                         logits.CopyTo(rows.AsSpan(0, count), logits.Size - count);
                     }
@@ -378,7 +382,9 @@ public sealed partial class TextGenerator
 
             if (rest.Length > 0)
             {
+                run?.Rest();
                 yield return new GenerationChunk(rest) { Generated = reply.Generated.Count };
+                run?.Resume();
             }
 
             // The cache holds the keys and values of history[..Length] (the last chosen token was never fed).
@@ -405,6 +411,7 @@ public sealed partial class TextGenerator
 
         reply.DoneReason ??= "length";
         Device.Synchronize();
+        run?.Dispose();                                                     // the request is over while its reader reads the end
         var generated = reply.Generated;
         var stats = new GenerationStats(promptTokens, promptDuration, generated.Count, total.Elapsed - promptDuration, total.Elapsed, resets)
         {

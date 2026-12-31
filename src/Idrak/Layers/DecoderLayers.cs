@@ -90,6 +90,11 @@ internal sealed class DecoderLayers
             block.Layers = this;
             _slots[i] = block;
             Model?.Replace(lazy, block);
+            if (Model is { } model)
+            {
+                ModelShare.Of(model)?.Adopt(block);
+            }
+
             Relink();
             return block;
         }
@@ -155,12 +160,64 @@ internal sealed class DecoderLayers
             return;
         }
 
+        // Beside other loaded models the device's sharing decides who gives under pressure (ModelShare; GiveUp when nobody else
+        // can): the placement only brings layers back to the device, into room asked for first.
+        if (Model is { } model && ModelShare.Of(model) is { HasCompany: true } share)
+        {
+            if (DeviceLayers < Count && share.IsSole)
+            {
+                var beside = Measured(follows.Request, context) with { AvailableBytes = share.RoomNow() };
+                beside = beside with { WorkingBytes = share.WorkLeft ?? beside.WorkingBytes };
+                int more = Math.Clamp(follows.Placement.Adjust(beside, DeviceLayers), 0, Count) - DeviceLayers;
+                if (more > 0 && share.Take(more * (beside.LayerBytes + beside.LayerCacheBytes) + beside.WorkingBytes))
+                {
+                    MoveTo(DeviceLayers + more, context);
+                    share.Changed();
+                }
+            }
+
+            return;
+        }
+
         var request = Measured(follows.Request, context);
         int target = follows.Placement.Adjust(request, DeviceLayers);
         if (target != DeviceLayers)
         {
             MoveTo(Math.Clamp(target, 0, Count), context);
         }
+    }
+
+    /// <summary>
+    /// Layers leave the device for the host so that about <paramref name="bytes"/> of it are free, with their caches in every
+    /// context of the model, between steps (<see cref="ModelShare.Shrink"/>: a device other loaded models have filled for
+    /// good). The bytes freed: 0 when the placement does not follow the memory, or a cache cannot move.
+    /// </summary>
+    public long GiveUp(long bytes)
+    {
+        if (Follows is not { } follows || follows.Request.DeviceLayers is not null || Device == Host || DeviceLayers == 0)
+        {
+            return 0;
+        }
+
+        var contexts = _watched.Select(w => w.Key).ToList();
+        if (contexts.Exists(c => c.InStep || c.Pages is not null || c.SlidingWindowSteps > 0 || c.MemoryBytes > 0))
+        {
+            return 0;
+        }
+
+        long freed = 0;
+        int target = DeviceLayers;
+        lock (_slots)
+        {
+            while (target > 0 && freed < bytes)
+            {
+                target--;
+                freed += _slots[target] is DecoderLayer block ? Bytes(block) + contexts.Sum(c => c.BytesOf(Holders(block))) : 0;
+            }
+        }
+
+        MoveTo(target, null);
+        return freed;
     }
 
     // The request now: the device's free memory measured (within the user's limit), one built layer's weights and cache as held.
@@ -208,11 +265,25 @@ internal sealed class DecoderLayers
     private static long Bytes(Module block) =>
         block.Parameters().Concat(block.Buffers()).Sum(t => (long)t.Storage.Length * sizeof(float));
 
+    // The contexts whose caches for a block move with it: `context` (which must be able to), and every other one the model
+    // decoded in that stands between two steps and whose caches can move.
+    private List<DecodingContext> Moving(DecodingContext? context)
+    {
+        var moving = _watched.Select(w => w.Key).Where(c => !ReferenceEquals(c, context) && !c.InStep && c.Pages is null && c.SlidingWindowSteps == 0 && c.MemoryBytes == 0).ToList();
+        if (context is not null)
+        {
+            moving.Insert(0, context);
+        }
+
+        return moving;
+    }
+
     /// <summary>
     /// Moves layers so that the first <paramref name="deviceLayers"/> are the device's (between steps of
     /// <paramref name="context"/>, or before any): each moved block's weights go to its new device and its key/value cache
-    /// to <paramref name="context"/>'s counterpart there; a layer not built yet is built where it then belongs. Counted as
-    /// bus traffic (<see cref="OffloadTraffic.CountMoved"/>).
+    /// to <paramref name="context"/>'s counterpart there, as do those of the other contexts the model decoded in (a kept
+    /// conversation's); a layer not built yet is built where it then belongs. Counted as bus traffic
+    /// (<see cref="OffloadTraffic.CountMoved"/>). Layers the device then refuses memory for stay on the host.
     /// </summary>
     public void MoveTo(int deviceLayers, DecodingContext? context)
     {
@@ -221,6 +292,7 @@ internal sealed class DecoderLayers
         {
             int from = Math.Min(DeviceLayers, deviceLayers), to = Math.Max(DeviceLayers, deviceLayers);
             var destination = deviceLayers > DeviceLayers ? Device : Host;
+            var contexts = Moving(context);
             for (int i = from; i < to; i++)
             {
                 if (_slots[i] is not DecoderLayer block)
@@ -229,10 +301,25 @@ internal sealed class DecoderLayers
                 }
 
                 long bytes = Bytes(block);
-                block.To(destination);
-                if (context is not null)
+                try
                 {
-                    bytes += Holders(block).Sum(part => context.MoveCache(part, destination));
+                    block.To(destination);
+                    bytes += contexts.Sum(c => Holders(block).Sum(part => c.MoveCache(part, destination)));
+                }
+                catch (ResourceLimitExceededException) when (destination == Device && Device != Host)
+                {
+                    // Less room than was reported: this layer goes back whole, the ones before it stay.
+                    block.To(Host);
+                    foreach (var held in contexts)
+                    {
+                        foreach (var part in Holders(block))
+                        {
+                            held.MoveCache(part, Host);
+                        }
+                    }
+
+                    deviceLayers = i;
+                    break;
                 }
 
                 OffloadTraffic.CountMoved(bytes);

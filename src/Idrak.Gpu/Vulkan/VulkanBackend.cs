@@ -73,7 +73,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
     protected override bool LivesForProcess => _processWide;
 
     private VulkanBackend(PhysicalDevice physical, bool preferMapped, bool? pushDescriptors = null, int? maxAllocations = null,
-        long? stagingBytes = null, long? pageBytes = null, SeparateBackendOptions? separate = null, bool processWide = false)
+        long? stagingBytes = null, long? pageBytes = null, SeparateBackendOptions? separate = null, bool processWide = false, int ordinal = 0)
     {
         _processWide = processWide;
         _physical = physical;
@@ -86,7 +86,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
             Name = $"{separate.Name}: {Name}";
         }
 
-        _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimit, Name);
+        string device = $"vulkan:{ordinal}";
+        _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimitOf(device), Name);
         MaxStorageBytes = StorageRange(p.MaxStorageBufferRange, StorageRangeOverride);
 
         // One compute queue.
@@ -406,18 +407,18 @@ internal sealed unsafe partial class VulkanBackend : Backend
     /// </summary>
     internal static VulkanBackend CreateSeparate(int ordinal, bool preferMapped, bool? pushDescriptors = null, int? maxAllocations = null,
         long? stagingBytes = null, long? pageBytes = null) =>
-        new(Probe.Value.Devices[ordinal], preferMapped, pushDescriptors, maxAllocations, stagingBytes, pageBytes);
+        new(Probe.Value.Devices[ordinal], preferMapped, pushDescriptors, maxAllocations, stagingBytes, pageBytes, ordinal: ordinal);
 
     // A separate backend of the device (a simulated cluster's devices carved from one GPU): its own logical
     // device, queue, pool and cap, with the staging choice every backend of the process makes. Vulkan has no host
     // offloading, so the cap is hard.
     internal static VulkanBackend CreateSeparate(int ordinal, SeparateBackendOptions options) =>
-        new(Probe.Value.Devices[ordinal], preferMapped: Environment.GetEnvironmentVariable("IDRAK_VULKAN_STAGING") is not ("1" or "true"), separate: options);
+        new(Probe.Value.Devices[ordinal], preferMapped: Environment.GetEnvironmentVariable("IDRAK_VULKAN_STAGING") is not ("1" or "true"), separate: options, ordinal: ordinal);
 
     private static Lazy<VulkanBackend>[] CreateInstances()
     {
         bool staging = Environment.GetEnvironmentVariable("IDRAK_VULKAN_STAGING") is "1" or "true";
-        return [.. Probe.Value.Devices.Select(d => new Lazy<VulkanBackend>(() => new VulkanBackend(d, preferMapped: !staging, processWide: true)))];
+        return [.. Probe.Value.Devices.Select((d, i) => new Lazy<VulkanBackend>(() => new VulkanBackend(d, preferMapped: !staging, processWide: true, ordinal: i)))];
     }
 
     // A physical device with what the backend reads of it.
@@ -726,7 +727,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             throw new ArgumentException($"The storage is not on {Name}.", nameof(storage));
         }
 
-        return s.Block ?? throw new InvalidOperationException("The storage was evicted (Backend.Evict); restore it first.");
+        return s.Block ?? (BringBack(s) ? s.Block : null) ?? throw new InvalidOperationException("The storage was evicted (Backend.Evict); restore it first.");
     }
 
     public override Storage Allocate(int length, bool zeroed) => AllocateBlock(length, zeroed, kept: t_longLived > 0);
@@ -756,7 +757,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         {
             if (releaseCache)
             {
-                ReleaseCachedMemory();
+                FreeCached(_memory.Excess(bytes));
             }
 
             block = CreateBlock(length, _storageType, map: UnifiedMemory);
@@ -874,6 +875,42 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
             FreeEmptyPages();
         }
+    }
+
+    // Destroys cached blocks until `missing` bytes are given back, the largest first (PoolSizes.Largest), after the work
+    // queued on them has finished; the bytes given back.
+    private long FreeCached(long missing)
+    {
+        if (missing <= 0 || IsDisposed)
+        {
+            return 0;
+        }
+
+        long freed = 0;
+        DestroyAbandonedGraphs();
+        lock (_gate)
+        {
+            SubmitAndWait();
+            lock (_pool)
+            {
+                while (freed < missing && _poolSizes.Largest is var size and > 0)
+                {
+                    var bucket = _pool[size];
+                    DestroyBlock(bucket.Pop());
+                    if (bucket.Count == 0)
+                    {
+                        _poolSizes.Remove(size);
+                    }
+
+                    _memory.Freed(BlockBytes(size));
+                    freed += BlockBytes(size);
+                }
+            }
+
+            FreeEmptyPages();
+        }
+
+        return freed;
     }
 
     // Copies. Mapped storages are read and written in place once the queued work using them has finished; others go

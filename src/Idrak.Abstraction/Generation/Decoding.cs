@@ -185,7 +185,7 @@ public sealed class KeyValueCache : IDisposable
 
         static void Copy(Tensor? from, Tensor? to)
         {
-            if (from is not null && to is not null)
+            if (from is not null && to is not null && !HostCopy.TryCopy(from, to))
             {
                 to.Load(from.ToArray());
             }
@@ -243,7 +243,7 @@ public sealed class KeyValueCache : IDisposable
 /// }
 /// </code>
 /// </example>
-public sealed partial class DecodingContext : IDisposable
+public sealed partial class DecodingContext : IDisposable, IHeldMemory
 {
     private readonly Dictionary<object, KeyValueCache> _caches = new(ReferenceEqualityComparer.Instance);
 
@@ -533,6 +533,7 @@ public sealed partial class DecodingContext : IDisposable
             throw new InvalidOperationException($"The caches would grow from {_slots} to {slots} slots while a step is recorded: call Reserve before CaptureStep.");
         }
 
+        _reserved++;                                                        // before the first cache moves: growth refused part-way outdates a recorded step too
         using (_streams ? TensorOffloading.Stream() : default)              // grown between steps too, a streaming model's go where its weights may
         using (Device.Backend.LongLivedAllocations())                      // a read's caches live as long as it
         {
@@ -550,11 +551,60 @@ public sealed partial class DecodingContext : IDisposable
         _slots = slots;
         GrowRows();
         CacheGrowths++;
-        _reserved++;
         _mask?.Dispose();
         _mask = null;
         return true;
     }
+
+    // The loaded model whose runs it belongs to (ModelShare.Hold), or null.
+    internal ModelShare? Share;
+
+    /// <inheritdoc />
+    IEnumerable<Storage> IHeldMemory.HeldStorages()
+    {
+        foreach (var cache in _caches.Values)
+        {
+            yield return cache.Keys.Held;
+            yield return cache.Values.Held;
+            if (cache.KeyScales is { } keyScales)
+            {
+                yield return keyScales.Held;
+            }
+
+            if (cache.ValueScales is { } valueScales)
+            {
+                yield return valueScales.Held;
+            }
+        }
+
+        foreach (var (keys, values) in _memories.Values)
+        {
+            yield return keys.Held;
+            yield return values.Held;
+        }
+
+        foreach (var state in _states.Values)
+        {
+            foreach (var tensor in state.Tensors)
+            {
+                yield return tensor.Held;
+            }
+        }
+
+        if (_mirrors is { } mirrors)
+        {
+            foreach (var (_, mirror) in mirrors)
+            {
+                foreach (var storage in ((IHeldMemory)mirror).HeldStorages())
+                {
+                    yield return storage;
+                }
+            }
+        }
+    }
+
+    // What it holds moved: a step recorded before reads addresses that changed (IsCurrent).
+    void IHeldMemory.StoragesMoved() => _reserved++;
 
     /// <summary>
     /// Whether <paramref name="graph"/>, a step recorded on this context (<see cref="CaptureStep"/>), still reads its caches and
@@ -1099,7 +1149,16 @@ public sealed partial class DecodingContext : IDisposable
             return _joinedStep ??= new StepScope(this, owner: false);
         }
 
-        BeginStep(steps);
+        try
+        {
+            BeginStep(steps);
+        }
+        catch when (InStep)
+        {
+            CancelStep();                                                   // refused memory part-way: no step is open
+            throw;
+        }
+
         var scope = _ownStep ??= new StepScope(this, owner: true);
         scope.Open(steps);
         return scope;
@@ -1123,8 +1182,8 @@ public sealed partial class DecodingContext : IDisposable
         {
             if (owner && _open)
             {
+                context.EndStep(_steps);                                 // refused memory for its pages: still open, withdrawn on Dispose
                 _open = false;
-                context.EndStep(_steps);
             }
         }
 
@@ -1330,6 +1389,12 @@ public sealed partial class DecodingContext : IDisposable
             _recordedAt.AddOrUpdate(graph, new Recording(_reserved, [.. inputs]));
             return graph;
         }
+        catch
+        {
+            Length = length;                                                // a recording refused part-way ran nothing: the position stays
+            ClearStep();
+            throw;
+        }
         finally
         {
             _recordedInputs = null;
@@ -1517,6 +1582,7 @@ public sealed partial class DecodingContext : IDisposable
     {
         ArgumentNullException.ThrowIfNull(layer);
         ArgumentNullException.ThrowIfNull(device);
+        _reserved++;                                                       // the layer moved: a step recorded before reads its weights where they were
         DecodingContext? holder = _caches.ContainsKey(layer) || HoldsStatesOf(layer) ? this : null;
         if (holder is null && _mirrors is { } mirrors)
         {
@@ -1648,6 +1714,21 @@ public sealed partial class DecodingContext : IDisposable
 
     /// <inheritdoc />
     public void Dispose()
+    {
+        if (Share is { } share)
+        {
+            lock (share.Room.Sync)                                          // another model may be asking for what it holds
+            {
+                DisposeAll();
+            }
+
+            return;
+        }
+
+        DisposeAll();
+    }
+
+    private void DisposeAll()
     {
         foreach (var cache in _caches.Values)
         {

@@ -118,6 +118,9 @@ public sealed class ConsoleLogger(TelemetryLevel levels = TelemetryLevel.Trainin
     public void OnMcp(in McpEvent e) => _out.WriteLine("MCP: " + e.Describe());
 
     /// <inheritdoc />
+    public void OnDeviceShare(in DeviceShareEvent e) => _out.WriteLine("Sharing: " + e.Describe());
+
+    /// <inheritdoc />
     public void OnEngine(in EngineEvent e) => _out.WriteLine(e.Kind switch
     {
         EngineEventKind.ModelLoaded => string.Create(CultureInfo.InvariantCulture, $"Engine: loaded {e.Model} in {e.Duration.TotalMilliseconds:F1} ms"),
@@ -507,6 +510,9 @@ public sealed class ChannelTelemetry : ITelemetryHook
     public void OnMcp(in McpEvent e) => Write(e);
 
     /// <inheritdoc />
+    public void OnDeviceShare(in DeviceShareEvent e) => Write(e);
+
+    /// <inheritdoc />
     public void OnDeviceFailed(in DeviceFailed e) => Write(e);
 
     /// <inheritdoc />
@@ -635,6 +641,9 @@ public sealed class JsonLinesLogger : ITelemetryHook, IDisposable, IAsyncDisposa
 
     /// <inheritdoc />
     public void OnMcp(in McpEvent e) => _channel.OnMcp(in e);
+
+    /// <inheritdoc />
+    public void OnDeviceShare(in DeviceShareEvent e) => _channel.OnDeviceShare(in e);
 
     /// <inheritdoc />
     public void OnDeviceFailed(in DeviceFailed e) => _channel.OnDeviceFailed(in e);
@@ -870,6 +879,17 @@ public static class TelemetryJson
                 if (e.Address is { } address) w.WriteString("address", address);
                 if (e.Client is { } client) w.WriteString("client", client);
                 if (e.Reason is { } mcpReason) w.WriteString("reason", mcpReason);
+                break;
+            case DeviceShareEvent e:
+                w.WriteString("event", "device_share");
+                w.WriteString("device", e.Device);
+                w.WriteString("model", e.Model);
+                w.WriteString("action", e.Action.ToString());
+                w.WriteNumber("bytes", e.Bytes);
+                w.WriteNumber("duration_ms", e.Duration.TotalMilliseconds);
+                if (e.Other is { } sharedWith) w.WriteString("other", sharedWith);
+                w.WriteNumber("device_bytes", e.DeviceBytes);
+                w.WriteNumber("away_bytes", e.AwayBytes);
                 break;
             case EngineEvent e:
                 w.WriteString("event", "engine");

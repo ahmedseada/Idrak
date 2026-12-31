@@ -39,6 +39,13 @@ internal sealed class PoolSizes
         return true;
     }
 
+    /// <summary>
+    /// The largest size held, 0 when none is: the first to go back to the driver when memory is missing. One such block makes
+    /// room for many small ones, which every step frees and takes again; giving the smallest that is enough would give what
+    /// the next operation asks for.
+    /// </summary>
+    public int Largest => _sizes.Count == 0 ? 0 : _sizes[^1];
+
     /// <summary>Removes every size.</summary>
     public void Clear() => _sizes.Clear();
 

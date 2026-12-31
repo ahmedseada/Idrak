@@ -192,9 +192,17 @@ internal sealed unsafe partial class VulkanBackend
             long size = (long)requirements.Size;
             bool own = dedicated || size > SubAllocationMax;
             bool capped = false;
-            for (int attempt = 0; attempt < 2; attempt++)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
                 if (attempt == 1)
+                {
+                    // As many cached blocks as the new one takes; not enough: every one, and what unreachable tensors hold.
+                    if (FreeCached(size) < size)
+                    {
+                        continue;
+                    }
+                }
+                else if (attempt == 2)
                 {
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
@@ -241,7 +249,7 @@ internal sealed unsafe partial class VulkanBackend
 
             throw new ResourceLimitExceededException(capped
                 ? $"{Name} allows {MaxAllocations:N0} memory allocations, and they are all in use ({PageCount} pages of {PageBytes >> 20} MiB; {_memory.Usage})."
-                : $"{Name} is out of memory: {bytes:N0} more bytes needed ({_memory.Usage}). Use smaller batches or shorter sequences.");
+                : $"{Name} is out of memory: {bytes:N0} more bytes needed ({_memory.Usage}). Use smaller batches or shorter sequences.") { RequestedBytes = bytes };
         }
         finally
         {

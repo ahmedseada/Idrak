@@ -258,6 +258,64 @@ public readonly record struct McpEvent(McpEventKind Kind, string Transport, stri
     }
 }
 
+/// <summary>What a loaded model did with its part of a shared device (<see cref="DeviceShareEvent"/>).</summary>
+public enum DeviceShareAction
+{
+    /// <summary>It was loaded there.</summary>
+    Joined = 0,
+
+    /// <summary>It gave device memory back; the values wait in system memory.</summary>
+    GaveBack = 1,
+
+    /// <summary>What it had given back is on the device again.</summary>
+    TookBack = 2,
+
+    /// <summary>A request of it waited for room.</summary>
+    Waited = 3,
+
+    /// <summary>Its answer stopped between two steps while another model had its turn.</summary>
+    Paused = 4,
+
+    /// <summary>Layers of it moved off the device for good: they compute elsewhere.</summary>
+    LeftDevice = 5,
+
+    /// <summary>It was unloaded.</summary>
+    Left = 6,
+}
+
+/// <summary>
+/// Loaded models shared a device (<see cref="TelemetryLevel.Sharing"/>; <see cref="Devices.ModelShare"/>): one step of it.
+/// </summary>
+/// <param name="Device">The device.</param>
+/// <param name="Model">The model it is about.</param>
+/// <param name="Action">What it did.</param>
+/// <param name="Bytes">The bytes moved (<see cref="DeviceShareAction.Left"/>: the bytes it held); 0 for a wait or a pause.</param>
+/// <param name="Duration">What the move took, or how long it waited or paused.</param>
+/// <param name="Other">The model it was for, or null.</param>
+/// <param name="DeviceBytes">The model's weights and caches on the device afterwards.</param>
+/// <param name="AwayBytes">Its weights and caches waiting in system memory afterwards.</param>
+public readonly record struct DeviceShareEvent(string Device, string Model, DeviceShareAction Action, long Bytes, TimeSpan Duration, string? Other, long DeviceBytes, long AwayBytes)
+{
+    /// <summary>The event as one line for people ("chat gave back 1.2 GiB on cuda:0 for notes in 0.15 s; 3.4 GiB there, 1.2 GiB away").</summary>
+    public string Describe()
+    {
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        string time = Duration.TotalSeconds < 1 ? string.Create(c, $"{Duration.TotalMilliseconds:0.0} ms") : string.Create(c, $"{Duration.TotalSeconds:0.00} s");
+        string now = $"; {MemoryUsage.Format(DeviceBytes)} there, {MemoryUsage.Format(AwayBytes)} away", bytes = MemoryUsage.Format(Bytes), other = Other is { } name ? $" for {name}" : "";
+        return Action switch
+        {
+            DeviceShareAction.Joined => $"{Model} joined {Device}",
+            DeviceShareAction.GaveBack => $"{Model} gave back {bytes} on {Device}{other} in {time}{now}",
+            DeviceShareAction.TookBack => $"{Model} took back {bytes} on {Device} in {time}{now}",
+            DeviceShareAction.Waited => $"{Model} waited {time} for room on {Device}{now}",
+            DeviceShareAction.Paused => $"{Model} paused {time} on {Device}{other}{now}",
+            DeviceShareAction.LeftDevice => $"{Model} moved {bytes} of its layers off {Device} in {time}{now}",
+            DeviceShareAction.Left => $"{Model} left {Device}, {bytes} freed",
+            _ => $"{Model}: {Action} on {Device}{now}",
+        };
+    }
+}
+
 /// <summary>A stage of reading an answer from a prompt (<see cref="InferenceStage"/>).</summary>
 public enum InferenceStageKind
 {

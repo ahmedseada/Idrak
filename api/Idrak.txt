@@ -2916,6 +2916,7 @@ public sealed class Idrak.Models.ParameterSet : Idrak.Abstraction.Module
 
 public sealed class Idrak.Models.PretrainedEncoderModel : System.IDisposable
   public Idrak.Abstraction.Device Device { get; }
+  public Idrak.Abstraction.Devices.ModelShare? Share { get; }
   public Idrak.Abstraction.Generation.IPretrainedTokenizer? Tokenizer { get; }
   public Idrak.Abstraction.Generation.ISequenceEncoder Encoder { get; }
   public Idrak.Abstraction.Tensor Hidden(Idrak.Abstraction.Tensor ids, System.Collections.Generic.IReadOnlyList<int>? lengths = null, Idrak.Abstraction.Tensor? tokenTypes = null)
@@ -2932,6 +2933,7 @@ public sealed class Idrak.Models.PretrainedEncoderModel : System.IDisposable
 
 public sealed record Idrak.Models.PretrainedEncoderOptions : System.IEquatable<Idrak.Models.PretrainedEncoderOptions>
   public Idrak.Abstraction.Device? Device { get; init; }
+  public Idrak.Abstraction.Devices.ShareOptions? Share { get; init; }
   public Idrak.Models.Abstractions.TokenizerOptions? Tokenizer { get; init; }
   public PretrainedEncoderOptions()
   public string? Architecture { get; init; }
@@ -2973,6 +2975,7 @@ public sealed record Idrak.Models.PretrainedLoadTimes : System.IEquatable<Idrak.
 
 public sealed class Idrak.Models.PretrainedModel : System.IDisposable
   public Idrak.Abstraction.Device Device { get; }
+  public Idrak.Abstraction.Devices.ModelShare? Share { get; }
   public Idrak.Abstraction.ElementTypeChoice ElementType { get; }
   public Idrak.Abstraction.Formats.INetworkParts NetworkParts { get; }
   public Idrak.Abstraction.Formats.WeightFormat? CheckpointFormat { get; }
@@ -3026,6 +3029,7 @@ public sealed class Idrak.Models.PretrainedModel : System.IDisposable
 public sealed record Idrak.Models.PretrainedOptions : System.IEquatable<Idrak.Models.PretrainedOptions>
   public Idrak.Abstraction.Device? Device { get; init; }
   public Idrak.Abstraction.Devices.LookupTablePlacement? LookupTables { get; init; }
+  public Idrak.Abstraction.Devices.ShareOptions? Share { get; init; }
   public Idrak.Models.Abstractions.TokenizerOptions? Tokenizer { get; init; }
   public Idrak.Models.PretrainedOptions WithWeights(string? weights, string source = "the weights")
   public PretrainedOptions()
@@ -3064,6 +3068,7 @@ public sealed record Idrak.Models.PretrainedOptions : System.IEquatable<Idrak.Mo
 
 public sealed class Idrak.Models.PretrainedSeq2SeqModel : System.IDisposable
   public Idrak.Abstraction.Device Device { get; }
+  public Idrak.Abstraction.Devices.ModelShare? Share { get; }
   public Idrak.Abstraction.Generation.IPretrainedTokenizer? Tokenizer { get; }
   public Idrak.Abstraction.Generation.ISeq2SeqModel Model { get; }
   public Idrak.Generation.Seq2SeqGenerator CreateGenerator(Idrak.Abstraction.Generation.ITokenizer? tokenizer = null, Idrak.Abstraction.Generation.IKeyValueLayout? cacheLayout = null)

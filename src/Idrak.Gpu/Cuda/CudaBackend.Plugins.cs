@@ -77,7 +77,7 @@ internal sealed unsafe partial class CudaBackend : IKernelLauncher<CudaKernel>
             throw new ArgumentException($"CUDA kernel '{kernel.Name}': storage argument {i} is not on {Name}.", "arguments");
         }
 
-        if (storage.Pointer == 0)
+        if (storage.Pointer == 0 && !(storage.Evicted && BringBack(storage)))
         {
             throw new InvalidOperationException($"CUDA kernel '{kernel.Name}': storage argument {i} was evicted (Backend.Evict); restore it first.");
         }

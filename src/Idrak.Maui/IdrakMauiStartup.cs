@@ -53,6 +53,8 @@ public static class IdrakMauiStartup
         ComputeResources.CpuMemoryLimit = Bytes(options.CpuMemoryLimitMiB) ?? library.CpuMemoryLimit;
         ComputeResources.GpuMemoryLimit = Bytes(options.GpuMemoryLimitMiB) ?? library.GpuMemoryLimit;
         ComputeResources.GpuMemoryReserve = Bytes(options.GpuMemoryReserveMiB) ?? library.GpuMemoryReserve;
+        ComputeResources.SharingIdleRelease = options.SharingIdleSeconds is { } idle ? TimeSpan.FromSeconds(idle) : library.SharingIdleRelease;
+        ApplySharing(options.DeviceSharing, problems);
         ComputeResources.OffloadToHostMemory = options.OffloadToHostMemory ?? library.OffloadToHostMemory;
         ComputeResources.OffloadReturnHeadroom = Bytes(options.OffloadReturnHeadroomMiB) ?? library.OffloadReturnHeadroom;
         ComputeResources.WorkspaceShare = options.WorkspaceShare ?? library.WorkspaceShare;
@@ -128,13 +130,26 @@ public static class IdrakMauiStartup
         }
     }
 
+    // The policy models share a GPU by; a name nobody registered (a plug-in no longer there) leaves the library's.
+    private static void ApplySharing(string? policy, List<string> problems)
+    {
+        try
+        {
+            Idrak.Abstraction.Devices.SharingPolicies.Use(policy);
+        }
+        catch (Exception e) when (e is NotSupportedException or ArgumentException)
+        {
+            problems.Add($"{e.Message} The library's default is used.");
+        }
+    }
+
     private sealed record Snapshot(int MaxCpuThreads, long? CpuMemoryLimit, long? GpuMemoryLimit, long? GpuMemoryReserve, bool OffloadToHostMemory, long? OffloadReturnHeadroom,
         long? GpuChunkBytes, long? GpuStackBytes, double WorkspaceShare, TimeSpan TuningBudget, double TuningChangeGain, double TuningNeighbourOctaves,
-        LookupTablePlacement LookupTables, CpuVectorPaths CpuVectors, bool PackedWeightCache)
+        LookupTablePlacement LookupTables, CpuVectorPaths CpuVectors, bool PackedWeightCache, TimeSpan? SharingIdleRelease)
     {
         public static Snapshot Read() => new(ComputeResources.MaxCpuThreads, ComputeResources.CpuMemoryLimit, ComputeResources.GpuMemoryLimit, ComputeResources.GpuMemoryReserve,
             ComputeResources.OffloadToHostMemory, ComputeResources.OffloadReturnHeadroom, ComputeResources.GpuChunkBytes, ComputeResources.GpuStackBytes,
             ComputeResources.WorkspaceShare, ComputeResources.TuningBudget, ComputeResources.TuningChangeGain, ComputeResources.TuningNeighbourOctaves,
-            ComputeResources.LookupTables, ComputeResources.CpuVectors, ComputeResources.PackedWeightCache);
+            ComputeResources.LookupTables, ComputeResources.CpuVectors, ComputeResources.PackedWeightCache, ComputeResources.SharingIdleRelease);
     }
 }
