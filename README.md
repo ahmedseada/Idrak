@@ -160,7 +160,9 @@ dependency.
 - A coding agent (`idrak agent`): tools that list, read, search, edit and write the files of one folder (no path or
   link leads out of it, nothing is written in `.git`) and run allowlisted programs (the languages' build and test
   runners and git's read-only commands) without a shell; it asks before each command, write and plug-in tool unless
-  `--yes`. Commands run in the `process` sandbox by default, a plain process with the user's rights that isolates
+  `--yes`. `--offer` chooses the tools the model is given, and the prompt follows them. A model that repeats a call, goes
+  round in circles, writes a reply without end or answers without having changed anything is told so, and the run says
+  how it ended and which files changed. Commands run in the `process` sandbox by default, a plain process with the user's rights that isolates
   nothing; the `container` sandbox (Docker or Podman, `--sandbox container`) isolates them.
 
 ### Vision and vision-language

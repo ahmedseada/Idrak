@@ -47,7 +47,8 @@ public sealed record CodingToolOptions
     /// <c>dotnet</c>, <c>npm</c> and <c>tsc</c>), then <c>git</c>. Programs that run any code they are given (<c>node</c>,
     /// <c>npx</c>, <c>ng</c>) are in no language's defaults: name them here or in the variable to allow them. A build or
     /// test runner still runs the project's own code and scripts: the programs are not a boundary against a model that
-    /// means harm, the sandbox is (<see cref="Sandbox"/>).
+    /// means harm, the sandbox is (<see cref="Sandbox"/>). An empty list allows none: <c>run_command</c> is then not
+    /// offered to the model (<see cref="Offered"/>).
     /// </summary>
     public IReadOnlyList<string>? Commands { get; init; } = EnvironmentCommands;
 
@@ -128,8 +129,50 @@ public sealed record CodingToolOptions
     /// </summary>
     public IReadOnlyList<string>? IgnoredDirectories { get; init; }
 
-    /// <summary>Only the reading tools (no edits, writes or commands).</summary>
+    /// <summary>
+    /// The variable that names the tools offered to the model when <see cref="Offered"/> is not given: "IDRAK_AGENT_TOOLS",
+    /// names separated by commas (e.g. <c>list_files,read_file,search,edit_file,write_file</c>).
+    /// </summary>
+    public const string ToolsEnvironmentVariable = "IDRAK_AGENT_TOOLS";
+
+    /// <summary>
+    /// The tools <see cref="CodingTools"/> has, in the order a model is shown them: <c>list_files</c>, <c>read_file</c>,
+    /// <c>search</c>, <c>edit_file</c>, <c>write_file</c> and <c>run_command</c>.
+    /// </summary>
+    public static IReadOnlyList<string> ToolNames { get; } = [ListFiles, ReadFile, Search, EditFile, WriteFile, RunCommand];
+
+    internal const string ListFiles = "list_files", ReadFile = "read_file", Search = "search", EditFile = "edit_file", WriteFile = "write_file", RunCommand = "run_command";
+
+    /// <summary>The tools <see cref="ToolsEnvironmentVariable"/> names, in its order; null when it is not set (or names none).</summary>
+    public static IReadOnlyList<string>? EnvironmentTools =>
+        System.Environment.GetEnvironmentVariable(ToolsEnvironmentVariable)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is { Length: > 0 } names
+            ? names : null;
+
+    /// <summary>
+    /// The tools the model is offered, by name (some of <see cref="ToolNames"/>); null (the default, unless
+    /// <see cref="ToolsEnvironmentVariable"/> names some) for all of them. A tool left out is never shown to the model and
+    /// cannot be called; the tools' own texts and the agent's prompt and reminders speak only of the ones offered. An app
+    /// that runs the builds and tests itself leaves out <c>run_command</c>:
+    /// <c>Offered = [.. CodingToolOptions.ToolNames.Where(n => n != "run_command")]</c>. <see cref="ReadOnly"/> takes the
+    /// changing ones out of these too. A name that is none of the tools is refused (<see cref="ArgumentException"/>).
+    /// </summary>
+    public IReadOnlyList<string>? Offered { get; init; } = EnvironmentTools;
+
+    /// <summary>Only the reading tools (no edits, writes or commands), whatever <see cref="Offered"/> names.</summary>
     public bool ReadOnly { get; init; }
+
+    // Whether the tool is offered (Offered less what ReadOnly takes out).
+    internal bool Offers(string tool) =>
+        (!ReadOnly || tool is ListFiles or ReadFile or Search) && (Offered is null || Offered.Contains(tool, StringComparer.OrdinalIgnoreCase));
+
+    // Refuses a name in Offered that is no tool.
+    internal void CheckOffered()
+    {
+        if (Offered?.FirstOrDefault(n => !ToolNames.Contains(n, StringComparer.OrdinalIgnoreCase)) is { } unknown)
+        {
+            throw new ArgumentException($"'{unknown}' is not one of the coding tools: {string.Join(", ", ToolNames)} (CodingToolOptions.{nameof(Offered)}, {ToolsEnvironmentVariable}).", nameof(Offered));
+        }
+    }
 
     /// <summary>
     /// Folders write_file and edit_file never write in, at any depth (by the path's text and through links, ignoring
@@ -141,7 +184,8 @@ public sealed record CodingToolOptions
     /// <summary>
     /// edit_file refuses a file the task has not read (read_file) or written (write_file) since the tools were made or
     /// <see cref="CodingTools.ForgetReads"/> was called (the agent calls it as each task starts), saying to read it first:
-    /// an edit replaces exact text, and a model that guesses a file's text writes edits that do not match. True by default.
+    /// an edit replaces exact text, and a model that guesses a file's text writes edits that do not match. True by default;
+    /// without effect when read_file is not offered (<see cref="Offered"/>).
     /// </summary>
     public bool ReadBeforeEdit { get; init; } = true;
 
@@ -189,7 +233,8 @@ public sealed record CodingToolOptions
 /// workspace and cannot leave it, by their text or through a link (every link along a path is followed, and a target
 /// outside the workspace is refused; the folder walk of list_files and search neither lists nor follows such a link, and
 /// walks a folder reached twice once). Every write of write_file and edit_file is asked of the write policy first
-/// (<see cref="CodingToolOptions.WritePolicy"/>). Results are plain text sized for a model's context; mistakes come back as
+/// (<see cref="CodingToolOptions.WritePolicy"/>). <see cref="CodingToolOptions.Offered"/> chooses which of them the model
+/// is offered (all by default). Results are plain text sized for a model's context; mistakes come back as
 /// messages the model can act on.
 /// </summary>
 public sealed partial class CodingTools
@@ -209,6 +254,7 @@ public sealed partial class CodingTools
     /// <param name="options">What they may do; null for the defaults.</param>
     /// <param name="sandbox">The sandbox commands run in; null for the one <see cref="CodingToolOptions.Sandbox"/> names in <see cref="CommandSandboxes"/>.</param>
     /// <exception cref="DirectoryNotFoundException">The workspace does not exist.</exception>
+    /// <exception cref="ArgumentException"><see cref="CodingToolOptions.Offered"/> names a tool there is none of.</exception>
     /// <exception cref="NotSupportedException">
     /// The sandbox or the write policy is not registered, or the sandbox cannot enforce the options' limits (the message
     /// names one that can).
@@ -224,6 +270,7 @@ public sealed partial class CodingTools
         int hops = MaxLinks;
         _realRoot = RealPath(_root, ref hops) ?? _root;
         _options = options ?? new CodingToolOptions();
+        _options.CheckOffered();
         WritePolicy = WritePolicies.Get(_options.WritePolicy);
         Languages = CodingLanguages.Resolve(_options.Languages, _root, _options.DetectionDepth);
         var languages = Languages;
@@ -264,47 +311,44 @@ public sealed partial class CodingTools
         static string Example(string text, IReadOnlyList<string> examples, string separator) => examples.Count == 0 ? text + "." : $"{text}, e.g. {string.Join(separator, examples)}.";
         var tools = new List<Tool>
         {
-            Tool.Create("list_files", "List the files of the workspace, or of a folder in it, as paths relative to the workspace. " +
+            Tool.Create(CodingToolOptions.ListFiles, "List the files of the workspace, or of a folder in it, as paths relative to the workspace. " +
                 $"Build output and dependency folders ({string.Join(", ", Examples(e => e.Folders).Append(".git"))} …) are skipped.",
                 Schema(("path", "string", "Folder to list, relative to the workspace (default: the whole workspace).", false),
                     ("pattern", "string", Example("Only file names matching this glob", Examples(e => e.FileGlobs), " or "), false)),
                 (args, _) => Task.FromResult(ListFiles(Text(args, "path") ?? ".", Text(args, "pattern")))),
-            Tool.Create("read_file", "Read a text file, with line numbers. Long files are returned in parts: pass start_line and end_line for the rest.",
+            Tool.Create(CodingToolOptions.ReadFile, "Read a text file, with line numbers. Long files are returned in parts: pass start_line and end_line for the rest.",
                 Schema(("path", "string", "File path, relative to the workspace.", true),
                     ("start_line", "integer", "First line to return (1-based, default 1).", false),
                     ("end_line", "integer", "Last line to return (default: as many as fit).", false)),
                 (args, _) => Task.FromResult(Seen(Text(args, "path")!, ReadFile(Text(args, "path")!, Number(args, "start_line"), Number(args, "end_line")), read: true))),
-            Tool.Create("search", "Search the files of the workspace for a regular expression; returns path:line: text for each match.",
+            Tool.Create(CodingToolOptions.Search, "Search the files of the workspace for a regular expression; returns path:line: text for each match.",
                 Schema(("pattern", "string", Example("Regular expression (.NET syntax)", Examples(e => e.SearchPatterns), " or "), true),
                     ("path", "string", "Folder or file to search, relative to the workspace (default: everything).", false),
                     ("glob", "string", Example("Only files whose names match this glob", Examples(e => e.SearchGlobs), " or "), false),
                     ("ignore_case", "boolean", "Match case-insensitively.", false)),
                 (args, _) => Task.FromResult(Search(Text(args, "pattern")!, Text(args, "path") ?? ".", Text(args, "glob"), args["ignore_case"]?.GetValue<bool>() ?? false))),
-        };
-        if (!_options.ReadOnly)
-        {
-            tools.Add(Tool.Create("edit_file", "Replace an exact piece of a file with new text. old_text must match the file exactly " +
+            Tool.Create(CodingToolOptions.EditFile, "Replace an exact piece of a file with new text. old_text must match the file exactly " +
                 "(whitespace and indentation included) and occur once, unless replace_all is set; include enough surrounding lines to make it unique.",
                 Schema(("path", "string", "File path, relative to the workspace.", true),
                     ("old_text", "string", "The exact text to replace.", true),
                     ("new_text", "string", "The replacement.", true),
                     ("replace_all", "boolean", "Replace every occurrence.", false)),
                 async (args, token) => Unread(Text(args, "path")!)
-                                       ?? await EditFileAsync(Text(args, "path")!, Text(args, "old_text")!, Text(args, "new_text")!, args["replace_all"]?.GetValue<bool>() ?? false, token).ConfigureAwait(false)));
-            tools.Add(Tool.Create("write_file", "Create a file, or replace a file's whole content. Prefer edit_file for changes to existing files.",
+                                       ?? await EditFileAsync(Text(args, "path")!, Text(args, "old_text")!, Text(args, "new_text")!, args["replace_all"]?.GetValue<bool>() ?? false, token).ConfigureAwait(false)),
+            Tool.Create(CodingToolOptions.WriteFile, "Create a file, or replace a file's whole content." + (_options.Offers(CodingToolOptions.EditFile) ? " Prefer edit_file for changes to existing files." : ""),
                 Schema(("path", "string", "File path, relative to the workspace; missing folders are created.", true),
                     ("content", "string", "The complete file content.", true)),
-                async (args, token) => Seen(Text(args, "path")!, await WriteFileAsync(Text(args, "path")!, Text(args, "content")!, token).ConfigureAwait(false))));
-            tools.Add(Tool.Create("run_command", $"Run a command in the workspace and return its exit code and output. Allowed programs: " +
+                async (args, token) => Seen(Text(args, "path")!, await WriteFileAsync(Text(args, "path")!, Text(args, "content")!, token).ConfigureAwait(false))),
+            Tool.Create(CodingToolOptions.RunCommand, $"Run a command in the workspace and return its exit code and output. Allowed programs: " +
                 $"{string.Join(", ", Commands)} (git only {string.Join(", ", _options.GitSubcommands)}). The command is not run by a shell: " +
                 "no pipes, redirection, && or variables. " + Example("Use it to build, test, lint and inspect", Examples(e => e.Commands), ", "),
                 Schema(("command", "string", Example("The command line", Examples(e => e.CommandLines), " or "), true),
                     ("directory", "string", "Folder to run in, relative to the workspace (default: the workspace).", false),
                     ("timeout_seconds", "integer", $"Stop the command after this many seconds (at most {(int)_options.CommandTimeout.TotalSeconds}).", false)),
-                (args, token) => RunCommandAsync(Text(args, "command")!, Text(args, "directory") ?? ".", Number(args, "timeout_seconds"), token)));
-        }
-
-        All = [.. tools.Select(FailsOnError)];
+                (args, token) => RunCommandAsync(Text(args, "command")!, Text(args, "directory") ?? ".", Number(args, "timeout_seconds"), token)),
+        };
+        // run_command without a program it may start could only refuse: it is not offered either.
+        All = [.. tools.Where(t => _options.Offers(t.Definition.Name) && (t.Definition.Name != CodingToolOptions.RunCommand || Commands.Count > 0)).Select(FailsOnError)];
     }
 
     // The files the task has read or written (CodingToolOptions.ReadBeforeEdit), by their full paths.
@@ -325,6 +369,48 @@ public sealed partial class CodingTools
         _seen.Clear();
         _readNow.Clear();
         _missed.Clear();
+    }
+
+    // The files written since BeginRun, by their paths relative to the workspace, in the order first written: the text
+    // before the first write (null: there was no file) and whether the text is another one now.
+    private readonly List<(string Path, string? Before, bool Differs)> _written = [];
+
+    // Starts a run's list of changed files (CodingAgentRun.ChangedFiles).
+    internal void BeginRun()
+    {
+        lock (_written)
+        {
+            _written.Clear();
+        }
+    }
+
+    // The files whose text is not what it was when the run began, by the tools' own writes: a file written back as it was
+    // is not one.
+    internal IReadOnlyList<string> ChangedFiles
+    {
+        get
+        {
+            lock (_written)
+            {
+                return [.. _written.Where(w => w.Differs).Select(w => w.Path)];
+            }
+        }
+    }
+
+    private void Wrote(FileWrite write)
+    {
+        lock (_written)
+        {
+            int at = _written.FindIndex(w => w.Path.Equals(write.Path, PathComparison));
+            if (at < 0)
+            {
+                _written.Add((write.Path, write.Previous, write.Content != write.Previous));
+            }
+            else
+            {
+                _written[at] = _written[at] with { Differs = write.Content != _written[at].Before };
+            }
+        }
     }
 
     /// <summary>
@@ -366,7 +452,7 @@ public sealed partial class CodingTools
     // The refusal of an edit of a file the task has not read or written (or read only in this reply), or null.
     private string? Unread(string path)
     {
-        if (!_options.ReadBeforeEdit || Resolve(path, out string full) is not null || !File.Exists(full) || _seen.ContainsKey(full))
+        if (!_options.ReadBeforeEdit || !_options.Offers(CodingToolOptions.ReadFile) || Resolve(path, out string full) is not null || !File.Exists(full) || _seen.ContainsKey(full))
         {
             return null;
         }
@@ -589,12 +675,17 @@ public sealed partial class CodingTools
 
         if (!File.Exists(full))
         {
-            return $"Error: file '{path}' does not exist; use write_file to create it.";
+            return $"Error: file '{path}' does not exist{(CanWrite ? "; use write_file to create it" : "")}.";
         }
 
         if (oldText.Length == 0)
         {
-            return "Error: old_text is empty; give the exact text to replace (or use write_file for a whole file).";
+            return $"Error: old_text is empty; give the exact text to replace{(CanWrite ? " (or use write_file for a whole file)" : "")}.";
+        }
+
+        if (oldText == newText)
+        {
+            return $"Error: old_text and new_text are the same, so nothing in {path} would change: give new_text as the text should read after the edit.";
         }
 
         string text = File.ReadAllText(full);
@@ -609,7 +700,7 @@ public sealed partial class CodingTools
                 string hint = Count(Collapse(text), Collapse(find)) > 0
                     ? " It matches when whitespace is ignored: copy the exact indentation and line breaks from the file."
                     : " That text is not in the file: copy old_text from the file's text, not from memory.";
-                if (_missed.AddOrUpdate(full, 1, (_, n) => n + 1) > 1)
+                if (_missed.AddOrUpdate(full, 1, (_, n) => n + 1) > 1 && CanWrite)
                 {
                     // The second miss on the file this task: writing it whole is the surer way.
                     return $"Error: old_text was not found in {path} again: use write_file with {path}'s complete new content instead (its text is below). "
@@ -625,6 +716,11 @@ public sealed partial class CodingTools
             }
 
             string changed = string.Concat(text.AsSpan(0, tolerant.Start), tolerant.Replacement, text.AsSpan(tolerant.Start + tolerant.Length));
+            if (changed == text)
+            {
+                return NothingChanged(path);
+            }
+
             edit = new PlannedEdit(new FileWrite("edit_file", Relative(full), full, false, changed, text, $"1 replacement; old_text matched {tolerant.How}"), tolerant.Start, tolerant.Replacement,
                 $"1 replacement; old_text matched {tolerant.How}");
             return null;
@@ -637,16 +733,29 @@ public sealed partial class CodingTools
 
         int at = text.IndexOf(find, StringComparison.Ordinal);
         string updated = replaceAll ? text.Replace(find, replacement, StringComparison.Ordinal) : string.Concat(text.AsSpan(0, at), replacement, text.AsSpan(at + find.Length));
+        if (updated == text)
+        {
+            return NothingChanged(path);
+        }
+
         string what = replaceAll ? $"{count} replacements" : "1 replacement";
         edit = new PlannedEdit(new FileWrite("edit_file", Relative(full), full, false, updated, text, what), at, replacement, what);
         return null;
     }
+
+    // An edit that would leave the file as it is: an error, so the model does not take it for a change.
+    private static string NothingChanged(string path) =>
+        $"Error: this edit would leave {path} exactly as it is (the replacement reads the same as the text it replaces): nothing was changed.";
+
+    // Whether write_file is offered: the errors of edit_file name it only then.
+    private bool CanWrite => _options.Offers(CodingToolOptions.WriteFile);
 
     // Writes the edit found; the answer shows the changed lines.
     private string Commit(PlannedEdit edit)
     {
         var write = edit.Write;
         WriteKeepingBom(write.FullPath, write.Content);
+        Wrote(write);
         _missed.TryRemove(write.FullPath, out _);
         return Edited(write.Path, write.FullPath, write.Previous!, edit.At, edit.Replacement, edit.What);
     }
@@ -731,13 +840,13 @@ public sealed partial class CodingTools
         }
 
         sb.Append("```");
-        if (all)
+        if (all && CanWrite)
         {
             sb.Append(" Or give write_file the file's complete new content instead of editing it.");
         }
-        else
+        else if (!all)
         {
-            sb.Append(invariant, $"\n… {lines.Count - _options.EditQuotedLines} more lines (read_file with start_line {_options.EditQuotedLines + 1})");
+            sb.Append(invariant, $"\n… {lines.Count - _options.EditQuotedLines} more lines{(_options.Offers(CodingToolOptions.ReadFile) ? string.Create(invariant, $" (read_file with start_line {_options.EditQuotedLines + 1})") : "")}");
         }
 
         return sb.ToString();
@@ -873,11 +982,14 @@ public sealed partial class CodingTools
     }
 
     /// <summary><c>write_file</c>, without asking the write policy (the tool asks it: <see cref="WriteFileAsync"/>).</summary>
-    public string WriteFile(string path, string content) => PlanWrite(path, content, out var write) ?? Commit(write);
+    public string WriteFile(string path, string content) => PlanWrite(path, content, out var write) ?? Same(write) ?? Commit(write);
 
     /// <summary><c>write_file</c> as the tool runs it: the write policy asked (<see cref="WritePolicy"/>), then written.</summary>
     public async Task<string> WriteFileAsync(string path, string content, CancellationToken cancellationToken = default) =>
-        PlanWrite(path, content, out var write) ?? await Refused(write, cancellationToken).ConfigureAwait(false) ?? Commit(write);
+        PlanWrite(path, content, out var write) ?? Same(write) ?? await Refused(write, cancellationToken).ConfigureAwait(false) ?? Commit(write);
+
+    // The answer to a file written as it already is (nothing to ask or to write, and no change of the run), or null.
+    private static string? Same(FileWrite write) => write.Content == write.Previous ? $"{write.Path} already has exactly this content: nothing was changed." : null;
 
     // The write's error, or null with the write to make.
     private string? PlanWrite(string path, string content, out FileWrite write)
@@ -908,6 +1020,7 @@ public sealed partial class CodingTools
     {
         Directory.CreateDirectory(Path.GetDirectoryName(write.FullPath)!);
         WriteKeepingBom(write.FullPath, write.Content);
+        Wrote(write);
         return $"{(write.Creates ? "Created" : "Replaced")} {write.Path} ({write.Change}).";
     }
 

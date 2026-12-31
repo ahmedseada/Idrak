@@ -724,15 +724,25 @@ public sealed record Idrak.Text.Generation.AgentOptions : System.IEquatable<Idra
   public Idrak.Text.Generation.CodingToolOptions Tools { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ITool> ExtraTools { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> ChangingTools { get; init; }
+  public System.Func<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ITool>, Idrak.Abstraction.Generation.IToolRegistry>? Registry { get; init; }
   public System.TimeSpan TimeLimit { get; init; }
   public bool CallsInText { get; init; }
+  public bool CallsInThinking { get; init; }
+  public bool ChangesExpected { get; init; }
+  public bool SkipRepeatedCalls { get; init; }
   public bool? Think { get; init; }
+  public int CutNudges { get; init; }
+  public int CutReplyCharacters { get; init; }
+  public int EmptyNudges { get; init; }
   public int FailedCallNudges { get; init; }
   public int LanguageNudges { get; init; }
   public int MaxRounds { get; init; }
   public int NoChangeNudges { get; init; }
   public int NoToolNudges { get; init; }
   public int Nudges { get; init; }
+  public int RepeatNudges { get; init; }
+  public int RepeatedRounds { get; init; }
+  public int ReplyTokens { get; init; }
   public string? SystemPrompt { get; init; }
 
 public enum Idrak.Text.Generation.BatchFit : int
@@ -780,6 +790,9 @@ public sealed class Idrak.Text.Generation.CodingAgent
   public CodingAgent(Idrak.Abstraction.Generation.IChatModel model, Idrak.Text.Generation.AgentOptions? options = null)
   public Idrak.Text.Generation.AgentOptions Options { get; }
   public System.Action<Idrak.Abstraction.Generation.ChatDelta>? OnDelta { get; init; }
+  public System.Action<Idrak.Abstraction.Generation.ChatMessage>? OnMessage { get; init; }
+  public System.Action<Idrak.Abstraction.Generation.ChatMessage>? OnReply { get; init; }
+  public System.Action<Idrak.Abstraction.Generation.ToolCall>? OnToolCall { get; init; }
   public System.Action<Idrak.Abstraction.Generation.ToolResult>? OnToolResult { get; init; }
   public System.Threading.Tasks.Task<Idrak.Text.Generation.CodingAgentRun> ContinueAsync(Idrak.Text.Generation.CodingAgentRun earlier, string prompt, Idrak.Text.Generation.CodingTools tools, System.Threading.CancellationToken cancellationToken = default)
   public System.Threading.Tasks.Task<Idrak.Text.Generation.CodingAgentRun> RunAsync(string prompt, Idrak.Text.Generation.CodingTools tools, System.Threading.CancellationToken cancellationToken = default)
@@ -792,6 +805,7 @@ public sealed class Idrak.Text.Generation.CodingAgent
   public static string LanguageReminder(string script)
   public static string NoChangeReminder(System.Collections.Generic.IReadOnlyList<string> changingTools)
   public static string SystemPrompt(System.Collections.Generic.IReadOnlyList<Idrak.Text.Abstractions.ICodingLanguage> languages)
+  public static string SystemPrompt(System.Collections.Generic.IReadOnlyList<Idrak.Text.Abstractions.ICodingLanguage> languages, System.Collections.Generic.IReadOnlyCollection<string> tools)
   public static string? Correction(Idrak.Abstraction.Generation.ChatMessage reply, Idrak.Abstraction.Generation.ToolCallContext context)
   public static string? MalformedCallCorrection(Idrak.Abstraction.Generation.ChatMessage reply, Idrak.Abstraction.Generation.ToolCallContext context)
   public void Steer(string note)
@@ -800,24 +814,45 @@ public enum Idrak.Text.Generation.CodingAgentEnd : int
   Answered = 0
   CallsNotRead = 3
   Error = 2
+  NoAnswer = 5
   OutOfBudget = 1
+  Repeating = 4
+  Unchanged = 6
+
+public enum Idrak.Text.Generation.CodingAgentLimit : int
+  None = 0
+  ReplyLength = 3
+  Rounds = 1
+  Time = 2
 
 public sealed record Idrak.Text.Generation.CodingAgentRun : System.IEquatable<Idrak.Text.Generation.CodingAgentRun>
   public CodingAgentRun(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> Messages, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ToolDefinition> Tools, bool? Think, Idrak.Text.Generation.CodingAgentEnd End, string Note, int Rounds, int ToolCalls, int ToolErrors, int GeneratedTokens, System.TimeSpan ModelTime, System.TimeSpan ToolTime, string Workspace)
   public Idrak.Text.Generation.CodingAgentEnd End { get; init; }
+  public Idrak.Text.Generation.CodingAgentLimit Limit { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> Messages { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ToolDefinition> Tools { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Text.Generation.FailedChange> FailedChanges { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> ChangedFiles { get; init; }
   public System.Text.Json.Nodes.JsonObject ToJson()
+  public System.TimeSpan GenerationTime { get; init; }
   public System.TimeSpan ModelTime { get; init; }
   public System.TimeSpan ToolTime { get; init; }
   public bool? Think { get; init; }
+  public int ContextOverflows { get; init; }
+  public int CutNudges { get; init; }
+  public int CutReplies { get; init; }
+  public int EmptyNudges { get; init; }
   public int FailureNudges { get; init; }
   public int GeneratedTokens { get; init; }
   public int LanguageNudges { get; init; }
   public int NoChangeNudges { get; init; }
   public int NoToolNudges { get; init; }
   public int Nudges { get; init; }
+  public int RepeatNudges { get; init; }
+  public int RepeatedCalls { get; init; }
   public int Rounds { get; init; }
+  public int SkippedCalls { get; init; }
+  public int ThinkingCalls { get; init; }
   public int ToolCalls { get; init; }
   public int ToolErrors { get; init; }
   public string Note { get; init; }
@@ -835,12 +870,14 @@ public sealed record Idrak.Text.Generation.CodingToolOptions : System.IEquatable
   public System.Collections.Generic.IReadOnlyList<string> WriteProtectedDirectories { get; init; }
   public System.Collections.Generic.IReadOnlyList<string>? Commands { get; init; }
   public System.Collections.Generic.IReadOnlyList<string>? IgnoredDirectories { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string>? Offered { get; init; }
   public System.TimeSpan CommandTimeout { get; init; }
   public bool EditTolerance { get; init; }
   public bool Network { get; init; }
   public bool ReadBeforeEdit { get; init; }
   public bool ReadOnly { get; init; }
   public const string CommandsEnvironmentVariable = "IDRAK_AGENT_COMMANDS"
+  public const string ToolsEnvironmentVariable = "IDRAK_AGENT_TOOLS"
   public double MaxCpus { get; init; }
   public int DetectionDepth { get; init; }
   public int EditQuotedLines { get; init; }
@@ -851,7 +888,9 @@ public sealed record Idrak.Text.Generation.CodingToolOptions : System.IEquatable
   public int MaxSearchResults { get; init; }
   public long MaxMemoryBytes { get; init; }
   public static System.Collections.Generic.IReadOnlyList<string> LanguageFreeIgnoredDirectories { get; }
+  public static System.Collections.Generic.IReadOnlyList<string> ToolNames { get; }
   public static System.Collections.Generic.IReadOnlyList<string>? EnvironmentCommands { get; }
+  public static System.Collections.Generic.IReadOnlyList<string>? EnvironmentTools { get; }
   public string Languages { get; init; }
   public string Sandbox { get; init; }
   public string WritePolicy { get; init; }
@@ -861,6 +900,7 @@ public sealed record Idrak.Text.Generation.CodingToolTurn : System.IEquatable<Id
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatMessage> Messages { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ToolResult> Results { get; init; }
   public int Errors { get; init; }
+  public int Repeated { get; init; }
   public string Key { get; init; }
 
 public sealed class Idrak.Text.Generation.CodingTools
@@ -917,6 +957,12 @@ public sealed record Idrak.Text.Generation.ConversationReply : System.IEquatable
   public bool ToolLimitReached { get; init; }
   public int Rounds { get; init; }
   public string? DoneReason { get; init; }
+
+public sealed record Idrak.Text.Generation.FailedChange : System.IEquatable<Idrak.Text.Generation.FailedChange>
+  public FailedChange(string Tool, string Path, string Error)
+  public string Error { get; init; }
+  public string Path { get; init; }
+  public string Tool { get; init; }
 
 public sealed class Idrak.Text.Generation.FakeChatModel : Idrak.Abstraction.Generation.IChatModel
   public System.Collections.Generic.IAsyncEnumerable<Idrak.Abstraction.Generation.ChatChunk> StreamAsync(Idrak.Abstraction.Generation.ChatRequest request, System.Threading.CancellationToken cancellationToken = default)

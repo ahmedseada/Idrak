@@ -37,12 +37,6 @@ internal sealed record ChatAnswer(ChatMessage Message, string? DoneReason, int R
         ["tool_calls"] = ToolResults.Count,
     };
 
-    /// <summary>Corrections sent because a reply's calls could not be read (<see cref="ChatResponder.Nudges"/>).</summary>
-    public int Nudges { get; init; }
-
-    /// <summary>The last reply looked like calls that could not be read, after every correction: nothing from it was run.</summary>
-    public bool CallsNotRead { get; init; }
-
     /// <summary>One line for people: "[12 tokens, 34.5 tokens/s, prompt 20 tokens in 0.05 s]".</summary>
     public string Summary(int context) =>
         $"[{GeneratedTokens} tokens, {TokensPerSecond:F1} tokens/s, prompt {PromptTokens} tokens in {PromptSeconds:F2} s, "
@@ -52,7 +46,8 @@ internal sealed record ChatAnswer(ChatMessage Message, string? DoneReason, int R
 
 /// <summary>
 /// Answers a conversation with a chat model, streaming the reply to a writer as it is generated, and runs the tools the
-/// model calls (sending their results back) for at most <see cref="MaxToolRounds"/> rounds. Shared by chat, run and agent.
+/// model calls (sending their results back) for at most <see cref="MaxToolRounds"/> rounds. Shared by chat, run and
+/// compare; the agent's loop is the library's (<see cref="CodingAgent"/>).
 /// </summary>
 internal sealed class ChatResponder(IChatModel model, ToolRegistry? tools)
 {
@@ -75,61 +70,29 @@ internal sealed class ChatResponder(IChatModel model, ToolRegistry? tools)
     public bool Color { get; init; }
 
     /// <summary>
-    /// The template and tools calls written as text are read with, after each turn whose template parser found none
-    /// (the agent's, <see cref="CodingAgent.CallContext"/>); null (chat, run): calls only as the template writes them, no
-    /// corrections.
-    /// </summary>
-    public ToolCallContext? TextCalls { get; init; }
-
-    /// <summary>Whether calls written as text (fences, bare JSON) are read and run (<see cref="CodingAgent.ReadCallsInText"/>); with <see cref="TextCalls"/> only.</summary>
-    public bool ReadCallsInText { get; init; }
-
-    /// <summary>Corrections in a row for replies that look like calls that could not be read (<see cref="CodingAgent.Correction"/>); with <see cref="TextCalls"/> only.</summary>
-    public int Nudges { get; init; }
-
-    /// <summary>
     /// Answers <paramref name="messages"/> (the reply, tool calls and tool results are appended to it) with the
     /// sampling of <paramref name="settings"/> and a context window of <paramref name="context"/> tokens.
     /// </summary>
     public ChatAnswer Answer(List<ChatMessage> messages, GenerationSettings settings, int context, CancellationToken cancellationToken = default)
     {
         var results = new List<ToolResult>();
-        int rounds = 0, generated = 0, resets = 0, nudges = 0, inRow = 0;
+        int rounds = 0, generated = 0, resets = 0;
         double promptSeconds = 0, generationSeconds = 0;
+        var writer = new ReplyWriter(Stream, ThinkingStream, Color);
         while (true)
         {
             var request = new ChatRequest([.. messages], Tools?.Definitions, settings.Think, settings.ToOptions(context));
             ChatChunk? final = null;
-            bool thinking = false, wrote = false;
             foreach (var chunk in Model.StreamAsync(request, cancellationToken).ToBlockingEnumerable(cancellationToken))
             {
-                if (chunk.Delta.Thinking.Length > 0 && ThinkingStream is not null)
-                {
-                    if (!thinking)
-                    {
-                        ThinkingStream.Write(Color ? "\u001b[2m" : "(thinking) ");
-                        thinking = true;
-                    }
-
-                    ThinkingStream.Write(chunk.Delta.Thinking);
-                    ThinkingStream.Flush();
-                }
-
-                if (chunk.Delta.Content.Length > 0 && Stream is not null)
-                {
-                    EndThinking(ref thinking);
-                    Stream.Write(wrote ? chunk.Delta.Content : chunk.Delta.Content.TrimStart());
-                    Stream.Flush();
-                    wrote = true;
-                }
-
+                writer.Add(chunk.Delta);
                 if (chunk.Done)
                 {
                     final = chunk;
                 }
             }
 
-            EndThinking(ref thinking);
+            writer.EndReply();
             if (final?.Message is not { } message)
             {
                 throw new InvalidOperationException("The model ended without a final message.");
@@ -143,81 +106,99 @@ internal sealed class ChatResponder(IChatModel model, ToolRegistry? tools)
                 resets += stats.ContextResets;
             }
 
-            bool notRead = false;
-            if (message.ToolCalls is not { Count: > 0 } && TextCalls is { } textCalls && final.DoneReason != "length")
-            {
-                if (ReadCallsInText)
-                {
-                    message = CodingAgent.ReadCallsInText(message, textCalls);
-                }
-
-                if (message.ToolCalls is not { Count: > 0 } && CodingAgent.Correction(message, textCalls) is { } correction)
-                {
-                    if (inRow < Nudges && rounds < MaxToolRounds)
-                    {
-                        if (wrote)
-                        {
-                            Stream?.WriteLine();
-                        }
-
-                        messages.Add(message);
-                        messages.Add(new ChatMessage("user", correction));
-                        rounds++;
-                        nudges++;
-                        inRow++;
-                        Stream?.WriteLine(Paint("> no tool call could be read from that reply; the model is told how to write one", "33"));
-                        continue;
-                    }
-
-                    notRead = true;
-                }
-            }
-
             messages.Add(message);
             rounds++;
-            if (message.ToolCalls is { Count: > 0 })
-            {
-                inRow = 0;
-            }
-
             if (message.ToolCalls is not { Count: > 0 } calls || Tools is null || rounds > MaxToolRounds)
             {
-                if (wrote)
-                {
-                    Stream?.WriteLine();
-                }
-
-                return new ChatAnswer(message, final.DoneReason, rounds, results, final.Stats?.PromptTokens ?? 0, generated, promptSeconds,
-                    generationSeconds, resets) { Nudges = nudges, CallsNotRead = notRead };
-            }
-
-            if (wrote)
-            {
-                Stream?.WriteLine();
+                return new ChatAnswer(message, final.DoneReason, rounds, results, final.Stats?.PromptTokens ?? 0, generated, promptSeconds, generationSeconds, resets);
             }
 
             foreach (var call in calls)
             {
-                Stream?.WriteLine(Paint($"> {call.Name} {Shorten(call.Arguments.ToJsonString(), 160)}", "36"));
+                writer.Call(call);
                 var result = Tools.InvokeAsync(call, cancellationToken).GetAwaiter().GetResult();
                 results.Add(result);
                 messages.Add(result.ToMessage());
-                var lines = (result.Succeeded ? result.Content : "error: " + result.Error).Split('\n');
-                Stream?.WriteLine(Paint(string.Join('\n', lines.Take(6)) + (lines.Length > 6 ? $"\n... {lines.Length - 6} more lines" : ""), "2"));
+                writer.Result(result);
             }
         }
     }
+}
 
-    private void EndThinking(ref bool thinking)
+/// <summary>
+/// Writes a model's replies, tool calls and their results for people as they come: the answer to <paramref name="stream"/>,
+/// the reasoning to <paramref name="thinkingStream"/> (null: not shown), dimmed and coloured with terminal escape codes
+/// when <paramref name="color"/> is set. Shared by <see cref="ChatResponder"/> and the coding agent's command.
+/// </summary>
+internal sealed class ReplyWriter(TextWriter? stream, TextWriter? thinkingStream, bool color)
+{
+    private bool _thinking, _wrote;
+
+    /// <summary>The next piece of a reply.</summary>
+    public void Add(ChatDelta delta)
     {
-        if (thinking)
+        if (delta.Thinking.Length > 0 && thinkingStream is not null)
         {
-            ThinkingStream!.Write(Color ? "\u001b[0m\n" : "\n");
-            thinking = false;
+            if (!_thinking)
+            {
+                thinkingStream.Write(color ? "\u001b[2m" : "(thinking) ");
+                _thinking = true;
+            }
+
+            thinkingStream.Write(delta.Thinking);
+            thinkingStream.Flush();
+        }
+
+        if (delta.Content.Length > 0 && stream is not null)
+        {
+            EndThinking();
+            stream.Write(_wrote ? delta.Content : delta.Content.TrimStart());
+            stream.Flush();
+            _wrote = true;
         }
     }
 
-    private string Paint(string text, string code) => Color ? $"\u001b[{code}m{text}\u001b[0m" : text;
+    /// <summary>The reply is complete: its line ends.</summary>
+    public void EndReply()
+    {
+        EndThinking();
+        if (_wrote)
+        {
+            stream?.WriteLine();
+            _wrote = false;
+        }
+    }
+
+    /// <summary>A tool call, before it runs.</summary>
+    public void Call(ToolCall call) => stream?.WriteLine(Paint($"> {call.Name} {Shorten(call.Arguments.ToJsonString(), 160)}", "36"));
+
+    /// <summary>A tool call's result: its first lines.</summary>
+    public void Result(ToolResult result)
+    {
+        var lines = (result.Succeeded ? result.Content : "error: " + result.Error).Split('\n');
+        stream?.WriteLine(Paint(string.Join('\n', lines.Take(6)) + (lines.Length > 6 ? $"\n... {lines.Length - 6} more lines" : ""), "2"));
+    }
+
+    /// <summary>A line about the run itself (what the model is told).</summary>
+    public void Note(string line) => stream?.WriteLine(Paint(line, "33"));
+
+    /// <summary>The first line of <paramref name="text"/>, cut at <paramref name="max"/> characters.</summary>
+    public static string FirstLine(string text, int max)
+    {
+        int end = text.IndexOf('\n', StringComparison.Ordinal);
+        return Shorten(end < 0 ? text : text[..end], max);
+    }
+
+    private void EndThinking()
+    {
+        if (_thinking)
+        {
+            thinkingStream!.Write(color ? "\u001b[0m\n" : "\n");
+            _thinking = false;
+        }
+    }
+
+    private string Paint(string text, string code) => color ? $"\u001b[{code}m{text}\u001b[0m" : text;
 
     private static string Shorten(string text, int max) => text.Length > max ? text[..max] + "..." : text;
 }

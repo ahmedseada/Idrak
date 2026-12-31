@@ -436,6 +436,19 @@ internal static partial class Messages
         ["Chunk a folder's text files and build a search index (BM25, and vectors with --model)"] = "تقطيع ملفات نصية في مجلد وبناء فهرس بحث (BM25، ومتجهات مع --model)",
         ["The best passages of an index for a query, with scores (no generation)"] = "أفضل مقاطع فهرس لاستعلام، مع الدرجات (بلا توليد)",
         ["The coding agent: reads, searches, edits files and runs commands in a folder"] = "وكيل البرمجة: يقرأ الملفات ويبحث فيها ويحررها وينفذ الأوامر في مجلد",
+        ["> the model is told: {0}"] = "> يقال للنموذج: {0}",
+        ["Files changed: {0}"] = "الملفات التي تغيرت: {0}",
+        ["Stopped after {0} replies: the task may not be done (--rounds allows more)."] = "توقف بعد {0} من الردود: قد لا تكون المهمة قد أنجزت (الخيار --rounds يسمح بالمزيد).",
+        ["Stopped at the time limit: the task may not be done (--time-limit allows more)."] = "توقف عند حد الوقت: قد لا تكون المهمة قد أنجزت (الخيار --time-limit يسمح بالمزيد).",
+        ["Stopped: the model's replies were cut at their length limit before they were complete (--max-tokens or --context allows more)."] =
+            "توقف: قطعت ردود النموذج عند حد طولها قبل أن تكتمل (الخيار --max-tokens أو --context يسمح بالمزيد).",
+        ["Stopped: the model went round in circles, making the same calls again with the same results (--repeat-rounds)."] =
+            "توقف: ظل النموذج يدور في حلقة ويعيد الاستدعاءات نفسها بالنتائج نفسها (الخيار --repeat-rounds).",
+        ["Stopped: the model's last reply was empty."] = "توقف: كان الرد الأخير من النموذج فارغا.",
+        ["The model answered, but no file was changed."] = "أجاب النموذج، لكن لم يتغير أي ملف.",
+        ["Not done: {0} of {1}: {2}"] = "لم ينجز: {0} للملف {1}: {2}",
+        ["The conversation did not fit the context window in {0} replies, so its start was not read: give a larger one with --context."] =
+            "لم تتسع نافذة السياق للمحادثة في {0} من الردود، فلم تقرأ بدايتها: أعط نافذة أكبر بالخيار --context.",
         ["Answers many prompts (JSON Lines) with batched generation, resumable"] = "الإجابة عن موجهات كثيرة (JSON Lines) بتوليد على دفعات، مع إمكانية الاستئناف",
         ["Interactive chat with a model, streamed with tokens per second"] = "محادثة تفاعلية مع نموذج، تبث مع عدد الرموز في الثانية",
         ["The same prompt on two models (or two settings of one), answers side by side with speed"] = "الموجه نفسه على نموذجين (أو إعدادين لنموذج)، والإجابات جنبا إلى جنب مع السرعة",

@@ -40,7 +40,7 @@ namespace Idrak.Reinforcement.Plugins.Coding;
 /// </list>
 /// Options: <c>suite</c> (a suite folder, <see cref="CodingSuite"/>; unless the kind was made with tasks), <c>filter</c>,
 /// <c>reward</c> (and each term's options as term.key), <c>rounds</c> (40), <c>time</c> (seconds, 1200), <c>system</c>
-/// (the system prompt; <see cref="CodingAgent.SystemPrompt"/> of the languages), <c>languages</c> (the coding languages
+/// (the system prompt; the agent's own for the languages and the tools offered), <c>languages</c> (the coding languages
 /// the tools and the prompt work with, <see cref="CodingToolOptions.Languages"/>: all, detected in the tasks' folders,
 /// none, or names; IDRAK_CODING_LANGUAGES, else all), <c>protect</c> (globs of files whose edits count as test edits
 /// beside the hidden tests' paths, separated by commas; none by default), <c>think</c>, <c>sandbox</c>
@@ -410,7 +410,6 @@ internal sealed class CodingSuiteRun
             ? [.. CodingLanguages.Registered.Where(l => tasks.Any(t => new[] { t.Base, t.Workspace }.Any(f => f is not null && l.Detect(f, settings.Tools.DetectionDepth))))]
             : CodingLanguages.Resolve(settings.Languages);
         Tools = settings.Tools with { Languages = Languages.Count == 0 ? CodingLanguages.None : string.Join(",", Languages.Select(l => l.Name)) };
-        SystemPrompt = settings.SystemPrompt ?? CodingAgent.SystemPrompt(Languages);
         if (variant is not null)
         {
             var language = CodingLanguages.Get(variant.Language);
@@ -429,6 +428,7 @@ internal sealed class CodingSuiteRun
             var probe = new CodingTools(_work, Tools);
             Sandbox = probe.Sandbox;
             Definitions = [.. probe.All.Select(t => t.Definition)];
+            SystemPrompt = settings.SystemPrompt ?? CodingAgent.SystemPrompt(Languages, [.. Definitions.Select(d => d.Name)]);   // only what the offered tools can do
             _ = TextRewards.ScoreAsync(settings.Reward, [], settings.RewardOptions).AsTask().GetAwaiter().GetResult();   // a bad reward fails now, not at the first episode's end
         }
         catch

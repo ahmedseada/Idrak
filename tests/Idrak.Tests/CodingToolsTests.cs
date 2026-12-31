@@ -46,6 +46,16 @@ internal abstract partial class DesktopTests : Tests
         ("coding agent: a tool call that is not valid JSON (a single-quoted value, ';' for ',') is told with where and why, beside read calls after their results, alone in the call-format correction", AgentToldMalformedCalls),
         ("coding agent: code shown in the final answer with no file changed in the run gets one reminder to write it (instead of the no-tool one), none after a change or at 0", AgentRemindsUnchangedCode),
         ("coding agent: a reply mostly in a script the request does not use (Han against Latin) gets one reminder in English, after the results or instead of ending; not for the request's script, code, few letters or 0", AgentRemindsReplyLanguage),
+        ("coding tools: Offered (IDRAK_AGENT_TOOLS) chooses the tools a model is given: any of them, in the tools' order, ReadOnly taking the changing ones out; an unknown name is refused; the tools' texts name only the ones offered", CodingToolsOffered),
+        ("coding agent: the system prompt and the reminders follow the tools offered: the text as it was with all of them, no build or test without run_command, no change without a changing tool; an app's own tool may take a name left out", AgentPromptFollowsTheTools),
+        ("coding agent: a call the reasoning ends with, in a reply with nothing else, is run; one elsewhere in it or beside an answer is told, not run; CallsInThinking off runs none", AgentReadsCallsInReasoning),
+        ("coding agent: rounds that only repeat earlier calls with the same results (whatever their times) are told after 3 and end the run after 6 as Repeating; checks after a new change and a user's note are news", AgentStopsGoingRound),
+        ("coding agent: a call repeated in one reply runs once and is left out of the conversation, counted; again after a call that may have changed its result; RunToolCallsAsync answers it with a note", AgentDropsRepeatsInAReply),
+        ("coding agent: a call written as text beside a call in the template's format is told after the results and counted; not when it is the call that was made", AgentToldCallsLeftOut),
+        ("coding agent: a run lists the files whose text it left different and the changes that failed; an edit that changes nothing fails; ChangesExpected reminds an answer without a change and ends as Unchanged", AgentTellsWhatChanged),
+        ("coding agent: a reply takes half the window at most (ReplyTokens, NumPredict), one cut or empty is told and shortened, the next ends the run saying why; prompts that outgrow the window are counted", AgentCutsEndlessReplies),
+        ("coding agent: an argument (or a name) a model writes twice in a call keeps its last value, in every JSON format, and the run goes on", AgentReadsArgumentsWrittenTwice),
+        ("coding agent: the app's registry (AgentOptions.Registry) gets the tools offered, its rules hold, and OnReply, OnToolCall, OnToolResult and OnMessage tell each step in order", AgentGoesThroughTheAppsRegistry),
     ];
 
     private static void AgentReadsBeforeEditing(Device device)

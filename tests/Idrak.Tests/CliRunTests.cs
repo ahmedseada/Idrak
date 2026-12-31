@@ -8,6 +8,7 @@ using Idrak.Cli.Commands;
 using Idrak.Cli.Commands.Run;
 using Idrak.Cli.Shared;
 using Idrak.Generation;
+using Idrak.Text.Generation;
 
 [assembly: ToolProvider(typeof(CliTestTools))]
 
@@ -500,6 +501,31 @@ internal abstract partial class DesktopTests : Tests
             Check(code == 0 && json["nudges"] is not null && json["calls_not_read"] is not null, $"agent --nudges 1 --strict-calls: {text}");
             (code, _, _) = RunIdrakOn(device, null, "agent", CliModel, "x", "--workspace", workspace, "--nudges", "-1");
             Check(code == 2, "agent: --nudges below 0 is refused");
+            (code, text, var said) = RunIdrakOn(device, null, "agent", CliModel, "list the files", "--workspace", workspace, "--yes", "--offer", "read_file,search,edit_file", "--expect-changes", "--reminders", "0", "--max-tokens", "4",
+                "--repeat-rounds", "2", "--time-limit", "5", "-j");
+            json = JsonOf(text, "agent --offer --json");
+            string prompt = (string)json["messages"]![0]!["content"]!;
+            Check((string?)json["runs"]![0]!["end"] == "OutOfBudget" && (string?)json["runs"]![0]!["limit"] == "ReplyLength" && json["runs"]![0]!["changed_files"] is JsonArray { Count: 0 }
+                  && prompt.Contains("edit_file", StringComparison.Ordinal) && !prompt.Contains("run commands", StringComparison.Ordinal) && !said.Contains("Commands run in", StringComparison.Ordinal)
+                  && said.Contains("cut at their length limit", StringComparison.Ordinal), $"agent --offer: the prompt follows the tools and the end is said: {said} {json["runs"]?.ToJsonString()}");
+            (code, _, said) = RunIdrakOn(device, null, "agent", CliModel, "x", "--workspace", workspace, "--offer", "read_file,cli-test-none");
+            Check(code == 2 && said.Contains("cli-test-none", StringComparison.Ordinal), $"agent: an unknown tool in --offer is refused: {said}");
+            (code, _, said) = RunIdrakOn(device, null, "agent", CliModel, "x", "--workspace", workspace, "--expect-changes", "--read-only");
+            Check(code == 2 && said.Contains("--expect-changes", StringComparison.Ordinal), $"agent: a change expected of reading tools is refused: {said}");
+            (code, _, _) = RunIdrakOn(device, null, "agent", CliModel, "x", "--workspace", workspace, "--repeat-rounds", "-1");
+            Check(code == 2, "agent: --repeat-rounds below 0 is refused");
+            // What a person is told of each ending: nothing when it ended well.
+            var well = new CodingAgentRun([], [], null, CodingAgentEnd.Answered, "", 7, 0, 0, 0, TimeSpan.Zero, TimeSpan.Zero, workspace);
+            string Said(CodingAgentRun run) => string.Join(" | ", AgentCommand.Report(run));
+            Check(Said(well).Length == 0, "agent: a run that ended well is not commented");
+            Check(Said(well with { End = CodingAgentEnd.OutOfBudget, Limit = CodingAgentLimit.Rounds }).StartsWith("Stopped after 7 replies", StringComparison.Ordinal)
+                  && Said(well with { End = CodingAgentEnd.OutOfBudget, Limit = CodingAgentLimit.Time }).Contains("--time-limit", StringComparison.Ordinal)
+                  && Said(well with { End = CodingAgentEnd.OutOfBudget, Limit = CodingAgentLimit.ReplyLength }).Contains("--max-tokens", StringComparison.Ordinal)
+                  && Said(well with { End = CodingAgentEnd.Repeating }).Contains("--repeat-rounds", StringComparison.Ordinal) && Said(well with { End = CodingAgentEnd.NoAnswer }).Contains("empty", StringComparison.Ordinal)
+                  && Said(well with { End = CodingAgentEnd.Unchanged }).Contains("no file was changed", StringComparison.Ordinal), "agent: every other ending says why it stopped");
+            string left = Said(well with { FailedChanges = [new FailedChange("edit_file", "a.cs", "not found")], ContextOverflows = 2 });
+            Check(left.Contains("Not done: edit_file of a.cs: not found", StringComparison.Ordinal)
+                  && left.Contains("in 2 replies", StringComparison.Ordinal), $"agent: failed changes and a conversation too long are said: {left}");
             (code, _, _) = RunIdrakOn(device, null, "agent", CliModel, "x", "--workspace", Path.Combine(workspace, "missing"));
             Check(code == 2, "agent: a missing workspace");
         }

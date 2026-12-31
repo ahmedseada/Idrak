@@ -291,16 +291,49 @@ public static class ToolCallText
         return text.Length;
     }
 
-    /// <summary>The JSON value in <paramref name="text"/>, or null when it does not parse.</summary>
+    /// <summary>
+    /// The JSON value in <paramref name="text"/>, or null when it does not parse. A name an object holds twice (a model may
+    /// write an argument again) keeps its last value.
+    /// </summary>
     public static JsonNode? TryParse(string text)
     {
+        ArgumentNullException.ThrowIfNull(text);
         try
         {
-            return JsonNode.Parse(text);
+            return Node(JsonElement.Parse(text));
         }
         catch (JsonException)
         {
             return null;
+        }
+    }
+
+    // The value as nodes, each name of an object once, with its last value: JsonNode.Parse takes an object with a name
+    // twice and throws ArgumentException when it is first read, which may be long after (the next prompt's template).
+    private static JsonNode? Node(JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var o = new JsonObject();
+                foreach (var property in value.EnumerateObject())
+                {
+                    o[property.Name] = Node(property.Value);
+                }
+
+                return o;
+            case JsonValueKind.Array:
+                var array = new JsonArray();
+                foreach (var item in value.EnumerateArray())
+                {
+                    array.Add(Node(item));
+                }
+
+                return array;
+            case JsonValueKind.Null:
+                return null;
+            default:
+                return JsonValue.Create(value);
         }
     }
 
@@ -320,7 +353,7 @@ public static class ToolCallText
     {
         try
         {
-            var node = JsonNode.Parse(json.Trim());
+            var node = Node(JsonElement.Parse(json.Trim()));
             return Calls(node is JsonArray array ? [.. array] : [node], argumentsKey, names);
         }
         catch (JsonException)
@@ -764,7 +797,7 @@ public static class ToolCallText
                 return false;
             }
 
-            var node = JsonNode.Parse(bytes, null, LenientDocument);
+            var node = Node(JsonElement.Parse(bytes, LenientDocument));
             if (Calls(node is JsonArray array ? [.. array] : [node], context.Template.ToolCalls.ArgumentsKey, context) is not { } taken)
             {
                 return false;
@@ -885,7 +918,7 @@ public static class ToolCallText
             var args = (o[argumentsKey] ?? o["arguments"] ?? o["parameters"]) switch
             {
                 JsonObject a => (JsonObject)a.DeepClone(),
-                JsonValue v when v.TryGetValue<string>(out var s) && JsonNode.Parse(s) is JsonObject parsed => parsed,
+                JsonValue v when v.TryGetValue<string>(out var s) && Node(JsonElement.Parse(s)) is JsonObject parsed => parsed,
                 _ => new JsonObject(),
             };
             calls.Add(new ToolCall(name, args));

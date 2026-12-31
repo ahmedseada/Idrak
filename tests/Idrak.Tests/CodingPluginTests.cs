@@ -157,6 +157,17 @@ internal abstract partial class DesktopTests : Tests
                     "a cancelled command");
             }
 
+            // A command stopped part way has ended when the caller goes on: its folder is free.
+            string busy = Path.Combine(root, "busy");
+            Directory.CreateDirectory(busy);
+            using (var stopped = new CancellationTokenSource(TimeSpan.FromMilliseconds(30)))
+            {
+                ThrowsNaming<OperationCanceledException>(() => sandbox.RunAsync(["dotnet", "--info"], busy, new CommandLimits(), stopped.Token).AsTask().GetAwaiter().GetResult(),
+                    "a command cancelled while it runs");
+            }
+
+            Directory.Delete(busy);
+
             foreach (var (limits, what) in new[] { (new CommandLimits { Network = false }, "turn the network off"), (new CommandLimits { MaxProcesses = 8 }, "limit the processes"),
                          (new CommandLimits { MaxCpus = 1 }, "limit the CPUs") })
             {

@@ -32,9 +32,15 @@ internal sealed class AgentCommand : Command
         as chat does, keeping the conversation (/exit ends). Every command the model wants to run, every file
         it wants to write or edit and every call of a --tools tool is shown and asked about (y to go on) unless
         --yes is given; without a terminal and without --yes, they are refused. Calls the model writes as text (markdown json fences, JSON in its prose) naming an offered tool
-        are read and run unless --strict-calls is given; a reply that looks like calls none of which can be read
-        gets a correction showing the template's call format, at most --nudges in a row, then the task ends
-        saying so.
+        are read and run, and so are the calls an unfinished reasoning ends with, unless --strict-calls is given;
+        a reply that looks like calls none of which can be read gets a correction showing the template's call
+        format, at most --nudges in a row, then the task ends saying so.
+
+        The model is reminded when it answers without using a tool, shows code it wrote to no file, leaves a
+        failed change, answers with nothing, or repeats itself (--reminders). A call it has just made is not run
+        again; when --repeat-rounds replies in a row only make earlier calls with the same results, it is told,
+        and after as many more the task ends. Each task ends with the files it changed, and why it stopped when
+        the model did not answer. Exit code 1: a task given with --expect-changes changed no file.
 
         Options:
               --workspace DIR    the folder to work in (default: the current folder)
@@ -44,27 +50,39 @@ internal sealed class AgentCommand : Command
               --commands LIST    the programs commands may start, such as dotnet,npm,node,git (default:
                                  IDRAK_AGENT_COMMANDS, else the languages' build and test runners and git)
               --read-only        only the reading tools (no edits, writes or commands)
+              --offer LIST       the tools the model is offered, such as list_files,read_file,search,edit_file
+                                 (default: IDRAK_AGENT_TOOLS, else all)
               --rounds N         model replies allowed per task (default 40)
+              --time-limit MIN   minutes allowed per task (default: no limit)
+              --repeat-rounds N  replies in a row that bring nothing new before the model is told, and as many
+                                 more before the task ends (default 3; 0: never)
+              --reminders N      reminders of each kind sent per task (default 1; 0: none)
+              --expect-changes   the task needs a file changed: an answer that changed none is reminded of it,
+                                 and exits with 1
               --nudges N         corrections in a row for calls that could not be read (default 2; 0: none)
-              --strict-calls     read calls only as the chat template writes them, not from fences or bare JSON
+              --strict-calls     read calls only as the chat template writes them, not from fences, bare JSON or
+                                 the reasoning
               --languages LIST   the coding languages: all, detected, none or names such as csharp,typescript
                                  (default: IDRAK_CODING_LANGUAGES, else all)
           -w, --weights FORMAT   int8, int4, bf16 or a registered packed format (default: auto)
           --head-weights F       the output head's format beside -w (bf16: the checkpoint's own scores and one
                                  vocabulary table for tied models, less memory than int8/int4 heads, slower)
           -k, --kv FORMAT        KV cache format: float32, int8, bfloat16 or a registered one (default: the run's type)
-              --context N        context window in tokens (default 4096, at most the model's)
+              --context N        context window in tokens (default 4096, at most the model's); the whole
+                                 conversation must fit in it, and a reply may take half of it unless
+                                 --max-tokens sets its length (-1: no limit)
               --adapter DIR      merge a LoRA adapter into the weights as they are read
         """ + "\n" + GenerationSettings.Help.Replace("  -s, --system TEXT      the system prompt\n", "  -s, --system TEXT      instructions instead of the agent's own\n") + """
 
         Examples:
           idrak agent Qwen/Qwen3-8B "Add a unit test for Parse" --workspace ./src
           idrak agent qwen -y --context 16384
+          idrak agent qwen "Fix the average" --offer list_files,read_file,search,edit_file --expect-changes
         """;
 
-    public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions, .. GenerationSettings.ValueOptions, "--workspace", "--rounds", "--languages", "--nudges", "--sandbox", "--commands"];
+    public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions, .. GenerationSettings.ValueOptions, "--workspace", "--rounds", "--languages", "--nudges", "--sandbox", "--commands", "--offer", "--time-limit", "--repeat-rounds", "--reminders"];
 
-    public override IReadOnlyCollection<string> Flags => [.. GenerationSettings.Flags, "--yes", "--read-only", "--strict-calls"];
+    public override IReadOnlyCollection<string> Flags => [.. GenerationSettings.Flags, "--yes", "--read-only", "--strict-calls", "--expect-changes"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } =
         new Dictionary<string, string>(ModelChoices.ShortForms.Concat(GenerationSettings.ShortForms).Append(KeyValuePair.Create("-y", "--yes")));
@@ -84,6 +102,16 @@ internal sealed class AgentCommand : Command
         {
             throw new UsageException($"--nudges takes 0 or more corrections, not {nudges}.");
         }
+
+        int reminders = context.IntOption("--reminders", 1), repeatRounds = context.IntOption("--repeat-rounds", new AgentOptions().RepeatedRounds), minutes = context.IntOption("--time-limit", 0);
+        foreach (var (option, value) in new[] { ("--reminders", reminders), ("--repeat-rounds", repeatRounds), ("--time-limit", minutes) })
+        {
+            if (value < 0)
+            {
+                throw new UsageException($"{option} takes 0 or more, not {value}.");
+            }
+        }
+
         var settings = GenerationSettings.From(context);
         string? task = context.Positional.Count > 1 ? string.Join(' ', context.Positional.Skip(1)) : null;
         var input = StandardInput.Reader;
@@ -103,12 +131,22 @@ internal sealed class AgentCommand : Command
             coding = new CodingTools(workspace, options with
             {
                 Sandbox = context.Option("--sandbox") ?? options.Sandbox,
-                Commands = context.Option("--commands") is { } commands ? commands.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : options.Commands,
+                Commands = context.Option("--commands") is { } commands ? Names(commands) : options.Commands,
+                Offered = context.Option("--offer") is { } offer ? Names(offer) : options.Offered,
             });
+        }
+        catch (ArgumentException e) when (e.ParamName == nameof(CodingToolOptions.Offered))
+        {
+            throw new UsageException(e.Message);
         }
         catch (NotRegisteredException e) when (e.Registry is nameof(CodingLanguages) or nameof(CommandSandboxes))
         {
             throw new UsageException(e.Message);
+        }
+
+        if (context.Flag("--expect-changes") && !coding.All.Any(t => t.Definition.Name is "edit_file" or "write_file"))
+        {
+            throw new UsageException($"--expect-changes needs a tool that changes files (edit_file or write_file): --offer, {CodingToolOptions.ToolsEnvironmentVariable} or --read-only leaves none.");
         }
 
         if (coding.All.Any(t => t.Definition.Name == "run_command"))
@@ -144,31 +182,44 @@ internal sealed class AgentCommand : Command
         settings.ToolAssemblies = [];
         using var loaded = LoadedChat.Load(context, name, settings);
         var color = Terminal.UseColour(context);
-        var responder = new ChatResponder(loaded.Chat, registry)
+        var writer = new ReplyWriter(context.Json ? null : context.Output, context.Json || context.Quiet ? null : context.Output, color);
+        var agent = new CodingAgent(loaded.Chat, new AgentOptions
         {
-            MaxToolRounds = rounds,
-            Stream = context.Json ? null : context.Output,
-            ThinkingStream = context.Json || context.Quiet ? null : context.Output,
-            Color = color,
-            TextCalls = CodingAgent.CallContext(loaded.Chat.Template, registry.Definitions),
-            ReadCallsInText = !context.Flag("--strict-calls"),
-            Nudges = nudges,
+            SystemPrompt = settings.System, Think = settings.Think, Sampling = settings.ToOptions(loaded.Context), MaxRounds = rounds,
+            TimeLimit = minutes > 0 ? TimeSpan.FromMinutes(minutes) : Timeout.InfiniteTimeSpan, ExtraTools = extra, Registry = _ => registry,
+            CallsInText = !context.Flag("--strict-calls"), CallsInThinking = !context.Flag("--strict-calls"), Nudges = nudges, ChangesExpected = context.Flag("--expect-changes"),
+            ReplyTokens = context.Option("--max-tokens") == "-1" ? -1 : 0, RepeatedRounds = repeatRounds, RepeatNudges = reminders, FailedCallNudges = reminders, NoToolNudges = reminders,
+            NoChangeNudges = reminders, LanguageNudges = reminders, CutNudges = reminders, EmptyNudges = reminders,
+        })
+        {
+            OnDelta = writer.Add,
+            OnReply = _ => writer.EndReply(),
+            OnToolCall = writer.Call,
+            OnToolResult = writer.Result,
+            OnMessage = message => writer.Note(Messages.T("> the model is told: {0}", ReplyWriter.FirstLine(message.Content, 160))),
         };
-        var messages = new List<ChatMessage> { new("system", settings.System ?? CodingAgent.SystemPrompt(coding.Languages)) };
-        var answers = new List<ChatAnswer>();
+        var runs = new List<CodingAgentRun>();
         void Work(string text)
         {
-            messages.Add(new ChatMessage("user", text));
-            var answer = responder.Answer(messages, settings, loaded.Context);
-            answers.Add(answer);
-            if (answer.CallsNotRead)
+            var run = (runs.Count == 0 ? agent.RunAsync(text, coding) : agent.ContinueAsync(runs[^1], text, coding)).GetAwaiter().GetResult();
+            runs.Add(run);
+            if (run.End == CodingAgentEnd.Error)
             {
-                context.Error($"The model wrote tool calls that could not be read{(answer.Nudges > 0 ? $", after {answer.Nudges} correction{(answer.Nudges == 1 ? "" : "s")}" : "")}; "
-                              + "nothing from its last reply was run.");
+                throw new InvalidOperationException(run.Note);
             }
 
-            context.Write($"[{answer.Rounds} replies, {answer.ToolResults.Count} tool calls ({answer.ToolResults.Count(r => !r.Succeeded)} errors), "
-                          + $"{(answer.Nudges > 0 ? $"{answer.Nudges} corrections, " : "")}{answer.GeneratedTokens} tokens at {answer.TokensPerSecond:F1} tokens/s]");
+            foreach (string line in Report(run))
+            {
+                context.Error(line);
+            }
+
+            double seconds = run.GenerationTime.TotalSeconds;
+            context.Write($"[{run.Rounds} replies, {run.ToolCalls} tool calls ({run.ToolErrors} errors), "
+                          + $"{(run.Nudges > 0 ? $"{run.Nudges} corrections, " : "")}{run.GeneratedTokens} tokens at {(seconds > 0 ? run.GeneratedTokens / seconds : 0):F1} tokens/s]");
+            if (run.ChangedFiles.Count > 0)
+            {
+                context.Write(Messages.T("Files changed: {0}", string.Join(", ", run.ChangedFiles)));
+            }
         }
 
         if (task is not null)
@@ -205,15 +256,55 @@ internal sealed class AgentCommand : Command
         {
             ["model"] = loaded.Choice.Model,
             ["workspace"] = workspace,
-            ["tasks"] = answers.Count,
-            ["tool_calls"] = answers.Sum(a => a.ToolResults.Count),
-            ["tool_errors"] = answers.Sum(a => a.ToolResults.Count(r => !r.Succeeded)),
-            ["generated_tokens"] = answers.Sum(a => a.GeneratedTokens),
-            ["nudges"] = answers.Sum(a => a.Nudges),
-            ["calls_not_read"] = answers.Count(a => a.CallsNotRead),
-            ["messages"] = ChatJson.Messages(messages),
+            ["tasks"] = runs.Count,
+            ["tool_calls"] = runs.Sum(r => r.ToolCalls),
+            ["tool_errors"] = runs.Sum(r => r.ToolErrors),
+            ["generated_tokens"] = runs.Sum(r => r.GeneratedTokens),
+            ["nudges"] = runs.Sum(r => r.Nudges),
+            ["calls_not_read"] = runs.Count(r => r.End == CodingAgentEnd.CallsNotRead),
+            ["runs"] = new JsonArray([.. runs.Select(r =>
+            {
+                var figures = new JsonObject();
+                r.AddFigures(figures);
+                return (JsonNode)figures;
+            })]),
+            ["messages"] = ChatJson.Messages(runs.Count == 0 ? [] : runs[^1].Messages),
         });
-        return ExitCodes.Ok;
+        return runs.Any(r => r.End == CodingAgentEnd.Unchanged) ? ExitCodes.Failed : ExitCodes.Ok;
+    }
+
+    private static string[] Names(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    // What a person should know of how a task ended: why it stopped when the model did not answer, the changes that
+    // failed, and a conversation too long for the window. Empty for a run that ended well.
+    internal static IEnumerable<string> Report(CodingAgentRun run)
+    {
+        string? stopped = (run.End, run.Limit) switch
+        {
+            (CodingAgentEnd.OutOfBudget, CodingAgentLimit.Rounds) => Messages.T("Stopped after {0} replies: the task may not be done (--rounds allows more).", run.Rounds),
+            (CodingAgentEnd.OutOfBudget, CodingAgentLimit.Time) => Messages.T("Stopped at the time limit: the task may not be done (--time-limit allows more)."),
+            (CodingAgentEnd.OutOfBudget, _) => Messages.T("Stopped: the model's replies were cut at their length limit before they were complete (--max-tokens or --context allows more)."),
+            (CodingAgentEnd.CallsNotRead, _) => $"The model wrote tool calls that could not be read{(run.Nudges > 0 ? $", after {run.Nudges} correction{(run.Nudges == 1 ? "" : "s")}" : "")}; "
+                                                + "nothing from its last reply was run.",
+            (CodingAgentEnd.Repeating, _) => Messages.T("Stopped: the model went round in circles, making the same calls again with the same results (--repeat-rounds)."),
+            (CodingAgentEnd.NoAnswer, _) => Messages.T("Stopped: the model's last reply was empty."),
+            (CodingAgentEnd.Unchanged, _) => Messages.T("The model answered, but no file was changed."),
+            _ => null,
+        };
+        if (stopped is not null)
+        {
+            yield return stopped;
+        }
+
+        foreach (var failed in run.FailedChanges)
+        {
+            yield return Messages.T("Not done: {0} of {1}: {2}", failed.Tool, failed.Path, failed.Error);
+        }
+
+        if (run.ContextOverflows > 0)
+        {
+            yield return Messages.T("The conversation did not fit the context window in {0} replies, so its start was not read: give a larger one with --context.", run.ContextOverflows);
+        }
     }
 
     /// <summary>

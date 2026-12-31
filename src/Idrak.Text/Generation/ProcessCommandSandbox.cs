@@ -122,12 +122,14 @@ public sealed class ProcessCommandSandbox : ICommandSandbox
             {
                 process.Kill(entireProcessTree: true);
             }
-            catch (InvalidOperationException)
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
+                // It ended meanwhile, or a child of it is not ours to end.
             }
 
             if (!timedOut && !outOfMemory)
             {
+                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);     // else it still holds its folder when the caller goes on
                 throw;
             }
         }
