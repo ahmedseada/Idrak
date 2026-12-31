@@ -223,8 +223,9 @@ internal static class ImagePredict
 
         context.Write($"Model     {model.Architecture} · {Task(model.Task)}, {model.Labels!.Count - 1} characters · lines {lines.Height} high"
                       + $"{(lines.RightToLeft ? ", right to left" : "")} · {decoder} · {device}");
-        context.Table(["File", "Text", "Confidence"], names.Select((name, i) => (IReadOnlyList<string>)
-            [Shown(name, inputs), results[i].Text, Percent(results[i].Confidence)]));
+        string[] shown = Shown(names, inputs);
+        context.Table(["File", "Text", "Confidence"], shown.Select((name, i) => (IReadOnlyList<string>)
+            [name, results[i].Text, Percent(results[i].Confidence)]));
         var rows = names.Select((name, i) => new JsonObject
         {
             ["file"] = name,
@@ -362,11 +363,17 @@ internal static class ImagePredict
 
     private static string Label(ImageModel model, int index) => model.Labels is { } labels && index < labels.Count ? labels[index] : index.ToString(CultureInfo.InvariantCulture);
 
-    // A file as the table shows it: relative to the folder it was found in, shortened from the front (a document's page keeps its number).
-    private static string Shown(string file, IReadOnlyList<string> inputs)
+    // The files as the table shows them: each relative to the folder it was found in, shortened from the front (a document's
+    // page keeps its number). Which inputs are folders is asked of the disk once, not for every row.
+    private static string[] Shown(IEnumerable<string> files, IReadOnlyList<string> inputs)
     {
-        string? folder = inputs.FirstOrDefault(i => Directory.Exists(i) && Path.GetFullPath(file).StartsWith(Path.GetFullPath(i), StringComparison.Ordinal));
-        return RowFiles.CellEnd(folder is null ? Path.GetFileName(file) : Path.GetRelativePath(folder, file));
+        string[] folders = [.. inputs.Where(Directory.Exists).Select(Path.GetFullPath)];
+        return [.. files.Select(file =>
+        {
+            string full = folders.Length == 0 ? file : Path.GetFullPath(file);
+            string? folder = folders.FirstOrDefault(f => full.StartsWith(f, StringComparison.Ordinal));
+            return RowFiles.CellEnd(folder is null ? Path.GetFileName(file) : Path.GetRelativePath(folder, file));
+        })];
     }
 
     private static string Percent(double p) => (p * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%";
@@ -376,39 +383,40 @@ internal static class ImagePredict
     private static void Print(CommandContext context, ImageModel model, Result[] results, int top, IReadOnlyList<string> inputs)
     {
         string input = model.InputShape is { } shape ? $"[{string.Join(", ", shape)}]" : "sized by each image";
+        string[] names = Shown(results.Select(r => r.Name), inputs);
         context.Write($"Model     {model.Architecture} · {Task(model.Task)}{(model.Labels is { } l ? $", {l.Count} classes" : "")} · input {input} · {context.Device}");
         switch (model.Task)
         {
             case ImageTask.Classification:
-                context.Table(top > 1 ? ["File", "Class", "Probability", "Top"] : ["File", "Class", "Probability"], results.Select(r =>
+                context.Table(top > 1 ? ["File", "Class", "Probability", "Top"] : ["File", "Class", "Probability"], results.Select((r, i) =>
                 {
                     var ranked = Ranked(r.Probabilities!).ToList();
-                    IReadOnlyList<string> row = [Shown(r.Name, inputs), Label(model, ranked[0].Index), Percent(ranked[0].Probability)];
+                    IReadOnlyList<string> row = [names[i], Label(model, ranked[0].Index), Percent(ranked[0].Probability)];
                     return top > 1 ? [.. row, string.Join(", ", ranked.Take(top).Select(p => $"{Label(model, p.Index)} {Percent(p.Probability)}"))] : row;
                 }));
                 break;
             case ImageTask.Detection:
-                context.Table(["File", "Label", "Score", "X", "Y", "Width", "Height"], results.SelectMany(r => r.Boxes!.Select(d => (IReadOnlyList<string>)
+                context.Table(["File", "Label", "Score", "X", "Y", "Width", "Height"], results.SelectMany((r, i) => r.Boxes!.Select(d => (IReadOnlyList<string>)
                 [
-                    Shown(r.Name, inputs), d.Label ?? Label(model, d.Class), d.Score.ToString("0.000", CultureInfo.InvariantCulture),
+                    names[i], d.Label ?? Label(model, d.Class), d.Score.ToString("0.000", CultureInfo.InvariantCulture),
                     Coordinate(d.Box.X), Coordinate(d.Box.Y), Coordinate(d.Box.Width), Coordinate(d.Box.Height),
                 ])));
                 int boxes = results.Sum(r => r.Boxes!.Count);
                 context.Write($"{boxes:N0} box{(boxes == 1 ? "" : "es")} in {results.Length:N0} image{(results.Length == 1 ? "" : "s")}");
                 break;
             case ImageTask.Segmentation:
-                context.Table(["File", "Class", "Pixels", "Share"], results.SelectMany(r =>
+                context.Table(["File", "Class", "Pixels", "Share"], results.SelectMany((r, i) =>
                 {
                     var counts = r.Mask!.Counts();
                     double all = Math.Max(1, r.Mask.Width * r.Mask.Height);
                     return counts.Select((n, c) => (n, c)).Where(p => p.n > 0).Select(p => (IReadOnlyList<string>)
-                        [Shown(r.Name, inputs), Label(model, p.c), p.n.ToString(CultureInfo.InvariantCulture), Percent(p.n / all)]);
+                        [names[i], Label(model, p.c), p.n.ToString(CultureInfo.InvariantCulture), Percent(p.n / all)]);
                 }));
                 break;
             default:
-                context.Table(["File", "Shape", "Size", "Norm"], results.Select(r => (IReadOnlyList<string>)
+                context.Table(["File", "Shape", "Size", "Norm"], results.Select((r, i) => (IReadOnlyList<string>)
                 [
-                    Shown(r.Name, inputs), $"[{string.Join(", ", r.FeatureShape!)}]", r.Features!.Length.ToString(CultureInfo.InvariantCulture),
+                    names[i], $"[{string.Join(", ", r.FeatureShape!)}]", r.Features!.Length.ToString(CultureInfo.InvariantCulture),
                     Math.Sqrt(r.Features.Sum(v => (double)v * v)).ToString("0.####", CultureInfo.InvariantCulture),
                 ]));
                 break;
