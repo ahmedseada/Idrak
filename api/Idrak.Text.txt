@@ -172,6 +172,7 @@ public interface Idrak.Text.Abstractions.ISyntheticRecord
   public string Where { get; }
 
 public interface Idrak.Text.Abstractions.ISyntheticRecordFormat
+  public (default) bool Flows { get; }
   public System.Collections.Generic.IEnumerable<Idrak.Text.Abstractions.ISyntheticRecord> Read(string path, string prompt, string? answerKey)
   public bool Recognizes(string path)
   public string Name { get; }
@@ -1565,12 +1566,24 @@ public sealed class Idrak.Text.SemiGlobalMatcher : Idrak.Text.Abstractions.IText
   public override string ToString()
   public string Name { get; }
 
+public enum Idrak.Text.SyntheticFlow : int
+  Auto = 0
+  Joined = 1
+  Lines = 2
+  Off = 3
+
+public sealed record Idrak.Text.SyntheticLeftOut : System.IEquatable<Idrak.Text.SyntheticLeftOut>
+  public SyntheticLeftOut(string What, double Share)
+  public double Share { get; init; }
+  public string What { get; init; }
+
 public sealed record Idrak.Text.SyntheticLikeness : System.IEquatable<Idrak.Text.SyntheticLikeness>
   public Idrak.Abstraction.Data.PageStatistics Statistics { get; init; }
   public SyntheticLikeness(Idrak.Abstraction.Data.PageStatistics Statistics)
   public System.Collections.Generic.IReadOnlyList<string> Missing { get; }
   public System.Collections.Generic.IReadOnlyList<string> Unregistered { get; }
   public System.Collections.Generic.IReadOnlySet<string> Given { get; init; }
+  public bool KnowsShapes { get; }
   public float MostDpi { get; init; }
 
 public sealed record Idrak.Text.SyntheticPage : System.IEquatable<Idrak.Text.SyntheticPage>
@@ -1592,6 +1605,7 @@ public sealed record Idrak.Text.SyntheticPageOptions : System.IEquatable<Idrak.T
   [Obsolete("Constructors of types with required members are not supported in this version of your compiler.", true)] public SyntheticPageOptions()
   public Idrak.Abstraction.Data.DocumentWriteOptions WriteOptions { get; init; }
   public Idrak.Abstraction.Data.FontCompletionOptions? Completion { get; init; }
+  public Idrak.Text.SyntheticFlow Flow { get; init; }
   public Idrak.Text.SyntheticLikeness? Like { get; init; }
   public Idrak.Text.SyntheticPageOutput Output { get; init; }
   public Idrak.Text.SyntheticPageParts Parts { get; init; }
@@ -1664,11 +1678,13 @@ public sealed record Idrak.Text.SyntheticPagesResult : System.IEquatable<Idrak.T
   public SyntheticPagesResult(int Records, int Pages, System.Collections.Generic.IReadOnlyList<string> Skips, string Data, string Images, string Manifest, System.TimeSpan Elapsed)
   public System.Collections.Generic.IReadOnlyDictionary<int, int> Made { get; init; }
   public System.Collections.Generic.IReadOnlyDictionary<int, int> Unmatched { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Text.SyntheticLeftOut> LeftOut { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Text.SyntheticStandIn> StandIns { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Text.SyntheticUntold> Untold { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Refused { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Skips { get; init; }
   public System.TimeSpan Elapsed { get; init; }
+  public bool Flowed { get; init; }
   public double Unnamed { get; init; }
   public int Pages { get; init; }
   public int Records { get; init; }

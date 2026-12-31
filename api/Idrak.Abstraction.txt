@@ -1279,6 +1279,7 @@ public sealed record Idrak.Abstraction.Data.ColumnComparison : System.IEquatable
   public ColumnComparison(string Measure, Idrak.Abstraction.Data.ColumnStatistics This, Idrak.Abstraction.Data.ColumnStatistics Other, double? Difference)
   public Idrak.Abstraction.Data.ColumnStatistics Other { get; init; }
   public Idrak.Abstraction.Data.ColumnStatistics This { get; init; }
+  public bool PerPage { get; init; }
   public double? Difference { get; init; }
   public string Measure { get; init; }
 
@@ -3421,6 +3422,12 @@ public enum Idrak.Abstraction.Data.OutlineVerb : byte
   Move = 0
   Quadratic = 2
 
+public enum Idrak.Abstraction.Data.PageAlignment : int
+  Center = 2
+  End = 3
+  Justify = 1
+  Start = 0
+
 public readonly record struct Idrak.Abstraction.Data.PageBlock : System.IEquatable<Idrak.Abstraction.Data.PageBlock>
   public PageBlock(string Kind, string Text, float X, float Y, float Width, float Height)
   public float Height { get; init; }
@@ -3432,6 +3439,7 @@ public readonly record struct Idrak.Abstraction.Data.PageBlock : System.IEquatab
 
 public sealed record Idrak.Abstraction.Data.PageContent : System.IEquatable<Idrak.Abstraction.Data.PageContent>
   public PageContent()
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageParagraph> BodyStyles { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Body { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> Footer { get; init; }
   public System.Collections.Generic.IReadOnlyList<string> HeaderCenter { get; init; }
@@ -3461,6 +3469,7 @@ public sealed class Idrak.Abstraction.Data.PageLikeness
   public Idrak.Abstraction.Data.IFontFace? Face { get; }
   public Idrak.Abstraction.Data.PageSample Sample { get; }
   public PageLikeness(Idrak.Abstraction.Data.PageSample sample, System.Random random, float pixelsPerPoint)
+  public System.Collections.Generic.IReadOnlyCollection<string> Left { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageLikenessFont> Fonts { get; }
   public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> PageSettings { get; }
   public System.Collections.Generic.IReadOnlyList<string> ScanSteps { get; }
@@ -3475,15 +3484,18 @@ public sealed class Idrak.Abstraction.Data.PageLikeness
   public string Text { get; init; }
   public string? Layout { get; set; }
   public void Font(Idrak.Abstraction.Data.PageLikenessFont font)
+  public void Leave(string what)
   public void Page(string key, double value)
   public void Page(string key, string value)
   public void Scan(string step)
   public void Shape(string step)
 
 public sealed record Idrak.Abstraction.Data.PageLikenessFont : System.IEquatable<Idrak.Abstraction.Data.PageLikenessFont>
+  public (float, float, float)? Colour { get; init; }
   public PageLikenessFont(string? Family, int? Weight, bool? Slanted, double Share)
   public bool? Slanted { get; init; }
   public double Share { get; init; }
+  public double? Size { get; init; }
   public double? Wide { get; init; }
   public int? Weight { get; init; }
   public string? Family { get; init; }
@@ -3502,9 +3514,9 @@ public static class Idrak.Abstraction.Data.PageMeasures
   public const string Areas = "areas"
   public const string Characters = "characters"
   public const string Fonts = "fonts"
-  public const string Look = "look"
   public const string Layout = "layout"
   public const string Letters = "letters"
+  public const string Look = "look"
   public const string Page = "page"
   public const string SettingsVariable = "IDRAK_PAGE_MEASURES"
   public const string ShapeCounts = "shape-counts"
@@ -3533,6 +3545,14 @@ public static class Idrak.Abstraction.Data.PageOptions
   public static float[] Numbers(string what, string value, float least, float most)
   public static int Integer(string what, string value, int least, int most)
   public static string Choice(string what, string value, scoped params System.ReadOnlySpan<string> choices)
+
+public sealed record Idrak.Abstraction.Data.PageParagraph : System.IEquatable<Idrak.Abstraction.Data.PageParagraph>
+  public (float, float, float)? Colour { get; init; }
+  public Idrak.Abstraction.Data.IFontFace? Font { get; init; }
+  public Idrak.Abstraction.Data.PageAlignment? Alignment { get; init; }
+  public PageParagraph()
+  public float Before { get; init; }
+  public float? Size { get; init; }
 
 public sealed class Idrak.Abstraction.Data.PageSample
   public Idrak.Abstraction.Data.MeasuredRows? Of(string name)

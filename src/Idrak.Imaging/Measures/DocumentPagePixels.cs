@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.InteropServices;
+
 namespace Idrak.Imaging.Measures;
 
 /// <summary>
@@ -111,6 +113,46 @@ internal static class DocumentPagePixels
         }
 
         return letters.Count >= FewestLetters && (letters.Count >= share * painted || over >= 0.5 * painted);
+    }
+
+    /// <summary>
+    /// The colour most of a drawn page has under its text: white where nothing painted over half of it says otherwise, else
+    /// that of its large areas and pictures, looked at without the text; null when a picture of them cannot be read.
+    /// </summary>
+    public static (int Red, int Green, int Blue)? Ground(DocumentPage page)
+    {
+        const float Side = 64;
+        const double LargeArea = 0.05, LargePicture = 0.6;
+        double all = (double)page.Width * page.Height;
+        double Area(DocumentBox box) => Math.Max(0, Math.Min(box.Right, page.Width) - Math.Max(box.X, 0)) * Math.Max(0, Math.Min(box.Bottom, page.Height) - Math.Max(box.Y, 0)) / Math.Max(1e-6, all);
+        var paths = page.Paths.Where(p => p.Fill != DocumentFill.None && IsPainted(p) && Area(p.Bounds()) >= LargeArea).ToList();
+        var images = page.Images.Where(i => Opacity(i, page) > 0 && Area(i.Box) >= LargePicture).ToList();
+        if (page.Shadings.Count == 0 && images.Count == 0 && paths.Where(Marks).Sum(p => Area(p.Bounds())) < 0.5)
+        {
+            return (255, 255, 255);
+        }
+
+        try
+        {
+            var under = new DocumentPage(page.Index, page.Width, page.Height) { Paths = paths, Images = images, Shadings = page.Shadings, Clips = page.Clips, Groups = page.Groups, SoftMasks = page.SoftMasks };
+            var small = DocumentPageDrawers.Draw(under, new DocumentDrawOptions { PixelsPerPoint = Side / Math.Max(1, Math.Max(page.Width, page.Height)), Colour = DocumentDrawColour.Rgb }).Image;
+            int size = small.Width * small.Height;
+            var pixels = small.Pixels;
+            var counts = new Dictionary<int, (int Count, double Red, double Green, double Blue)>();
+            for (int i = 0; i < size; i++)
+            {
+                float red = pixels[i], green = pixels[size + i], blue = pixels[2 * size + i];
+                ref var one = ref CollectionsMarshal.GetValueRefOrAddDefault(counts, (int)(red * 15.99f) << 8 | (int)(green * 15.99f) << 4 | (int)(blue * 15.99f), out _);
+                one = (one.Count + 1, one.Red + red, one.Green + green, one.Blue + blue);
+            }
+
+            var most = counts.Values.MaxBy(c => c.Count);
+            return ((int)Math.Round(255 * most.Red / most.Count), (int)Math.Round(255 * most.Green / most.Count), (int)Math.Round(255 * most.Blue / most.Count));
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     // Whether images cover a share of the page together.

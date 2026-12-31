@@ -152,6 +152,18 @@ internal abstract partial class DesktopTests : Tests
             double alike = Differs("like"), unlike = Differs("plain");
             Check(alike < 0.12 && unlike > 2 * alike, $"drawn like them {alike:F3} is not alike, drawn without {unlike:F3}");
 
+            // Text that runs on: as many pages as it fills, each time it is gone through; what the pages have not is said.
+            var running = Synth("flow", both, "--format", "pdf-vector", "--like", stats, "-j");
+            var flowed = JsonNode.Parse(running.Out)!;
+            Check(running.Code == 0 && (bool)flowed["like"]!["flowed"]! && flowed["like"]!["leftOut"]!.AsArray().Count == 0 && (int)flowed["records"]! == 12, $"--flow auto: {running.Out} {running.Err}");
+            string Said(string file) => string.Join(" ", File.ReadLines(Path.Combine(folder, file + ".jsonl")).Select(l => (string)JsonNode.Parse(l)!["conversations"]![1]!["value"]!));
+            string[] all = File.ReadAllText(input).Replace("---", " ", StringComparison.Ordinal).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            Check(Said("flow").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).SequenceEqual([.. all, .. all, .. all]), "all of the text three times (-n 3)");
+            Check((int)JsonNode.Parse(Synth("off", both, "--format", "pdf-vector", "--like", stats, "--flow", "off", "-j").Out)!["pages"]! == 36, "--flow off");
+            string few = Path.Combine(folder, "few.json");
+            Check(SynthCli("data", "measure", Path.Combine(folder, "real"), "--measures", "page,fonts,layout", "-o", few).Code == 0
+                  && Synth("few", both, "--format", "pdf-vector", "--like", few).Out.Contains("no shapes in few.json", StringComparison.Ordinal), "a file without shapes: said");
+
             // A font the pages name that is not at hand: said, with how much of the text it touches; a setting given by hand wins.
             var fewer = Synth("fewer", one, [.. vector, "--like", stats, "--page", "size=30", "-j"]);
             var said = JsonNode.Parse(fewer.Out)!["like"]!;
@@ -190,7 +202,7 @@ internal abstract partial class DesktopTests : Tests
             int worst = lines.IndexOf("The most different:");
             Check(code == 0 && File.Exists(plain) && output.Contains("How much of these pages is not like those of real.json:", StringComparison.Ordinal) && lines.Any(l => l.StartsWith("over all: ", StringComparison.Ordinal) && l.Contains("% not alike", StringComparison.Ordinal))
                   && worst > 0 && lines.Skip(worst + 1).TakeWhile(l => l.Length > 0).Count() == 3 && output.Contains("left out: a damaged file (1)", StringComparison.Ordinal) && output.Contains("damaged.pdf", StringComparison.Ordinal)
-                  && PageMeasures.Names.Where(n => n != "letters").All(n => lines.Any(l => l.StartsWith(n, StringComparison.Ordinal))), $"--compare: exit {code}: {output} {error}");
+                  && PageMeasures.Names.Where(n => n != "letters" && PageMeasures.Get(n) is var measure && measure.Runs(measure.Read(PageOptions.None))).All(n => lines.Any(l => l.StartsWith(n, StringComparison.Ordinal))), $"--compare: exit {code}: {output} {error}");
             var numbers = lines.Skip(worst + 1).Take(3).Select(l => int.Parse(l.Trim().Split('%')[0], System.Globalization.CultureInfo.InvariantCulture)).ToList();
             Check(numbers.SequenceEqual(numbers.OrderDescending()), $"the worst first: {string.Join(", ", numbers)}");
 
@@ -221,7 +233,8 @@ internal abstract partial class DesktopTests : Tests
                 (["data", "measure", plain, "--compare", Path.Combine(folder, "gone.json")], "gone.json"), (["data", "measure", plain, "--compare", input], "letters.txt"), (["data", "measure", plain, "--compare", stats, "--worst", "-1"], "0 or more"),
                 (["data", "measure", plain, "--compare", stats, "--tolerance", "x"], "--tolerance"), (["data", "measure", Path.Combine(folder, "real"), "--fonts", Path.Combine(folder, "gone")], "gone"),
                 (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", Path.Combine(folder, "gone.json")], "gone.json"), (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", input], "letters.txt"),
-                (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like-dpi", "200"], "--like"),
+                (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like-dpi", "200"], "--like"), (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--flow", "lines"], "--like"),
+                (["data", "synth", input, "-o", Path.Combine(folder, "no.jsonl"), "--fonts", both, "--like", stats, "--flow", "wide"], "wide"),
             })
             {
                 var refused = SynthCli(args);

@@ -23,6 +23,14 @@ internal abstract partial class Tests
         ("page comparison: the share with no counterpart: numbers within their tolerance, words, how many a page, kinds of pages; what one side does not know is not compared", PageComparisonNumbers),
         ("page likeness: a font by its name, else the one most like it by weight, slant, look and width", PageLikenessFonts),
         ("page likeness: pages drawn like measured ones measure like them, and what belongs together stays together; settings given by hand win; what the file lacks is named", PageLikenessRoundTrip),
+        ("page measures: a page's parts: a table in it, columns under a heading, a list's numbers that are none, a line apart at its head and foot; paragraphs told by their own edges", PageLayoutOfParts),
+        ("page measures: the ground a drawn page's text stands on: white, a colour over most of it, not a band's; and pages like it have that paper", PageGround),
+        ("text column: paragraphs in their own fonts, sizes and places at the page's line distance; how much of the text it holds, to the end of a line", TextColumnHolds),
+        ("page drawing: paragraphs of several kinds and a set paper in the shapes layout, as pixels and as vectors, at their sizes and colours", PageKindsDrawn),
+        ("page likeness: text that runs on fills page after page like the measured one, every word of it once and in order; lines, a record whole, text with empty lines", PageLikenessFlow),
+        ("page likeness: headings, small lines, a coloured heading, their share of the text and their place; none in white on white", PageLikenessKinds),
+        ("page likeness: a table's cells, a dark bar and a rule: text in each cell, light on dark, none across the rule; an underline under a line of the text; what is not drawn is named", PageLikenessHeld),
+        ("page likeness: a dark page: light text on its ground, and in a table drawn darker than it", PageLikenessGrounds),
         ("page likeness: shapes and the page's text together: the text where it stood and at its size, a table's rows in the table, none of it lost, in both directions", PageLikenessShapes),
     ];
 
@@ -56,13 +64,335 @@ internal abstract partial class Tests
         // Two columns side by side, their words apart; a line made of several runs is one.
         var columns = LayoutOf([.. SetLines(60, 100, 220, 20, 14, 10), .. SetLines(320, 100, 220, 20, 14, 10)]);
         Check(Near(columns, "columns", 2, 0) && Near(columns, "lines", 40, 0) && Near(columns, "pitch", 14, 0.01), $"two columns: {columns}");
-        var words = LayoutOf([.. Enumerable.Range(0, 5).SelectMany(w => SetLines(60 + 100 * w, 100, 90, 10, 15, 11))]);
+        var words = LayoutOf([.. Enumerable.Range(0, 10).SelectMany(i =>
+        {
+            // Words of unlike widths, the spaces of a justified line between them.
+            float[] ends = [60, .. Enumerable.Range(1, 4).Select(w => 60f + 96 * w + (i * 37 + w * 53) % 41 - 20), 549];
+            return Enumerable.Range(0, 5).SelectMany(w => SetLines(ends[w], 100 + 15 * i, ends[w + 1] - ends[w] - 9, 1, 15, 11));
+        })]);
         Check(Near(words, "columns", 1, 0) && Near(words, "lines", 10, 0), $"words of one line: {words}");
         var cells = LayoutOf([.. SetLines(60, 100, 200, 10, 18, 9), .. SetLines(300, 106, 200, 10, 18, 9)]);
         Check(cells.Value(0, "pitch") is { IsNumber: true } apart && apart.Number > 0.8 * 9, $"cells set a little apart are no lines of a paragraph: {cells}");
         var list = LayoutOf([.. SetLines(80, 100, 440, 20, 15, 11), .. SetLines(60, 100, 10, 5, 60, 11, text: "1)")]);
         Check(Near(list, "columns", 1, 0) && Near(list, "lines", 20, 0), $"a list's numbers are no column: {list}");
         Check(LayoutOf([]) is { Count: 0, Why: null }, "a page with no text has no layout, and that is known");
+    }
+
+    private static void PageLayoutOfParts(Device device)
+    {
+        CpuOnly(device);
+        bool Near(MeasuredRows rows, string column, double value, double within) => rows.Value(0, column) is { IsNumber: true } n && Math.Abs(n.Number - value) <= within;
+
+        // Full lines of text, a table of three rows and three columns, and text again.
+        var table = LayoutOf([.. SetLines(60, 100, 480, 10, 16, 11), .. SetLines(60, 300, 100, 3, 20, 11), .. SetLines(220, 300, 140, 3, 20, 11), .. SetLines(420, 300, 90, 3, 20, 11), .. SetLines(60, 400, 480, 10, 16, 11)]);
+        Check(Near(table, "columns", 3, 0) && Near(table, "lines", 29, 0) && Near(table, "in-columns", 990.0 / (9600 + 990), 0.01) && Near(table, "pitch", 16, 0.01), $"a table in a page: {table}");
+
+        // Two columns under a heading across the page; cells no further apart than the words of a justified line.
+        var under = LayoutOf([.. SetLines(60, 80, 480, 1, 16, 16), .. SetLines(60, 120, 230, 20, 14, 10), .. SetLines(302, 120, 238, 20, 14, 10)]);
+        Check(Near(under, "columns", 2, 0) && under.Value(0, "in-columns").Number > 0.9 && Near(under, "lines", 41, 0), $"columns under a heading: {under}");
+
+        // Paragraphs by their own edges: a list set in from the text, first lines hanging out with their numbers, last lines short.
+        List<DocumentTextRun> list = [.. SetLines(60, 100, 480, 5, 16, 11, i => i == 4 ? 250 : 0)];
+        for (int item = 0; item < 5; item++)
+        {
+            float y = 200 + item * 60;
+            list.AddRange(SetLines(85, y, 455, 1, 16, 11));
+            list.AddRange(SetLines(100, y + 16, 440, 2, 16, 11, i => i == 1 ? 200 + 20 * item : 0));
+        }
+
+        var items = LayoutOf(list);
+        Check(items.Value(0, "align") == "justified" && Near(items, "paragraph-lines", 20.0 / 6, 0.01) && Near(items, "columns", 1, 0), $"a list's paragraphs: {items}");
+        Check(LayoutOf([.. Enumerable.Range(0, 6).SelectMany(p => SetLines(60, 100 + 70 * p, 480, 3, 16, 11, i => i == 2 ? 300 : (p * 3 + i) * 47 % 71))]).Value(0, "align") == "left", "paragraphs ragged at their right");
+
+        // A line at the head and one at the foot, headings in the middle.
+        var apart = LayoutOf([.. SetLines(60, 40, 100, 1, 16, 9), .. Enumerable.Range(0, 4).SelectMany(p => SetLines(250, 120 + 130 * p, 100, 1, 16, 11).Concat(SetLines(60, 145 + 130 * p, 480, 5, 16, 11, i => i == 4 ? 200 : 0))), .. SetLines(280, 770, 40, 1, 16, 9)]);
+        Check(Near(apart, "head", 80.0 / 800, 0.001) && Near(apart, "foot", (770 - (145 + 390 + 64)) / 800.0, 0.001) && Near(apart, "centred", 5.0 / 6, 0.01) && apart.Value(0, "align") == "justified", $"lines apart, headings in the middle: {apart}");
+        Check(LayoutOf(SetLines(60, 100, 480, 12, 16, 11)) is var none && none.Value(0, "head").Equals(MeasuredValue.None) && none.Value(0, "foot").Equals(MeasuredValue.None), "no line apart");
+    }
+
+    private static DocumentPath Painted(float x, float y, float width, float height, float red, float green, float blue, int order = 0) =>
+        new([OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close], [x, y, x + width, y, x + width, y + height, x, y + height]) { FillColour = DocumentColour.Rgb(red, green, blue), Order = order };
+
+    private static void PageGround(Device device)
+    {
+        CpuOnly(device);
+        string Ground(params DocumentPath[] paths)
+        {
+            var rows = PageMeasurer.Measure(PageMeasurer.Page(new OnePage(new DocumentPage(0, 600, 800) { Paths = paths, Runs = [.. SetLines(60, 100, 480, 12, 16, 11)] }), 0), "page");
+            return $"{rows.Value(0, "ground-red")} {rows.Value(0, "ground-green")} {rows.Value(0, "ground-blue")}";
+        }
+
+        Check(Ground() == "255 255 255" && Ground(Painted(0, 0, 600, 90, 0.1f, 0.2f, 0.5f)) == "255 255 255" && Ground(Painted(0, 0, 600, 800, 0.2f, 0.4f, 0.6f)) == "51 102 153", $"the ground: {Ground()}, under a band {Ground(Painted(0, 0, 600, 90, 0.1f, 0.2f, 0.5f))}, in colour {Ground(Painted(0, 0, 600, 800, 0.2f, 0.4f, 0.6f))}");
+        Check(Ground(Painted(0, 0, 600, 800, 0.2f, 0.4f, 0.6f), Painted(30, 60, 540, 700, 1, 1, 1, 1)) == "255 255 255", "white laid over the colour");
+        Check(PageMeasurer.Measure(PageMeasurer.Page(PdfNoise(1, 1, 30, 40)), "page").Value(0, "ground-red").Equals(MeasuredValue.None), "an image's paper is its look's");
+    }
+
+    private static void TextColumnHolds(Device device)
+    {
+        CpuOnly(device);
+        var (sans, dejavu) = (MeasuredBodyFont(), SubsetFace());
+        var body = new TextStyle(sans, 20) { LineSpacing = 1.2f };
+        float distance = TextColumn.LineDistance(body);
+        string one = LikeText.Split('\n')[0], two = LikeText.Split('\n')[1];
+        var column = TextColumn.Set([one, "Heading", two], [new PageParagraph(), new PageParagraph { Font = dejavu, Size = 30, Alignment = PageAlignment.Center, Before = 2.5f }, new PageParagraph { Before = 1.5f }], body, 400);
+        float Base(int block, int line) => column.Blocks[block].Y + column.Blocks[block].Block.Lines[line].Baseline;
+        Check(column is { Paragraphs: 3, Characters: 0 } && Math.Abs(Base(0, 0) - 0.7f * 20) < 0.01f && Math.Abs(Base(0, 1) - Base(0, 0) - distance) < 0.01f && Math.Abs(Base(1, 0) - Base(0, column.Blocks[0].Block.Lines.Count - 1) - 2.5f * distance) < 0.01f
+              && Math.Abs(Base(2, 0) - Base(1, 0) - 1.5f * distance) < 0.01f && Math.Abs(column.Height - Base(2, column.Blocks[2].Block.Lines.Count - 1)) < 0.01f && column.Lines == column.Blocks.Sum(b => b.Block.Lines.Count), "where the lines stand");
+        Check(ReferenceEquals(column.Blocks[1].Block.Style.Font, dejavu) && column.Blocks[1].Block.Style.Size == 30 && column.Blocks[1].Block.Lines[0] is var heading && Math.Abs(heading.Left + heading.Width / 2 - 200) < 1, "the heading in its font and size, in the middle");
+
+        // As many lines as fit; the next paragraph up to the end of a line, after a word.
+        var held = TextColumn.Set([one, two], [], body, 400, height: 0.7f * 20 + 4 * distance);
+        Check(held.Paragraphs == 1 && held.Lines == column.Blocks[0].Block.Lines.Count && (held.Lines == 5 ? held.Characters == 0 : held.Characters > 0 && two[held.Characters - 1] == ' '), $"held: {held.Paragraphs} whole, {held.Characters} characters, {held.Lines} lines");
+        Check(TextColumn.Set([one, two], [], body, 400, lines: 2) is { Paragraphs: 0, Lines: 0, Characters: > 0 }, "the most lines");
+        ThrowsNaming<ArgumentException>(() => TextColumn.Set([one, two], [new PageParagraph()], body, 400), "a style missing", "1 styles");
+        Throws<ArgumentOutOfRangeException>(() => new PageParagraph { Size = 0 }, "no size");
+    }
+
+    private static void PageKindsDrawn(Device device)
+    {
+        CpuOnly(device);
+        var face = MeasuredBodyFont();
+        var content = new PageContent
+        {
+            Body = ["A heading of the page", LikeText.Split('\n')[0], "A small line"],
+            BodyStyles = [new PageParagraph { Size = 40, Colour = (0.8f, 0.1f, 0.1f), Alignment = PageAlignment.Center }, new PageParagraph { Before = 2 }, new PageParagraph { Size = 14, Before = 1.5f }],
+        };
+        var style = new PageStyle
+        {
+            Fonts = [face], Width = 620, Height = 877, BodySize = (22, 22), LineSpacing = (1.2f, 1.2f), Margin = (0, 0), Ink = (1, 1), Vectors = true,
+            Options = new Dictionary<string, string> { ["shapes"] = "text,at=0.1:0.1,size=0.8:0.8,lines=3,valign=top", ["paper"] = "f0f8ff" },
+        };
+        var page = PageLayouts.Get("shapes").Render(content, style, 3);
+        Check(page.Text == string.Join("\n", content.Body), $"what it says: {page.Text}");
+        (int R, int G, int B) At(int x, int y) => ((int)MathF.Round(255 * page.Image.Pixels[y * page.Image.Width + x]), (int)MathF.Round(255 * page.Image.Pixels[page.Image.Width * page.Image.Height + y * page.Image.Width + x]), (int)MathF.Round(255 * page.Image.Pixels[2 * page.Image.Width * page.Image.Height + y * page.Image.Width + x]));
+        Check(At(5, 5) == (240, 248, 255), $"the paper: {At(5, 5)}");
+        var colours = Enumerable.Range(0, page.Image.Height).SelectMany(y => Enumerable.Range(0, page.Image.Width).Select(x => At(x, y))).ToHashSet();
+        Check(colours.Contains((204, 26, 26)) && colours.Any(c => c.R < 8 && c.G < 8 && c.B < 8), "the heading in its colour, the text in the ink");
+
+        using var document = DocumentFormats.Open(SyntheticDocuments.One(new SyntheticPage(page.Image, page.Text, page.Text, 1, "shapes", "", "", "none") { Vectors = page.Vectors, Drawn = (0, 0, 620, 877), Dpi = 72 }, new SyntheticPageOptions { Style = style, Output = SyntheticPageOutput.VectorDocuments }), "kinds");
+        var runs = document.ReadPage(0, DocumentParts.All).Runs;
+        Check(runs.Select(r => MathF.Round(r.FontSize)).Distinct().Order().SequenceEqual([14f, 22f, 40f]) && runs.Where(r => r.FontSize > 30).All(r => Math.Abs(r.Colour.Light.Red - 0.8f) < 0.01f && r.Colour.Light.Green < 0.12f), $"as vectors: {string.Join(", ", runs.Select(r => $"{r.FontSize} {r.Colour.Luma:F2}").Distinct())}");
+
+        // Every layout takes the paper asked; a page without one keeps its tint.
+        foreach (string layout in new[] { "plain", "letter", "shapes" })
+        {
+            var white = PageLayouts.Get(layout).Render(new PageContent { Body = content.Body }, style with { Options = new Dictionary<string, string> { ["paper"] = "ffffff", ["shapes"] = "none" }, Margin = (0.1f, 0.1f) }, 9);
+            Check(white.Image.Pixels[0] == 1 && white.Image.Pixels[2 * white.Image.Width * white.Image.Height] == 1, $"white paper: {layout}");
+        }
+
+        ThrowsNaming<ArgumentException>(() => PageLayouts.Get("shapes").Render(content with { BodyStyles = [new PageParagraph()] }, style, 3), "a style missing", "3 paragraphs");
+        ThrowsNaming<ArgumentException>(() => SyntheticPages.Style(style, "paper=white"), "a paper that is no colour", "RRGGBB");
+    }
+
+    // A page's measures as statistics that hold it alone.
+    private static PageStatistics StatisticsOf(DocumentPage page, params string[] measures)
+    {
+        var run = (measures.Length > 0 ? measures : [.. LikeMeasures, PageMeasures.Shapes]).Select(n => PageMeasures.Get(n)).ToList();
+        var seen = PageMeasurer.Page(new OnePage(page), 0);
+        var builder = new PageStatisticsBuilder(run);
+        builder.Add(0, [.. run.Select(m =>
+        {
+            var rows = new MeasuredRows(m.Columns);
+            m.Measure(seen, m.Read(PageOptions.None), rows);
+            return rows;
+        })]);
+        return builder.Build();
+    }
+
+    private static DocumentTextRun Kind(DocumentTextRun run, string font, float size, DocumentColour colour, int weight = 400) =>
+        new(run.Text, run.Box, size) { Baseline = run.Baseline, Order = run.Order, Font = font, FontInfo = new DocumentFont(font) { Weight = weight, Embedded = true }, Colour = colour };
+
+    // The pages text makes like `like`: written, and read again.
+    private static (SyntheticPagesResult Result, List<string> Texts, List<MeasuredPage> Pages) Written(string text, PageStatistics like, IReadOnlyList<IFontFace> fonts, SyntheticFlow flow = SyntheticFlow.Auto, string extension = ".txt", int workers = 0, int variants = 1)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "idrak-page-likeness-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string input = Path.Combine(folder, "in" + extension);
+            File.WriteAllText(input, text);
+            var result = SyntheticPages.Write(input, Path.Combine(folder, "out.jsonl"), new SyntheticPageOptions
+            {
+                Style = new PageStyle { Fonts = fonts }, Scans = ["none"], Output = SyntheticPageOutput.VectorDocuments, Variants = variants, Workers = workers, Like = new SyntheticLikeness(like), Flow = flow, Seed = 3,
+            });
+            var texts = File.ReadLines(result.Data).Select(l => System.Text.Json.Nodes.JsonNode.Parse(l)!["conversations"]![1]!["value"]!.GetValue<string>()).ToList();
+            return (result, texts, [.. Directory.GetFiles(result.Images).Order(StringComparer.Ordinal).Select(f => PageMeasurer.Page(DocumentFormats.Open(File.ReadAllBytes(f), "made"), 0))]);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static string[] WordsOf(IEnumerable<string> texts) => [.. texts.SelectMany(t => t.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))];
+
+    private static void PageLikenessFlow(Device device)
+    {
+        CpuOnly(device);
+        var face = MeasuredBodyFont();
+        var page = new DocumentPage(0, 595, 842) { Runs = [.. Enumerable.Range(0, 8).SelectMany(p => SetLines(70, 90 + 85 * p, 455, 4, 17, 11, i => i == 3 ? 180 : 0))] };
+        var like = StatisticsOf(page);
+        string text = string.Join("\n---\n", Enumerable.Range(1, 9).Select(k => string.Join("\n", Enumerable.Range(1, 11).Select(i => $"Line {i} of part {k} tells what the team did in week {i + k} of the year"))));
+        string[] words = WordsOf(text.Split("\n---\n"));
+        foreach (var flow in new[] { SyntheticFlow.Auto, SyntheticFlow.Joined, SyntheticFlow.Lines })
+        {
+            var (result, texts, pages) = Written(text, like, [face], flow);
+            Check(result.Flowed && result.Pages == texts.Count && result.Records == 9 && WordsOf(texts).SequenceEqual(words), $"{flow}: every word once, in order: {WordsOf(texts).Length} of {words.Length} on {result.Pages} pages");
+            foreach (var made in pages.SkipLast(1))
+            {
+                var rows = PageMeasurer.Measure(made, "layout");
+                Check(Math.Abs(rows.Value(0, "lines").Number - 32) <= 2 && Math.Abs(rows.Value(0, "bottom").Number - (842 - 736) / 842.0) < 0.03 && Math.Abs(rows.Value(0, "pitch").Number - 17) < 0.2 && Math.Abs(rows.Value(0, "left").Number - 70 / 595.0) < 0.01,
+                    $"{flow}: a page as full as the measured one: {rows}");
+            }
+
+            Check(flow == SyntheticFlow.Lines ? texts.SelectMany(t => t.Split('\n')).All(l => l.Length < 80) : texts.SelectMany(t => t.Split('\n')).Any(l => l.Length > 150), $"{flow}: lines joined to paragraphs, or not");
+        }
+
+        // Several times through the text: each time all of it, in order, and the same pages with one worker as with many.
+        var (many, one) = (Written(text, like, [face], variants: 5), Written(text, like, [face], workers: 1, variants: 5));
+        Check(WordsOf(many.Texts).SequenceEqual(Enumerable.Repeat(words, 5).SelectMany(w => w)) && many.Texts.SequenceEqual(one.Texts) && many.Pages.Zip(one.Pages).All(p => p.First.Content!.Runs.Select(r => (r.Text, r.Box)).SequenceEqual(p.Second.Content!.Runs.Select(r => (r.Text, r.Box)))), $"five times through: {many.Texts.Count} pages, {one.Texts.Count} with one worker");
+
+        // Empty lines part paragraphs, which are not joined, and a page ends inside one where it is full.
+        string parted = string.Join("\n\n", Enumerable.Range(1, 30).Select(k => $"Paragraph {k} begins here and goes on\nover a second line that was broken where it was written\nand ends on the third one of its own."));
+        var closed = Written(parted, like, [face]);
+        Check(WordsOf(closed.Texts).SequenceEqual(WordsOf([parted])) && closed.Texts.SelectMany(t => t.Split('\n')).Count(l => l.StartsWith("Paragraph ", StringComparison.Ordinal)) == 30 && !closed.Texts.Any(t => t.Contains("own. Paragraph", StringComparison.Ordinal)), $"paragraphs parted by empty lines: {closed.Texts[0]}");
+
+        // A record's answer stays whole, on a page of its own, which grows where it has to.
+        string answer = string.Join("\n", Enumerable.Range(1, 60).Select(i => $"Line {i} tells what the team did in that week"));
+        string record = new System.Text.Json.Nodes.JsonObject
+        {
+            ["conversations"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["from"] = "human", ["value"] = "<image>Read the page." }, new System.Text.Json.Nodes.JsonObject { ["from"] = "gpt", ["value"] = answer }),
+            ["images"] = new System.Text.Json.Nodes.JsonArray("a.png"),
+        }.ToJsonString();
+        var whole = Written(record + "\n" + record + "\n", like, [face], extension: ".jsonl");
+        Check(!whole.Result.Flowed && whole.Result.Pages == 2 && whole.Texts.All(t => t == answer) && whole.Pages[0].Content!.Height > 1000, $"records whole: {whole.Result.Pages} pages, {whole.Pages[0].Content!.Height} points high");
+        Check(!Written(text, like, [face], SyntheticFlow.Off).Result.Flowed && Written(text, like, [face], SyntheticFlow.Off).Result.Pages == 9, "each text on a page of its own when asked");
+    }
+
+    private static void PageLikenessKinds(Device device)
+    {
+        CpuOnly(device);
+        var (sans, dejavu) = (MeasuredBodyFont(), SubsetFace());
+        var (black, red, grey, white) = (DocumentColour.Black, DocumentColour.Rgb(0.8f, 0.1f, 0.1f), DocumentColour.Grey(0.4f), DocumentColour.White);
+
+        // Four headings, larger and red, in another font, over paragraphs; a small grey line at the foot; a white line on a dark bar.
+        List<DocumentTextRun> runs = [];
+        for (int p = 0; p < 4; p++)
+        {
+            runs.AddRange(SetLines(70, 130 + 150 * p, 160, 1, 17, 16, text: "A heading of this part").Select(r => Kind(r, "DejaVuSans", 16, red)));
+            runs.AddRange(SetLines(70, 160 + 150 * p, 455, 6, 17, 11, i => i == 5 ? 200 : 0, "Words of the line, which are about as many as fill the width of a page of this size here").Select(r => Kind(r, "SourceSans3", 11, black)));
+        }
+
+        runs.AddRange(SetLines(70, 790, 120, 1, 17, 8, text: "A small line at the foot").Select(r => Kind(r, "SourceSans3", 8, grey)));
+        runs.AddRange(SetLines(70, 60, 200, 1, 17, 11, text: "White words on a dark bar over the page").Select(r => Kind(r, "SourceSans3", 11, white)));
+        var like = StatisticsOf(new DocumentPage(0, 595, 842) { Runs = runs, Paths = [Painted(40, 45, 515, 24, 0.1f, 0.1f, 0.2f, -1)] });
+        var made = Written(string.Join("\n", Enumerable.Range(0, 40).Select(_ => LikeText)), like, [sans, dejavu]);
+        Check(made.Result.StandIns.Count == 0 && made.Pages.Count > 3, "the fonts are at hand");
+        foreach (var page in made.Pages.SkipLast(1))
+        {
+            var fonts = PageMeasurer.Measure(page, "fonts");
+            double Share(Func<int, bool> of) => Enumerable.Range(0, fonts.Count).Where(of).Sum(fonts.Weight) / fonts.TotalWeight;
+            double headings = Share(r => fonts.Value(r, "colour") == "red" && Math.Abs(fonts.Value(r, "size").Number - 16) < 0.3 && fonts.Value(r, "family").Word.StartsWith("DejaVu", StringComparison.Ordinal)), small = Share(r => Math.Abs(fonts.Value(r, "size").Number - 8) < 0.3);
+            Check(headings is > 0.015 and < 0.12 && small is > 0.002 and < 0.05 && Share(r => fonts.Value(r, "size").Number is > 10.7 and < 11.3) > 0.8, $"headings {headings:P1}, small {small:P1}: {fonts}");
+
+            // Headings stand alone; the small line at the foot; white words only where something dark is under them.
+            var foot = page.Content!.Runs.MaxBy(r => r.Baseline ?? 0)!;
+            Check(Math.Abs(foot.FontSize - 8) < 0.3 && Math.Abs(foot.Baseline!.Value - 790) < 8, $"the line at the foot: {foot.FontSize} at {foot.Baseline}");
+            var bar = page.Content.Paths.Where(p => p.FillColour.Luma < 0.6f && p.Fill != DocumentFill.None).Select(p => p.Bounds()).Where(b => b.Width > 300).ToList();
+            Check(page.Content.Runs.Where(r => r.Colour.Luma > 0.9f && !string.IsNullOrWhiteSpace(r.Text)).All(r => bar.Any(b => r.Box.Y + r.Box.Height / 2 > b.Y && r.Box.Y + r.Box.Height / 2 < b.Bottom)), "no white words on white paper");
+        }
+    }
+
+    private static void PageLikenessHeld(Device device)
+    {
+        CpuOnly(device);
+        var face = MeasuredBodyFont();
+
+        // Text, a rule, a table of four rows and three columns with text in its cells, and text again.
+        List<DocumentPath> lines = [];
+        void Line(float x0, float y0, float x1, float y1) => lines.Add(new DocumentPath([OutlineVerb.Move, OutlineVerb.Line], [x0, y0, x1, y1]) { Fill = DocumentFill.None, Stroke = 1, StrokeColour = DocumentColour.Black, Order = lines.Count });
+        for (int r = 0; r <= 4; r++)
+        {
+            Line(70, 400 + 40 * r, 525, 400 + 40 * r);
+        }
+
+        foreach (float x in new[] { 70f, 220f, 370f, 525f })
+        {
+            Line(x, 400, x, 560);
+        }
+
+        Line(70, 200, 525, 200);
+        List<DocumentTextRun> runs = [.. SetLines(70, 90, 455, 6, 17, 11), .. SetLines(70, 220, 455, 10, 17, 11), .. SetLines(70, 600, 455, 9, 17, 11)];
+        foreach (var (x, k) in new[] { 80f, 230f, 380f }.Select((x, k) => (x, k)))
+        {
+            runs.AddRange(SetLines(x, 424, 120, 4, 40, 11, text: "A cell's words"));
+        }
+
+        // An underline under words, and a picture, which nothing draws.
+        Line(70, 93, 170, 93);
+        var picture = new DocumentImage(DocumentImage.Raw, 60, 60, () => default, () => PdfNoise(2, 3, 60, 60)) { Box = new DocumentBox(180, 748, 240, 70), Order = 90 };
+        var like = StatisticsOf(new DocumentPage(0, 595, 842) { Runs = runs, Paths = lines, Images = [picture] });
+        var shapes = like.Samples[0].Of("shapes")!;
+        Check(Enumerable.Range(0, shapes.Count).Any(r => shapes.Value(r, "kind") == "grid"), $"the table is measured: {shapes}");
+        var made = Written(string.Join("\n", Enumerable.Range(0, 30).Select(_ => LikeText)), like, [face]);
+        Check(made.Result.LeftOut.Any(l => l is { What: "pictures", Share: 1 }) && made.Result.Untold.Count == 0, $"left out: {string.Join(", ", made.Result.LeftOut)}; not told: {string.Join(", ", made.Result.Untold)}; {shapes}");
+        foreach (var page in made.Pages.SkipLast(1))
+        {
+            var words = page.Content!.Runs.Where(r => !string.IsNullOrWhiteSpace(r.Text)).ToList();
+            int Cells() => Enumerable.Range(0, 12).Count(c => words.Any(r => r.Box.X > 68 + c % 3 * 151 && r.Box.Right < 72 + (c % 3 + 1) * 152 && r.Baseline > 400 + c / 3 * 40 && r.Baseline < 442 + c / 3 * 40));
+            Check(Cells() >= 10, $"text in {Cells()} of 12 cells");
+            Check(!words.Any(r => r.Baseline is > 401 and < 559 && r.Box.Width > 160), "no line runs across the table");
+            Check(!words.Any(r => r.Baseline is { } at && at - 0.75f * r.FontSize < 199 && at > 201), $"no line across the rule: {string.Join(", ", words.Select(r => r.Baseline).Distinct().Where(b => b is > 180 and < 220))}");
+        }
+    }
+
+    private static void PageLikenessGrounds(Device device)
+    {
+        CpuOnly(device);
+        var face = MeasuredBodyFont();
+
+        // A dark page: white text, and a lighter table with black text, which is drawn darker than the page.
+        List<DocumentTextRun> runs = [.. SetLines(70, 80, 455, 4, 17, 11).Select(r => Kind(r, "SourceSans3", 11, DocumentColour.White))];
+        List<DocumentPath> paths = [Painted(0, 0, 595, 842, 0.1f, 0.15f, 0.4f, -2), Painted(70, 300, 450, 160, 0.6f, 0.7f, 0.9f, -1)];
+        for (int row = 0; row <= 4; row++)
+        {
+            paths.Add(new DocumentPath([OutlineVerb.Move, OutlineVerb.Line], [70, 300 + 40 * row, 520, 300 + 40 * row]) { Fill = DocumentFill.None, Stroke = 1, StrokeColour = DocumentColour.Black, Order = 10 + row });
+        }
+
+        for (int column = 0; column <= 3; column++)
+        {
+            paths.Add(new DocumentPath([OutlineVerb.Move, OutlineVerb.Line], [70 + 150 * column, 300, 70 + 150 * column, 460]) { Fill = DocumentFill.None, Stroke = 1, StrokeColour = DocumentColour.Black, Order = 20 + column });
+            if (column < 3)
+            {
+                runs.AddRange(SetLines(80 + 150 * column, 324, 100, 4, 40, 11, text: "A cell's words").Select(r => Kind(r, "SourceSans3", 11, DocumentColour.Black)));
+            }
+        }
+
+        // A page whose only text stands on a picture-like dark area: pages like it say something all the same, and the text goes on.
+        var covered = StatisticsOf(new DocumentPage(0, 595, 842) { Runs = [.. SetLines(200, 420, 200, 3, 17, 11).Select(r => Kind(r, "SourceSans3", 11, DocumentColour.White))], Paths = [Painted(100, 330, 400, 240, 0.1f, 0.1f, 0.2f, -1)] });
+        var few = Written(LikeText, covered, [face]);
+        Check(few.Pages.Count > 0 && WordsOf(few.Texts).SequenceEqual(WordsOf([LikeText])), $"text with no free place: {few.Pages.Count} pages");
+
+        // A column a few letters wide, with a heading: narrower than a heading's least length.
+        var narrow = StatisticsOf(new DocumentPage(0, 595, 842)
+        {
+            Runs = [.. SetLines(280, 100, 40, 1, 17, 16, text: "Top").Select(r => Kind(r, "SourceSans3", 16, DocumentColour.Rgb(0.8f, 0.1f, 0.1f))), .. SetLines(280, 130, 40, 20, 17, 11, text: "Words").Select(r => Kind(r, "SourceSans3", 11, DocumentColour.Black))],
+        });
+        var thin = Written(LikeText, narrow, [face]);
+        Check(thin.Pages.Count > 1 && WordsOf(thin.Texts).SequenceEqual(WordsOf([LikeText])), $"a narrow column: {thin.Pages.Count} pages");
+
+        var made = Written(string.Join("\n", Enumerable.Range(0, 12).Select(_ => LikeText)), StatisticsOf(new DocumentPage(0, 595, 842) { Runs = runs, Paths = paths }), [face]);
+        foreach (var page in made.Pages)
+        {
+            var image = DocumentPageDrawers.Draw(page.Content!, new DocumentDrawOptions { PixelsPerPoint = 1 }).Image;
+            float Light(float x, float y)
+            {
+                int at = Math.Clamp((int)y, 0, image.Height - 1) * image.Width + Math.Clamp((int)x, 0, image.Width - 1), size = image.Width * image.Height;
+                return 0.299f * image.Pixels[at] + 0.587f * image.Pixels[size + at] + 0.114f * image.Pixels[2 * size + at];
+            }
+
+            Check(Light(3, 3) < 0.25f && page.Content!.Runs.Where(r => !string.IsNullOrWhiteSpace(r.Text)).All(r => Math.Abs(r.Colour.Luma - Light(r.Box.X - 4, r.Box.Y - 1)) > 0.4f), $"every word is readable on what is under it: ground {Light(3, 3):F2}, {string.Join(" ", page.Content!.Runs.Select(r => $"{r.Colour.Luma:F1}/{Light(r.Box.X - 4, r.Box.Y - 1):F1}").Distinct())}");
+        }
     }
 
     // A page image of generic text in one font at known settings, drawn by the plain layout.
@@ -320,7 +650,7 @@ internal abstract partial class Tests
         }
 
         var many = PageStatisticsComparison.Of(Marked(2, 2, 2, 2), Marked(2, 2, 2, 9));
-        Check(many.Measures is [{ Columns: [{ This.Column.Name: "rows", Difference: 0.25 }, { This.Column.Name: "word", Difference: 0 }], Difference: 0.125 }], $"how many a page: {string.Join(", ", many.Worst.Select(c => $"{c.This.Column.Name} {c.Difference}"))}");
+        Check(many.Measures is [{ Columns: [{ PerPage: true, Difference: 0.25 }, { PerPage: false, This.Column.Name: "word", Difference: 0 }], Difference: 0.125 }], $"how many a page: {string.Join(", ", many.Worst.Select(c => $"{c.This.Column.Name} {c.Difference}"))}");
 
         // A pairing in order finds the most there is: 1 to 2 and 2 to 3 within one, though 2 stands nearest to 2.
         var near = PageStatisticsComparison.Of(Gather([(1, 1.0, "a")], [(1, 2.0, "a")]), Gather([(1, 2.0, "a")], [(1, 2.5, "a")]), tolerance: 1);

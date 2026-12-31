@@ -15,6 +15,7 @@ namespace Idrak.Imaging;
 internal sealed class PageCanvas : IDisposable
 {
     private float[]? _ink, _blue;
+    private readonly List<((float R, float G, float B) Colour, float[] Layer)> _coloured = [];
 
     public PageCanvas(int width, int height)
     {
@@ -42,6 +43,23 @@ internal sealed class PageCanvas : IDisposable
 
             return _blue.AsSpan(0, Width * Height);
         }
+    }
+
+    /// <summary>The layer of what is drawn in a colour of its own (a heading), laid on after the ink.</summary>
+    public Span<float> Coloured((float R, float G, float B) colour)
+    {
+        foreach (var (of, layer) in _coloured)
+        {
+            if (of == colour)
+            {
+                return layer.AsSpan(0, Width * Height);
+            }
+        }
+
+        float[] made = ArrayPool<float>.Shared.Rent(Width * Height);
+        made.AsSpan(0, Width * Height).Clear();
+        _coloured.Add((colour, made));
+        return made.AsSpan(0, Width * Height);
     }
 
     /// <summary>A filled rectangle of ink (a rule).</summary>
@@ -117,6 +135,7 @@ internal sealed class PageCanvas : IDisposable
         var blueLayer = _blue is null ? default : _blue.AsSpan(0, size);
         float[] paperOf = color ? [paper.R, paper.G, paper.B] : [(paper.R + paper.G + paper.B) / 3];
         float[] blueOf = color ? [blue.R, blue.G, blue.B] : [(blue.R + blue.G + blue.B) / 3];
+        (float[] Tone, float[] Layer)[] tones = [.. _coloured.Select(l => (color ? [l.Colour.R, l.Colour.G, l.Colour.B] : new[] { PageDrawing.Luma(l.Colour) }, l.Layer))];
         for (int c = 0; c < channels; c++)
         {
             var plane = planes[c];
@@ -124,6 +143,11 @@ internal sealed class PageCanvas : IDisposable
             for (int i = 0; i < size; i++)
             {
                 float v = p + (inkTone - p) * ink[i];
+                foreach (var (tone, layer) in tones)
+                {
+                    v += (tone[c] - v) * layer[i];
+                }
+
                 if (!blueLayer.IsEmpty)
                 {
                     v += (b - v) * blueLayer[i];
@@ -155,6 +179,13 @@ internal sealed class PageCanvas : IDisposable
             ArrayPool<float>.Shared.Return(_blue);
             _blue = null;
         }
+
+        foreach (var (_, layer) in _coloured)
+        {
+            ArrayPool<float>.Shared.Return(layer);
+        }
+
+        _coloured.Clear();
     }
 }
 
@@ -256,8 +287,20 @@ internal static class PageDrawing
     internal static string Describe(TextStyle style) =>
         string.Create(CultureInfo.InvariantCulture, $"{style.Font.Family} {style.Font.Style} {style.Size:F1}px");
 
-    internal static (float R, float G, float B) Paper(Choices c, bool color) =>
-        color ? (1f, c.Between(0.97f, 1f), c.Between(0.92f, 1f)) : (1f, 1f, 1f);
+    // The paper: a tint of its own on a colour page (drawn whatever is asked, so that a page's other choices stay), or the
+    // colour its style asks (paper=RRGGBB).
+    internal static (float R, float G, float B) Paper(Choices c, PageStyle style)
+    {
+        var tint = style.Color ? (1f, c.Between(0.97f, 1f), c.Between(0.92f, 1f)) : (1f, 1f, 1f);
+        return style.Options.TryGetValue("paper", out var asked) && asked.Length > 0 ? ReadPaper(asked) : tint;
+    }
+
+    internal static (float R, float G, float B) ReadPaper(string value) =>
+        value.Length == 6 && int.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int colour)
+            ? ((colour >> 16) / 255f, (colour >> 8 & 0xFF) / 255f, (colour & 0xFF) / 255f) : throw new ArgumentException($"Page setting paper is a colour, RRGGBB, not '{value}'.");
+
+    // How light a colour is, as a grey page shows it.
+    internal static float Luma((float R, float G, float B) colour) => 0.299f * colour.R + 0.587f * colour.G + 0.114f * colour.B;
 
     internal static (float R, float G, float B) BlueInk(Choices c) => (c.Between(0.05f, 0.2f), c.Between(0.15f, 0.3f), c.Between(0.45f, 0.7f));
 
@@ -524,7 +567,7 @@ internal sealed class LetterLayout : IPageLayout
         }
 
         // The page's colours drawn in the order Compose takes them (its arguments, left to right).
-        var paper = Paper(c, style.Color);
+        var paper = Paper(c, style);
         float darkness = c.Between(style.Ink);
         var blueInk = BlueInk(c);
         var image = canvas.Compose(paper, darkness, blueInk, style.Color);
@@ -678,7 +721,7 @@ internal sealed class PlainLayout : IPageLayout
         }
 
         // The page's colours drawn in the order Compose takes them (its arguments, left to right).
-        var paper = Paper(c, style.Color);
+        var paper = Paper(c, style);
         float darkness = c.Between(style.Ink);
         var blueInk = BlueInk(c);
         var image = canvas.Compose(paper, darkness, blueInk, style.Color);

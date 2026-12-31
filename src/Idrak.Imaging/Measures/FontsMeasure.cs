@@ -175,16 +175,42 @@ internal sealed class FontsMeasure : IPageMeasure
             page.Page("ink", Math.Clamp(ink.Number, 0, 1));
         }
 
+        // The kinds of text: a font at a size in a colour, sizes and darkness a reader sees no difference between together.
         double all = rows.TotalWeight;
-        foreach (var family in Enumerable.Range(0, rows.Count).GroupBy(r => (Name: rows.Value(r, Family).Or(""), Bold: rows.Value(r, Weight).Or(400) >= 600, Slanted: rows.Value(r, Slant) == "slanted")))
+        foreach (var kind in Enumerable.Range(0, rows.Count).GroupBy(r => (Name: rows.Value(r, Family).Or(""), Bold: rows.Value(r, Weight).Or(400) >= 600, Slanted: rows.Value(r, Slant) == "slanted",
+            Size: Math.Round(rows.Value(r, Size).Or(0) * 2), Colour: rows.Value(r, Colour).Or("none"), Strong: Math.Round(rows.Value(r, Saturation).Or(0) * 4), Dark: Math.Round(rows.Value(r, Ink).Or(1) * 5))))
         {
-            int most = family.MaxBy(rows.Weight);
-            page.Font(new PageLikenessFont(family.Key.Name.Length > 0 ? family.Key.Name : null, rows.Value(most, Weight) is { IsNumber: true } weight ? (int)weight.Number : null,
-                rows.Value(most, Slant) is { IsWord: true } slant ? slant.Word == "slanted" : null, family.Sum(rows.Weight) / all)
+            int most = kind.MaxBy(rows.Weight);
+            page.Font(new PageLikenessFont(kind.Key.Name.Length > 0 ? kind.Key.Name : null, rows.Value(most, Weight) is { IsNumber: true } weight ? (int)weight.Number : null,
+                rows.Value(most, Slant) is { IsWord: true } slant ? slant.Word == "slanted" : null, kind.Sum(rows.Weight) / all)
             {
                 Look = rows.Value(most, Look) is { IsWord: true } look ? look.Word : null, Wide = rows.Value(most, Wide) is { IsNumber: true } wide ? wide.Number : null,
+                Size = rows.Value(most, Size) is { IsNumber: true } tall ? tall.Number * page.PixelsPerPoint : null, Colour = Painted(kind.Key.Colour, rows.Value(most, Saturation).Or(0), rows.Value(most, Ink).Or(1)),
             });
         }
+    }
+
+    // A colour of the hue's name, as strong and as dark as measured.
+    private static (float Red, float Green, float Blue) Painted(string hue, double saturation, double ink)
+    {
+        double light = Math.Clamp(1 - ink, 0, 1);
+        int at = Array.FindIndex(Hues, h => h.Name == hue);
+        if (at < 0 || !(saturation > 0))
+        {
+            return ((float)light, (float)light, (float)light);
+        }
+
+        // The hue's middle, then the pure colour there laid on the grey that gives the whole its lightness.
+        double middle = at == 0 ? 0 : (Hues[at - 1].End + Hues[at].End) / 2, spread = Math.Clamp(saturation, 0, 1);
+        double Part(double from)
+        {
+            double k = (from + middle / 60) % 6;
+            return Math.Clamp(Math.Abs(k - 3) - 1, 0, 1);
+        }
+
+        var (red, green, blue) = (Part(0), Part(4), Part(2));
+        double low = Math.Clamp(light - spread * (0.299 * red + 0.587 * green + 0.114 * blue), 0, 1 - spread);
+        return ((float)(low + spread * red), (float)(low + spread * green), (float)(low + spread * blue));
     }
 
     // The page's body size: of the sizes within half a point of one another that most characters are set at, the one most are.

@@ -12,7 +12,11 @@ namespace Idrak.Abstraction.Data;
 /// <param name="This">The column in the first statistics.</param>
 /// <param name="Other">The column in the second.</param>
 /// <param name="Difference">The share without a counterpart, 0 to 1; null when one side knows nothing of it.</param>
-public sealed record ColumnComparison(string Measure, ColumnStatistics This, ColumnStatistics Other, double? Difference);
+public sealed record ColumnComparison(string Measure, ColumnStatistics This, ColumnStatistics Other, double? Difference)
+{
+    /// <summary>Whether this is no column of the measure but how many rows it has a page (shapes, fonts): a measure may have a column of any name.</summary>
+    public bool PerPage { get; init; }
+}
 
 /// <summary>One measure of two statistics held against each other.</summary>
 /// <param name="Name">The measure's name.</param>
@@ -63,7 +67,7 @@ public sealed record PageStatisticsComparison(IReadOnlyList<MeasureComparison> M
 
             if (here.Of != "pages")
             {
-                columns.Add(new ColumnComparison(here.Name, here.Rows, there.Rows, DifferenceOf(here.Rows, there.Rows, tolerance)));      // how many a page
+                columns.Add(new ColumnComparison(here.Name, here.Rows, there.Rows, DifferenceOf(here.Rows, there.Rows, tolerance)) { PerPage = true });      // how many a page
             }
 
             var known = columns.Where(c => c.Difference is not null).ToList();

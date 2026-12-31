@@ -42,77 +42,163 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
     /// <summary>The measures that set how pages are drawn and are not in the statistics (a file made before they were): what they set is drawn as without the statistics.</summary>
     public IReadOnlyList<string> Missing => [.. PageMeasures.Names.Where(n => PageMeasures.Get(n).Sets.Count > 0 && Statistics.Measure(n) is null)];
 
+    /// <summary>Whether the statistics say what shapes the pages have. Where they do not, pages composed like them have none: no rule, table, emblem or stamp.</summary>
+    public bool KnowsShapes => Statistics.Measures.Any(m => PageMeasures.Find(m.Name) is { } measure && measure.Sets.Any(s => s.StartsWith("--shapes", StringComparison.OrdinalIgnoreCase)));
+
     /// <summary>The measures in the statistics that are not registered here: they set nothing.</summary>
     public IReadOnlyList<string> Unregistered => [.. Statistics.Measures.Select(m => m.Name).Where(n => PageMeasures.Find(n) is null)];
 
     // The number a page's draw of a measured page is hashed with (SyntheticPages.PageSeed), apart from its other draws.
     private const int LikeDraw = unchecked((int)0x517C_C1B7);
 
-    // The characters a font's width is compared by, at most.
-    private const int Compared = 200;
+    // The characters a font's width is compared by, and those of the text ahead that a font has to show, at most.
+    private const int Compared = 200, Shown = 2000;
 
-    // The layout shapes are drawn by, and the least of its page a part of the text's place is worth writing in.
+    // The layout a composed page is drawn by: text steps for its text, the measured page's shapes with them.
     private const string ShapesLayout = "shapes";
-    private const double LeastBand = 0.02;
 
-    // The options one page is drawn with: those of the run, changed as a measured page says. `drawn` says at what resolution,
-    // and in which font for which.
-    internal SyntheticPageOptions For(SyntheticPageOptions options, string text, int seed, out Drawing drawn)
+    // The paper of a page whose ground is not known (a scan's is its look's).
+    private const string White = "ffffff";
+
+    /// <summary>Whether pages are composed like the measured ones, and not drawn by a layout, parts or shapes given by hand (their text settings alone are the measured ones').</summary>
+    internal bool Composes(SyntheticPageOptions options) => !Given.Contains("layout") && !Given.Contains("shapes") && ReferenceEquals(options.Parts, SyntheticPageParts.Empty);
+
+    // The options one page is drawn with: those of the run, changed as a measured page says, and the page composed from as
+    // much of `text` as it holds. `drawn` says what was made of it.
+    internal SyntheticPageOptions For(SyntheticPageOptions options, TextFlow text, int seed, out Drawing drawn)
     {
         var random = new Random(SyntheticPages.PageSeed(seed, LikeDraw, 0));
         var sample = Pick(random);
         double? own = sample.Of(PageMeasures.Page) is { Count: > 0 } page && page.Value(0, "dpi") is { IsNumber: true } measured ? measured.Number : null;
         float dpi = Given.Contains("dpi") || own is null ? options.DocumentDpi : (float)Math.Min(own.Value, MostDpi);
-        var faces = Showing(options.Style.Fonts, text);
-        string some = text.Length > Compared ? text[..Compared] : text;
+        string ahead = text.Ahead(Shown), some = ahead.Length > Compared ? ahead[..Compared] : ahead;
+        bool rightToLeft = TextLayout.IsRightToLeft(some);
+        some = text.Compared(some, rightToLeft);
+        var faces = Showing(options.Style.Fonts, ahead);
         var chance = faces.Count == 0 ? null : faces[random.Next(faces.Count)];
-        (PageLikenessFont? Wanted, FontChoice? Choice) chosen = default;
-        IFontFace? Chosen(PageLikenessFont? wanted)
+        var choices = new Dictionary<(string?, int?, bool?), FontChoice?>();
+        FontChoice? Choice(PageLikenessFont? wanted)
         {
-            // Looked for once for each font asked; one of the fonts by chance where nothing is known of the page's.
-            if (!ReferenceEquals(chosen.Wanted, wanted))
+            if (wanted is null || faces.Count == 0)
             {
-                chosen = (wanted, wanted is null || faces.Count == 0 || Given.Contains("fonts") ? null : FontLikeness.Choose(wanted, faces, some));
+                return null;
             }
 
-            return chosen.Choice?.Face ?? chance;
+            // The run's own choice of a font has the page's weights in it where it has them.
+            var asked = Given.Contains("fonts") || wanted.Family is null ? wanted with { Family = chance!.Family is { Length: > 0 } family ? family : wanted.Family } : wanted;
+            var key = (asked.Family, asked.Weight, asked.Slanted);
+            if (!choices.TryGetValue(key, out var choice))
+            {
+                choices[key] = choice = FontLikeness.Choose(asked, faces, some);
+            }
+
+            return choice;
         }
 
-        var like = new PageLikeness(sample, random, dpi / 72f) { Text = text, Faces = Chosen, RightToLeft = TextLayout.IsRightToLeft(some) };
-        foreach (var (name, rows) in sample.Rows)
+        var like = new PageLikeness(sample, random, dpi / 72f) { Text = some, Faces = wanted => Choice(wanted)?.Face ?? chance, RightToLeft = rightToLeft };
+
+        // In the measures' order: one may read what those before it set.
+        foreach (string name in PageMeasures.Names)
         {
-            if (rows.Why is null && PageMeasures.Find(name) is { } measure)
+            if (sample.Of(name) is { Why: null } rows)
             {
-                measure.Set(rows, like);
+                PageMeasures.Get(name).Set(rows, like);
             }
         }
 
         // What each setting was, given by hand first.
         var style = options.Style;
         double? Setting(string key) => Given.Contains(key) ? null : like.Setting(key);
-        string layout = like.Layout is { } said && !Given.Contains("layout") ? said : options.Layouts[random.Next(options.Layouts.Count)];
-        string shapes = "none";
-        if (layout.Equals(ShapesLayout, StringComparison.OrdinalIgnoreCase) && like.ShapeSteps.Count > 0 && !Given.Contains("shapes"))
+        string layout = like.Layout is { } said && !Given.Contains("layout") ? said : options.Layouts[random.Next(options.Layouts.Count)], shapes = "none";
+        ComposedPage? composed = null;
+        List<ComposedKind> kinds = [];
+        if (Composes(options) && like.Face is { } main)
         {
-            shapes = WithText(like, text, Setting("size") ?? style.BodySize.Min, Setting("spacing") ?? style.LineSpacing.Min, Setting("width") ?? style.Width, Setting("height") ?? style.Height);
+            // The kinds of text, the body first: the one of its size that most is set in.
+            float Between((float Min, float Max) range) => range.Min + (float)random.NextDouble() * (range.Max - range.Min);
+            double size = Setting("size") ?? Between(style.BodySize), spacing = Setting("spacing") ?? Between(style.LineSpacing);
+            double was = like.Setting("size") ?? size;                         // a size given by hand scales every kind of text
+            float ground = Lightness(Colour(Given.Contains("paper") && style.Options.TryGetValue("paper", out var asked) ? asked : like.PageSettings.FirstOrDefault(p => p.Key == "paper").Value));
+            foreach (var kind in like.Fonts)
+            {
+                if (kind.Colour is { } painted && kinds.Count + like.Fonts.Count > 1 && Math.Abs(Lightness(painted) - ground) < LeastContrast)
+                {
+                    continue;                                                  // white on a dark fill: nothing on the page's own ground
+                }
+
+                var choice = Choice(kind);
+                kinds.Add(new ComposedKind(kind, choice?.Face ?? main, choice?.Named == true, new PageParagraph { Font = choice?.Face ?? main, Size = (float)Math.Clamp((kind.Size ?? was) * size / was, 4, 400), Colour = Given.Contains("ink") ? null : kind.Colour }));
+            }
+
+            int body = kinds.FindIndex(k => Math.Abs((k.Style.Size ?? size) / size - 1) <= 0.1);
+            if (body > 0)
+            {
+                var most = kinds[body];
+                kinds.RemoveAt(body);
+                kinds.Insert(0, most);
+            }
+
+            if (kinds.Count == 0 || body < 0)
+            {
+                kinds.Insert(0, new ComposedKind(null, main, false, new PageParagraph { Font = main, Size = (float)size }));
+            }
+
+            // On a ground nothing of its text is readable on, the text takes the other end of the scale.
+            if (kinds[0].Style.Colour is null && ground < 0.5f)
+            {
+                kinds[0] = kinds[0] with { Style = kinds[0].Style with { Colour = (1, 1, 1) } };
+            }
+
+            var set = new TextStyle(kinds[0].Face, (float)size)
+            {
+                LineSpacing = (float)spacing, Fallbacks = [.. style.Fallbacks, .. options.Style.Fonts], FontCompleter = style.FontCompleter, FontCompletion = style.FontCompletion, Language = options.Parts.Language,
+            };
+
+            // The layout keeps three strokes clear at the page's edges, and a little more.
+            if (like.Setting("stroke") is null)
+            {
+                like.Page("stroke", Math.Clamp(1 / size, 0.005, 1));
+            }
+
+            double edge = 3 * Math.Max(1, (like.Setting("stroke") ?? 0) * size) + 2;
+            double characters = sample.Of(PageMeasures.Fonts) is { Why: null } counted ? counted.TotalWeight : 0;
+            composed = new SyntheticComposer(like, text, set, Setting("width") ?? style.Width, Setting("height") ?? style.Height, kinds, characters)
+            {
+                Edge = edge, Ground = ground,
+                Margin = Given.Contains("margin") || sample.Of(PageMeasures.Layout) is null ? Between(style.Margin) : null,
+                Alignment = Given.Contains("justify") ? random.NextDouble() < style.Justify ? PageAlignment.Justify : PageAlignment.Start : null,
+            }.Compose();
+            (layout, shapes) = (ShapesLayout, composed.Shapes);
+            like.Page("margin", 0);
+            like.Page("height", Math.Clamp(Math.Round(composed.Height), 64, 20000));
+        }
+
+        if (like.Setting("paper") is null && !like.PageSettings.Any(p => p.Key == "paper"))
+        {
+            like.Page("paper", White);
         }
 
         foreach (var (key, value) in like.PageSettings)
         {
-            if (!Given.Contains(key))
+            if (!Given.Contains(key) || (composed is not null && key is "margin"))
             {
                 style = SyntheticPages.Style(style, $"{key}={value}");
             }
         }
 
-        if (like.Face is { } face)
+        if ((composed?.Kinds[0].Face ?? like.Face) is { } face)
         {
             style = style with { Fonts = [face], Fallbacks = [.. style.Fallbacks, .. options.Style.Fonts] };
         }
 
-        var font = like.Fonts.Count > 0 ? like.Fonts[0] : null;
-        drawn = Given.Contains("fonts") ? new Drawing(dpi, true, null, null)
-            : new Drawing(dpi, font?.Family is not null, font?.Family, chosen.Choice is { Named: false } instead && font?.Family is not null ? instead.Face.Family : null);
+        // In which font for which, by the text set in it: all of a page that is not composed.
+        bool any = Given.Contains("fonts");
+        var used = composed is null ? [(like.Fonts.Count > 0 ? like.Fonts[0].Family : null, Choice(like.Fonts.Count > 0 ? like.Fonts[0] : null), 1L)]
+            : composed.Kinds.Where(k => k.Characters > 0).Select(k => (k.Measured?.Family, Choice(k.Measured), k.Characters)).ToList();
+        drawn = new Drawing(dpi)
+        {
+            Page = composed, Fonts = [.. used.Select(u => (any ? "" : u.Item1, any || u.Item1 is null || u.Item2 is not { Named: false } instead ? null : instead.Face.Family, u.Item3))],
+        };
 
         // What the measured page may have and was not told: an effect or a shape is drawn only where it is known.
         var untold = new List<(string Measure, string Column, string Why)>();
@@ -130,7 +216,8 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
                 continue;
             }
 
-            for (int c = 0; c < rows.Columns.Count; c++)
+            // A measure with one row a page names an effect in each column; one with a row a shape describes it in them.
+            for (int c = 0; c < rows.Columns.Count && Statistics.Measure(name)?.Of == "pages"; c++)
             {
                 for (int r = 0; r < rows.Count; r++)
                 {
@@ -143,7 +230,7 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
             }
         }
 
-        drawn = drawn with { Untold = untold };
+        drawn = drawn with { Untold = untold, Left = like.Left };
 
         // A scan look and shapes only where a measure of the file sets them: a page such a measure says nothing of has none; a
         // file without the measure leaves them as the run says.
@@ -153,8 +240,10 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
             Style = style,
             Layouts = [layout],
             Scans = Given.Contains("scan") || !Says("--scan") ? options.Scans : [like.ScanSteps.Count > 0 ? string.Join(",", like.ScanSteps) : "none"],
-            Shapes = Given.Contains("shapes") || !Says("--shapes") ? options.Shapes : [shapes],
-            Grey = like.Grey is { } grey && !Given.Contains("grey") ? grey ? 1 : 0 : options.Grey,
+            Shapes = composed is null && (Given.Contains("shapes") || !Says("--shapes")) ? options.Shapes : [shapes],
+
+            // A page is as colourful as the measured one: grey where that was.
+            Grey = Given.Contains("grey") ? options.Grey : like.Grey == true ? 1 : 0,
         };
     }
 
@@ -194,95 +283,13 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
     // A page has none where its lines, or its fonts, are known and there are none.
     private static bool HasText(PageSample sample) => (sample.Of(PageMeasures.Layout) ?? sample.Of(PageMeasures.Fonts)) is not { Why: null, Count: 0 };
 
-    // The page's shapes with its text among them, as one shape profile. The shapes were placed on the whole page, so the page
-    // is drawn without margins, and the text where the page's stood: a step for each column, the running text above and below
-    // the shapes that hold some of it themselves (lines=N). The other shapes hold none. Where the text needs more room than
-    // that, the page is made taller, so that none is set small or left out.
-    private static string WithText(PageLikeness like, string text, double size, double spacing, double width, double height)
-    {
-        var profile = new StringBuilder();
-        var holding = new List<(double Top, double Bottom)>();
-        int held = 0;
-        foreach (string step in like.ShapeSteps)
-        {
-            var one = ShapeProfiles.Resolve(step).Sample(0).Steps is [var first, ..] ? first : null;
-            profile.Append(profile.Length > 0 ? "," : "").Append(step).Append(one is null || one.Has("lines") ? "" : ",lines=0");
-            if (one?.Lines() is { } lines && (lines.Count > 0 || lines.Remainder))
-            {
-                var (at, share) = (one.At(), one.Size());
-                holding.Add((at.Y, at.Y + share.Height));
-                held += lines.Count;
-            }
-        }
+    // Text this near its ground in lightness (0 to 1) stands on something else.
+    private const float LeastContrast = 0.22f;
 
-        // Where the text stood: its margins and columns, or a page's common ones where that is not known.
-        var layout = like.Sample.Of(PageMeasures.Layout) is { Count: > 0 } rows ? rows : null;
-        double Margin(string column, double otherwise) => layout is null ? otherwise : Math.Clamp(layout.Value(0, column).Or(otherwise), 0, 0.45);
-        var (left, right, top, bottom) = (Margin("left", 0.1), Margin("right", 0.1), Margin("top", 0.08), Margin("bottom", 0.08));
-        int columns = holding.Count > 0 ? 1 : (int)(layout?.Value(0, "columns").Or(1) ?? 1) is >= 1 and <= 3 and var count ? count : 1;   // more are a table's
-        double gutter = columns > 1 ? 0.03 : 0, wide = (1 - left - right - gutter * (columns - 1)) / columns;
+    private static float Lightness((float Red, float Green, float Blue) colour) => 0.299f * colour.Red + 0.587f * colour.Green + 0.114f * colour.Blue;
 
-        // The bands of the page's height left free by the shapes that hold text.
-        var bands = new List<(double Top, double Bottom)>();
-        double from = top;
-        foreach (var (over, under) in holding.OrderBy(h => h.Top).Append((Top: 1 - bottom, Bottom: 1)))
-        {
-            if (over - from >= LeastBand)
-            {
-                bands.Add((from, over));
-            }
-
-            from = Math.Max(from, under);
-        }
-
-        if (bands.Count == 0)
-        {
-            bands.Add((top, 1 - bottom));
-        }
-
-        // The text's paragraphs through the columns, and through the bands by their height.
-        var paragraphs = text.Replace("\r", "", StringComparison.Ordinal).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        int free = Math.Max(0, paragraphs.Count - held);
-        var places = new List<(double Left, double Top, double Height, int Lines)>();
-        double all = bands.Sum(b => b.Bottom - b.Top) * columns, passed = 0;
-        int given = 0;
-        for (int c = 0; c < columns; c++)
-        {
-            foreach (var (over, under) in bands)
-            {
-                passed += under - over;
-                int upTo = (int)Math.Round(free * passed / all);
-                places.Add((like.RightToLeft ? 1 - right - wide - c * (wide + gutter) : left + c * (wide + gutter), over, under - over, upTo - given));
-                given = upTo;
-            }
-        }
-
-        // How much taller the page has to be for every part of the text to stand at its size.
-        double taller = 1;
-        if (like.Face is { } face)
-        {
-            int next = 0;
-            var set = new TextStyle(face, (float)size) { LineSpacing = (float)spacing };
-            foreach (var (_, _, tall, lines) in places)
-            {
-                if (lines > 0)
-                {
-                    var block = TextLayout.Layout(string.Join("\n", paragraphs.Skip(next).Take(lines)), set, (float)Math.Max(size, wide * width - 0.5 * size), TextAlignment.Start, like.RightToLeft);
-                    taller = Math.Max(taller, (block.Height + size) / (tall * height));
-                    next += lines;
-                }
-            }
-        }
-
-        like.Page("margin", 0);
-        like.Page("height", Math.Clamp(Math.Round(height * taller), 64, 20000));
-        foreach (var (x, y, tall, lines) in places)
-        {
-            profile.Append(CultureInfo.InvariantCulture, $",text,{like.Place(x, y, wide, tall)},lines={lines},valign=top");
-        }
-
-        return profile.ToString();
-    }
+    // A paper's colour from its setting, RRGGBB; white where there is none.
+    private static (float, float, float) Colour(string? paper) => int.TryParse(paper, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int colour) ? ((colour >> 16) / 255f, (colour >> 8 & 0xFF) / 255f, (colour & 0xFF) / 255f) : (1, 1, 1);
 
     // The fonts the text can be set in: those that have all of its letters, or the most of them. Digits, marks and signs one
     // has not are set in another, or made to look like it (FontCompleters.ForText), so none is passed over for them.
@@ -296,11 +303,17 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
 
     /// <summary>How one page was drawn like a measured one.</summary>
     /// <param name="Dpi">The resolution it was drawn at.</param>
-    /// <param name="Known">Whether the measured page names its font.</param>
-    /// <param name="Family">The font it names.</param>
-    /// <param name="Instead">The font drawn in its place; null when it is that one.</param>
-    internal readonly record struct Drawing(float Dpi, bool Known, string? Family, string? Instead)
+    internal readonly record struct Drawing(float Dpi)
     {
+        /// <summary>The page composed, or null when a layout draws its text.</summary>
+        public ComposedPage? Page { get; init; }
+
+        /// <summary>The fonts its kinds of text were drawn in: the family the measured page names (null: it names none), the one drawn in its place (null: it is that one), and how much text.</summary>
+        public IReadOnlyList<(string? Family, string? Instead, long Characters)>? Fonts { get; init; }
+
+        /// <summary>What the measured page has and no setting draws.</summary>
+        public IReadOnlyCollection<string>? Left { get; init; }
+
         /// <summary>The effects and shapes the measured page may have and that were not told from it, by measure and column ("" for all of a measure), each with why.</summary>
         public IReadOnlyList<(string Measure, string Column, string Why)>? Untold { get; init; }
     }
@@ -311,6 +324,7 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
     {
         private readonly Dictionary<(string Family, string Drawn), long> _instead = [];
         private readonly Dictionary<(string Measure, string Column, string Why), int> _untold = [];
+        private readonly Dictionary<string, int> _left = new(StringComparer.Ordinal);
         private long _all, _unnamed;
         private int _pages;
 
@@ -323,19 +337,32 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
             [.. _untold.OrderByDescending(u => u.Value).ThenBy(u => u.Key.Measure, StringComparer.Ordinal).ThenBy(u => u.Key.Column, StringComparer.Ordinal).ThenBy(u => u.Key.Why, StringComparer.Ordinal)
                 .Select(u => new SyntheticUntold(u.Key.Measure, u.Key.Column, u.Key.Why, u.Value / (double)Math.Max(1, _pages)))];
 
+        public IReadOnlyList<SyntheticLeftOut> LeftOut => [.. _left.OrderByDescending(l => l.Value).ThenBy(l => l.Key, StringComparer.Ordinal).Select(l => new SyntheticLeftOut(l.Key, l.Value / (double)Math.Max(1, _pages)))];
+
         public void Add(Drawing drawn, long characters)
         {
             _pages++;
+            foreach (string what in drawn.Left ?? [])
+            {
+                CollectionsMarshal.GetValueRefOrAddDefault(_left, what, out _)++;
+            }
+
             foreach (var one in drawn.Untold ?? [])
             {
                 CollectionsMarshal.GetValueRefOrAddDefault(_untold, one, out _)++;
             }
 
+            // The page's characters by its kinds of text: those drawn, shared as they were composed.
+            double composed = Math.Max(1, drawn.Fonts?.Sum(f => f.Characters) ?? 0);
             _all += characters;
-            _unnamed += drawn.Known ? 0 : characters;
-            if (drawn is { Family: { } family, Instead: { } instead })
+            foreach (var (family, instead, part) in drawn.Fonts ?? [])
             {
-                CollectionsMarshal.GetValueRefOrAddDefault(_instead, (family, instead), out _) += characters;
+                long some = (long)Math.Round(characters * (part / composed));
+                _unnamed += family is null ? some : 0;
+                if (family is not null && instead is not null)
+                {
+                    CollectionsMarshal.GetValueRefOrAddDefault(_instead, (family, instead), out _) += some;
+                }
             }
         }
     }
@@ -346,6 +373,11 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
 /// <param name="Drawn">The family drawn instead: the one most like it by what was measured of it.</param>
 /// <param name="Share">The share of the text drawn that this touches (0 to 1).</param>
 public sealed record SyntheticStandIn(string Family, string Drawn, double Share);
+
+/// <summary>Something measured pages have that pages drawn like them do not, since no setting draws it (<see cref="SyntheticPagesResult.LeftOut"/>).</summary>
+/// <param name="What">What it is, in a few words.</param>
+/// <param name="Share">The share of the pages drawn whose measured page has it (0 to 1).</param>
+public sealed record SyntheticLeftOut(string What, double Share);
 
 /// <summary>An effect or a shape the measured pages may have and that was not told from them, so that pages drawn like them do not have it (<see cref="SyntheticPagesResult.Untold"/>).</summary>
 /// <param name="Measure">The measure that says it does not know.</param>

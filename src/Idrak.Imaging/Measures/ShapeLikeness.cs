@@ -40,6 +40,7 @@ internal static class ShapeLikeness
         double body = Set(page, "size") ?? UsualSize, stroke = Math.Max(1, Middle(rows) * pixels / 1000), high = Set(page, "height") ?? pixels * Math.Sqrt(2);
         var under = new List<string>();
         var steps = new List<string>();
+        var left = Undrawn(rows);
         var place = new Placing(page, (3 * stroke + Clear) / pixels, (3 * stroke + Clear) / high);
         for (int r = 0; r < rows.Count; r++)
         {
@@ -48,6 +49,11 @@ internal static class ShapeLikeness
 
         if (under.Count + steps.Count == 0)
         {
+            foreach (string what in left)
+            {
+                page.Leave(what);
+            }
+
             foreach (string ornament in (ReadOnlySpan<string>)["rule", "emblem", "stamp", "signature"])
             {
                 page.Page(ornament, 0);
@@ -56,12 +62,49 @@ internal static class ShapeLikeness
             return;
         }
 
+        foreach (string what in left)
+        {
+            page.Leave(what);
+        }
+
         page.Layout = "shapes";
         page.Page("stroke", Math.Clamp(stroke / body, 0.005, 1));
         foreach (string step in under.Concat(steps))
         {
             page.Shape(step);
         }
+    }
+
+    // What the page has that no step draws: the kinds with none, and what a step does not take of the others.
+    private static SortedSet<string> Undrawn(MeasuredRows rows)
+    {
+        var left = new SortedSet<string>(StringComparer.Ordinal);
+        for (int r = 0; r < rows.Count; r++)
+        {
+            string kind = rows.Value(r, Kind).Or("");
+            bool filled = rows.Value(r, Filled).Or("no") != "no";
+            string? what = kind switch
+            {
+                ShapeKinds.Picture => "pictures",
+                ShapeKinds.Watermark => "watermarks",
+                ShapeKinds.Bars => "bars (barcodes, charts)",
+                ShapeKinds.Curve => "curves",
+                ShapeKinds.Circle or ShapeKinds.Ellipse or ShapeKinds.Polygon when filled => "filled circles and polygons",
+                ShapeKinds.Grid when rows.Value(r, Filled) == "part" => "grids with some cells filled",
+                _ => null,
+            };
+            if (what is not null)
+            {
+                left.Add(what);
+            }
+
+            if (what is null && kind is not (ShapeKinds.Header or ShapeKinds.Footer or ShapeKinds.PageNumber) && (rows.Value(r, Colour).Or("none") != "none" || (filled && rows.Value(r, FillColour).Or("none") != "none")))
+            {
+                left.Add("the shapes' colours (they are drawn in the page's ink)");
+            }
+        }
+
+        return left;
     }
 
     // A page setting that is one number, or the middle of a range of them; null when it is not set.
@@ -129,7 +172,8 @@ internal static class ShapeLikeness
         string? tone = rows.Value(r, Filled).Or("no") == "yes" && rows.Value(r, Fill) is { IsNumber: true, Number: > 0.01 } dark ? Number(dark.Number) : null;
         switch (kind)
         {
-            case ShapeKinds.Line or ShapeKinds.Rule or ShapeKinds.Underline:
+            // (An underline belongs to its words: what sets the text draws it.)
+            case ShapeKinds.Line or ShapeKinds.Rule:
                 double turn = rows.Value(r, Turn).Or(0);
                 steps.Add(turn == 0 ? $"line,{place.At(x, y + height / 2, width, 0)}{Pen()}"
                     : Math.Abs(turn) == 90 ? $"line,{place.At(x + width / 2, y, 0, height)},from=0.5:0,to=0.5:1{Pen()}"

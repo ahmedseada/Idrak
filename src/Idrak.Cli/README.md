@@ -632,13 +632,22 @@ picture is a scan with something over it (`--image-writing`). A document may dra
 it: its lines and letters are then measured from the page as it looks. A font whose document gives it no name, or one a
 program made up for the copy ("F2", "ABCDEF+12"), is named by the program it embeds, else its family is unknown.
 
-`idrak data synth --like letters.json` draws pages like the measured ones: each page takes one of the pages kept whole that hold text, as
-often as the pages it stands for, and every measure of it writes the settings that draw one like it, so a page gets its
-size with its text's size, its spacing with its font, as they were found together. What is given by hand wins (`--page
-size=30`, `--scan`, `--shapes`). A font the pages name that is not in `--fonts` is drawn in the one of them most like it by
-weight, slant, look and width, and which, and how much of the text that touches, is said; so is what the file does not
-hold, and what was not told from the measured pages (an effect no pixel tells for sure): it is not drawn, which is not to
-say that they have none. The text is that of the input, so how full a page is follows from it.
+`idrak data synth --like letters.json` draws pages like the measured ones: each page takes one of the pages kept whole that
+hold text, as often as the pages it stands for, and is laid out as that one was, since what belongs together was measured
+together: its size and ground, its margins and columns, the line that stands apart at its head and foot, paragraphs as long
+and as far apart, justified or not, as many lines on as much of the page; its kinds of text (headings, coloured or bold
+lines, small ones), each in its size and colour and by its share of the text; its rules, tables, boxes, emblems and stamps,
+with text in the cells and none across a rule. The words are the input's, in its order.
+
+- **How the text comes to the pages** (`--flow`): plain text runs on from page to page, each as full as the measured one
+  (`joined`; `auto` for a .txt input), its lines joined to paragraphs as long as that page's; empty lines part paragraphs that
+  stay as they are. `lines` keeps every line a paragraph; `off` gives each text a page of its own. `-n` is how often the text is
+  gone through. A record's answer (ShareGPT, messages) stays whole on its page, so how full that is follows from it.
+- **What is given by hand wins:** `--page size=30`, `--scan`, `--layout`, `--shapes`.
+- **What the pages do not have is said, with its share of them:** a font the pages name that is not in `--fonts`, and the one
+  most like it by weight, slant, look and width that is drawn instead; what no setting draws yet (pictures, watermarks,
+  barcodes, a colour for each shape); an effect no pixel tells for sure, which is not to say that the measured pages have none;
+  a measure the file does not hold.
 
 `idrak data measure drawn/ --compare letters.json` (or two statistics files) says how unlike two sets of pages are: one
 number a measure with what differs most in it, the worst columns one by one, and one number over all. A column's number is

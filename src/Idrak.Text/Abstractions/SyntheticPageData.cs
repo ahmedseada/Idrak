@@ -50,6 +50,12 @@ public interface ISyntheticRecordFormat
     /// <summary>One line on what it reads.</summary>
     string Summary { get; }
 
+    /// <summary>
+    /// Whether its records are text alone, which may run on from one page to the next (<see cref="SyntheticPageOptions.Flow"/>),
+    /// and not answers that stay whole. No, unless it says so.
+    /// </summary>
+    bool Flows => false;
+
     /// <summary>Whether it reads the file or folder at <paramref name="path"/>.</summary>
     bool Recognizes(string path);
 

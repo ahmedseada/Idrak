@@ -235,6 +235,13 @@ public sealed record SyntheticPageOptions
     public int Limit { get; init; }
 
     /// <summary>
+    /// How the text comes to pages drawn like measured ones (<see cref="Like"/>): on from page to page, each as full as the
+    /// measured one (<see cref="SyntheticFlow.Auto"/>, the default: where the records are plain text), or each record whole
+    /// on a page of its own. Every one of the <see cref="Variants"/> then goes through the whole text once, on as many pages as it takes.
+    /// </summary>
+    public SyntheticFlow Flow { get; init; }
+
+    /// <summary>
     /// The characters the style's fonts are completed with before the first page, where they lack them
     /// (<see cref="FontCompleters"/>), so that a font without digits or marks can set every record; null, the default: as
     /// each page needs them, the characters of its text no font has made to look like its font
@@ -482,6 +489,12 @@ public sealed record SyntheticPagesResult(int Records, int Pages, IReadOnlyList<
     /// the pages drawn do not have them, which is not to say that the measured ones have none.
     /// </summary>
     public IReadOnlyList<SyntheticUntold> Untold { get; init; } = [];
+
+    /// <summary>Whether the text ran on from page to page (<see cref="SyntheticPageOptions.Flow"/>), and not a record's whole text on each.</summary>
+    public bool Flowed { get; init; }
+
+    /// <summary>What the pages to be like have that no setting draws, that of the most pages first: the pages drawn are without it.</summary>
+    public IReadOnlyList<SyntheticLeftOut> LeftOut { get; init; } = [];
 }
 
 /// <summary>
@@ -502,11 +515,11 @@ public static class SyntheticPages
         ["width", "height", "size", "spacing", "margin", "ink", "justify", "color", "rule", "emblem", "stamp", "blue-signature", "header-font", "crop", "crop-padding",
          "pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections",
          "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen",
-         "habits", "habit-chance", "habit.NAME", "label"];
+         "habits", "habit-chance", "habit.NAME", "label", "paper"];
 
     // The keys of StyleKeys that go into the style's options for the layouts that read them.
     private static readonly string[] OptionStyleKeys =
-        ["pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections",
+        ["pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections", "paper",
          "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen"];
 
     // The letter's settings that name shape profiles: given again in one settings text, each adds to the list ('|').
@@ -535,6 +548,7 @@ public static class SyntheticPages
     /// layout's emblem-shapes, stamp-shapes and signature-shapes (shape profiles between '|', one drawn per page; given
     /// again, each adds to its list), emblem-pen, stamp-pen and signature-pen (registered pens), stamp-turn (degrees, a
     /// range), stamp-ink (how uneven a stamp's ink is, 0 to 1, a range), stamp-black and signature (chances); for every layout,
+    /// paper (its colour, RRGGBB; a tint of its own on each colour page unless given) and
     /// pose (a registered glyph pose: each glyph drawn a little differently); and every key a registered pen, text binding
     /// or glyph pose takes (<see cref="KindStyleKeys"/>, each value
     /// checked by the kinds that take it); habits (none, the
@@ -638,6 +652,9 @@ public static class SyntheticPages
                 return;
             case "sections":
                 _ = PageOptions.Choice(what, value, "none", "blank");
+                return;
+            case "paper":
+                _ = value.Length == 6 && int.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _) ? value : throw new ArgumentException($"{what} is a colour, RRGGBB, not '{value}'.");
                 return;
             case "pose":
                 _ = GlyphPoses.Find(value) ?? throw new ArgumentException($"{what} is a registered glyph pose ({string.Join(", ", GlyphPoses.Names)}), not '{value}'.");
@@ -770,7 +787,9 @@ public static class SyntheticPages
         options.Check();
         options = options.Completed();
         var format = options.Format is null ? SyntheticRecordFormats.Detect(input) : SyntheticRecordFormats.Get(options.Format);
+        bool flows = options.Like is { } model && model.Composes(options) && (options.Flow is SyntheticFlow.Joined or SyntheticFlow.Lines || (options.Flow == SyntheticFlow.Auto && format.Flows));
         int total = Count(input, options) * options.Variants;
+        double through = 0;                                                    // how much of the text the pages made so far take, where it runs on
 
         string data = Path.GetFullPath(output.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ? output : output + ".jsonl");
         string folder = Path.GetDirectoryName(data)!, stem = Path.GetFileNameWithoutExtension(data);
@@ -804,31 +823,36 @@ public static class SyntheticPages
         // where it is made, as an image is encoded there.
         using var documentFiles = documents && options.PagesPerDocument > 1 ? new SyntheticDocuments(options, folder, zip) : null;
 
-        var source = format.Read(input, options.Prompt, options.AnswerKey);
-        if (options.Limit > 0)
+        IEnumerable<ISyntheticRecord> Records()
         {
-            source = source.Take(options.Limit);
+            var source = format.Read(input, options.Prompt, options.AnswerKey);
+            return options.Limit > 0 ? source.Take(options.Limit) : source;
         }
 
-        // Records in chunks; each chunk's pages made at once, then written in order (documents: while the next is made).
+        // The pages' jobs in chunks: each record's pages, or the pages the text runs over; each chunk's pages made at once,
+        // then written in order (documents: while the next is made).
+        var chunks = flows ? Running().Chunk(Math.Max(1, workers * 2)) : Records().Select((r, i) => (Record: r, Index: i)).Chunk(Math.Max(1, workers * 2 / options.Variants + 1)).Select(chunk =>
+        {
+            records += chunk.Length;
+            return chunk.SelectMany(c => Enumerable.Range(0, options.Variants).Select(v => new Job(c.Record, null, options, default, c.Index, v))).ToArray();
+        });
         Task? writing = null;
         try
         {
-            foreach (var chunk in source.Select((r, i) => (Record: r, Index: i)).Chunk(Math.Max(1, workers * 2 / options.Variants + 1)))
+            foreach (var jobs in chunks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                records += chunk.Length;
-                var jobs = chunk.SelectMany(c => Enumerable.Range(0, options.Variants).Select(v => (c.Record, c.Index, Variant: v))).ToArray();
                 var made = new (byte[]? Bytes, SyntheticPage? Page, string Record, string Manifest)?[jobs.Length];
                 var failed = new string?[jobs.Length];
                 try
                 {
                     Parallel.For(0, jobs.Length, new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = cancellationToken }, j =>
                     {
-                        var (record, index, variant) = jobs[j];
+                        var (record, answer, settled, likeness, index, variant) = jobs[j];
                         try
                         {
-                            var page = Draw(SyntheticAnswer.Parse(record.Answer, options.FullTextKey, record.Where), options, index, variant, record.Where);
+                            var page = answer is null ? Draw(SyntheticAnswer.Parse(record.Answer, options.FullTextKey, record.Where), options, index, variant, record.Where)
+                                : Draw(answer, settled, likeness, index, variant, record.Where);
                             if (options.Like is not null)
                             {
                                 lock (madeOn)
@@ -924,18 +948,94 @@ public static class SyntheticPages
             throw new InvalidDataException($"No page could be made from {input}: every record was left out ({skipped}); the first: {firstSkip}");
         }
 
-        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed) { Made = madeOn, Unmatched = aloneOn, Refused = [.. refused], StandIns = like.StandIns, Unnamed = options.Like is null ? 0 : like.Unnamed, Untold = like.Untold };
+        return new SyntheticPagesResult(records, pages, skips, data, images, manifest, watch.Elapsed) { Made = madeOn, Unmatched = aloneOn, Refused = [.. refused], StandIns = like.StandIns, Unnamed = options.Like is null ? 0 : like.Unnamed, Untold = like.Untold, LeftOut = like.LeftOut, Flowed = flows };
+
+        // The pages the text runs over: in one pass one after another, since each starts where the one before it ended; the next
+        // passes are laid out meanwhile, a few pages ahead of those drawn, and come in their order.
+        IEnumerable<Job> Running()
+        {
+            const int Ahead = 64;
+            double all = Math.Max(1, Records().Sum(r => (double)r.Answer.Length));
+            int atOnce = Math.Clamp(workers / 3, 1, Math.Max(1, options.Variants)), next = 0;     // laying a page out takes about half as long as drawing it
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var passes = new Queue<(BlockingCollection<(Job Job, long Taken, int Read)> Pages, Task Work)>();
+            try
+            {
+                for (int variant = 0; variant < options.Variants; variant++)
+                {
+                    while (next < options.Variants && passes.Count < atOnce)
+                    {
+                        int pass = next++;
+                        var made = new BlockingCollection<(Job, long, int)>(Ahead);
+                        passes.Enqueue((made, Task.Factory.StartNew(() => Pass(pass, made, stop.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+                    }
+
+                    var (pages, work) = passes.Peek();
+                    foreach (var (job, taken, read) in pages.GetConsumingEnumerable(stop.Token))
+                    {
+                        through = (variant + taken / all) / options.Variants;
+                        records = Math.Max(records, read);
+                        yield return job;
+                    }
+
+                    work.GetAwaiter().GetResult();                             // a pass that failed says why
+                    passes.Dequeue();
+                    pages.Dispose();
+                }
+            }
+            finally
+            {
+                stop.Cancel();
+                foreach (var (pages, work) in passes)
+                {
+                    try
+                    {
+                        work.Wait(CancellationToken.None);
+                    }
+                    catch (AggregateException)
+                    {
+                        // Stopped, or the failure being thrown is the one reported.
+                    }
+
+                    pages.Dispose();
+                }
+            }
+        }
+
+        // One pass through the whole text.
+        void Pass(int variant, BlockingCollection<(Job, long, int)> made, CancellationToken stopped)
+        {
+            try
+            {
+                int read = 0;
+                var text = TextFlow.Running(Records().Select(r =>
+                {
+                    read++;
+                    return new FlowRecord(r, SyntheticAnswer.Parse(r.Answer, options.FullTextKey, r.Where));
+                }), options.Flow != SyntheticFlow.Lines);
+                for (int page = 0; text.Peek() is not null; page++)
+                {
+                    var settled = options.Like!.For(options, text, PageSeed(options.Seed, page, variant), out var likeness);
+                    var from = likeness.Page!.From!;
+                    made.Add((new Job(from.Record, from.Answer, settled, likeness, page, variant), text.Taken, read), stopped);
+                }
+            }
+            finally
+            {
+                made.CompleteAdding();
+            }
+        }
 
         // A chunk's pages written in order: each image (or document page) with its record and manifest line; a record whose
         // page could not be made left out once, with why.
-        void WriteInOrder((ISyntheticRecord Record, int Index, int Variant)[] jobs, (byte[]? Bytes, SyntheticPage? Page, string Record, string Manifest)?[] made, string?[] failed)
+        void WriteInOrder(Job[] jobs, (byte[]? Bytes, SyntheticPage? Page, string Record, string Manifest)?[] made, string?[] failed)
         {
             for (int j = 0; j < jobs.Length; j++)
             {
                 if (made[j] is not { } page)
                 {
                     // A record whose page cannot be drawn is left out once, not once a variant.
-                    if (jobs[j].Variant == 0)
+                    if (jobs[j].Variant == 0 || flows)
                     {
                         skipped++;
                         firstSkip ??= failed[j];
@@ -979,9 +1079,18 @@ public static class SyntheticPages
 
             dataWriter.Flush();
             manifestWriter.Flush();
+            if (flows)
+            {
+                total = Math.Max(pages, (int)Math.Round(pages / Math.Max(1e-3, Math.Min(1, through))));
+            }
+
             progress?.Report(new SyntheticPagesProgress(pages, total, skipped, watch.Elapsed, skips.Count > 0 ? skips[^1] : null));
         }
     }
+
+    // One page to make: its record, and, where the text runs on over pages, the answer it is written as and its options as they
+    // were settled with the text it holds.
+    private readonly record struct Job(ISyntheticRecord Record, SyntheticAnswer? Answer, SyntheticPageOptions Settled, SyntheticLikeness.Drawing Likeness, int Index, int Variant);
 
     private static readonly JsonWriterOptions LineOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -1073,9 +1182,15 @@ public static class SyntheticPages
 
     private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, int record, int variant, string where)
     {
-        int seed = PageSeed(options.Seed, record, variant);
         SyntheticLikeness.Drawing likeness = default;
-        options = options.Like is { } like ? like.For(options, answer.PageText, seed, out likeness) : options;
+        options = options.Like is { } like ? like.For(options, TextFlow.Whole(answer.PageText), PageSeed(options.Seed, record, variant), out likeness) : options;
+        return Draw(answer, options, likeness, record, variant, where);
+    }
+
+    // One page with its options settled: a page composed like a measured one says what that holds, any other the answer's text.
+    private static SyntheticPage Draw(SyntheticAnswer answer, SyntheticPageOptions options, SyntheticLikeness.Drawing likeness, int record, int variant, string where)
+    {
+        int seed = PageSeed(options.Seed, record, variant);
         var random = new Random(seed);
         string layoutName = options.Layouts[random.Next(options.Layouts.Count)];
         string scanName = options.Scans[random.Next(options.Scans.Count)];
@@ -1101,7 +1216,11 @@ public static class SyntheticPages
             Block([.. alternatives.Select(a => (IReadOnlyList<string>)[a])], part) is [var line] ? line : null;
 
         var body = answer.PageText.Replace("\r", "", StringComparison.Ordinal).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToArray();
-        if (body.Length > 0 && options.Style.Options.TryGetValue("sections", out var split) && split.Equals("blank", StringComparison.OrdinalIgnoreCase))
+        if (likeness.Page is { } composed)
+        {
+            body = [.. composed.Body];
+        }
+        else if (body.Length > 0 && options.Style.Options.TryGetValue("sections", out var split) && split.Equals("blank", StringComparison.OrdinalIgnoreCase))
         {
             body = Sections(answer.PageText);                           // empty lines kept, one between sections, only when asked
         }
@@ -1126,7 +1245,7 @@ public static class SyntheticPages
         {
             HeaderStart = Block(parts.HeaderStart, "headerStart"), HeaderCenter = Block(parts.HeaderCenter, "headerCenter"),
             HeaderEnd = Block(parts.HeaderEnd, "headerEnd"), Title = Line(parts.Titles, "title"), Subject = Line(parts.Subjects, "subject"),
-            Body = body, Signature = Block(parts.Signatures, "signature"), Footer = Block(parts.Footers, "footer"), Language = parts.Language,
+            Body = body, BodyStyles = likeness.Page?.Styles ?? [], Signature = Block(parts.Signatures, "signature"), Footer = Block(parts.Footers, "footer"), Language = parts.Language,
         };
 
         var style = options.Style;
@@ -1840,6 +1959,8 @@ internal sealed class MessagesSyntheticRecords : ISyntheticRecordFormat
 internal sealed class TextSyntheticRecords : ISyntheticRecordFormat
 {
     public string Name => "text";
+
+    public bool Flows => true;
 
     public string Summary => "plain text: a .txt file of documents separated by lines of ---, or a folder of .txt files (one document each); written as ShareGPT with the prompt";
 

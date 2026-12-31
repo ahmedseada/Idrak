@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.InteropServices;
+
 namespace Idrak.Imaging.Measures;
 
 /// <summary>
@@ -17,15 +19,19 @@ internal sealed class PageLines
     /// <param name="Top">The top of its letters.</param>
     /// <param name="Base">What it stands on: the baseline a document gives, or the bottom most of its letters stand at.</param>
     /// <param name="Size">The size of its text: the font's size, or its letters' height.</param>
-    /// <param name="Column">The column it stands in, from 0 at the left.</param>
+    /// <param name="Column">The part of the page it stands in (<see cref="Parts"/>): lines of one follow each other down the page.</param>
     internal readonly record struct Line(float Left, float Right, float Top, float Base, float Size, int Column)
     {
         public float Width => Right - Left;
     }
 
-    // Pieces of one line are no further apart than this many letters (sizes of a document's font, heights of an image's
-    // letters), and stand within this share of a letter of one another's base.
-    private const float WordsApart = 1.6f, LettersApart = 2.6f, SameBase = 0.35f;
+    // Pieces of one line follow each other within this many letters (sizes of a document's font, heights of an image's
+    // letters), and stand within this share of a letter of one another's base. Pieces further apart are joined after the page
+    // is cut into its parts: a table's cells stand no further apart than the words of a justified line may.
+    private const float WordsApart = 0.6f, LettersApart = 1.8f, SameBase = 0.35f;
+
+    // The letters of an image's writing, told from its other marks, follow each other within this many of their heights.
+    private const float WritingApart = 2.6f;
 
     /// <summary>The height in pixels under which an image's letters cannot be told from specks.</summary>
     public const int LeastLetter = 4;
@@ -34,11 +40,29 @@ internal sealed class PageLines
     private const float LongLine = 8;
     private const double MostSlope = 0.27;
 
-    // Lines on each side of a gap between columns, at least; how many may cross it, a share of the fewer.
-    // A column's lines are wider than this many letters, the middle one.
-    private const int ColumnLines = 4;
-    private const float NarrowColumn = 2.5f;
-    private const float Crossing = 0.15f;
+    // Rows of lines on each side of a gap between columns, at least, and how wide it is (in sizes of a document's font, in
+    // heights of an image's letters: about half of those). A side whose middle line is narrower than so many sizes is a list's
+    // numbers, and no column, where the gap is no wider than so many: a bullet or one number may hang further out.
+    private const int ColumnRows = 3;
+    private const float LeastGap = 0.9f, Numbers = 2.5f, NumbersGap = 2.2f, Bullet = 1.2f, BulletGap = 3.5f;
+
+    /// <summary>About how high most of the letters stand: an image's as found, a document's from the size of its font.</summary>
+    public float LetterHeight => Exact ? 0.45f * Size : Size;
+
+    // The size of the text's font, or about it.
+    private float Letter => Size * (Exact ? 1f : 2.1f);
+
+    // A line that ends this share of its column's width before the edge ends a paragraph. A paragraph starts at the edge this
+    // share of its lines keep; it is justified where this share keep the other one too (ragged lines end at one place by
+    // chance, a third of them at most; and a paragraph's last line may end close enough to the edge to be taken for a full one).
+    private const float ShortLine = 0.2f, OnEdge = 0.75f, OnFarEdge = 0.6f;
+
+    // A paragraph's first line is set in, or hangs out, by this many letters at most.
+    private const float FirstLine = 3f;
+
+    // A line at the head or the foot stands apart from the page's text by this many line distances, and inside this share of
+    // the page.
+    private const float ApartGap = 2f, ApartShare = 0.13f;
 
     // Distances from line to line within this share of each other are one distance; from this many of it on a gap parts
     // paragraphs, and from the second on it parts more than paragraphs.
@@ -61,8 +85,23 @@ internal sealed class PageLines
     /// <summary>The lines, by column, from the top (their places after the page's turn is taken out).</summary>
     public IReadOnlyList<Line> Lines { get; private set; } = [];
 
-    /// <summary>The columns' ends, from the left.</summary>
-    public IReadOnlyList<(float Left, float Right)> Columns { get; private set; } = [];
+    /// <summary>The page's parts, each a column of lines or lines that stand beside none, with the edges most of its lines keep.</summary>
+    public IReadOnlyList<(float Left, float Right)> Parts { get; private set; } = [];
+
+    /// <summary>The most columns of lines that stand beside each other in any part of the page.</summary>
+    public int Columns { get; private set; } = 1;
+
+    /// <summary>The share of the text (by its lines' widths) that stands in columns beside each other.</summary>
+    public double InColumns { get; private set; }
+
+    /// <summary>The paragraphs, in the lines' order: the first line of each and how many it has.</summary>
+    public IReadOnlyList<(int First, int Count)> Paragraphs { get; private set; } = [];
+
+    /// <summary>The left and right edges of the text, those of the lines that stand out alone aside.</summary>
+    public (float Left, float Right) Edges { get; private set; }
+
+    /// <summary>The space between a line that stands apart at the head of the page and the text under it, or 0 where none does; the same at the foot.</summary>
+    public (float Head, float Foot) Apart { get; private set; }
 
     /// <summary>The size most of the text is set at: a document's font size, or the letters' height of the most lines.</summary>
     public float Size { get; private set; }
@@ -70,7 +109,7 @@ internal sealed class PageLines
     /// <summary>The distance from line to line most lines have, or 0 when too few follow each other.</summary>
     public float Pitch { get; private set; }
 
-    /// <summary>The gap between paragraphs over the pitch, the middle one, or 0 when no two paragraphs are apart.</summary>
+    /// <summary>The distance between paragraphs over the pitch, the middle one, or 0 when no two paragraphs are apart.</summary>
     public float Paragraph { get; private set; }
 
     /// <summary>How the lines climb to the right, as a slope (0 for a document's lines; ink's as found).</summary>
@@ -190,7 +229,7 @@ internal sealed class PageLines
 
         var letters = new List<InkParts.Part>();
         var places = new List<(float Left, float Right, float Top, float Bottom)>();
-        foreach (var line in Chained(pieces, LettersApart, turned: true))
+        foreach (var line in Chained(pieces, WritingApart, turned: true))
         {
             float middle = line.Select(p => p.Size).Order().ElementAt(line.Count / 2);
             var alike = line.Where(p => p.Size >= 0.5f * middle && p.Size <= 2 * middle).ToList();
@@ -360,96 +399,193 @@ internal sealed class PageLines
             lines.RemoveAll(l => l.Width < Size);
         }
 
-        InColumns(lines);
+        lines.Sort((a, b) => a.Base != b.Base ? a.Base.CompareTo(b.Base) : a.Left.CompareTo(b.Left));
+        Edges = (Edge(lines.Select(l => l.Left), 0.05), Edge(lines.Select(l => l.Right), 0.95));
+        var parts = new List<List<Line>>();
+        double beside = 0;
+        Columns = Split(lines, parts, ref beside);
+        InColumns = beside / Math.Max(1e-6, lines.Sum(l => (double)l.Width));
+        Lines = [.. parts.SelectMany((p, k) => Joined(p, k))];
+        Parts = [.. Enumerable.Range(0, parts.Count).Select(k => Lines.Where(l => l.Column == k).ToList()).Select(p => (Most(p, l => l.Left), Most(p, l => l.Right)))];
         Distances();
+        InParagraphs();
+        StandingApart();
     }
 
-    // The columns: gaps down the page with lines on both sides beside each other and next to none across.
-    private void InColumns(List<Line> lines)
+    // The parts of a stretch of the page, in order, and the most columns side by side in it: it is cut where a gap runs down
+    // between lines on both sides, into what is above, each side, and what is below, and each of those again.
+    private int Split(List<Line> lines, List<List<Line>> parts, ref double beside)
+    {
+        if (lines.Count == 0)
+        {
+            return 0;
+        }
+
+        if (Gap(lines) is not var (at, top, bottom))
+        {
+            parts.Add(lines);
+            return 1;
+        }
+
+        List<Line> above = [], left = [], right = [], below = [];
+        foreach (var line in lines)
+        {
+            (line.Base <= top ? above : line.Top >= bottom ? below : (line.Left + line.Right) / 2 < at ? left : right).Add(line);
+        }
+
+        int most = Split(above, parts, ref beside);
+        double inside = 0;
+        int side = Split(left, parts, ref inside) + Split(right, parts, ref inside);
+        beside += left.Concat(right).Sum(l => (double)l.Width);
+        return Math.Max(Math.Max(most, side), Split(below, parts, ref beside));
+    }
+
+    // The gap down a stretch of the page with the most lines beside it on both sides: its place across, and from where to
+    // where it runs; null when there is none. Lines come from the top.
+    private (float At, float Top, float Bottom)? Gap(List<Line> lines)
     {
         const int Places = 256;
-        var gaps = new List<float>();
-        float from = float.NaN;
+        (float At, float Top, float Bottom)? best = null;
+        int most = 0, first = -1;
         for (int k = 1; k < Places; k++)
         {
-            float x = Width * k / Places, half = Size / 2;
-            int left = 0, right = 0, across = 0;
-            (float Top, float Bottom) first = (float.MaxValue, 0), second = (float.MaxValue, 0);
-            foreach (var line in lines)
+            float x = Width * k / Places, slack = Size / 4;
+            int from = 0, found = 0;
+            (float Top, float Bottom) range = default;
+            for (int n = 0; n <= lines.Count; n++)
             {
-                if (line.Right <= x + half && line.Left < x)
+                bool crosses = n < lines.Count && lines[n].Left < x - slack && lines[n].Right > x + slack;
+                if (n < lines.Count && !crosses)
                 {
-                    left++;
-                    first = (Math.Min(first.Top, line.Top), Math.Max(first.Bottom, line.Base));
+                    continue;
                 }
-                else if (line.Left >= x - half)
+
+                if (Beside(lines, from, n, x) is var (fewer, top, bottom) && fewer > found)
                 {
-                    right++;
-                    second = (Math.Min(second.Top, line.Top), Math.Max(second.Bottom, line.Base));
+                    (found, range) = (fewer, (top, bottom));
                 }
-                else
-                {
-                    across++;
-                }
+
+                from = n + 1;
             }
 
-            int fewer = Math.Min(left, right);
-            float together = Math.Min(first.Bottom, second.Bottom) - Math.Max(first.Top, second.Top);
-            bool gap = fewer >= ColumnLines && across <= Crossing * fewer && together >= 0.5f * Math.Min(first.Bottom - first.Top, second.Bottom - second.Top);
-            if (gap && float.IsNaN(from))
+            // Of the places one gap takes, the middle one.
+            if (found > most)
             {
-                from = x;
+                (most, first, best) = (found, k, (x, range.Top, range.Bottom));
             }
-            else if (!gap && !float.IsNaN(from))
+            else if (found == most && best is { } same && found > 0 && same.Top == range.Top && same.Bottom == range.Bottom)
             {
-                gaps.Add((from + Width * (k - 1) / Places) / 2);
-                from = float.NaN;
+                best = same with { At = Width * (first + k) / 2 / Places };
             }
         }
 
-        // What is no wider than a list's numbers or a mark is no column: its pieces are the lines' beside it.
-        for (int g = 0; g < gaps.Count;)
+        return best;
+    }
+
+    // The lines `from` to `to`, none of which crosses x, as columns beside it: how many the shorter side has, and the heights
+    // between which both have some. Null when they are none.
+    private (int Fewer, float Top, float Bottom)? Beside(List<Line> lines, int from, int to, float x)
+    {
+        if (to - from < 2 * ColumnRows)
         {
-            float before = g == 0 ? float.MinValue : gaps[g - 1], at = gaps[g], after = g + 1 < gaps.Count ? gaps[g + 1] : float.MaxValue;
-            if (WidthOf(lines, before, at) < NarrowColumn * Size || WidthOf(lines, at, after) < NarrowColumn * Size)
+            return null;
+        }
+
+        (float Top, float Bottom) left = (float.MaxValue, float.MinValue), right = left;
+        for (int n = from; n < to; n++)
+        {
+            var line = lines[n];
+            ref var side = ref (line.Left + line.Right) / 2 < x ? ref left : ref right;
+            side = (Math.Min(side.Top, line.Top), Math.Max(side.Bottom, line.Base));
+        }
+
+        float top = Math.Max(left.Top, right.Top), bottom = Math.Min(left.Bottom, right.Bottom), leftEdge = float.MinValue, rightEdge = float.MaxValue;
+        var (leftWidths, rightWidths) = (new List<float>(), new List<float>());
+        float leftBase = float.MinValue, rightBase = float.MinValue;
+        int leftRows = 0, rightRows = 0;
+        for (int n = from; n < to; n++)
+        {
+            var line = lines[n];
+            if (line.Base <= top || line.Top >= bottom)
             {
-                gaps.RemoveAt(g);
-                g = Math.Max(0, g - 1);                                        // the one before it has another column beside it now
                 continue;
             }
 
-            g++;
+            if ((line.Left + line.Right) / 2 < x)
+            {
+                Count(leftWidths, ref leftRows, ref leftBase, line);
+                leftEdge = Math.Max(leftEdge, line.Right);
+            }
+            else
+            {
+                Count(rightWidths, ref rightRows, ref rightBase, line);
+                rightEdge = Math.Min(rightEdge, line.Left);
+            }
         }
 
-        // The pieces of one line in one column are one: words of a justified line may stand far apart.
-        var placed = new List<Line>();
-        foreach (var column in lines.GroupBy(l => gaps.Count(g => g < (l.Left + l.Right) / 2)).OrderBy(g => g.Key))
+        int fewer = Math.Min(leftRows, rightRows);
+        float gap = (rightEdge - leftEdge) / Letter, narrow = fewer == 0 ? 0 : Math.Min(Edge(leftWidths, 0.5), Edge(rightWidths, 0.5)) / Letter;
+        if (fewer < ColumnRows || gap < LeastGap || (narrow < Numbers && gap < NumbersGap) || (narrow < Bullet && gap < BulletGap))
         {
-            int start = placed.Count;
-            foreach (var line in column.OrderBy(l => l.Base).ThenBy(l => l.Left))
+            return null;
+        }
+
+        return (fewer, top, bottom);
+
+        // The widths of the lines on a side, those of one row together.
+        static void Count(List<float> widths, ref int rows, ref float last, Line line)
+        {
+            if (rows > 0 && Math.Abs(line.Base - last) <= SameBase * line.Size)
             {
-                int same = placed.FindLastIndex(p => Math.Abs(p.Base - line.Base) <= SameBase * Math.Max(p.Size, line.Size));
-                if (same >= start)
-                {
-                    var on = placed[same];
-                    bool wider = on.Width >= line.Width;
-                    placed[same] = new Line(Math.Min(on.Left, line.Left), Math.Max(on.Right, line.Right), wider ? on.Top : line.Top, wider ? on.Base : line.Base, wider ? on.Size : line.Size, column.Key);
-                }
-                else
-                {
-                    placed.Add(line with { Column = column.Key });
-                }
+                widths[^1] += line.Width;
+                return;
             }
 
-            placed.Sort(start, placed.Count - start, Comparer<Line>.Create((a, b) => a.Base.CompareTo(b.Base)));
+            widths.Add(line.Width);
+            (rows, last) = (rows + 1, line.Base);
         }
-
-        Lines = placed;
-        Columns = [.. placed.GroupBy(l => l.Column).Select(c => (Edge(c.Select(l => l.Left), 0.05), Edge(c.Select(l => l.Right), 0.95)))];
     }
 
-    // The middle width of the lines between two places across the page.
-    private static float WidthOf(List<Line> lines, float from, float to) => Edge(lines.Where(l => (l.Left + l.Right) / 2 is var at && at >= from && at < to).Select(l => l.Width).DefaultIfEmpty(0), 0.5);
+    // The pieces of one line in a part are one: words of a justified line may stand far apart.
+    private static List<Line> Joined(List<Line> part, int number)
+    {
+        var joined = new List<Line>(part.Count);
+        foreach (var line in part)
+        {
+            if (joined.Count > 0 && joined[^1] is var on && Math.Abs(on.Base - line.Base) <= SameBase * Math.Max(on.Size, line.Size))
+            {
+                bool wider = on.Width >= line.Width;
+                joined[^1] = new Line(Math.Min(on.Left, line.Left), Math.Max(on.Right, line.Right), wider ? on.Top : line.Top, wider ? on.Base : line.Base, wider ? on.Size : line.Size, number);
+            }
+            else
+            {
+                joined.Add(line with { Column = number });
+            }
+        }
+
+        return joined;
+    }
+
+    // The place most of the lines' ends lie at, half a letter to each side.
+    private float Most(List<Line> lines, Func<Line, float> end)
+    {
+        float[] ends = [.. lines.Select(end).Order()];
+        int most = 0;
+        float place = 0;
+        for (int a = 0, b = 0; a < ends.Length; a++)
+        {
+            for (; b < ends.Length && ends[b] <= ends[a] + Size; b++)
+            {
+            }
+
+            if (b - a > most)
+            {
+                (most, place) = (b - a, ends[(a + b - 1) / 2]);
+            }
+        }
+
+        return place;
+    }
 
     // The value a share of the values lies at or under.
     private static float Edge(IEnumerable<float> values, double share)
@@ -495,5 +631,169 @@ internal sealed class PageLines
 
         float[] between = [.. gaps.Where(g => g > ParagraphGap * Pitch && g < SectionGap * Pitch)];
         Paragraph = between.Length == 0 ? 0 : between[between.Length / 2] / Pitch;
+    }
+
+    // A paragraph goes on while its lines follow each other at the pitch in one size, until one ends well before the edge.
+    private void InParagraphs()
+    {
+        var paragraphs = new List<(int, int)>();
+        int first = 0;
+        for (int k = 1; k <= Lines.Count; k++)
+        {
+            if (k < Lines.Count && Follows(Lines[k - 1], Lines[k]))
+            {
+                continue;
+            }
+
+            paragraphs.Add((first, k - first));
+            first = k;
+        }
+
+        Paragraphs = Lines.Count == 0 ? [] : paragraphs;
+    }
+
+    private bool Follows(Line line, Line next)
+    {
+        if (line.Column != next.Column || Pitch <= 0 || next.Base - line.Base > ParagraphGap * Pitch || Math.Abs(next.Size - line.Size) > (Exact ? 0.12f : 0.35f) * line.Size)
+        {
+            return false;
+        }
+
+        // How far short of the edge the line ends, on the side it does not start at: that of the next line's nearer end.
+        var (left, right) = Parts[line.Column];
+        bool startsLeft = Math.Abs(line.Left - next.Left) <= Math.Abs(line.Right - next.Right);
+        return (startsLeft ? right - line.Right : line.Left - left) <= ShortLine * (right - left);
+    }
+
+    /// <summary>
+    /// How most of the text lies between its edges: "justified", "left", "right" (the edge its lines start at) or "centred",
+    /// each paragraph judged by its own lines, its last one ending anywhere; "mixed" where no kind has half of it, null where
+    /// too little can be told. <paramref name="near"/> is how far from an edge a line still lies on it.
+    /// </summary>
+    public string? Alignment(float near, int fewest)
+    {
+        var kinds = new Dictionary<string, double>(StringComparer.Ordinal);
+        int judged = 0;
+        foreach (var (first, count) in Paragraphs)
+        {
+            if (count >= 2 && Kind(first, count, near) is { } kind)
+            {
+                CollectionsMarshal.GetValueRefOrAddDefault(kinds, kind, out _) += Enumerable.Range(first, count).Sum(k => (double)Lines[k].Width);
+                judged += count;
+            }
+        }
+
+        // A page of single lines: by the edges they keep together.
+        if (judged < fewest)
+        {
+            return Lines.Count >= fewest ? Singles(near) : null;
+        }
+
+        var most = kinds.MaxBy(k => k.Value);
+        return most.Value >= 0.5 * kinds.Values.Sum() ? most.Key : "mixed";
+    }
+
+    private string? Kind(int first, int count, float near)
+    {
+        double At(Func<Line, float> end, int from, int to, float place) => Enumerable.Range(first + from, to - from).Count(k => Math.Abs(end(Lines[k]) - place) <= near) / (double)(to - from);
+        float Middle(Func<Line, float> end, int from, int to) => Edge(Enumerable.Range(first + from, to - from).Select(k => end(Lines[k])), 0.5);
+        static float FromLeft(Line l) => l.Left;
+        static float FromRight(Line l) => l.Right;
+        static float Centre(Line l) => (l.Left + l.Right) / 2;
+
+        // The edge it starts at is kept by every line but, maybe, the first: that is set in, or hangs out with its number.
+        bool left, right;
+        if (count > 2)
+        {
+            left = At(FromLeft, 1, count, Middle(FromLeft, 1, count)) >= OnEdge;
+            right = At(FromRight, 1, count, Middle(FromRight, 1, count)) >= OnEdge;
+        }
+        else
+        {
+            var (one, two) = (Lines[first], Lines[first + 1]);
+            float atLeft = Math.Abs(one.Left - two.Left), atRight = Math.Abs(one.Right - two.Right), set = FirstLine * Size;
+            bool even = Math.Abs(Centre(one) - Centre(two)) <= near / 2 && atLeft > near;
+            left = !even && (atLeft <= near || (atLeft <= set && atLeft < atRight));
+            right = !even && (atRight <= near || (atRight <= set && atRight < atLeft));
+        }
+
+        if (left && right)
+        {
+            return "justified";
+        }
+
+        // The other edge is kept by all but the last.
+        if (left || right)
+        {
+            Func<Line, float> other = left ? FromRight : FromLeft;
+            var part = Parts[Lines[first].Column];
+            bool kept = At(other, 0, count - 1, left ? part.Right : part.Left) >= OnFarEdge || (count > 3 && At(other, 0, count - 1, Middle(other, 0, count - 1)) >= OnFarEdge);
+            return kept ? "justified" : left ? "left" : "right";
+        }
+
+        return At(Centre, 0, count, Middle(Centre, 0, count)) >= OnEdge ? "centred" : null;
+    }
+
+    /// <summary>The share of the lines that are a paragraph of their own (headings) which stand in the middle of their column; null where there are fewer than <paramref name="fewest"/>.</summary>
+    public double? Centred(float near, int fewest)
+    {
+        int centred = 0, all = 0;
+        foreach (var (first, count) in Paragraphs)
+        {
+            var line = Lines[first];
+            var (from, to) = Parts[line.Column];
+            if (count > 1 || line.Width > 0.9f * (to - from))
+            {
+                continue;                                                      // a line across all of it says nothing
+            }
+
+            all++;
+            float left = line.Left - Edges.Left, right = Edges.Right - line.Right;
+            centred += left > 2 * near && right > 2 * near && Math.Abs(left - right) <= 3 * near ? 1 : 0;
+        }
+
+        return all < fewest ? null : centred / (double)all;
+    }
+
+    private string? Singles(float near)
+    {
+        int left = 0, right = 0, centred = 0;
+        foreach (var line in Lines)
+        {
+            var (from, to) = Parts[line.Column];
+            (left, right) = (left + (Math.Abs(line.Left - from) <= near ? 1 : 0), right + (Math.Abs(line.Right - to) <= near ? 1 : 0));
+            centred += Math.Abs(line.Left + line.Right - Edges.Left - Edges.Right) <= 2 * near ? 1 : 0;
+        }
+
+        double all = Lines.Count;
+        return left >= OnEdge * all && right >= OnEdge * all ? "justified" : centred >= OnEdge * all ? "centred" : left >= 0.6 * all && left > right ? "left" : right >= 0.6 * all ? "right" : "mixed";
+    }
+
+    // A line at the head or the foot of the page with more space between it and the text than lines and paragraphs have.
+    private void StandingApart()
+    {
+        if (Lines.Count < 4)
+        {
+            return;
+        }
+
+        var down = Lines.OrderBy(l => l.Base).ToList();
+        float step = Pitch > 0 ? Pitch : 2 * Size, apart = ApartGap * step;
+
+        // Up to three lines, that near the page's edge.
+        float Space(Func<int, Line> at, Func<Line, bool> near, Func<Line, Line, float> between)
+        {
+            for (int k = 0; k < 3 && near(at(k)); k++)
+            {
+                if (between(at(k), at(k + 1)) is var space && space >= apart)
+                {
+                    return space;
+                }
+            }
+
+            return 0;
+        }
+
+        Apart = (Space(k => down[k], l => l.Base <= ApartShare * Height, (a, b) => b.Base - a.Base), Space(k => down[^(k + 1)], l => l.Top >= (1 - ApartShare) * Height, (a, b) => a.Base - b.Base));
     }
 }

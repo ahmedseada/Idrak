@@ -69,7 +69,7 @@ internal static class PageComparisonReport
         ["kinds"] = Rounded(comparison.Kinds),
         ["measures"] = new JsonObject(comparison.Measures.Select(m => KeyValuePair.Create(m.Name, (JsonNode?)new JsonObject
         {
-            ["difference"] = Rounded(m.Difference), ["columns"] = new JsonObject(m.Columns.Select(c => KeyValuePair.Create(c.This.Column.Name, (JsonNode?)Rounded(c.Difference)))),
+            ["difference"] = Rounded(m.Difference), ["columns"] = new JsonObject(m.Columns.Select(c => KeyValuePair.Create(c.PerPage ? "per page" : c.This.Column.Name, (JsonNode?)Rounded(c.Difference)))),
         }))),
         ["onlyHere"] = new JsonArray([.. comparison.OnlyThis.Select(n => (JsonNode)n)]),
         ["onlyThere"] = new JsonArray([.. comparison.OnlyOther.Select(n => (JsonNode)n)]),
@@ -77,7 +77,7 @@ internal static class PageComparisonReport
 
     private static double? Rounded(double? value) => value is { } v ? Math.Round(v, 4) : null;
 
-    private static string Named(ColumnComparison column) => column.This.Column.Name == "rows" ? Messages.T("how many a page") : column.This.Column.Name;
+    private static string Named(ColumnComparison column) => column.PerPage ? Messages.T("how many a page") : column.This.Column.Name;
 
     private static string Percent(double? share) => share is not { } s ? "-" : s is > 0 and < Least ? "<1%" : string.Create(CultureInfo.InvariantCulture, $"{100 * s:0}%");
 

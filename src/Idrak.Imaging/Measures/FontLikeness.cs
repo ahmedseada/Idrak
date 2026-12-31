@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Idrak.Imaging.Measures;
 
@@ -86,13 +88,35 @@ public static class FontLikeness
             away += OtherLook;
         }
 
-        if (wanted.Wide is { } wide && text.Length > 0)
+        if (wanted.Wide is { } wide && text.Length > 0 && WidthOf(face, text) is > 0 and var own)
         {
-            int characters = text.EnumerateRunes().Count(r => !UnicodeText.IsMark(r.Value) && !Rune.IsControl(r));
-            double own = characters == 0 ? wide : TextLayout.Measure(text, new TextStyle(face, 1)) / characters;
             away += Math.Abs(own - wide) / WidthStep;
         }
 
         return away;
     }
+
+    // How wide a font's characters are in a text, kept for the last few texts: many pages are compared by one.
+    private static double WidthOf(IFontFace face, string text)
+    {
+        var known = Widths.GetValue(face, static _ => new ConcurrentDictionary<string, double>(StringComparer.Ordinal));
+        if (known.TryGetValue(text, out double width))
+        {
+            return width;
+        }
+
+        int characters = text.EnumerateRunes().Count(r => !UnicodeText.IsMark(r.Value) && !Rune.IsControl(r));
+        width = characters == 0 ? 0 : TextLayout.Measure(text, new TextStyle(face, 1) { FontCompletion = FontCompletionOptions.Off }) / characters;
+        if (known.Count >= KeptTexts)
+        {
+            known.Clear();
+        }
+
+        known[text] = width;
+        return width;
+    }
+
+    private const int KeptTexts = 64;
+
+    private static readonly ConditionalWeakTable<IFontFace, ConcurrentDictionary<string, double>> Widths = [];
 }

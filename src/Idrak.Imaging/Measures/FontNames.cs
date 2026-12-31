@@ -80,6 +80,12 @@ internal static class FontNames
 
     private static bool IsName(string text)
     {
+        // A name for any font ("Font1"), which some fonts carry as their own.
+        if (text.StartsWith("Font", StringComparison.OrdinalIgnoreCase) && !text.AsSpan(4).ContainsAnyExcept(Digits))
+        {
+            return false;
+        }
+
         // A number with a style behind it ("12,Bold").
         var family = text.AsSpan().TrimStart("-,");
         int style = family.IndexOfAny('-', ',');

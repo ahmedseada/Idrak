@@ -31,6 +31,13 @@ public sealed record PageContent
     /// <summary>The body's paragraphs (an empty one is a section break, which the "shapes" layout reads with its <c>sections=blank</c> setting).</summary>
     public IReadOnlyList<string> Body { get; init; } = [];
 
+    /// <summary>
+    /// How each paragraph of <see cref="Body"/> is set, one each in its order, where a page has several kinds of text
+    /// (headings, small lines); empty: all as the page's style says. A layout that sets one kind of text reads none of it; the
+    /// "shapes" layout sets them in the regions its text steps make, at these sizes, whatever room they take.
+    /// </summary>
+    public IReadOnlyList<PageParagraph> BodyStyles { get; init; } = [];
+
     /// <summary>The signature block's lines (a name and a title), at the end side.</summary>
     public IReadOnlyList<string> Signature { get; init; } = [];
 
@@ -46,6 +53,54 @@ public sealed record PageContent
     /// <summary>The page's text in reading order, one part a line, as a page drawn from it reads (header start, centre, end; title; subject; body; signature; footer).</summary>
     public string ReadingOrder() => string.Join("\n", HeaderStart.Concat(HeaderCenter).Concat(HeaderEnd)
         .Concat(Title is null ? [] : [Title]).Concat(Subject is null ? [] : [Subject]).Concat(Body).Concat(Signature).Concat(Footer).Where(s => s.Length > 0));
+}
+
+/// <summary>How a paragraph lies between the edges of its column.</summary>
+public enum PageAlignment
+{
+    /// <summary>At the side its text starts at.</summary>
+    Start,
+
+    /// <summary>From edge to edge, its last line at the start.</summary>
+    Justify,
+
+    /// <summary>In the middle.</summary>
+    Center,
+
+    /// <summary>At the side its text ends at.</summary>
+    End,
+}
+
+/// <summary>How one paragraph of a page's body is set, where that is not as the page's style says (<see cref="PageContent.BodyStyles"/>).</summary>
+public sealed record PageParagraph
+{
+    private readonly float? _size;
+    private readonly float _before = 1;
+
+    /// <summary>Its font; null: the page's.</summary>
+    public IFontFace? Font { get; init; }
+
+    /// <summary>Its size in pixels per em; null: the page's.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">Not above 0.</exception>
+    public float? Size
+    {
+        get => _size;
+        init => _size = value is null || (value > 0f && float.IsFinite(value.Value)) ? value : throw new ArgumentOutOfRangeException(nameof(Size), value, "A text's size is above 0.");
+    }
+
+    /// <summary>Its colour, red, green and blue in [0, 1]; null: the page's ink.</summary>
+    public (float Red, float Green, float Blue)? Colour { get; init; }
+
+    /// <summary>How it lies; null: as the page's body.</summary>
+    public PageAlignment? Alignment { get; init; }
+
+    /// <summary>From the line before it to its first line, in the distances the page's lines have (1: as if it went on).</summary>
+    /// <exception cref="ArgumentOutOfRangeException">Negative or not finite.</exception>
+    public float Before
+    {
+        get => _before;
+        init => _before = value >= 0f && float.IsFinite(value) ? value : throw new ArgumentOutOfRangeException(nameof(Before), value, "A distance is 0 or more.");
+    }
 }
 
 /// <summary>
@@ -129,7 +184,8 @@ public sealed record PageStyle
     /// <c>emblem-pen</c>, <c>stamp-pen</c> (ideal) and <c>signature-pen</c> (ballpoint) with the pens' own keys,
     /// <c>stamp-turn</c> (degrees, a range; -12..12), <c>stamp-ink</c> (how uneven a stamp's ink is, 0 to 1, a range;
     /// 0.2..0.65), <c>stamp-black</c> (the chance a colour page's stamp is black; 0.2) and <c>signature</c> (the chance a
-    /// signature is drawn over the signature block's name; 1); every built-in layout's <c>pose</c> (a glyph pose,
+    /// signature is drawn over the signature block's name; 1); every built-in layout's <c>paper</c> (its colour, RRGGBB; a tint
+    /// of its own on each colour page unless set), <c>pose</c> (a glyph pose,
     /// <see cref="GlyphPoses"/>; none by default) and that pose's own keys. A layout reads its own keys and leaves the
     /// others; none by default.
     /// </summary>

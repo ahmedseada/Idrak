@@ -12,9 +12,12 @@ namespace Idrak.Imaging.Measures;
 internal sealed class PageSizeMeasure : IPageMeasure
 {
     /// <summary>The columns' names.</summary>
-    public const string Source = "source", Way = "way", Turn = "turn", Width = "width", Height = "height", Aspect = "aspect", PixelsWide = "pixels-wide", PixelsHigh = "pixels-high", Dpi = "dpi";
+    public const string Source = "source", Way = "way", Turn = "turn", Width = "width", Height = "height", Aspect = "aspect", PixelsWide = "pixels-wide", PixelsHigh = "pixels-high", Dpi = "dpi",
+        GroundRed = "ground-red", GroundGreen = "ground-green", GroundBlue = "ground-blue";
 
     private const string NoPaper = "an image does not say how large its paper is";
+
+    private static readonly MeasuredValue NoGround = MeasuredValue.Unknown("a picture under the page cannot be read");
 
     // The longer side of the paper an image is taken for when it does not say, in points: the common sheet's.
     private const double Longest = 842;
@@ -32,7 +35,7 @@ internal sealed class PageSizeMeasure : IPageMeasure
 
     public IReadOnlySet<string> Keys { get; } = new OptionKeys();
 
-    public IReadOnlyList<string> Sets { get; } = ["--page width", "--page height"];
+    public IReadOnlyList<string> Sets { get; } = ["--page width", "--page height", "--page paper"];
 
     public IReadOnlyList<MeasuredColumn> Columns { get; } =
     [
@@ -45,6 +48,9 @@ internal sealed class PageSizeMeasure : IPageMeasure
         MeasuredColumn.Number(PixelsWide, "pixels", 1, "the width of the image the page is") with { Tolerance = 16 },
         MeasuredColumn.Number(PixelsHigh, "pixels", 1, "the height of the image the page is") with { Tolerance = 16 },
         MeasuredColumn.Number(Dpi, "dpi", 1, "the image's resolution on the page") with { Tolerance = 5 },
+        MeasuredColumn.Number(GroundRed, "levels", 1, "the red of the colour most of a drawn page has under its text, 0 to 255 (white: 255 of each)") with { Tolerance = 6 },
+        MeasuredColumn.Number(GroundGreen, "levels", 1, "its green") with { Tolerance = 6 },
+        MeasuredColumn.Number(GroundBlue, "levels", 1, "its blue") with { Tolerance = 6 },
     ];
 
     public PageMeasureSettings Read(IReadOnlyDictionary<string, string> options)
@@ -73,8 +79,15 @@ internal sealed class PageSizeMeasure : IPageMeasure
                 dpi = Math.Round(page.PixelsPerPoint * 72, 1);
             }
 
+            // A scan's paper is measured with its look.
+            MeasuredValue red = MeasuredValue.None, green = MeasuredValue.None, blue = MeasuredValue.None;
+            if (page.Source is MeasuredPageSource.Drawn or MeasuredPageSource.Blank)
+            {
+                (red, green, blue) = DocumentPagePixels.Ground(content) is { } ground ? ((MeasuredValue)ground.Red, (MeasuredValue)ground.Green, (MeasuredValue)ground.Blue) : (NoGround, NoGround, NoGround);
+            }
+
             rows.Add(1, source, WayOf(content.Width, content.Height), content.Rotation.ToString(CultureInfo.InvariantCulture), Math.Round(content.Width, 2), Math.Round(content.Height, 2),
-                content.Width / content.Height, wide, high, dpi);
+                content.Width / content.Height, wide, high, dpi, red, green, blue);
             return;
         }
 
@@ -86,7 +99,7 @@ internal sealed class PageSizeMeasure : IPageMeasure
             return;
         }
 
-        rows.Add(1, source, WayOf(width, height), MeasuredValue.None, MeasuredValue.Unknown(NoPaper), MeasuredValue.Unknown(NoPaper), (double)width / height, width, height, MeasuredValue.Unknown(NoPaper));
+        rows.Add(1, source, WayOf(width, height), MeasuredValue.None, MeasuredValue.Unknown(NoPaper), MeasuredValue.Unknown(NoPaper), (double)width / height, width, height, MeasuredValue.Unknown(NoPaper), MeasuredValue.None, MeasuredValue.None, MeasuredValue.None);
     }
 
     /// <inheritdoc/>
@@ -111,6 +124,11 @@ internal sealed class PageSizeMeasure : IPageMeasure
 
         if (wide > 0 && high > 0)
         {
+            if (rows.Value(0, GroundRed) is { IsNumber: true } red && rows.Value(0, GroundGreen) is { IsNumber: true } green && rows.Value(0, GroundBlue) is { IsNumber: true } blue)
+            {
+                page.Page("paper", string.Create(CultureInfo.InvariantCulture, $"{(int)red.Number:x2}{(int)green.Number:x2}{(int)blue.Number:x2}"));
+            }
+
             page.Page("width", Math.Clamp(Math.Round(wide), 64, 20000));
             page.Page("height", Math.Clamp(Math.Round(high), 64, 20000));
         }

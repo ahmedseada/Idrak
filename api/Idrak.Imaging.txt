@@ -10,6 +10,13 @@ public static class Idrak.Imaging.ChatImageDecoder
   public static int Orientation(System.ReadOnlySpan<byte> file)
   public static string? FormatOf(Idrak.Abstraction.Generation.ChatImage image)
 
+public readonly record struct Idrak.Imaging.ColumnParagraph : System.IEquatable<Idrak.Imaging.ColumnParagraph>
+  public ColumnParagraph(Idrak.Imaging.TextBlock Block, int Paragraph, float X, float Y)
+  public Idrak.Imaging.TextBlock Block { get; init; }
+  public float X { get; init; }
+  public float Y { get; init; }
+  public int Paragraph { get; init; }
+
 public sealed class Idrak.Imaging.CoverageRasterizer : Idrak.Abstraction.Data.IOutlineRasterizer
   public CoverageRasterizer()
   public string Name { get; }
@@ -428,6 +435,15 @@ public sealed class Idrak.Imaging.TextBlock
   public required float Height { get; init; }
   public required float Width { get; init; }
   public string Text { get; init; }
+
+public sealed class Idrak.Imaging.TextColumn
+  public System.Collections.Generic.IReadOnlyList<Idrak.Imaging.ColumnParagraph> Blocks { get; }
+  public float Height { get; }
+  public int Characters { get; }
+  public int Lines { get; }
+  public int Paragraphs { get; }
+  public static Idrak.Imaging.TextColumn Set(System.Collections.Generic.IReadOnlyList<string> paragraphs, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageParagraph> styles, Idrak.Imaging.TextStyle body, float width, Idrak.Abstraction.Data.PageAlignment alignment = (Idrak.Abstraction.Data.PageAlignment)0, bool? rightToLeft = null, float height = Infinityf, int lines = 2147483647)
+  public static float LineDistance(Idrak.Imaging.TextStyle body)
 
 public static class Idrak.Imaging.TextLayout
   public static Idrak.Imaging.TextBlock Layout(string text, Idrak.Imaging.TextStyle style, float maxWidth = Infinityf, Idrak.Imaging.TextAlignment alignment = (Idrak.Imaging.TextAlignment)0, bool? rightToLeft = null)

@@ -12,13 +12,16 @@ internal sealed class LayoutMeasure : IPageMeasure
 {
     /// <summary>The columns' names.</summary>
     public const string Left = "left", Right = "right", Top = "top", Bottom = "bottom", ColumnCount = "columns", Lines = "lines", Pitch = "pitch", PitchShare = "pitch-share", Paragraph = "paragraph",
-        Align = "align", Full = "full", Runs = "runs";
+        Align = "align", Full = "full", Runs = "runs", InColumns = "in-columns", ParagraphLines = "paragraph-lines", Centred = "centred", Head = "head", Foot = "foot";
 
-    /// <summary>The key of how far a line's end may lie from its column's edge and still be on it, in letters.</summary>
+    /// <summary>The key of how far a line's end may lie from its column's edge and still be on it, in heights of its letters.</summary>
     public const string EdgeKey = "edge";
 
     // Fewer lines than this that go on in a next line say nothing about the alignment.
     private const int FewestLines = 3;
+
+    // And fewer lines that are a paragraph of their own nothing about those.
+    private const int FewestSingle = 2;
 
     public string Name => PageMeasures.Layout;
 
@@ -38,12 +41,17 @@ internal sealed class LayoutMeasure : IPageMeasure
         MeasuredColumn.Number(Right, "share", 0.005, "the space right of it") with { Tolerance = 0.02 },
         MeasuredColumn.Number(Top, "share", 0.005, "the space over the first line, a share of the page's height") with { Tolerance = 0.02 },
         MeasuredColumn.Number(Bottom, "share", 0.005, "the space under the last line") with { Tolerance = 0.02 },
-        MeasuredColumn.Number(ColumnCount, "", 1, "the columns lines stand in beside each other (a table's too)") with { Tolerance = 0 },
+        MeasuredColumn.Number(ColumnCount, "", 1, "the most columns of lines beside each other in any part of the page (a table's too)") with { Tolerance = 0 },
+        MeasuredColumn.Number(InColumns, "share", 0.05, "how much of the text stands in columns beside each other") with { Tolerance = 0.15 },
         MeasuredColumn.Number(Lines, "", 1, "the lines of text, each column's by itself") with { Tolerance = 3 },
         MeasuredColumn.Number(Pitch, "pt", 0.25, "the distance from line to line most lines have, in points") with { Tolerance = 1 },
         MeasuredColumn.Number(PitchShare, "share", 0.0005, "that distance as a share of the page's height") with { Tolerance = 0.0015 },
         MeasuredColumn.Number(Paragraph, "", 0.05, "the distance between paragraphs over that between lines") with { Tolerance = 0.15 },
-        MeasuredColumn.Word(Align, "justified, left, right, centred or mixed"),
+        MeasuredColumn.Number(ParagraphLines, "lines", 0.1, "the lines a paragraph has, on the mean") with { Tolerance = 0.5 },
+        MeasuredColumn.Word(Align, "how most of the paragraphs lie, each judged by its own edges: justified, left, right or centred; mixed where no kind has half of the text"),
+        MeasuredColumn.Number(Centred, "share", 0.05, "how many of the lines that are a paragraph of their own (headings) stand in the middle") with { Tolerance = 0.15 },
+        MeasuredColumn.Number(Head, "share", 0.005, "the space under a line that stands apart at the head of the page; nothing where none does") with { Tolerance = 0.03 },
+        MeasuredColumn.Number(Foot, "share", 0.005, "the space over a line that stands apart at its foot") with { Tolerance = 0.03 },
         MeasuredColumn.Number(Full, "share", 0.01, "how much of the page its lines take") with { Tolerance = 0.05 },
         MeasuredColumn.Word(Runs, "which way most of its text runs, as the document says: right-to-left or left-to-right"),
     ];
@@ -78,46 +86,21 @@ internal sealed class LayoutMeasure : IPageMeasure
 
         float edge = settings is Settings own ? own.Edge : ((Settings)Read(settings.Options)).Edge;
         var all = lines.Lines;
-        float left = lines.Columns.Min(c => c.Left), right = lines.Columns.Max(c => c.Right), top = all.Min(l => l.Top), bottom = all.Max(l => l.Base), wide = lines.Width, high = lines.Height;
+        float top = all.Min(l => l.Top), bottom = all.Max(l => l.Base), wide = lines.Width, high = lines.Height, near = edge * lines.LetterHeight;
         double pitch = lines.Pitch, points = lines.Exact ? 1 : page.PixelsPerPoint > 0 ? 1 / page.PixelsPerPoint : 0;
         MeasuredValue few = MeasuredValue.Unknown("too few lines to tell");
+        MeasuredValue Told(string? word) => word is null ? few : word;
+        MeasuredValue Space(float space) => space > 0 ? Share(space / high) : MeasuredValue.None;
         double taken = all.Sum(l => (double)l.Width * (pitch > 0 ? Math.Min(pitch, 3 * l.Size) : 1.4 * l.Size)) / ((double)wide * high);
-        rows.Add(1, Share(left / wide), Share((wide - right) / wide), Share(top / high), Share((high - bottom) / high), lines.Columns.Count, all.Count,
+        rows.Add(1, Share(lines.Edges.Left / wide), Share((wide - lines.Edges.Right) / wide), Share(top / high), Share((high - bottom) / high), lines.Columns, Math.Round(lines.InColumns, 3), all.Count,
             pitch == 0 ? few : points == 0 ? MeasuredValue.Unknown("an image does not say how large its paper is") : Math.Round(pitch * points, 2),
             pitch == 0 ? few : Math.Round(pitch / high, 5), pitch == 0 ? few : lines.Paragraph == 0 ? MeasuredValue.None : Math.Round(lines.Paragraph, 2),
-            AlignmentOf(lines, edge * lines.Size) is { } align ? align : few, Math.Round(Math.Min(1, taken), 3),
+            pitch == 0 ? few : Math.Round(all.Count / (double)Math.Max(1, lines.Paragraphs.Count), 2), Told(lines.Alignment(near, FewestLines)), lines.Centred(near, FewestSingle) is { } middle ? Math.Round(middle, 2) : few,
+            Space(lines.Apart.Head), Space(lines.Apart.Foot), Math.Round(Math.Min(1, taken), 3),
             lines.Outlined ? MeasuredValue.Unknown("its writing is drawn as shapes, which are not read") : Direction(page));
     }
 
     private static MeasuredValue Share(double share) => Math.Round(Math.Clamp(share, 0, 1), 4);
-
-    // How the lines that go on in a next one lie between their column's edges (a paragraph's last line ends anywhere).
-    private static string? AlignmentOf(PageLines lines, float edge)
-    {
-        int count = 0, both = 0, left = 0, right = 0, centred = 0;
-        for (int k = 0; k + 1 < lines.Lines.Count; k++)
-        {
-            var (line, next) = (lines.Lines[k], lines.Lines[k + 1]);
-            if (line.Column != next.Column || lines.Pitch == 0 || next.Base - line.Base > 1.2f * lines.Pitch)
-            {
-                continue;
-            }
-
-            var (from, to) = lines.Columns[Index(lines, line.Column)];
-            bool onLeft = line.Left - from <= edge, onRight = to - line.Right <= edge;
-            count++;
-            both += onLeft && onRight ? 1 : 0;
-            left += onLeft ? 1 : 0;
-            right += onRight ? 1 : 0;
-            centred += Math.Abs(line.Left - from - (to - line.Right)) <= 2 * edge ? 1 : 0;
-        }
-
-        return count < FewestLines ? null : both >= 0.6 * count ? "justified" : centred >= 0.7 * count && left < 0.7 * count && right < 0.7 * count ? "centred"
-            : left >= 0.7 * count && left >= right ? "left" : right >= 0.7 * count ? "right" : "mixed";
-    }
-
-    // The columns are told in order; a column no line was left in has no place among them.
-    private static int Index(PageLines lines, int column) => lines.Lines.Select(l => l.Column).Distinct().Order().TakeWhile(c => c != column).Count();
 
     private static MeasuredValue Direction(MeasuredPage page)
     {

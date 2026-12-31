@@ -58,6 +58,11 @@ internal sealed class DataSynthCommand : Command
                                   is drawn in the one of them most like it; which, and how much of the text that touches,
                                   is said, and so is what the file does not hold (drawn as without --like). idrak data
                                   measure OUT --compare STATS.json then says how like the pages came out
+              --flow HOW          how the text comes to pages drawn with --like: joined (plain text runs on from page to
+                                  page, each as full as the measured one, its lines joined to paragraphs as long as
+                                  that page's; empty lines part them), lines (the same, every line a paragraph) or off
+                                  (each record whole on a page of its own); auto: joined for plain text, off for records
+                                  whose answers stay whole. Where it runs on, -n is how often the text is gone through
               --like-dpi N        the highest resolution those pages are drawn at, however high their own (300)
           -n, --count N           pages per record (3)
               --layout NAME       a page layout, again for more (letter, plain, and shapes: shapes drawn by a pen, the
@@ -88,7 +93,7 @@ internal sealed class DataSynthCommand : Command
                                   font-complete --set; IDRAK_FONT_COMPLETION)
               --grey P            the share of pages in grey (0.3)
               --page SETTINGS     page settings, KEY=VALUE,...: width, height, size, spacing, margin, ink, justify,
-                                  color, rule, emblem, stamp, blue-signature, header-font, crop (a chance
+                                  color, rule, emblem, stamp, blue-signature, header-font, paper (RRGGBB), crop (a chance
                                   the page is cut to its text), crop-padding (pixels; ranges as MIN..MAX); for the
                                   shapes layout: pen (ideal, ballpoint), pen-wobble, pen-jitter, pen-pressure,
                                   pen-overshoot, pen-tilt (ranges), bind (sequence), take (units per region, as
@@ -153,7 +158,7 @@ internal sealed class DataSynthCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--out", "--fonts", "--parts", "--count", "--layout", "--scan", "--shapes", "--grey", "--page", "--records", "--full-text", "--prompt", "--answer-key",
-         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", "--like", "--like-dpi", .. FontMapSettings.Options];
+         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", "--like", "--like-dpi", "--flow", .. FontMapSettings.Options];
 
     // The documents --format names, over the common output formats; the option names that apply to them alone.
     private static readonly string[] PdfFormats = ["pdf", "pdf-vector"];
@@ -223,6 +228,7 @@ internal sealed class DataSynthCommand : Command
                 Dpi = PageDpi(context, defaults.Dpi),
                 WriteOptions = PdfWriteOptions(context, defaults.WriteOptions),
                 Like = Likeness(context),
+                Flow = Flow(context),
             };
             if (pageOutput != SyntheticPageOutput.Images)
             {
@@ -269,7 +275,11 @@ internal sealed class DataSynthCommand : Command
                 $"{(g.Key.Length > 24 ? g.Key[..24] + "…" : g.Key)} {100.0 * g.Count() / Math.Max(1, result.Pages):F0}%"))));
         }
 
-        ShowLacking(context, result, fontsFolder);
+        if (options.Like is not null)
+        {
+            ShowLacking(context, result, fontsFolder);
+        }
+
         if (result.Made.Count > 0)
         {
             context.Write(Messages.T("{0} characters no font has were made to look like the fonts: {1}", result.Made.Count.ToString("N0", CultureInfo.InvariantCulture),
@@ -315,6 +325,7 @@ internal sealed class DataSynthCommand : Command
             {
                 ["missing"] = new JsonArray([.. said.Missing.Select(m => (JsonNode)m)]), ["unregistered"] = new JsonArray([.. said.Unregistered.Select(m => (JsonNode)m)]), ["unnamed"] = Math.Round(result.Unnamed, 4),
                 ["standIns"] = new JsonArray([.. result.StandIns.Select(s => (JsonNode)new JsonObject { ["family"] = s.Family, ["drawn"] = s.Drawn, ["share"] = Math.Round(s.Share, 4) })]),
+                ["flowed"] = result.Flowed, ["leftOut"] = new JsonArray([.. result.LeftOut.Select(l => (JsonNode)new JsonObject { ["what"] = l.What, ["share"] = Math.Round(l.Share, 4) })]),
                 ["untold"] = new JsonArray([.. result.Untold.Select(u => (JsonNode)new JsonObject { ["measure"] = u.Measure, ["column"] = u.Column, ["why"] = u.Why, ["share"] = Math.Round(u.Share, 4) })]),
             },
         });
@@ -345,6 +356,28 @@ internal sealed class DataSynthCommand : Command
         return context.Option("--like-dpi") is null ? likeness : likeness with { MostDpi = context.IntOption("--like-dpi", 300) };
     }
 
+    private static SyntheticFlow Flow(CommandContext context)
+    {
+        if (context.Option("--flow") is not { } how)
+        {
+            return SyntheticFlow.Auto;
+        }
+
+        if (context.Option("--like") is null)
+        {
+            throw new UsageException("--flow goes with --like STATS.json.");
+        }
+
+        return how switch
+        {
+            "auto" => SyntheticFlow.Auto,
+            "joined" => SyntheticFlow.Joined,
+            "lines" => SyntheticFlow.Lines,
+            "off" => SyntheticFlow.Off,
+            _ => throw new UsageException($"--flow is auto, joined, lines or off, not '{how}'."),
+        };
+    }
+
     // What drawing like the measured pages takes from them, and what it cannot.
     private static void ShowLikeness(CommandContext context, SyntheticLikeness likeness)
     {
@@ -353,6 +386,11 @@ internal sealed class DataSynthCommand : Command
         if (likeness.Missing.Count > 0)
         {
             context.Write(Messages.T("not in {0}: {1}; that part is drawn as without --like", file, string.Join(", ", likeness.Missing)));
+        }
+
+        if (!likeness.KnowsShapes && !likeness.Given.Contains("shapes") && !likeness.Given.Contains("layout"))
+        {
+            context.Write(Messages.T("no shapes in {0}: these pages have none (no rule, table, emblem or stamp)", file));
         }
 
         if (likeness.Unregistered.Count > 0)
@@ -386,6 +424,16 @@ internal sealed class DataSynthCommand : Command
         if (result.Unnamed >= 0.005)
         {
             context.Write(Messages.T("pages of no known font, {0} of the text: drawn in any of the fonts", Percent(result.Unnamed)));
+        }
+
+        if (!result.Flowed)
+        {
+            context.Write(Messages.T("each record's text stays whole on its page, so how full a page is follows from it (--flow)"));
+        }
+
+        if (result.LeftOut.Count > 0)
+        {
+            context.Write(Messages.T("on the measured pages, and not drawn yet: {0}", string.Join(", ", result.LeftOut.Select(l => $"{l.What} {Percent(l.Share)}"))));
         }
 
         // What was not told of the measured pages is not drawn, and that is no "none": said once, a line a reason.

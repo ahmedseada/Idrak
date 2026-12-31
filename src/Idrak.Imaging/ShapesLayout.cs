@@ -15,7 +15,9 @@ namespace Idrak.Imaging;
 /// size; 0.4). The profile is sampled from the page's seed, every step planned in the page inside its margins (paper kept
 /// at the page's corners), the text bound to the regions, each region's text set in the page's font at the body's size or
 /// smaller so its ink stays inside the region (a text that would need to be smaller than least-size is left out: its
-/// region stays empty), the shapes stroked by the pen; the page grows taller when the rows need it. Only the body is
+/// region stays empty), the shapes stroked by the pen; the page grows taller when the rows need it. Paragraphs with styles of
+/// their own (<see cref="PageContent.BodyStyles"/>: headings, small lines) stand in the regions of the text steps at their
+/// sizes from the region's top (<see cref="TextColumn"/>), whatever room they take. Only the body is
 /// drawn; the text is what was drawn, a line a group of regions in reading order (the binding's label, less what was left
 /// out). A profile that makes no region sets the lines in rows down the page. A shape's own texts (<see cref="ShapeText"/>:
 /// a ring-text's or a lettering's words) are set in the body's font as ornament, outside the page's text; one that asks
@@ -67,7 +69,7 @@ internal sealed class ShapesLayout : IPageLayout
         float strokeWidth = Math.Max(1f, size * c.Between(strokeShare));
         bool blue = c.Chance(bluePen);
         float topShare = c.Between(0.5f, 0.9f);
-        var paper = Paper(c, style.Color);
+        var paper = Paper(c, style);
         float darkness = c.Between(style.Ink);
         var blueInk = BlueInk(c);
 
@@ -390,13 +392,24 @@ internal sealed class ShapesLayout : IPageLayout
     private static RenderedPage Composed(Setup p)
     {
         // The page's lines in order, and its sections (runs between empty lines).
-        var sections = new List<List<string>> { new() };
-        foreach (string raw in p.Content.Body)
+        var given = p.Content.BodyStyles;
+        if (given.Count > 0 && given.Count != p.Content.Body.Count)
         {
-            string line = raw.Trim();
+            throw new ArgumentException($"{given.Count} styles are given for the body's {p.Content.Body.Count} paragraphs.");
+        }
+
+        var styles = new List<PageParagraph>();                                // of the lines, in their order; none when none is given
+        var sections = new List<List<string>> { new() };
+        for (int b = 0; b < p.Content.Body.Count; b++)
+        {
+            string line = p.Content.Body[b].Trim();
             if (line.Length > 0)
             {
                 sections[^1].Add(line);
+                if (given.Count > 0)
+                {
+                    styles.Add(given[b]);
+                }
             }
             else if (sections[^1].Count > 0)
             {
@@ -495,6 +508,8 @@ internal sealed class ShapesLayout : IPageLayout
 
         var texts = new string[usable.Count];
         var paragraphs = new IReadOnlyList<string>?[usable.Count];
+        var columns = new TextColumn?[usable.Count];                           // the regions whose paragraphs have styles of their own
+        var columnStarts = new int[usable.Count];                              // and the first line of each
         Array.Fill(texts, "");
         if (regions.All(r => r is null))
         {
@@ -506,16 +521,19 @@ internal sealed class ShapesLayout : IPageLayout
 
             texts = [.. all];
             paragraphs = new IReadOnlyList<string>?[usable.Count];
+            columns = new TextColumn?[usable.Count];
         }
         else
         {
             // Each step's lines into its regions: its paragraph regions share them in order, else the binding puts them in its line regions.
-            for (int s = 0; s < steps.Count; s++)
+            for (int s = 0, first = 0, after = 0; s < steps.Count; s++)
             {
                 if (slices[s] is not { } slice)
                 {
                     continue;
                 }
+
+                (first, after) = (after, after + slice.Count);                 // its first line among all: slices follow each other
 
                 var mine = Enumerable.Range(0, usable.Count).Where(i => usable[i].Owner == s).ToList();
                 var held = mine.Where(i => usable[i].Region.Paragraphs).ToList();
@@ -525,6 +543,12 @@ internal sealed class ShapesLayout : IPageLayout
                     {
                         int from = slice.Count * k / held.Count, to = slice.Count * (k + 1) / held.Count;
                         paragraphs[held[k]] = slice.GetRange(from, to - from);
+                        var region = usable[held[k]].Region;
+                        if (styles.Count > 0 && to > from && !region.Round)
+                        {
+                            columnStarts[held[k]] = first + from;
+                            columns[held[k]] = TextColumn.Set(paragraphs[held[k]]!, styles.GetRange(first + from, to - from), p.Body, region.Width, rightToLeft: p.Rtl);
+                        }
                     }
 
                     continue;
@@ -568,9 +592,10 @@ internal sealed class ShapesLayout : IPageLayout
         }
 
         bottom += p.StrokeWidth * widest / 2 + p.Stray;
-        foreach (var (r, _) in usable)
+        for (int i = 0; i < usable.Count; i++)
         {
-            bottom = Math.Max(bottom, r.Y + r.Height);
+            var r = usable[i].Region;
+            bottom = Math.Max(bottom, Math.Max(r.Y + r.Height, columns[i] is { } column ? r.Y + column.Height : 0));
         }
 
         int width = p.Width, height = (int)Math.Ceiling(Math.Max(p.Style.Height, bottom + p.BottomMargin));
@@ -589,6 +614,20 @@ internal sealed class ShapesLayout : IPageLayout
         {
             double aim = place.NextDouble(), offX = place.NextDouble(), offY = place.NextDouble();       // drawn for every region
             var region = usable[i].Region;
+            if (columns[i] is { } column)
+            {
+                for (int k = 0; k < column.Blocks.Count; k++)
+                {
+                    var (block, paragraph, x, y) = column.Blocks[k];
+                    var colour = styles[columnStarts[i] + paragraph].Colour;
+                    record?.Text(block, region.X + x, region.Y + y, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, k), colour);
+                    p.Glyphs.Draw(block, region.X + x, region.Y + y, colour is { } own ? canvas.Coloured(own) : layer, width, height);
+                }
+
+                label.Add((region.Group, region.Index, string.Join("\n", paragraphs[i]!), true));
+                continue;
+            }
+
             if (paragraphs[i] is { Count: > 0 } held)
             {
                 float vertical = usable[i].Owner >= 0 ? steps[usable[i].Owner].Vertical() : 0.5f;

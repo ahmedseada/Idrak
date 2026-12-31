@@ -43,9 +43,10 @@ internal sealed class DataMeasureCommand : Command
 
         Options:
           -o, --out FILE       write the statistics here (JSON)
-              --measures M,..  the measures to run (every registered one); --list shows them. Those that look at the
-                               pixels of scans (layout, letters, look) take most of the time: page,fonts,characters
-                               alone are much faster on many scans
+              --measures M,..  the measures to run (every registered one, but those that need something nobody gave:
+                               areas without --detector); --list shows them. Those that look at the pixels of scans
+                               (layout, letters, shapes, look) take most of the time: page,fonts,characters alone are
+                               much faster on many scans
               --set SETTINGS   the measures' own settings, MEASURE.KEY=VALUE,... ({{PageMeasures.SettingsVariable}}),
                                such as fonts.grey=0.2: a colour weaker than this counts as none (0.12)
               --compare FILE   hold what was measured against these statistics
@@ -61,8 +62,8 @@ internal sealed class DataMeasureCommand : Command
                                over a page (a watermark) leaves the page drawn, its fonts counted
               --image-writing S  how much writing the pictures over a page hold, over the text painted on them, from which on
                                it is a scan with something over it and not a page drawn on a letterhead or a picture (1)
-              --detector M     a trained detector's model, for the measure areas: what it names on each page (a package that
-                               registers that measure has to be there: refused where there is none)
+              --detector M     a trained detector's model (idrak train --task detect), for the measure areas: what it names on
+                               each page
               --dpi N          the resolution a page drawn by software is drawn at, for measures that read pixels
                                (IDRAK_DOCUMENT_DPI; 150)
               --most-dpi N     the highest resolution a scan of several images is drawn at (600)

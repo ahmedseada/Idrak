@@ -542,6 +542,7 @@ public sealed class PageLikeness
     private readonly List<KeyValuePair<string, string>> _page = [];
     private readonly List<string> _scan = [], _shapes = [];
     private readonly List<PageLikenessFont> _fonts = [];
+    private readonly SortedSet<string> _left = new(StringComparer.Ordinal);
 
     /// <summary>Settings for a page like <paramref name="sample"/>.</summary>
     /// <param name="sample">The measured page.</param>
@@ -573,7 +574,7 @@ public sealed class PageLikeness
     /// <summary>The shape steps (<see cref="ShapeProfile"/>), in the order they are drawn.</summary>
     public IReadOnlyList<string> ShapeSteps => _shapes;
 
-    /// <summary>The fonts the page is set in, the most used first.</summary>
+    /// <summary>The kinds of text the page has (its fonts, each at its sizes and colours), the most used first.</summary>
     public IReadOnlyList<PageLikenessFont> Fonts => _fonts;
 
     /// <summary>The page layout, by name; null: one of those the run names.</summary>
@@ -653,6 +654,19 @@ public sealed class PageLikeness
         _shapes.Add(step);
     }
 
+    /// <summary>What the page has that <see cref="Leave"/> said is not drawn, each once.</summary>
+    public IReadOnlyCollection<string> Left => _left;
+
+    /// <summary>
+    /// Says that the page has something no setting draws (<paramref name="what"/>, a few words: "pictures"), so that the person
+    /// who draws pages like it is told what they do not have, and on how many pages.
+    /// </summary>
+    public void Leave(string what)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(what);
+        _left.Add(what);
+    }
+
     /// <summary>A font the page is set in: the run's font most like it is taken.</summary>
     public void Font(PageLikenessFont font)
     {
@@ -662,7 +676,7 @@ public sealed class PageLikeness
     }
 }
 
-/// <summary>A font a measured page is set in.</summary>
+/// <summary>A kind of text a measured page has: its font, with the size and the colour it is set in there.</summary>
 /// <param name="Family">Its family as measured (letters and digits), or null when it is not known.</param>
 /// <param name="Weight">Its weight (400 regular, 700 bold), or null when it is not known.</param>
 /// <param name="Slanted">Whether its letters lean, or null when it is not known.</param>
@@ -674,6 +688,12 @@ public sealed record PageLikenessFont(string? Family, int? Weight, bool? Slanted
 
     /// <summary>How wide its characters are set on the mean, a share of its size, or null.</summary>
     public double? Wide { get; init; }
+
+    /// <summary>The size it is set at, in pixels per em of the page to draw, or null.</summary>
+    public double? Size { get; init; }
+
+    /// <summary>Its colour, red, green and blue in [0, 1], as near as the measure tells it, or null.</summary>
+    public (float Red, float Green, float Blue)? Colour { get; init; }
 }
 
 /// <summary>

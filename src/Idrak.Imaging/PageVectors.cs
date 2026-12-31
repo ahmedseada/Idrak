@@ -15,6 +15,7 @@ internal sealed class PageRecord : IPageVectors
 {
     private readonly List<Part> _parts = [];
     private int _texts;
+    private bool _grey;
     private DocumentColour _paper = DocumentColour.White, _ink = DocumentColour.Black, _blue = DocumentColour.Black;
 
     public int Width { get; private set; }
@@ -25,10 +26,10 @@ internal sealed class PageRecord : IPageVectors
     /// A block of the page's own text drawn with its top-left at (<paramref name="x"/>, <paramref name="y"/>) by
     /// <paramref name="painter"/> from line number <paramref name="firstLine"/> (its <see cref="GlyphPainter.Line"/> before
     /// it drew the block), in reading order after the texts recorded before it, or at <paramref name="order"/> when given (a
-    /// layout whose reading order is not its drawing order: group, index, part).
+    /// layout whose reading order is not its drawing order: group, index, part), in <paramref name="colour"/> when it has one of its own.
     /// </summary>
-    public void Text(TextBlock block, float x, float y, bool blue, GlyphPainter painter, int firstLine, (int Group, int Index, int Part)? order = null) =>
-        _parts.Add(new Part(PartKind.Text, blue) { Block = block, X = x, Y = y, Painter = painter, FirstLine = firstLine, Order = order ?? (0, _texts, 0), Sequence = _texts++ });
+    public void Text(TextBlock block, float x, float y, bool blue, GlyphPainter painter, int firstLine, (int Group, int Index, int Part)? order = null, (float R, float G, float B)? colour = null) =>
+        _parts.Add(new Part(PartKind.Text, blue) { Block = block, X = x, Y = y, Painter = painter, FirstLine = firstLine, Order = order ?? (0, _texts, 0), Sequence = _texts++, Colour = colour });
 
     /// <summary>Shape plans drawn with strokes <paramref name="strokeWidth"/> wide and their texts set by <paramref name="lettering"/> (none without it).</summary>
     public void Shapes(IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, float strokeWidth, ShapeLettering? lettering, bool blue) =>
@@ -53,6 +54,7 @@ internal sealed class PageRecord : IPageVectors
         }
         else
         {
+            _grey = true;
             float grey = (paper.R + paper.G + paper.B) / 3;
             _paper = DocumentColour.Grey(grey);
             _ink = DocumentColour.Grey(grey * (1 - darkness));
@@ -105,6 +107,11 @@ internal sealed class PageRecord : IPageVectors
             case PartKind.Text:
                 var block = part.Block!;
                 var poses = part.Painter!.IsIdentity ? null : part.Painter.Posed(block, part.FirstLine).Select(p => p.Pose).ToArray();
+                if (part.Colour is { } own)
+                {
+                    style = style with { Ink = _grey ? DocumentColour.Grey(PageDrawing.Luma(own)) : DocumentColour.Rgb(own.R, own.G, own.B) };
+                }
+
                 DocumentShapes.Write(page, block, block.Text, part.X, part.Y, style, mode, poses);
                 break;
             case PartKind.Shapes:
@@ -160,6 +167,8 @@ internal sealed class PageRecord : IPageVectors
         public bool Blue { get; } = blue;
 
         public TextBlock? Block { get; init; }
+
+        public (float R, float G, float B)? Colour { get; init; }
 
         public float X { get; init; }
 
