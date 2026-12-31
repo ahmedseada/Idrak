@@ -19,7 +19,7 @@ internal sealed class DataFontExtractCommand : Command
 {
     public override string Name => "data font-extract";
 
-    public override string Summary => "List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them";
+    public override string Summary => "List the fonts of a PDF, and write its embedded ones as font files with their characters";
 
     public override string Usage => $$"""
         FILE.pdf [-o FOLDER] [options]

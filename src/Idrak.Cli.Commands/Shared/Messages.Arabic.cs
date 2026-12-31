@@ -350,7 +350,7 @@ internal static partial class Messages
             "صنع خط من الكتابة باليد: ورقة مملوءة (data font-sheet) أو صفحات ممسوحة مع نصها",
         ["Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite"] =
             "حذف النص والرسوم وبكسلات الصور تحت مناطق من ملف PDF حذفا فعليا، وحفظه ملفا نظيفا معادة كتابته",
-        ["List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them"] =
+        ["List the fonts of a PDF, and write its embedded ones as font files with their characters"] =
             "عرض خطوط ملف PDF، وكتابة خطوطه المضمنة ملفات خطوط بالمحارف التي يعطيها المستند لها",
         ["Give the PDF whose fonts are listed."] = "اكتب اسم ملف PDF المطلوب عرض خطوطه.",
         ["{0} is not there."] = "الملف {0} غير موجود.",
