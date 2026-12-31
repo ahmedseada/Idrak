@@ -156,17 +156,37 @@ public readonly record struct DocumentColour
     /// <summary>The opacity, 0 (transparent) to 1 (opaque, the default).</summary>
     public float Alpha => 1f - _transparency;
 
-    /// <summary>The red of its RGB (a CMYK colour as (1 - c)(1 - k)).</summary>
-    public float Red => Space switch { DocumentColourSpace.Grey => _c0, DocumentColourSpace.Rgb => _c0, _ => (1f - _c0) * (1f - _c3) };
+    /// <summary>
+    /// Its RGB for drawing, each 0 to 1: a grey level repeated, RGB as given, ink by the way in use
+    /// (<see cref="DocumentInks.Current"/>: as a press lays it, unless another is named). Ask for it once rather than for
+    /// <see cref="Red"/>, <see cref="Green"/> and <see cref="Blue"/> each: ink is worked out at every ask.
+    /// </summary>
+    /// <exception cref="NotRegisteredException">The colour is ink and <see cref="DocumentInks.Used"/> names no registered conversion.</exception>
+    public (float Red, float Green, float Blue) Light => Space switch
+    {
+        DocumentColourSpace.Grey => (_c0, _c0, _c0),
+        DocumentColourSpace.Rgb => (_c0, _c1, _c2),
+        _ => Shown(),
+    };
 
-    /// <summary>The green of its RGB.</summary>
-    public float Green => Space switch { DocumentColourSpace.Grey => _c0, DocumentColourSpace.Rgb => _c1, _ => (1f - _c1) * (1f - _c3) };
+    /// <summary>The red of its RGB (see <see cref="Light"/>).</summary>
+    public float Red => Light.Red;
 
-    /// <summary>The blue of its RGB.</summary>
-    public float Blue => Space switch { DocumentColourSpace.Grey => _c0, DocumentColourSpace.Rgb => _c2, _ => (1f - _c2) * (1f - _c3) };
+    /// <summary>The green of its RGB (see <see cref="Light"/>).</summary>
+    public float Green => Light.Green;
+
+    /// <summary>The blue of its RGB (see <see cref="Light"/>).</summary>
+    public float Blue => Light.Blue;
 
     /// <summary>Its grey level for drawing in grey: the luma of its RGB (0.299 R + 0.587 G + 0.114 B), or the level itself.</summary>
-    public float Luma => Space == DocumentColourSpace.Grey ? _c0 : 0.299f * Red + 0.587f * Green + 0.114f * Blue;
+    public float Luma
+    {
+        get
+        {
+            var (red, green, blue) = Light;
+            return Space == DocumentColourSpace.Grey ? _c0 : 0.299f * red + 0.587f * green + 0.114f * blue;
+        }
+    }
 
     /// <summary>The same colour with opacity <paramref name="alpha"/>.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The opacity is not in [0, 1].</exception>
@@ -182,6 +202,13 @@ public readonly record struct DocumentColour
             _ => string.Create(CultureInfo.InvariantCulture, $"cmyk {_c0:G6} {_c1:G6} {_c2:G6} {_c3:G6}"),
         };
         return _transparency > 0f ? string.Create(CultureInfo.InvariantCulture, $"{components}, alpha {Alpha:G6}") : components;
+    }
+
+    private (float Red, float Green, float Blue) Shown()
+    {
+        Span<float> light = stackalloc float[3];
+        DocumentInks.Current.ToLight([_c0, _c1, _c2, _c3], light);
+        return (Math.Clamp(light[0], 0f, 1f), Math.Clamp(light[1], 0f, 1f), Math.Clamp(light[2], 0f, 1f));
     }
 
     private static float Unit(float value, string what) => value is >= 0f and <= 1f

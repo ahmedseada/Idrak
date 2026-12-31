@@ -621,7 +621,8 @@ internal static class PdfNavigationWriter
 
             if (item.Colour is { } colour)
             {
-                s.Raw("/C["u8).Number(colour.Red).Space().Number(colour.Green).Space().Number(colour.Blue).Byte((byte)']');
+                var (red, green, blue) = colour.Light;
+                s.Raw("/C["u8).Number(red).Space().Number(green).Space().Number(blue).Byte((byte)']');
             }
 
             if (item.Style != DocumentOutlineStyle.None)

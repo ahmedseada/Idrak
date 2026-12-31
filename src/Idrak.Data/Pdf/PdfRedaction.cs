@@ -1414,7 +1414,7 @@ internal sealed partial class PdfContentReader
                     }
                     else
                     {
-                        (pixels[at], pixels[plane + at], pixels[2 * plane + at]) = (fill.Red, fill.Green, fill.Blue);
+                        (pixels[at], pixels[plane + at], pixels[2 * plane + at]) = fill.Light;
                     }
 
                     if (hits.Count > 1)

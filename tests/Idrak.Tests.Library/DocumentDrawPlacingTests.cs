@@ -16,6 +16,8 @@ internal abstract partial class Tests
         ("documents drawers: upright rectangles, strokes, clips and images on whole pixels: a thin rule is one dark line, a scan's strips and cells that share an edge leave no pale line, a frame keeps its hole; off, each covers exactly its part", DocumentWholePixels),
         ("documents drawers: a page whose parts blend is a group of its own laid over the paper: a screened, lightened or excluded colour over nothing is that colour, over a part it blends with it", DocumentPageGroup),
         ("documents drawers: an image whose mask cannot be read is not drawn and says why", DocumentImageMaskLost),
+        ("documents drawers: a form's names are its own resources': a colour space and a pattern a form and its page call by one name are each its own, and a form drawn twice has its pattern in both places", DocumentFormNames),
+        ("documents drawers: a page drawn from its document gives what reading it reported too, each once: a damaged image and one in an encoding no codec reads as the drawing tells them, a font and a colour space only reading knows of", DocumentDrawnIssues),
     ];
 
     private static byte Ramp(int x, int y, int c) => (byte)((x * 37 + y * 91 + c * 53 + x * y * 7) % 256);
@@ -239,5 +241,82 @@ internal abstract partial class Tests
         var image = new DocumentImage(DocumentImage.Raw, 8, 8, () => default, () => pixels, () => throw new InvalidDataException("the image's mask is not in the file")) { Box = new DocumentBox(0f, 0f, 8f, 8f) };
         byte[] drawn = PlacedDrawn(new DocumentPage(0, 8f, 8f) { Images = [image] }, PlacedOptions, out var issues);
         Check(drawn.All(v => v == 255) && issues is [{ Kind: DocumentIssue.NotDrawn, Count: 1 } issue] && issue.Detail.Contains("the image's mask is not in the file", StringComparison.Ordinal), FontIssues(issues));
+    }
+
+    private static void DocumentFormNames(Device device)
+    {
+        CpuOnly(device);
+        // The form's /Own is a green screen colour and its /P a shading from red (left) to blue (right) over its 20 points;
+        // the page's /Own is the pattern space and its /P a shading that is green throughout. The form is drawn first, twice.
+        const string Form = "/Own cs 1 scn 0 0 20 10 re f /Pattern cs /P scn 0 10 20 10 re f";
+        const string Content = "/F Do q 1 0 0 1 20 0 cm /F Do Q /Own cs /P scn 40 0 20 20 re f";
+        static string Shading(string from, string to) =>
+            $"<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [{from}] /C1 [{to}] >> >> >>";
+        byte[] file = PdfHandMadeFile([
+            "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 20] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> /ColorSpace << /Own [/Pattern] >> /Pattern << /P {Shading("0 0.6 0", "0 0.6 0")} >> >> >>",
+            $"<< /Length {Content.Length} >>\nstream\n{Content}\nendstream",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << /ColorSpace << /Own [/Separation /Leaf /DeviceRGB << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 1 1] /C1 [0 0.8 0.2] >>] >> "
+            + $"/Pattern << /P {Shading("1 0 0", "0 0 1")} >> >> /Length {Form.Length} >>\nstream\n{Form}\nendstream",
+        ]);
+        using var document = DocumentFormats.Open(file.AsMemory(), "names.pdf");
+        var page = document.ReadPage(0, DocumentParts.All);
+        byte[] drawn = PlacedDrawn(page, PlacedOptions, out var issues);
+        Check(page.Issues.Count == 0 && issues.Count == 0, string.Join("; ", page.Issues.Concat(issues).Select(i => i.Detail)));
+        var failures = new List<string>();
+        foreach (var (what, x, y, r, g, b) in new[]
+                 {
+                     ("the form's spot colour", 10, 15, 0, 204, 51), ("the form's pattern, left", 1, 5, 236, 0, 19), ("right", 18, 5, 19, 0, 236),
+                     ("the second form's spot colour", 30, 15, 0, 204, 51), ("the second form's pattern, left", 21, 5, 236, 0, 19), ("right", 38, 5, 19, 0, 236),
+                     ("the page's pattern", 50, 10, 0, 153, 0),
+                 })
+        {
+            var at = drawn.AsSpan(3 * (y * 60 + x), 3);
+            if (Math.Abs(at[0] - r) > 3 || Math.Abs(at[1] - g) > 3 || Math.Abs(at[2] - b) > 3)
+            {
+                failures.Add($"{what} at ({x}, {y}): {at[0]} {at[1]} {at[2]}, expected {r} {g} {b}");
+            }
+        }
+
+        Check(failures.Count == 0, string.Join("; \n", failures));
+    }
+
+    private static void DocumentDrawnIssues(Device device)
+    {
+        CpuOnly(device);
+        // An image whose data is no JPEG 2000 (or that no codec reads), a damaged one (3 bits a component), a pattern the page lacks, and text
+        // in a font the page lacks; then the same damaged image off the page, which no drawing meets.
+        static byte[] File(string content) => PdfHandMadeFile([
+            "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 20] /Contents 4 0 R /Resources << /XObject << /Odd 5 0 R /Bad 6 0 R >> >> >>",
+            $"<< /Length {content.Length} >>\nstream\n{content}\nendstream",
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /JPXDecode /Length 4 >>\nstream\nabcd\nendstream",
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 3 /ColorSpace /DeviceGray /Length 4 >>\nstream\n\u0001\u0001\u0001\u0001\nendstream",
+        ]);
+        var options = PlacedOptions with { Fonts = null, MachineFonts = false };
+        using (var document = DocumentFormats.Open(File("q 10 0 0 10 0 0 cm /Odd Do Q q 10 0 0 10 20 0 cm /Bad Do Q /Pattern cs /None scn 40 0 5 5 re f BT /F9 8 Tf 45 5 Td (a) Tj ET").AsMemory(), "issues.pdf"))
+        {
+            var page = document.ReadPage(0, DocumentPageDrawers.PartsFor(options));
+            var alone = DocumentPageDrawers.Draw(page, options).Issues;
+            var drawn = document.DrawPage(0, options).Issues;
+            string shown = $"reading: {Shown(page.Issues)}\n      drawing: {Shown(alone)}\n      together: {Shown(drawn)}";
+            Check(page.Issues.Count >= 3 && alone.Count >= 2, $"the page reports too little to tell: {shown}");
+            Check(drawn.Take(alone.Count).SequenceEqual(alone), $"the drawing's own issues come first, unchanged: {shown}");
+            Check(drawn.Select(i => (i.Kind, i.Detail)).Distinct().Count() == drawn.Count && page.Issues.Any(i => i.Detail.Contains("the image /Bad", StringComparison.Ordinal))
+                  && drawn.Count(i => i.Detail.Contains("the image /Bad", StringComparison.Ordinal)) == 1,
+                $"the damaged image is told once: {shown}");
+            Check(drawn.Count(i => i.Kind == DocumentIssue.ImageEncoding || i.Detail.Contains("the image /Odd", StringComparison.Ordinal)) == 1, $"the image that cannot be decoded is told once: {shown}");
+            Check(drawn.Any(i => i.Detail.Contains("/None", StringComparison.Ordinal)) && drawn.Any(i => i.Detail.Contains("/F9", StringComparison.Ordinal)), $"what only reading knows of is told: {shown}");
+            var together = DocumentPageDrawers.DrawPages(document, [0], options)[0].Issues;
+            Check(together.SequenceEqual(drawn), $"several pages at once tell the same: {Shown(together)}");
+        }
+
+        using (var document = DocumentFormats.Open(File("q 10 0 0 10 200 0 cm /Bad Do Q").AsMemory(), "off.pdf"))
+        {
+            var drawn = document.DrawPage(0, options).Issues;
+            Check(drawn.Count == 1 && drawn[0].Kind == DocumentIssue.DamagedStream, $"a damaged image off the page is reading's to tell: {Shown(drawn)}");
+        }
+
+        static string Shown(IReadOnlyList<DocumentIssue> issues) => string.Join(" | ", issues.Select(i => $"{i.Kind} x{i.Count}: {i.Detail}"));
     }
 }

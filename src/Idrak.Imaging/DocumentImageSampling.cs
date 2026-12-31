@@ -91,6 +91,8 @@ internal sealed class DocumentImageSampler
         int w = work.Width, first = 4 * ((y0 - work.Top) * w + x0);
         var (line0, line1, at0, at1, lineStep, atStep) = _quarter ? (x0 - _left, x1 - _left, y0 - _top, y1 - _top, 4, 4 * w) : (y0 - _top, y1 - _top, x0 - _left, x1 - _left, 4 * w, 4);
         var colours = work.Colour.AsSpan();
+        var paint = stencil?.Light ?? default;
+        float paintAlpha = stencil?.Alpha ?? 1f;
         var (pixelFirst, pixelCount) = _pixelColumns?.Span(at0, at1) ?? default;
         var (maskFirst, maskCount) = _maskColumns?.Span(at0, at1) ?? default;
         int channels = _pixels is null ? 0 : _pixels.Channels == 3 ? 3 : 1, length = (channels + 2) * pixelCount + maskCount;
@@ -130,10 +132,9 @@ internal sealed class DocumentImageSampler
 
                 if (_pixels is not { } pixels)
                 {
-                    var paint = stencil!.Value;
                     for (int i = at0, q = o; i < at1; i++, q += atStep)
                     {
-                        (colours[q], colours[q + 1], colours[q + 2], colours[q + 3]) = (paint.Red, paint.Green, paint.Blue, colours[q + 3] * paint.Alpha);
+                        (colours[q], colours[q + 1], colours[q + 2], colours[q + 3]) = (paint.Red, paint.Green, paint.Blue, colours[q + 3] * paintAlpha);
                     }
 
                     continue;
@@ -208,6 +209,8 @@ internal sealed class DocumentImageSampler
     {
         double across = Math.Sqrt(_toUnit.A * _toUnit.A + _toUnit.C * _toUnit.C), down = Math.Sqrt(_toUnit.B * _toUnit.B + _toUnit.D * _toUnit.D);
         int w = work.Width, channels = _pixels is null ? 0 : _pixels.Channels == 3 ? 3 : 1;
+        var paint = stencil?.Light ?? default;
+        float paintAlpha = stencil?.Alpha ?? 1f;
         Span<float> mean = stackalloc float[3];
         for (int y = y0; y < y1; y++)
         {
@@ -230,8 +233,7 @@ internal sealed class DocumentImageSampler
 
                 if (_pixels is not { } pixels)
                 {
-                    var paint = stencil!.Value;
-                    (work.Colour[k], work.Colour[k + 1], work.Colour[k + 2], work.Colour[k + 3]) = (paint.Red, paint.Green, paint.Blue, a * paint.Alpha);
+                    (work.Colour[k], work.Colour[k + 1], work.Colour[k + 2], work.Colour[k + 3]) = (paint.Red, paint.Green, paint.Blue, a * paintAlpha);
                     continue;
                 }
 

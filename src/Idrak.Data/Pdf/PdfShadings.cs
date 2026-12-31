@@ -140,7 +140,7 @@ internal static class PdfShadings
             foreach (var p in (Vertex[])[a, b, c])
             {
                 var (px, py) = Apply(ctm, p.X, p.Y);
-                var rgb = colour(p.C);
+                var rgb = colour(p.C).Light;
                 output.AddRange([(float)px, (float)py, rgb.Red, rgb.Green, rgb.Blue]);
             }
         }

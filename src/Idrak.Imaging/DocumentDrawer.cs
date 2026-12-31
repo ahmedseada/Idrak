@@ -50,7 +50,7 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
             planes[c] = GC.AllocateUninitializedArray<byte>(width * height);
         }
 
-        var background = options.Background;
+        var paper = options.Background.Light;
         int rows = BandRows(width, options.BandPixels, options.MinBandRows, options.MaxBandRows);
         int bands = (height + rows - 1) / rows;
         HostParallel.For(bands, 1, (first, last) =>
@@ -68,11 +68,11 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
                         // they make is laid over the paper; drawn onto the paper they would blend with its white.
                         target.Clear();
                         scene.Render(target, top, count);
-                        Under(target, background.Red, background.Green, background.Blue);
+                        Under(target, paper.Red, paper.Green, paper.Blue);
                     }
                     else
                     {
-                        Fill(target, background.Red, background.Green, background.Blue, 1f);
+                        Fill(target, paper.Red, paper.Green, paper.Blue, 1f);
                         scene.Render(target, top, count);
                     }
 

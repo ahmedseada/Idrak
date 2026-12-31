@@ -1312,6 +1312,7 @@ public readonly record struct Idrak.Abstraction.Data.DocumentBox : System.IEquat
   public static Idrak.Abstraction.Data.DocumentBox Empty { get; }
 
 public readonly record struct Idrak.Abstraction.Data.DocumentColour : System.IEquatable<Idrak.Abstraction.Data.DocumentColour>
+  public (float, float, float) Light { get; }
   public Idrak.Abstraction.Data.DocumentColour WithAlpha(float alpha)
   public Idrak.Abstraction.Data.DocumentColourSpace Space { get; }
   public float Alpha { get; }
@@ -1660,6 +1661,22 @@ public sealed record Idrak.Abstraction.Data.DocumentInfo : System.IEquatable<Idr
   public string? Subject { get; init; }
   public string? Title { get; init; }
   public string? Version { get; init; }
+
+public static class Idrak.Abstraction.Data.DocumentInks
+  public const string Plain = "plain"
+  public const string Press = "press"
+  public const string Variable = "IDRAK_DOCUMENT_INKS"
+  public static Idrak.Abstraction.Data.IDocumentInks Current { get; }
+  public static Idrak.Abstraction.Data.IDocumentInks Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.IDocumentInks? Default(string name)
+  public static Idrak.Abstraction.Data.IDocumentInks? Find(System.ReadOnlySpan<char> name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string Used { get; set; }
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Data.IDocumentInks inks)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
 public readonly record struct Idrak.Abstraction.Data.DocumentIssue : System.IEquatable<Idrak.Abstraction.Data.DocumentIssue>
   public DocumentIssue(string Kind, string Detail, int Count = 1)
@@ -2553,6 +2570,10 @@ public interface Idrak.Abstraction.Data.IDocumentFormat
 
 public interface Idrak.Abstraction.Data.IDocumentGlyphDrawings
   public Idrak.Abstraction.Data.DocumentGlyphDrawing? Drawing(int glyph)
+
+public interface Idrak.Abstraction.Data.IDocumentInks : Idrak.Abstraction.IKind
+  public (default) void ToLight(System.ReadOnlySpan<byte> inks, System.Span<byte> light)
+  public void ToLight(System.ReadOnlySpan<float> inks, System.Span<float> light)
 
 public interface Idrak.Abstraction.Data.IDocumentPageBuilder
   public (default) void Glyphs(Idrak.Abstraction.Data.IFontFace face, System.ReadOnlySpan<Idrak.Abstraction.Data.DocumentGlyph> glyphs, System.ReadOnlySpan<Idrak.Abstraction.Data.DocumentMatrix> matrices, string text, Idrak.Abstraction.Data.DocumentTextMode mode, Idrak.Abstraction.Data.DocumentColour colour)

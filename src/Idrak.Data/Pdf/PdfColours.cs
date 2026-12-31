@@ -6,8 +6,9 @@ namespace Idrak.Data.Pdf;
 /// <summary>
 /// A colour given in a colour space (ISO 32000-2, 8.6) as light, by the rules images are decoded with (D4): grey and RGB
 /// as they are (8 bits rounded half to even), the calibrated and ICC-based spaces by their component count (profiles not
-/// applied), CMYK through 8 bits and the library's JPEG rule, Lab through XYZ (D65) into sRGB, an index through its table
-/// and base, Separation and DeviceN through their tint transform into the alternate space.
+/// applied), CMYK through 8 bits and the ink conversion in use (<see cref="DocumentInks.Current"/>), Lab through XYZ (D65)
+/// into sRGB, an index through its table and base, Separation and DeviceN through their tint transform into the alternate
+/// space.
 /// </summary>
 internal static class PdfColours
 {
@@ -23,7 +24,7 @@ internal static class PdfColours
                 (rgb[0], rgb[1], rgb[2]) = (Level(At(components, 0)), Level(At(components, 1)), Level(At(components, 2)));
                 return;
             case PdfImageColour.Cmyk:
-                PdfPixelConverter.CmykToRgb(Level(At(components, 0)), Level(At(components, 1)), Level(At(components, 2)), Level(At(components, 3)), rgb);
+                DocumentInks.Current.ToLight([Level(At(components, 0)), Level(At(components, 1)), Level(At(components, 2)), Level(At(components, 3))], rgb);
                 return;
             case PdfImageColour.Lab:
             {

@@ -233,7 +233,8 @@ internal abstract partial class Tests
     {
         CpuOnly(device);
         var cyan = DocumentColour.Cmyk(1f, 0f, 0f, 0f);
-        Check(cyan.Red == 0f && cyan.Green == 1f && cyan.Blue == 1f && cyan.Count == 4 && cyan[0] == 1f && DocumentColour.Cmyk(0f, 0f, 0f, 1f).Luma == 0f,
+        Check(cyan.Red < 0.05f && cyan.Green is > 0.5f and < 0.8f && cyan.Blue is > 0.85f and <= 1f && cyan.Count == 4 && cyan[0] == 1f && DocumentColour.Cmyk(0f, 0f, 0f, 1f).Luma < 0.15f
+              && DocumentColour.Cmyk(0f, 0f, 0f, 0f).Light == (1f, 1f, 1f),
             $"CMYK to RGB: {cyan} is {cyan.Red} {cyan.Green} {cyan.Blue}");
         Check(default(DocumentColour) == DocumentColour.Black && DocumentColour.Black.Alpha == 1f && DocumentColour.White.Luma == 1f && DocumentColour.Grey(0.5f).Luma == 0.5f
               && DocumentColour.Rgb(1f, 0f, 0f).WithAlpha(0.5f).Alpha == 0.5f && DocumentColour.Rgb(1f, 0f, 0f).WithAlpha(0.5f).ToString() == "rgb 1 0 0, alpha 0.5",

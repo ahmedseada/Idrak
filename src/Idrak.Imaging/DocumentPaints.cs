@@ -27,7 +27,7 @@ internal sealed class ShadingPaint
         _shading = shading;
         _alpha = alpha;
         _toShading = toPixels.Invertible ? toPixels.Inverse() : new Affine(0, 0, 0, 0, float.NaN, float.NaN);
-        _background = background && shading.Background is { } b ? (b.Red, b.Green, b.Blue) : null;
+        _background = background ? shading.Background?.Light : null;
         var c = shading.Coords.Span;
         switch (shading.Kind)
         {
@@ -163,7 +163,8 @@ internal sealed class ShadingPaint
                 }
 
                 var c = f((float)sx, (float)sy);
-                (colour[k], colour[k + 1], colour[k + 2], colour[k + 3]) = (c.Red, c.Green, c.Blue, _alpha * c.Alpha);
+                var light = c.Light;
+                (colour[k], colour[k + 1], colour[k + 2], colour[k + 3]) = (light.Red, light.Green, light.Blue, _alpha * c.Alpha);
                 return true;
             }
 
@@ -276,7 +277,7 @@ internal sealed class ShadingPaint
         for (int i = 0; i < steps; i++)
         {
             float t = shading.DomainStart + (shading.DomainEnd - shading.DomainStart) * i / (steps - 1);
-            var c = f(t, 0f);
+            var c = f(t, 0f).Light;
             (table[3 * i], table[3 * i + 1], table[3 * i + 2]) = (c.Red, c.Green, c.Blue);
         }
 

@@ -552,7 +552,8 @@ internal sealed class DocumentScene
             if (mask.Mask.Luminosity)
             {
                 var b = mask.Mask.Backdrop;
-                CoverageDocumentDrawer.Fill(target, b.Red, b.Green, b.Blue, 1f);
+                var (red, green, blue) = b.Light;
+                CoverageDocumentDrawer.Fill(target, red, green, blue, 1f);
             }
             else
             {
@@ -1949,9 +1950,11 @@ internal sealed class OutlineItem(GlyphOutline outline, OutlineFill rule, SceneP
 /// </summary>
 internal sealed class GlyphDrawingItem(DocumentScene scene, int left, int width, bool coloured, DocumentColour colour)
 {
+    private readonly (float R, float G, float B, float A) _solid = (colour.Light.Red, colour.Light.Green, colour.Light.Blue, colour.Alpha);
+
     public bool Render(SceneWork work, int x0, int x1, int y0, int y1, out (float R, float G, float B, float A) solid)
     {
-        solid = (colour.Red, colour.Green, colour.Blue, colour.Alpha);
+        solid = _solid;
         int rows = y1 - y0;
         if (rows <= 0 || x0 >= x1)
         {
@@ -2068,7 +2071,11 @@ internal sealed class ScenePaint
     private readonly Action<SceneWork, int, int, int, int>? _colours;
 
     /// <summary>One colour, with its opacity.</summary>
-    public ScenePaint(DocumentColour colour) => _solid = (colour.Red, colour.Green, colour.Blue, colour.Alpha);
+    public ScenePaint(DocumentColour colour)
+    {
+        var (red, green, blue) = colour.Light;
+        _solid = (red, green, blue, colour.Alpha);
+    }
 
     /// <summary>Each pixel's colour from <paramref name="colours"/> (see <see cref="Colours"/>).</summary>
     public ScenePaint(Action<SceneWork, int, int, int, int> colours) => _colours = colours;

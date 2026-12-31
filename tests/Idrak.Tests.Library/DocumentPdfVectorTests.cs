@@ -18,7 +18,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] DocumentPdfVectorGroup =
     [
-        ("documents pdf: vector: every D7 sample page's paths (verbs, points within 0.002 point, fill rule, stroke width, cap, join, miter limit, dash, colours as RGB within their tolerance and device components as given, opacity, blend mode, pattern, clip, group, soft mask and order), clips (rule, parent, points, a text clip naming its run), shadings (type, order, clip, opacity), groups (isolated, knockout) and the runs' and images' colours, clips and opacity, as their JSON says", PdfVectorSamples),
+        ("documents pdf: vector: every D7 sample page's paths (verbs, points within 0.002 point, fill rule, stroke width, cap, join, miter limit, dash, colours as RGB within their tolerance and device components as given, opacity, blend mode, pattern, clip, group, soft mask and order), clips (rule, parent, points, a text clip naming its run), shadings (type, order, clip, opacity), groups (isolated, knockout) and the runs' and images' colours, clips and opacity, as their JSON says", device => WithInks(DocumentInks.Plain, () => PdfVectorSamples(device))),
         ("documents pdf: vector: every font of vector-fonts read as a face to draw with (Type 1 through eexec, Type 3 from its glyphs' streams, TrueType, a bare CFF, OpenType CFF), the Type 1 glyphs' outlines and widths as fontTools reads the program, each run's glyphs through its face", PdfVectorFonts),
         ("documents pdf: vector: a quadratic written by the pdf writer reads back as that quadratic, a cubic that is not one stays a cubic; PDF functions of types 0, 2, 3 and 4 on known values (the calculator's operators and bounds); hand-made pages: every path operator, a dash, nested clips, colour spaces by tint transform, a Separation image; text alone reads no vectors", PdfVectorHandMade),
         ("documents pdf: vector: a stroke's pen: a CTM that is not uniform gives the stroke the width times the root of its determinant and its pen the CTM over that root (a stretch of 4 up: width 2, pen 0.5 by -2 on the page), a uniform scale and a turn written to three places a round pen; the pdf writer writes the pen as its matrix and the stroke reads back the same (points, width, pen)", PdfVectorStrokePen),
@@ -231,6 +231,7 @@ internal abstract partial class Tests
             tolerance += 1;   // the drawn RGB of ink: CMYK through floats here, through 8 bits in the JSON
         }
 
+        // The JSON's RGB of ink is the plain rule's: the sample is read under it (PdfVectorSamples).
         int[] read = [(int)MathF.Round(colour.Red * 255), (int)MathF.Round(colour.Green * 255), (int)MathF.Round(colour.Blue * 255)];
         Check(rgb.Zip(read).All(p => Math.Abs(p.First - p.Second) <= tolerance), $"{what}: RGB {string.Join(" ", read)}, expected {string.Join(" ", rgb)} within {tolerance} ({e["space"]} {e["components"]?.ToJsonString()})");
         if ((string?)e["space"] is "DeviceGray" or "DeviceRGB" or "DeviceCMYK")
@@ -457,8 +458,7 @@ internal abstract partial class Tests
     // colour rules): left out of the comparison by their boxes, a path's colour checked against its JSON instead.
     private static readonly Dictionary<string, (string Kind, int[] Orders, string Why)> PdfDrawGaps = new()
     {
-        ["vector-colour-spaces"] = ("paths", [3, 7, 11, 14, 15, 17],
-            "pdfium turns CMYK ink (and Separation and DeviceN into CMYK) into light by a rule of its own, not D4's that the JSON states, and paints a DeviceN whose tint transform is a one-input stitching function white"),
+        ["vector-colour-spaces"] = ("paths", [15], "pdfium paints a DeviceN whose tint transform is a one-input stitching function white"),
         ["colour-spaces"] = ("images", [3, 5, 6, 11], "pdfium's own CMYK and Lab conversions, and an index past the highest painted otherwise than clamped (D4's rule)"),
         ["predictors"] = ("images", [7], "pdfium misreads the TIFF predictor on 4-bit samples (the pixels are checked exactly by the D1 and D4 groups)"),
         ["vector-groups-non-isolated"] = ("paths", [4, 5, 6, 7, 8],

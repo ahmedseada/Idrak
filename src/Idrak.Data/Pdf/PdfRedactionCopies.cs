@@ -421,15 +421,14 @@ internal sealed partial class PdfContentReader
         }
     }
 
-    // A pattern read by this content, by the key it was read under (its name's bytes as Latin-1).
+    // A pattern read by this content, by the name it was read under (its bytes as Latin-1).
     private string? PatternKey(DocumentPattern pattern)
     {
         foreach (var (key, value) in _patterns)
         {
             if (ReferenceEquals(value, pattern))
             {
-                int cut = key.IndexOf('\u0001', StringComparison.Ordinal);
-                return cut < 0 ? key : key[..cut];
+                return key.Name;
             }
         }
 

@@ -148,11 +148,12 @@ internal abstract partial class Tests
         FontStream(program),
     ];
 
+    // The page drawn, and what drawing it reported (glyphs with no code point are the text's to miss, not the drawing's).
     private static (byte[] Pixels, IReadOnlyList<DocumentIssue> Issues) FontDrawn(byte[] pdf, string? fonts = null)
     {
         using var document = DocumentFormats.Open(pdf.AsMemory(), "fonts.pdf");
         var drawing = document.DrawPage(0, new DocumentDrawOptions { PixelsPerPoint = 2f, Colour = DocumentDrawColour.Grey, Fonts = fonts, MachineFonts = false });
-        return (PdfInterleaved(drawing.Image), drawing.Issues);
+        return (PdfInterleaved(drawing.Image), [.. drawing.Issues.Where(i => i.Kind != DocumentIssue.UnmappedGlyphs)]);
     }
 
     private static string FontIssues(IReadOnlyList<DocumentIssue> issues) => string.Join("; ", issues.Select(i => $"{i.Kind} x{i.Count}: {i.Detail}"));

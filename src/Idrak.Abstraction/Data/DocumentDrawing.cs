@@ -128,7 +128,10 @@ public sealed partial record DocumentDrawOptions
 
 /// <summary>A page drawn to pixels, and what could not be drawn (counted: a font that is missing, a part the drawer does not draw).</summary>
 /// <param name="Image">The pixels.</param>
-/// <param name="Issues">What was left out, and why.</param>
+/// <param name="Issues">
+/// What was left out, stood in for or damaged, and why: what drawing the page found, and, when the page was read to be drawn
+/// (<see cref="IDocument.DrawPage"/>), what reading it reported too, each once.
+/// </param>
 public sealed record DocumentDrawing(ImageData Image, IReadOnlyList<DocumentIssue> Issues);
 
 /// <summary>
@@ -224,21 +227,22 @@ public static class DocumentPageDrawers
 
     /// <summary>
     /// Page <paramref name="index"/> of <paramref name="document"/> read with the parts drawing needs and drawn: what
-    /// <see cref="IDocument.DrawPage"/> does for a format whose pages can be drawn.
+    /// <see cref="IDocument.DrawPage"/> does for a format whose pages can be drawn. The drawing's issues are its own, then
+    /// the page's (<see cref="DocumentPage.Issues"/>) it does not tell already, so who only draws a page learns of both.
     /// </summary>
     /// <exception cref="NotRegisteredException">The drawer the options name is not registered.</exception>
     public static DocumentDrawing DrawPage(IDocument document, int index, DocumentDrawOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         options ??= new DocumentDrawOptions();
-        var drawer = Get(options.Drawer);
-        return drawer.Draw(document.ReadPage(index, PartsFor(options)), options);
+        return ReadAndDrawn(document, index, PartsFor(options), Get(options.Drawer), options);
     }
 
     /// <summary>
     /// Pages <paramref name="indices"/> of <paramref name="document"/> read with the parts drawing needs and drawn, in the
     /// order given: several at once over the cores (<see cref="ComputeResources.ParallelOptions"/>) when
-    /// <paramref name="parallel"/>, else one after another (each page's own drawing still spread over the cores).
+    /// <paramref name="parallel"/>, else one after another (each page's own drawing still spread over the cores). Their
+    /// issues are as <see cref="DrawPage"/>'s.
     /// </summary>
     /// <exception cref="NotRegisteredException">The drawer the options name is not registered.</exception>
     public static IReadOnlyList<DocumentDrawing> DrawPages(IDocument document, IReadOnlyList<int> indices, DocumentDrawOptions? options = null, bool parallel = true)
@@ -253,14 +257,71 @@ public static class DocumentPageDrawers
         {
             for (int i = 0; i < drawings.Length; i++)
             {
-                drawings[i] = drawer.Draw(document.ReadPage(indices[i], parts), options);
+                drawings[i] = ReadAndDrawn(document, indices[i], parts, drawer, options);
             }
 
             return drawings;
         }
 
-        Parallel.For(0, drawings.Length, ComputeResources.ParallelOptions, i => drawings[i] = drawer.Draw(document.ReadPage(indices[i], parts), options));
+        Parallel.For(0, drawings.Length, ComputeResources.ParallelOptions, i => drawings[i] = ReadAndDrawn(document, indices[i], parts, drawer, options));
         return drawings;
+    }
+
+    private static DocumentDrawing ReadAndDrawn(IDocument document, int index, DocumentParts parts, IDocumentPageDrawer drawer, DocumentDrawOptions options)
+    {
+        var page = document.ReadPage(index, parts);
+        var drawing = drawer.Draw(page, options);
+        return page.Issues.Count == 0 ? drawing : drawing with { Issues = Together(drawing.Issues, page) };
+    }
+
+    // A drawing's issues and those of its page's reading, each once (the larger count of one both give).
+    private static List<DocumentIssue> Together(IReadOnlyList<DocumentIssue> drawn, DocumentPage page)
+    {
+        var issues = new List<DocumentIssue>(drawn.Count + page.Issues.Count);
+        issues.AddRange(drawn);
+        foreach (var read in page.Issues)
+        {
+            int same = issues.FindIndex(i => i.Kind == read.Kind && i.Detail == read.Detail);
+            if (same >= 0)
+            {
+                issues[same] = read.Count > issues[same].Count ? read : issues[same];
+            }
+            else if (!drawn.Any(d => TellsOfImage(d, read, page.Images)))
+            {
+                issues.Add(read);
+            }
+        }
+
+        return issues;
+    }
+
+    // Whether a part left out of the drawing is the image the reader said cannot be decoded: the drawing then gives the
+    // image's own error, which names its encoding, its colour space, or the image itself and its damage, as the reader did.
+    private static bool TellsOfImage(DocumentIssue drawn, DocumentIssue read, IReadOnlyList<DocumentImage> images)
+    {
+        if (drawn.Kind != DocumentIssue.NotDrawn)
+        {
+            return false;
+        }
+
+        if (read.Kind == DocumentIssue.ImageEncoding)
+        {
+            return images.Any(i => i.Encoding != DocumentImage.Raw && Has(read, i.Encoding) && Has(drawn, i.Encoding));
+        }
+
+        const string Space = "colour space ", Image = "the image ", Cause = ": ";
+        string detail = read.Detail;
+        int space = detail.IndexOf(Space, StringComparison.Ordinal), named = space < 0 ? -1 : detail.IndexOf(',', space);
+        if (read.Kind == DocumentIssue.NotSupported && named > 0)
+        {
+            return Has(drawn, detail[space..named]);
+        }
+
+        int image = detail.IndexOf(Image, StringComparison.Ordinal), end = image < 0 ? -1 : detail.IndexOf(' ', image + Image.Length), cause = detail.LastIndexOf(Cause, StringComparison.Ordinal);
+        return read.Kind == DocumentIssue.DamagedStream && end > 0 && cause > end && Has(drawn, detail[(cause + Cause.Length)..])
+               && (Has(drawn, detail[image..end] + " ") || Has(drawn, detail[image..end] + ":"));
+
+        static bool Has(DocumentIssue issue, string text) => issue.Detail.Contains(text, StringComparison.Ordinal);
     }
 
     // The library's drawing against the app's: the same size, every pixel within the tolerance, the same issue kinds.

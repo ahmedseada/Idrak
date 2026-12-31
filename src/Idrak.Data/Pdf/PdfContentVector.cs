@@ -30,8 +30,10 @@ internal sealed partial class PdfContentReader
     private List<DocumentGroup>? _groups;
     private List<DocumentSoftMask>? _softMasks;
     private readonly List<RunPaint> _paints = [];
-    private readonly Dictionary<string, PdfColourSpace> _spaces = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, DocumentPattern?> _patterns = new(StringComparer.Ordinal);
+    // A name is its resources' own: a form XObject may call another space or pattern by a name its page uses too. A
+    // pattern also lies in the space of the content that uses it: a form drawn twice has it in two places.
+    private readonly Dictionary<(PdfDictionary? Resources, string Name), PdfColourSpace> _spaces = [];
+    private readonly Dictionary<(PdfDictionary? Resources, string Name, DocumentColour? Under, PdfMatrix Base), DocumentPattern?> _patterns = [];
     private bool _vector;
     private int _clipRule;              // 0: none pending; 1: W; 2: W*
     private int _textClipFirst = -1, _textClipCount;
@@ -384,11 +386,11 @@ internal sealed partial class PdfContentReader
         SetColour(stroke, space, PdfColours.Initial(space));
     }
 
-    // A colour space by name, read once a page: /Pattern (or [/Pattern base]) is kept as an unknown space named Pattern,
-    // its base (the colour of an uncoloured tiling) its Base.
+    // A colour space by name, read once a page for each resources: /Pattern (or [/Pattern base]) is kept as an unknown
+    // space named Pattern, its base (the colour of an uncoloured tiling) its Base.
     private PdfColourSpace Space(byte[] name, PdfDictionary? resources)
     {
-        string key = Key(name);
+        var key = (resources, Key(name));
         if (_spaces.TryGetValue(key, out var known))
         {
             return known;
@@ -589,7 +591,7 @@ internal sealed partial class PdfContentReader
     // A pattern by name: a tiling's cell read once (an uncoloured one's for each colour it is painted in), or a shading.
     private DocumentPattern? Pattern(byte[] name, DocumentColour? under, PdfDictionary? resources, int depth)
     {
-        string key = under is { } u ? $"{Key(name)}\u0001{u}" : Key(name);
+        var key = (resources, Key(name), under, _state.BaseCtm);
         if (_patterns.TryGetValue(key, out var known))
         {
             return known;

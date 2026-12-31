@@ -65,7 +65,8 @@ public sealed record DocumentShapeStyle
             return DocumentColour.Grey(Mix(Paper[0], Ink[0], t));
         }
 
-        return DocumentColour.Rgb(Mix(Paper.Red, Ink.Red, t), Mix(Paper.Green, Ink.Green, t), Mix(Paper.Blue, Ink.Blue, t));
+        var (paper, ink) = (Paper.Light, Ink.Light);
+        return DocumentColour.Rgb(Mix(paper.Red, ink.Red, t), Mix(paper.Green, ink.Green, t), Mix(paper.Blue, ink.Blue, t));
     }
 
     private static float Mix(float paper, float ink, float t) => Math.Clamp(paper + (ink - paper) * t, 0f, 1f);
