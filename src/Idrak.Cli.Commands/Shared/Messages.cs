@@ -151,8 +151,9 @@ internal static partial class Messages
                 config = inline ? value : i + 1 < args.Count ? args[i + 1] : null;
             }
 
-            // JSON, CSV and Markdown output are data: never translated.
-            data |= name is "--json" or "-j" || name == "--format" && (inline ? value : i + 1 < args.Count ? args[i + 1] : "") is not ("text" or "");
+            // JSON, CSV and Markdown output are data: never translated. (A command's own formats, such as the pages' of data
+            // synth, are no output of its messages.)
+            data |= name is "--json" or "-j" || (name == "--format" && (inline ? value : i + 1 < args.Count ? args[i + 1] : "") is "json" or "csv" or "md" or "markdown");
             rest.Add(arg);
         }
 
