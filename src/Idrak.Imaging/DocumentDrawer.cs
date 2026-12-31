@@ -36,7 +36,7 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
         ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(options);
         var (width, height) = DocumentPageDrawers.PixelSize(page, options);
-        var context = new DrawContext(options);
+        var context = new DrawContext(options, page.DocumentFonts);
         var map = new Affine(options.PixelsPerPoint, 0, 0, options.PixelsPerPoint, 0, 0);
         var scene = DocumentScene.Build(page, map, width, height, context, options.Parts, options.Hidden);
 
@@ -238,8 +238,11 @@ internal readonly record struct Affine(double A, double B, double C, double D, d
     }
 }
 
-/// <summary>What one drawing uses: the options, the rasterizer, the pen and its settings, the folder's fonts, and the issues met (counted, from any band).</summary>
-internal sealed class DrawContext(DocumentDrawOptions options)
+/// <summary>
+/// What one drawing uses: the options, the rasterizer, the pen and its settings, the places other fonts are looked for in
+/// (the page's document's among them: `documentFonts`), and the issues met (counted, from any band).
+/// </summary>
+internal sealed class DrawContext(DocumentDrawOptions options, Func<IReadOnlyList<DocumentFont>>? documentFonts = null)
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<(string Kind, string Detail), int> _issues = [];
@@ -279,7 +282,7 @@ internal sealed class DrawContext(DocumentDrawOptions options)
         }
     }
 
-    private readonly Dictionary<(DocumentFont Font, string Text), DocumentStandIn?> _standIns = [];
+    private readonly Dictionary<(DocumentFont Font, string Text), FoundFace?> _standIns = [];
     private readonly Dictionary<string, DocumentFont> _named = new(StringComparer.Ordinal);
     private readonly Dictionary<DocumentFont, Dictionary<int, float>> _widths = [];
     private readonly Dictionary<(DocumentFont Font, IFontFace Face), bool> _agree = [];
@@ -299,10 +302,75 @@ internal sealed class DrawContext(DocumentDrawOptions options)
         }
     }
 
-    /// <summary>The face that stands in for <paramref name="font"/> with the characters of <paramref name="text"/> ("": the font itself, when it is there), asked once a drawing; null when none does.</summary>
-    public DocumentStandIn? StandIn(DocumentFont font, string text)
+    // A place fonts are looked for in, as an issue names it.
+    private sealed class FontPlace(IDocumentFontSource source, string name)
     {
-        if (_folders.Count == 0)
+        public IDocumentFontSource Source => source;
+
+        public string Name => name;
+
+        public bool Asked { get; set; }
+
+        public bool Failed { get; set; }
+    }
+
+    /// <summary>A face found to stand in, and which of the places asked (in the options' order) gave it.</summary>
+    internal sealed record FoundFace(DocumentStandIn StandIn, int Place);
+
+    private FontPlace[]? _places;
+
+    // The places the options name, in their order, those with somewhere to look: found when a font without a face is first met.
+    private FontPlace[] Places()
+    {
+        lock (_gate)
+        {
+            if (_places is { } known)
+            {
+                return known;
+            }
+
+            var places = new List<FontPlace>();
+            foreach (string name in DocumentFontSources.Listed(Options.FontSources))
+            {
+                if (DocumentFontSources.Find(name) is not { } source)
+                {
+                    Issue(DocumentIssue.NotSupported, $"\"{name}\", a place fonts are to be looked for in, is not registered and is passed over (DocumentDrawOptions.FontSources, {DocumentDrawOptions.FontSourcesVariable}; registered: {string.Join(", ", DocumentFontSources.Names)})");
+                }
+                else if (source.Place(Options) is { } place)
+                {
+                    places.Add(new FontPlace(source, place));
+                }
+            }
+
+            return _places = [.. places];
+        }
+    }
+
+    /// <summary>The places looked in, as an issue names them; "" when there is none.</summary>
+    public string PlacesLookedIn => string.Join(", ", Places().Select(p => p.Name));
+
+    /// <summary>The place <paramref name="face"/> was found in to stand in for a font, as an issue names it.</summary>
+    public string PlaceOf(IFontFace face)
+    {
+        lock (_gate)
+        {
+            return _placeOf.TryGetValue(face, out int place) ? Places()[place].Name : "";
+        }
+    }
+
+    private readonly Dictionary<IFontFace, int> _placeOf = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// The face that stands in for <paramref name="font"/> with the characters of <paramref name="text"/>, or some of them
+    /// ("": the font itself, when it is there): the first place's that has any, asked once a drawing; null when none does.
+    /// </summary>
+    public DocumentStandIn? StandIn(DocumentFont font, string text) => Found(font, text)?.StandIn;
+
+    /// <summary><see cref="StandIn"/>, with the place it is from.</summary>
+    public FoundFace? Found(DocumentFont font, string text)
+    {
+        var places = Places();
+        if (places.Length == 0)
         {
             return null;
         }
@@ -316,18 +384,46 @@ internal sealed class DrawContext(DocumentDrawOptions options)
             }
         }
 
-        _matcher ??= DocumentFontMatchers.Get(Options.FontMatcher);
-        var found = _matcher.Match(new DocumentStandInRequest(font, text, _folders));
+        var request = new DocumentFontRequest(font, text, Options) { DocumentFonts = documentFonts };
+        FoundFace? found = null;
+        for (int i = 0; i < places.Length && found is null; i++)
+        {
+            found = Ask(places[i], request) is { } standIn ? new FoundFace(standIn, i) : null;
+        }
+
         lock (_gate)
         {
             _standIns[key] = found;
+            if (found is not null)
+            {
+                _placeOf.TryAdd(found.StandIn.Face, found.Place);
+            }
         }
 
         return found;
     }
 
-    private readonly IReadOnlyList<string> _folders = options.FontFolders;
-    private IDocumentFontMatcher? _matcher;
+    // A place asked for a face. One that cannot be looked in (a damaged document, one closed since its page was read) is
+    // counted once and passed over from then on: the page is drawn with what the others give.
+    private DocumentStandIn? Ask(FontPlace place, DocumentFontRequest request)
+    {
+        if (place.Failed)
+        {
+            return null;
+        }
+
+        place.Asked = true;
+        try
+        {
+            return place.Source.Find(request);
+        }
+        catch (Exception e) when (e is InvalidDataException or ObjectDisposedException)
+        {
+            place.Failed = true;
+            Issue(DocumentIssue.NotSupported, $"no font is looked for in {place.Name}: {e.Message}");
+            return null;
+        }
+    }
 
     /// <summary>The width the document gives glyph <paramref name="glyph"/> of a font, in ems, or null.</summary>
     public float? Width(DocumentFont font, int glyph)
@@ -395,19 +491,27 @@ internal sealed class DrawContext(DocumentDrawOptions options)
     }
 
     /// <summary>What a page's issues say to do about a font that is not there: how to give a folder of fonts, or let the machine's be used.</summary>
-    public string FontsAdvice => _folders.Count > 0
-        ? $"give another folder of fonts with DocumentDrawOptions.Fonts ({DocumentDrawOptions.FontsVariable}){(Options.MachineFonts ? "" : $", or let this machine's be used with MachineFonts ({DocumentDrawOptions.MachineFontsVariable}=on)")}"
-        : $"give a folder of fonts with DocumentDrawOptions.Fonts ({DocumentDrawOptions.FontsVariable}), or let this machine's be used with MachineFonts ({DocumentDrawOptions.MachineFontsVariable}=on)";
+    public string FontsAdvice
+    {
+        get
+        {
+            string folder = $"give {(Options.Fonts is { Length: > 0 } ? "another" : "a")} folder of fonts with DocumentDrawOptions.Fonts ({DocumentDrawOptions.FontsVariable})";
+            string machine = Options.MachineFonts ? "" : $", or let this machine's be used with MachineFonts ({DocumentDrawOptions.MachineFontsVariable}=on)";
+            var listed = DocumentFontSources.Listed(Options.FontSources);
+            bool both = listed.Contains(DocumentFontSources.Folders, StringComparer.OrdinalIgnoreCase) && listed.Contains(DocumentFontSources.Machine, StringComparer.OrdinalIgnoreCase);
+            return folder + machine + (both ? "" : $"; only the places FontSources names are looked in ({DocumentDrawOptions.FontSourcesVariable}: {(listed.Count == 0 ? "none" : string.Join(", ", listed))})");
+        }
+    }
 
-    /// <summary>Counts the font files of the options' folders that cannot be read, once a drawing that needed a stand-in.</summary>
+    /// <summary>Counts the font files that cannot be read in the places looked in, once a drawing that needed a stand-in.</summary>
     public void ReportUnread()
     {
-        if (_matcher is null || Interlocked.Exchange(ref _reported, 1) != 0)
+        if (_places is null || Interlocked.Exchange(ref _reported, 1) != 0)
         {
             return;
         }
 
-        foreach (string problem in _matcher.Unread(_folders))
+        foreach (string problem in _places.Where(p => p is { Asked: true, Failed: false }).SelectMany(p => p.Source.Unread(Options)).Distinct(StringComparer.Ordinal))
         {
             Issue(DocumentIssue.NotSupported, $"a font file is passed over: {problem}");
         }

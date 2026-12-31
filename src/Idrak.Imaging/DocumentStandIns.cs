@@ -27,9 +27,10 @@ internal sealed record StandInRun(IFontFace? Primary, IReadOnlyList<StandInGlyph
 }
 
 /// <summary>
-/// Draws a page's runs that have no face of their own with others' (<see cref="DocumentDrawOptions.FontMatcher"/>). The
-/// very font the document names, when it is found and its widths are the ones the document gives, draws the document's
-/// glyph ids as they are, and a font of signs its codes; any other face draws each glyph's characters, each character its
+/// Draws a page's runs that have no face of their own with others', looked for in the places
+/// <see cref="DocumentDrawOptions.FontSources"/> names, each for the characters those before it do not have. The very font
+/// the document names, when it is found and its widths are the ones the document gives, draws the document's glyph ids as
+/// they are, and a font of signs its codes; any other face draws each glyph's characters, each character its
 /// face lacks from the next one that has it. Letters written right to left are shaped as they join across the glyphs and
 /// runs they were stored in (many writers store a run a letter), each then placed where the document's glyph stands. A
 /// glyph is fitted to the width the document gives it: stretched within the options' bounds and centred in what is left,
@@ -109,13 +110,26 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
             }
         }
 
-        return new StandInRun(primary, placed, lost, unknown);
+        return new StandInRun(Main(primary, placed), placed, lost, unknown);
     }
 
-    // How a run is drawn: by the document's numbers when the font itself is there and is the document's, else by characters.
+    // The face most of the glyphs are of (the characters of one run may come from several places).
+    private static IFontFace Main(IFontFace primary, List<StandInGlyph> placed)
+    {
+        int own = 0;
+        foreach (var g in placed)
+        {
+            own += ReferenceEquals(g.Face, primary) ? 1 : 0;
+        }
+
+        return 2 * own >= placed.Count ? primary : placed.GroupBy(g => g.Face, ReferenceEqualityComparer.Instance).MaxBy(g => g.Count())!.First().Face;
+    }
+
+    // How a run is drawn: by the document's numbers when the font itself is there and is the document's, unless a place asked
+    // before the one it is in has all the run's characters; else by characters.
     private (Way Way, IFontFace? Own) WayOf(DocumentTextRun run, DocumentFont font, string[] texts)
     {
-        if (context.StandIn(font, "") is { SameFont: true } same)
+        if (context.Found(font, "") is { StandIn: { SameFont: true } same } itself && !(itself.Place > 0 && !font.Symbolic && Before(font, texts, itself.Place)))
         {
             if (font.Numbers == DocumentGlyphNumbers.Glyphs && context.Agrees(font, same.Face))
             {
@@ -134,6 +148,28 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
         }
 
         return (Way.Characters, null);
+    }
+
+    // Whether a place before the `place`th has a face with every character of a run (each of its glyphs has one).
+    private bool Before(DocumentFont font, string[] texts, int place)
+    {
+        if (Array.Exists(texts, t => t.Length == 0) || context.Found(font, string.Concat(texts)) is not { } first || first.Place >= place)
+        {
+            return false;
+        }
+
+        foreach (string text in texts)
+        {
+            foreach (var rune in text.EnumerateRunes())
+            {
+                if (Seen(rune) && first.StandIn.Face.Glyph(rune.Value) <= 0)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     // Whether a face of signs draws the run's codes: it has a sign for each, and the document's characters are not its own.
@@ -268,11 +304,11 @@ internal sealed class DocumentStandIns(DocumentPage page, DrawContext context)
     }
 
     // How far a glyph `own` ems wide is stretched to be `width` ems wide, within the options' bounds, and how far it is
-    // moved to stand in the middle of what is left. A sign (`ink`: how wide what it draws is) keeps its shape, narrowed only
+    // moved to stand in the middle of what is left (neither, when they are the same width to the thousandths it is written in). A sign (`ink`: how wide what it draws is) keeps its shape, narrowed only
     // when its ink is wider than its place.
     private (float Stretch, float Left) Fit(float own, float width, float? ink)
     {
-        if (!(own > 0f) || !(width > 0f))
+        if (!(own > 0f) || !(width > 0f) || MathF.Abs(own - width) <= EmbeddedFace.Tolerance)
         {
             return (1f, 0f);
         }

@@ -22,6 +22,7 @@ internal sealed partial class PdfDocument : IDocument
     private IReadOnlyList<DocumentAttachment>? _attachments;
     private IReadOnlyList<DocumentSignature>? _signatures;
     private IReadOnlyList<DocumentFont>? _fontList;
+    private Func<IReadOnlyList<DocumentFont>>? _readFonts;                     // ReadFonts for a page's drawing (one for every page)
     private PdfForm? _form;
     private object? _template;                                                 // the form's template, or NoTemplate, once read
     private int _xfa = -1;
@@ -383,6 +384,7 @@ internal sealed partial class PdfDocument : IDocument
         {
             Rotation = rotation, Runs = content.Runs, Lines = content.Lines, Text = content.Text, Images = content.Images, Paths = content.Paths, Clips = content.Clips,
             Shadings = content.Shadings, Groups = content.Groups, SoftMasks = content.SoftMasks, Annotations = annotations, Issues = issues.ToList(),
+            DocumentFonts = _readFonts ??= () => ReadFonts(),
         };
     }
 

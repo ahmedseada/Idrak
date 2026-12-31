@@ -18,8 +18,9 @@ public enum DocumentDrawColour : byte
 /// <summary>
 /// How a page is drawn to pixels: the resolution, the colour, the parts drawn and the pieces the drawer draws with (all by
 /// name, so each can be replaced). <see cref="DpiVariable"/> sets the resolution, <see cref="FontsVariable"/> the folder of
-/// fonts for text whose font a document does not embed, <see cref="MachineFontsVariable"/> whether the machine's are used too
-/// and <see cref="AnnotationsVariable"/> how annotations are drawn. The drawer's numbers are settings too (its bands, a shading's
+/// fonts for text whose font a document does not embed, <see cref="MachineFontsVariable"/> whether the machine's are used too,
+/// <see cref="FontSourcesVariable"/> where such a font is looked for and in what order, and <see cref="AnnotationsVariable"/>
+/// how annotations are drawn. The drawer's numbers are settings too (its bands, a shading's
 /// steps, the largest tile, how a face found for a font is fitted, how closely curves are flattened), each with its default.
 /// </summary>
 public sealed partial record DocumentDrawOptions
@@ -32,6 +33,9 @@ public sealed partial record DocumentDrawOptions
 
     /// <summary>The variable that lets this machine's installed fonts stand in for those a document does not embed (<see cref="MachineFonts"/>; "on", off unless set): "IDRAK_DOCUMENT_MACHINE_FONTS".</summary>
     public const string MachineFontsVariable = "IDRAK_DOCUMENT_MACHINE_FONTS";
+
+    /// <summary>The variable that names the places another font is looked for in for text whose font is not there, in order (<see cref="FontSources"/>; "document, folders, machine" unless set, "none": nowhere): "IDRAK_DOCUMENT_FONT_SOURCES".</summary>
+    public const string FontSourcesVariable = "IDRAK_DOCUMENT_FONT_SOURCES";
 
     /// <summary>The variable that leaves annotations out ("off") or draws them as on screen ("screen", the default) or as printed ("print"): "IDRAK_DOCUMENT_ANNOTATIONS".</summary>
     public const string AnnotationsVariable = "IDRAK_DOCUMENT_ANNOTATIONS";
@@ -62,7 +66,8 @@ public sealed partial record DocumentDrawOptions
     /// <summary>
     /// A folder of fonts for runs whose font the document does not embed, or whose embedded program cannot be read:
     /// <see cref="FontMatcher"/> finds the face most like each (<see cref="FontsVariable"/>; null, and
-    /// <see cref="MachineFonts"/> off: such runs are left out and counted in the drawing's issues).
+    /// <see cref="MachineFonts"/> off: such runs are left out and counted in the drawing's issues, but for what the
+    /// document's own other fonts give: <see cref="FontSources"/>).
     /// </summary>
     public string? Fonts { get; init; } = DocumentSettings.Text(FontsVariable);
 
@@ -75,6 +80,14 @@ public sealed partial record DocumentDrawOptions
 
     /// <summary>What finds the face that stands in for a font: a <see cref="DocumentFontMatchers"/> name (<see cref="DocumentFontMatchers.Likeness"/>).</summary>
     public string FontMatcher { get; init; } = DocumentFontMatchers.Likeness;
+
+    /// <summary>
+    /// Where a face is looked for when text has a font with no face of its own: <see cref="DocumentFontSources"/> names
+    /// separated by commas, in order ("document, folders, machine" unless <see cref="FontSourcesVariable"/> sets it; "none"
+    /// or "": nowhere). Each is asked only for the characters those before it could not give, so a name left out turns that
+    /// step off; one that is not registered is passed over and counted once in the drawing's issues.
+    /// </summary>
+    public string FontSources { get; init; } = DocumentSettings.Text(FontSourcesVariable) ?? DocumentFontSources.Order;
 
     /// <summary>
     /// The parts drawn: any of text, images, paths and annotations (all four: a page as a viewer shows it, its stamps, notes

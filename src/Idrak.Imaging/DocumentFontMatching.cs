@@ -489,8 +489,8 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
 
     private readonly record struct Ranked(FontEntry Entry, Tier Tier, int Score);
 
-    // Each font's ranking of the folders it was last asked with (a document's fonts live as long as the document).
-    private static readonly ConditionalWeakTable<DocumentFont, Tuple<string, Ranked[]>> Rankings = [];
+    // Each font's ranking of the folders it was asked with, a list of folders each (a document's fonts live as long as the document).
+    private static readonly ConditionalWeakTable<DocumentFont, ConcurrentDictionary<string, Ranked[]>> Rankings = [];
 
     public string Name => DocumentFontMatchers.Likeness;
 
@@ -559,9 +559,10 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
     private static Ranked[] Ranking(DocumentFont font, IReadOnlyList<string> folders)
     {
         string key = string.Join('\n', folders);
-        if (Rankings.TryGetValue(font, out var known) && known.Item1 == key)
+        var rankings = Rankings.GetValue(font, static _ => new ConcurrentDictionary<string, Ranked[]>(StringComparer.Ordinal));
+        if (rankings.TryGetValue(key, out var known))
         {
-            return known.Item2;
+            return known;
         }
 
         var name = FontNameParts.Of(font.Name);
@@ -602,9 +603,7 @@ internal sealed class LikenessFontMatcher : IDocumentFontMatcher
         }
 
         // A stable order: tier, score, then folder and path order.
-        Ranked[] sorted = [.. ranked.OrderBy(r => r.Tier).ThenBy(r => r.Score)];
-        Rankings.AddOrUpdate(font, Tuple.Create(key, sorted));
-        return sorted;
+        return rankings.GetOrAdd(key, (Ranked[])[.. ranked.OrderBy(r => r.Tier).ThenBy(r => r.Score)]);
     }
 
     // Whether the font is of fixed pitch, and whether it has serifs: as the document says, else as its family or its name tells.

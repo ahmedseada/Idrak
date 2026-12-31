@@ -756,7 +756,7 @@ internal sealed class DocumentScene
             string where = $"page {page.Index + 1}: ";
             foreach (var (font, had) in _substituted)
             {
-                string name = font.Name is { Length: > 0 } named ? named : "(no name)", folders = string.Join(", ", context.Options.FontFolders);
+                string name = font.Name is { Length: > 0 } named ? named : "(no name)", places = context.PlacesLookedIn;
                 string characters = string.Join(", ", had.First.Select(c => $"U+{c:X4}")) + (had.First.Count == MostNamed ? ", ..." : "");
                 string why = !font.Embedded ? $"the font {name} is not embedded" : $"the font {name} is embedded, but its program cannot be read ({font.Problem ?? "no reason is given"})";
                 if (had.Runs > 0)
@@ -766,14 +766,14 @@ internal sealed class DocumentScene
 
                 if (had.Missing > 0)
                 {
-                    string cause = font.Symbolic ? "its signs are its own, so no other font can stand in" : folders.Length == 0 ? "no folder of fonts is given to find another in"
-                        : had.First.Count == 0 ? "the document gives no characters for its glyphs, so no other font can stand in" : $"no font in {folders} has its characters ({characters})";
+                    string cause = font.Symbolic ? "its signs are its own, so no other font can stand in" : places.Length == 0 ? "there is nowhere given to look for another"
+                        : had.First.Count == 0 ? "the document gives no characters for its glyphs, so no other font can stand in" : $"no font in the places looked in ({places}) has its characters ({characters})";
                     context.Issue(DocumentIssue.MissingFont, $"{where}{why}, and {cause}: its runs are left out ({context.FontsAdvice})", had.Missing);
                 }
 
                 if (had.Lost > 0)
                 {
-                    context.Issue(DocumentIssue.MissingFont, $"{where}{why}, and no font in {folders} has these of its characters: {characters}: they are left out ({context.FontsAdvice})", had.Lost);
+                    context.Issue(DocumentIssue.MissingFont, $"{where}{why}, and no font in the places looked in ({places}) has these of its characters: {characters}: they are left out ({context.FontsAdvice})", had.Lost);
                 }
 
                 if (had.Unknown > 0)
@@ -1473,9 +1473,8 @@ internal sealed class DocumentScene
                 if (!ReferenceEquals(g.Face, last))
                 {
                     last = g.Face;
-                    var own = FontNameParts.Of(last.Family + " " + last.Style);
-                    slanted = italic && !own.Italic ? m with { C = m.C + _slant * m.A, D = m.D + _slant * m.B } : m;
-                    if (had is not null && $"{last.Family} {last.Style}" is var shown && !had.Faces.Contains(shown))
+                    slanted = italic && last is not EmbeddedFace && !FontNameParts.Of(last.Family + " " + last.Style).Italic ? m with { C = m.C + _slant * m.A, D = m.D + _slant * m.B } : m;
+                    if (had is not null && $"{last.Family} {last.Style} (from {context.PlaceOf(last)})" is var shown && !had.Faces.Contains(shown))
                     {
                         had.Faces.Add(shown);
                     }
@@ -1484,7 +1483,7 @@ internal sealed class DocumentScene
                 AddGlyph(outline, g.Face, g.Glyph, g.X, g.Y, slanted with { A = slanted.A * g.Stretch, B = slanted.B * g.Stretch }, g.Face.Metrics.UnitsPerEm > 0 ? g.Face.Metrics.UnitsPerEm : 1000);
             }
 
-            embolden = bold && !FontNameParts.Of(primary.Family + " " + primary.Style).Bold;
+            embolden = bold && primary is not EmbeddedFace && !FontNameParts.Of(primary.Family + " " + primary.Style).Bold;   // the document's own is as it is
             if (had is not null)
             {
                 had.Runs += standIn.Glyphs.Count > 0 ? 1 : 0;

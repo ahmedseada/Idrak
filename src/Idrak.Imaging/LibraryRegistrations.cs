@@ -48,6 +48,12 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(OutlineRasterizers)] = () => OutlineRasterizers.Register(new CoverageRasterizer()),
         [typeof(DocumentPageDrawers)] = () => DocumentPageDrawers.Register(new CoverageDocumentDrawer()),   // "coverage": any document's pages to pixels
         [typeof(DocumentFontMatchers)] = () => DocumentFontMatchers.Register(new LikenessFontMatcher()),   // "likeness": a stand-in for a font a document does not give
+        [typeof(DocumentFontSources)] = () =>                                    // where such a stand-in is looked for: the document's own other fonts, the folder given, the machine's
+        {
+            DocumentFontSources.Register(new DocumentOwnFontSource());
+            DocumentFontSources.Register(new MatchedFontSource(machine: false));
+            DocumentFontSources.Register(new MatchedFontSource(machine: true));
+        },
         [typeof(DocumentTextSetters)] = () => DocumentTextSetters.Register(new ShapedTextSetter()),        // "shaped": a form field's text set in any script
         [typeof(OutlineTracers)] = () => OutlineTracers.Register(new ContourTracer()),     // contour
         [typeof(FontMakers)] = () => FontMakers.Register(new TracedFontMaker()),           // traced

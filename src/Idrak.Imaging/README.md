@@ -154,15 +154,26 @@ flags honoured). A page with parts that blend is a group of its own laid over th
 screened part over nothing keeps its colour. A page is drawn band by band, the bands spread over the cores, so a large page at a high resolution
 holds one band of working memory a core.
 
-A font the document does not embed, or whose program cannot be read, is stood in for by what a font matcher
-(`DocumentFontMatchers`, "likeness" built in, `DocumentDrawOptions.FontMatcher`) finds in `DocumentDrawOptions.Fonts`
-(`IDRAK_DOCUMENT_FONTS`) and, when asked, among the machine's own (`MachineFonts`): the font of its name, else of its
-family, else one made to its widths, else the one most like it (fixed pitch, serifs, weight, slant) that has its
-characters; a character that face lacks comes from the next one that has it. The very font the document names draws its
-glyph ids as they are; any other draws its characters, letters that join shaped across the glyphs and runs they were
+A font the document does not embed, or whose program cannot be read, is stood in for from the places
+`DocumentDrawOptions.FontSources` names (`DocumentFontSources`; `IDRAK_DOCUMENT_FONT_SOURCES`), each asked in turn for
+the characters those before it could not give; an app registers its own place, and a name left out turns that one off:
+
+1. "document": the same font embedded elsewhere in the document (another page's, another subset of it), else one of its
+   family and style. Only characters whose shape is certain are taken: as wide as the document says they are, and named
+   by the program's own character map (or, where it has none, by a document whose widths agree throughout); never a
+   letter that joins, whose shape its place decides. The document's other fonts are looked at only when a font is
+   missing, once a document.
+2. "folders": the folder given, `DocumentDrawOptions.Fonts` (`IDRAK_DOCUMENT_FONTS`), through a font matcher
+   (`DocumentFontMatchers`, "likeness" built in, `DocumentDrawOptions.FontMatcher`): the font of its name, else of its
+   family, else one made to its widths, else the one most like it (fixed pitch, serifs, weight, slant) that has its
+   characters; a character that face lacks comes from the next one that has it.
+3. "machine": the machine's own fonts through the same matcher, only when asked (`MachineFonts`).
+
+The very font the document names draws its glyph ids as they are; any other draws its characters, letters that join shaped across the glyphs and runs they were
 stored in, each glyph fitted to the document's width (a dot or a dash never widened), slanted and emboldened as the name
-asks. Each stand-in is counted as `substituted-font`, and what nothing can draw is left out and counted as
-`missing-font`. The drawer's settings are `DocumentDrawOptions`, each refused out of its range naming itself:
+asks. Each stand-in is counted as `substituted-font`, with the place each face is from, and what nothing can draw is left
+out and counted as `missing-font`. An embedded font that can be read is drawn as the file has it, its sign for a missing
+glyph included. The drawer's settings are `DocumentDrawOptions`, each refused out of its range naming itself:
 
 | Setting | Variable | Default | What it sets |
 |---|---|---|---|
@@ -171,7 +182,8 @@ asks. Each stand-in is counted as `substituted-font`, and what nothing can draw 
 | `Parts`, `Printed` | `IDRAK_DOCUMENT_ANNOTATIONS` (screen, print, off) | text, images, paths and annotations; false | What is drawn, and whether annotations are drawn as printed |
 | `Fonts` | `IDRAK_DOCUMENT_FONTS` | none | A folder of fonts for text whose font is not embedded or cannot be read |
 | `MachineFonts` | `IDRAK_DOCUMENT_MACHINE_FONTS` | off | Whether this machine's fonts stand in too, after `Fonts` (off: a page is drawn the same everywhere) |
-| `FontMatcher` | | "likeness" | What finds the stand-in, by name |
+| `FontSources` | `IDRAK_DOCUMENT_FONT_SOURCES` | "document, folders, machine" | Where a face for such text is looked for, in order; a name left out turns that place off ("none": all) |
+| `FontMatcher` | | "likeness" | What finds the stand-in in a folder, by name |
 | `BandPixels` | `IDRAK_DOCUMENT_BAND_PIXELS` | 131,072 | About how many pixels a band holds (1 to 67,108,864); `MinBandRows` 8 and `MaxBandRows` 1,024 bound its rows |
 | `ShadingSteps` | `IDRAK_DOCUMENT_SHADING_STEPS` | 1,024 | The table axial and radial shadings are drawn through (2 to 1,048,576) |
 | `MaxTilePixels` | `IDRAK_DOCUMENT_MAX_TILE_PIXELS` | 1,048,576 | The largest tile a tiling pattern is drawn into (1 to 67,108,864) |

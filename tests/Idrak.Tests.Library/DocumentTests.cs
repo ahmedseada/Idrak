@@ -45,6 +45,7 @@ internal abstract partial class Tests
             (nameof(DocumentWriters), () => DocumentWriters.Get(unknown), DocumentWriters.Names, "DocumentWriters.Register"),
             (nameof(DocumentTextLayouts), () => DocumentTextLayouts.Get(unknown), DocumentTextLayouts.Names, "DocumentTextLayouts.Register"),
             (nameof(DocumentPageDrawers), () => DocumentPageDrawers.Get(unknown), DocumentPageDrawers.Names, "DocumentPageDrawers.Register"),
+            (nameof(DocumentFontSources), () => DocumentFontSources.Get(unknown), DocumentFontSources.Names, "DocumentFontSources.Register"),
             (nameof(FontWriters), () => FontWriters.Get(unknown), FontWriters.Names, "FontWriters.Register"),
         ];
         foreach (var (registry, get, names, remedy) in registries)
@@ -91,12 +92,12 @@ internal abstract partial class Tests
         [
             DocumentOptions.LayoutVariable, DocumentOptions.ReadingOrderVariable, DocumentOptions.ColourProfileVariable, DocumentOptions.MaxStreamBytesVariable, DocumentOptions.CacheBytesVariable,
             DocumentWriteOptions.ImageEncodingVariable, DocumentWriteOptions.JpegQualityVariable, DocumentWriteOptions.EmbedFontsVariable, DocumentWriteOptions.SaveModeVariable,
-            DocumentDrawOptions.DpiVariable, DocumentDrawOptions.FontsVariable, SignatureCheckOptions.OnlineVariable, FontWriteOptions.CurveToleranceVariable,
+            DocumentDrawOptions.DpiVariable, DocumentDrawOptions.FontsVariable, DocumentDrawOptions.FontSourcesVariable, SignatureCheckOptions.OnlineVariable, FontWriteOptions.CurveToleranceVariable,
             SignatureCheckOptions.MinimumRsaKeyBitsVariable, SignatureCheckOptions.MaxChainLengthVariable, SignatureCheckOptions.InitialPoliciesVariable,
             SignatureCheckOptions.RequireExplicitPolicyVariable, SignatureCheckOptions.InhibitPolicyMappingVariable, SignatureCheckOptions.InhibitAnyPolicyVariable,
             SignatureCheckOptions.FreshnessGraceVariable, SignatureCheckOptions.MaxNameConstraintChecksVariable,
         ];
-        Check(variables.All(v => v.StartsWith("IDRAK_DOCUMENT_", StringComparison.Ordinal) || v == "IDRAK_FONT_CURVE_TOLERANCE") && variables.Distinct().Count() == 21, "the twenty-one variables");
+        Check(variables.All(v => v.StartsWith("IDRAK_DOCUMENT_", StringComparison.Ordinal) || v == "IDRAK_FONT_CURVE_TOLERANCE") && variables.Distinct().Count() == 22, "the twenty-two variables");
 
         // Unset: the defaults, the size limits measured from the free memory.
         WithEnvironment(variables.ToDictionary(v => v, _ => (string?)null), () =>
@@ -115,7 +116,7 @@ internal abstract partial class Tests
             var draw = new DocumentDrawOptions();
             Check(MathF.Abs(draw.Dpi - 150f) < 1e-3f && MathF.Abs(draw.PixelsPerPoint - 150f / 72f) < 1e-6f && draw.Fonts is null && draw.Colour == DocumentDrawColour.Rgb
                   && draw.Parts == (DocumentParts.Text | DocumentParts.Images | DocumentParts.Paths | DocumentParts.Annotations) && !draw.Printed && !draw.MachineFonts
-                  && draw.FontMatcher == DocumentFontMatchers.Likeness && draw.FontFolders.Count == 0 && !draw.Hidden && draw.Drawer == DocumentPageDrawers.Coverage, $"the drawing defaults: {draw}");
+                  && draw.FontMatcher == DocumentFontMatchers.Likeness && draw.FontFolders.Count == 0 && draw.FontSources == "document, folders, machine" && !draw.Hidden && draw.Drawer == DocumentPageDrawers.Coverage, $"the drawing defaults: {draw}");
             Check(!new SignatureCheckOptions().Online && new FontWriteOptions().CurveTolerance == 1f && new FontWriteOptions().KeepLayout, "a check is offline, curves within one unit");
             Check(new SignatureCheckOptions().MinimumRsaKeyBits == 2048 && new SignatureCheckOptions().MaxChainLength == 12, "a check takes RSA keys of 2048 bits or more, paths of 12 certificates or fewer");
             var trust = new SignatureCheckOptions();
@@ -130,7 +131,7 @@ internal abstract partial class Tests
             [DocumentOptions.LayoutVariable] = "content", [DocumentOptions.ReadingOrderVariable] = "runs", [DocumentOptions.ColourProfileVariable] = "none", [DocumentOptions.MaxStreamBytesVariable] = "256m",
             [DocumentOptions.CacheBytesVariable] = "1GiB", [DocumentWriteOptions.ImageEncodingVariable] = "Jpeg", [DocumentWriteOptions.JpegQualityVariable] = "75",
             [DocumentWriteOptions.EmbedFontsVariable] = "whole", [DocumentWriteOptions.SaveModeVariable] = "rewrite", [DocumentDrawOptions.DpiVariable] = "300",
-            [DocumentDrawOptions.FontsVariable] = fonts, [SignatureCheckOptions.OnlineVariable] = "on", [FontWriteOptions.CurveToleranceVariable] = "0.25",
+            [DocumentDrawOptions.FontsVariable] = fonts, [DocumentDrawOptions.FontSourcesVariable] = "folders", [SignatureCheckOptions.OnlineVariable] = "on", [FontWriteOptions.CurveToleranceVariable] = "0.25",
             [SignatureCheckOptions.MinimumRsaKeyBitsVariable] = "1024", [SignatureCheckOptions.MaxChainLengthVariable] = "20",
             [SignatureCheckOptions.InitialPoliciesVariable] = "2.999.1.2, 2.999.1.3", [SignatureCheckOptions.RequireExplicitPolicyVariable] = "on",
             [SignatureCheckOptions.InhibitPolicyMappingVariable] = "yes", [SignatureCheckOptions.InhibitAnyPolicyVariable] = "1",
@@ -143,7 +144,7 @@ internal abstract partial class Tests
             Check(write.ImageEncoding == DocumentImageEncoding.Jpeg && write.JpegQuality == 75 && write.EmbedFonts == DocumentFontEmbedding.Whole && write.SaveMode == DocumentSaveMode.Rewrite,
                 $"read: {write}");
             var draw = new DocumentDrawOptions();
-            Check(MathF.Abs(draw.Dpi - 300f) < 1e-3f && draw.Fonts == fonts && new SignatureCheckOptions().Online && new FontWriteOptions().CurveTolerance == 0.25f, $"read: {draw}");
+            Check(MathF.Abs(draw.Dpi - 300f) < 1e-3f && draw.Fonts == fonts && draw.FontSources == "folders" && new SignatureCheckOptions().Online && new FontWriteOptions().CurveTolerance == 0.25f, $"read: {draw}");
             var signatures = new SignatureCheckOptions();
             Check(signatures.MinimumRsaKeyBits == 1024 && signatures.MaxChainLength == 20, $"read: {signatures}");
             Check(signatures.InitialPolicies.SequenceEqual(["2.999.1.2", "2.999.1.3"]) && signatures.RequireExplicitPolicy && signatures.InhibitPolicyMapping && signatures.InhibitAnyPolicy

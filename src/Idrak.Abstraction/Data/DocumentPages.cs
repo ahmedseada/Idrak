@@ -798,6 +798,13 @@ public sealed class DocumentPage
     /// <summary>The annotations (empty unless <see cref="DocumentParts.Annotations"/> was asked).</summary>
     public IReadOnlyList<DocumentAnnotation> Annotations { get; init; } = [];
 
+    /// <summary>
+    /// Gives the fonts of the whole document the page is of (<see cref="IDocument.ReadFonts"/>), looked for when first
+    /// called; null for a page of no document. A drawing calls it only for text whose font has no face of its own
+    /// (<see cref="DocumentFontSources.Document"/>), so a document whose fonts are all embedded pays nothing for it.
+    /// </summary>
+    public Func<IReadOnlyList<DocumentFont>>? DocumentFonts { get; init; }
+
     /// <summary>What could not be read, counted (glyphs with no code point, an image encoding no codec reads, a damaged part).</summary>
     public IReadOnlyList<DocumentIssue> Issues { get; init; } = [];
 }
