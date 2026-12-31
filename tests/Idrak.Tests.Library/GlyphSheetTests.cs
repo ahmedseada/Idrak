@@ -926,7 +926,7 @@ internal abstract partial class Tests
     // limits, in shares of the size (78 pixels at 180 dots an inch): 0.04 is three pixels, half a pen's width, which the
     // smallest marks written over the printed shape need; a leftover piece of a line or a lost end of a stroke is over 0.08.
     // `few`: only one cell in so many is written in (0: all; the largest number: none).
-    private static List<FoundGlyphs> ReadLooks(string name, float dpi, float uneven, float black, Func<ImageData, int, ImageData> look, double typicalMost, double mostMost, List<string> wrong, int few = 0)
+    private static List<FoundGlyphs> ReadLooks(string name, float dpi, float uneven, float black, Func<ImageData, int, ImageData> look, double typicalMost, double mostMost, List<string> wrong, int few = 0, string? speck = null)
     {
         var (sheet, labels, hand, second) = FullSheet();
         var pages = new List<FoundGlyphs>();
@@ -936,7 +936,7 @@ internal abstract partial class Tests
             var scan = look(image, page);
             string file = $"{name.Replace(' ', '-')}-{page + 1}";
             ImageEncoders.Save(Path.Combine(SheetFolder(), file + ".png"), scan);
-            var found = ReadSheet(scan, ("straightened", "on"));
+            var found = speck is null ? ReadSheet(scan, ("straightened", "on")) : ReadSheet(scan, ("straightened", "on"), ("speck", speck));
             pages.Add(found);
             if (found.Straightened is { } straight)
             {
@@ -1013,7 +1013,10 @@ internal abstract partial class Tests
     {
         CpuOnly(device);
         var wrong = new List<string>();
-        ReadLooks("a dim photo", 185, 0.2f, 0.5f, (page, i) => Look(OnTable(page, i == 1 ? -2.5 : 1.5, 50, 120), $"perspective=0.04,seed={i + 2},curl=0.35,seed={i + 3},light=0.35,seed={i + 1},blur=0.5,noise=3,seed={i + 4},jpeg=80"), 0.04, 0.08, wrong);
+
+        // A font's letter made smaller to fit its cell has dots smaller than the pen it seems written with, which no pen makes:
+        // here, dim and blurred, they are three pale pixels, so specks are told a little lower.
+        ReadLooks("a dim photo", 185, 0.2f, 0.5f, (page, i) => Look(OnTable(page, i == 1 ? -2.5 : 1.5, 50, 120), $"perspective=0.04,seed={i + 2},curl=0.35,seed={i + 3},light=0.35,seed={i + 1},blur=0.5,noise=3,seed={i + 4},jpeg=80"), 0.04, 0.08, wrong, speck: "0.2");
 
         // One page a photo, the next out of a filter: nothing is asked, each is read as it is.
         ReadLooks("a photo and a filtered page", 180, 0.6f, 0.8f, (page, i) => i % 2 == 0 ? Look(OnTable(page, 2, 40, 110), "perspective=0.03,seed=5,curl=0.3,seed=4,light=0.3,seed=2,noise=3,seed=6,jpeg=80") : Enhanced(Waved(page, 2, 80), 3.5f, 1.4f, 60), 0.04, 0.08, wrong);
@@ -1294,6 +1297,25 @@ internal abstract partial class Tests
         var tail = ReadSheet(tailed);
         Check(tail.Glyphs.Count == sheet.Characters.Count && tail.Glyphs[16].Box.Right > border + 2 * unit && tail.Glyphs[16].Doubt is not null && tail.Glyphs[17].Box.X > border + 4 * unit && tail.Glyphs[17].Doubt is null,
             $"a tail into the next cell: {tail.Glyphs[16].Box} {tail.Glyphs[16].Doubt}; {tail.Glyphs[17].Box} {tail.Glyphs[17].Doubt}; the border at {border:F0}");
+
+        // Beside a letter of upright strokes in a finer pen than the page's, a speck of the paper is left out and that pen's
+        // own dot kept.
+        PixelBox Beside(float dot, float tone)
+        {
+            var (_, column, row) = sheet.Place(20);
+            var (x, y) = sheet.ToPixels(layout.CellCorner(column, row).X, layout.CellCorner(column, row).Y, Dpi);
+            float w0 = layout.CellWidth * unit, h0 = layout.CellHeight * unit;
+            var (marked, _, _) = FillPage(sheet, 0, [SubsetFace()], SubsetFace(), Dpi, skip: i => i == 20, also: (ink, w, h, _) =>
+            {
+                Stroke(ink, w, h, x + 0.5f * w0, y + 0.4f * h0, x + 0.6f * w0, y + 0.75f * h0, 5f);
+                Stroke(ink, w, h, x + 0.6f * w0, y + 0.75f * h0, x + 0.75f * w0, y + 0.45f * h0, 5f);
+                Stroke(ink, w, h, x + 0.3f * w0, y + 0.7f * h0, x + 0.3f * w0 + 0.1f, y + 0.7f * h0, dot, tone);
+            });
+            return ReadSheet(marked).Glyphs[20].Box;
+        }
+
+        var (speck, dotted) = (Beside(2.8f, 0.9f), Beside(5f, 1f));
+        Check(speck.Width < 0.33f * layout.CellWidth * unit && dotted.Width > 0.42f * layout.CellWidth * unit, $"a speck beside a letter: {speck}; a dot: {dotted}");
 
         // A copy unlike its fellows is doubted: a 5 written as an x.
         var (odd, _, _) = FillPage(sheet, 0, [SubsetFace()], SubsetFace(), Dpi, skip: i => i == 52 + 16, also: Crossed(52 + 16, Dpi));

@@ -44,7 +44,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
     /// <summary>
     /// The smallest piece kept: its ink (a pixel as dark as the pen counts 1, a paler one less) as a share of the square of
-    /// the pen's width (0.25). Measured on real pages, a pen's smallest dots hold 0.3 and more, specks of the paper 0.2 at most.
+    /// the pen's width (0.35). Measured on real pages, a pen's smallest dots hold 0.43 and more, specks of the paper 0.3 at most.
     /// </summary>
     internal const string SpeckKey = "speck";
 
@@ -173,7 +173,7 @@ internal sealed class SheetGlyphSource : IGlyphSource
 
         public float Strong { get; } = 0.5f;
 
-        public float Speck { get; } = 0.25f;
+        public float Speck { get; } = 0.35f;
 
         public float Overlap { get; } = 0.15f;
 
@@ -785,21 +785,30 @@ internal sealed class SheetGlyphSource : IGlyphSource
             // With no pen to go by, as wide as most write.
             stroke = Math.Max(stroke, _tones.Width > 0 ? _tones.Width : 0.6 * _unit);
 
-            // A speck is told against the pen its own cell was written with, as several may have been used.
-            var (inks, edges) = (new long[cells], new long[cells]);
+            // A speck is told against the pen its own cell was written with, as several may have been used on a page.
+            var writing = new List<int>?[cells];
             for (int p = 0; p < pieces.Count; p++)
             {
                 int cell = CellOf(pieces.Boxes[p]);
                 if (pieces.Areas[p] >= 8 && Reaches(clean, pieces.Runs(p), strong) && !Printed(pieces, p, cell, clean) && !Hugs(pieces.Boxes[p], 0.6 * stroke) && !Scrap(pieces.Boxes[p]))
                 {
-                    inks[cell] += pieces.Areas[p];
-                    edges[cell] += pieces.Runs(p).Length;
+                    (writing[cell] ??= []).Add(p);
                 }
             }
 
+            var pens = new double[cells];
+            HostParallel.For(cells, 1, (first, last) =>
+            {
+                for (int cell = first; cell < last; cell++)
+                {
+                    pens[cell] = writing[cell] is { } own ? InkShapes.Thickness(pieces, own) : 0;
+                }
+            });
+            double[] known = [.. pens.Where(p => p > 0).Order()];
+            double usual = known.Length > 0 && _tones.Width > 0 ? known[known.Length / 2] : stroke;
             double Least(int cell)
             {
-                double wide = edges[cell] > 0 && _tones.Width > 0 ? Math.Min(stroke, 2.0 * inks[cell] / (Math.PI * edges[cell])) : stroke;
+                double wide = pens[cell] > 0 ? Math.Min(pens[cell], usual) : usual;
                 return Math.Max(2, _own.Speck * wide * wide);
             }
 

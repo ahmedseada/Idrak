@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+
 namespace Idrak.Vision;
 
 /// <summary>What the glyph sources ask of written shapes: the pen's width, how alike two shapes are, and which of a character's copies does not look like the others.</summary>
@@ -27,6 +29,79 @@ internal static class InkShapes
         }
 
         return runs == 0 ? 1 : Math.Max(1, 2.0 * area / (Math.PI * runs));
+    }
+
+    /// <summary>
+    /// How thick the strokes of some <paramref name="pieces"/> are, whichever way they run, in pixels: at each of their
+    /// pixels the shortest of the four runs of ink through it (across, down and both diagonals), the middle one of all.
+    /// Unlike <see cref="PenWidth"/> it holds for a single letter, whose strokes may all run one way. 0 for no pieces.
+    /// </summary>
+    public static double Thickness(InkPieces pieces, IReadOnlyList<int> which)
+    {
+        if (which.Count == 0)
+        {
+            return 0;
+        }
+
+        const float Slant = 1.41421356f;
+        var box = pieces.Boxes[which[0]];
+        for (int i = 1; i < which.Count; i++)
+        {
+            box = box.Union(pieces.Boxes[which[i]]);
+        }
+
+        // One pixel of paper around, so runs end inside.
+        int width = box.Width + 2, height = box.Height + 2, size = width * height;
+        int[] run = ArrayPool<int>.Shared.Rent(size);
+        float[] least = ArrayPool<float>.Shared.Rent(size), thick = ArrayPool<float>.Shared.Rent(size);
+        try
+        {
+            Array.Fill(least, float.MaxValue, 0, size);
+            Array.Clear(thick, 0, size);
+            foreach (int p in which)
+            {
+                foreach (var row in pieces.Runs(p))
+                {
+                    thick.AsSpan((row.Y - box.Y + 1) * width + row.X0 - box.X + 1, row.Length).Fill(1);
+                }
+            }
+
+            foreach (var (back, step) in (ReadOnlySpan<(int, float)>)[(1, 1f), (width, 1f), (width + 1, Slant), (width - 1, Slant)])
+            {
+                // How far the run goes on behind each pixel, then its whole length handed back from its last pixel.
+                for (int i = 0; i < size; i++)
+                {
+                    run[i] = thick[i] > 0 ? 1 + (i >= back ? run[i - back] : 0) : 0;
+                }
+
+                for (int i = size - 1; i >= 0; i--)
+                {
+                    if (run[i] > 0)
+                    {
+                        run[i] = i + back < size && run[i + back] > 0 ? run[i + back] : run[i];
+                        least[i] = Math.Min(least[i], run[i] * step);
+                    }
+                }
+            }
+
+            int count = 0;
+            for (int i = 0; i < size; i++)
+            {
+                if (thick[i] > 0)
+                {
+                    least[count++] = least[i];
+                }
+            }
+
+            least.AsSpan(0, count).Sort();
+            return count > 0 ? least[count / 2] : 0;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(run);
+            ArrayPool<float>.Shared.Return(least);
+            ArrayPool<float>.Shared.Return(thick);
+        }
     }
 
     /// <summary>
