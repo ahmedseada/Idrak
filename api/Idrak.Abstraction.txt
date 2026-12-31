@@ -3421,8 +3421,10 @@ public sealed class Idrak.Abstraction.Data.PageLikeness
   public System.Collections.Generic.IReadOnlyList<string> ScanSteps { get; }
   public System.Collections.Generic.IReadOnlyList<string> ShapeSteps { get; }
   public System.Random Random { get; }
+  public bool RightToLeft { get; init; }
   public bool? Grey { get; set; }
   public float PixelsPerPoint { get; }
+  public string Place(double left, double top, double width, double height)
   public string? Layout { get; set; }
   public void Font(Idrak.Abstraction.Data.PageLikenessFont font)
   public void Page(string key, double value)

@@ -44,6 +44,17 @@ internal abstract partial class Tests
         ThrowsNaming<ArgumentException>(() => PageMeasurer.Measure([file], new PageMeasurerOptions { Measures = ["page"], Settings = PageMeasures.ParseSettings("fonts.grey=0.2") }), "settings of a measure that is not run", "fonts", "not run");
         ThrowsNaming<FileNotFoundException>(() => PageMeasurer.Measure(["no-such-folder"]), "an input that is not there", "no-such-folder");
 
+        // A shape's place as the shapes layout reads it: from the side the text starts at.
+        var sample = new PageSample(1, []);
+        string Placed(bool rtl) => new PageLikeness(sample, new Random(1), 2f) { RightToLeft = rtl }.Place(0.1, 0.2, 0.3, 0.9);
+        Check(Placed(false) == "at=0.1:0.2,size=0.3:0.8" && Placed(true) == "at=0.6:0.2,size=0.3:0.8", $"a shape's place: {Placed(false)}; right to left: {Placed(true)}");
+        foreach (bool rtl in new[] { false, true })
+        {
+            var step = ShapeProfiles.Resolve("box," + Placed(rtl)).Sample(1).Steps[0];
+            var box = new ShapeContext { X = 0, Y = 0, Width = 1000, Height = 1000, RightToLeft = rtl, TextSize = 10, LineHeight = 12, StrokeWidth = 1 }.Place(step);
+            Check(MathF.Abs(box.X - 100) < 0.5f && MathF.Abs(box.Y - 200) < 0.5f && MathF.Abs(box.Width - 300) < 0.5f && MathF.Abs(box.Height - 800) < 0.5f, $"the box lies where it was, right to left {rtl}: {box.X}, {box.Y}, {box.Width} x {box.Height}");
+        }
+
         // Rows are of the columns: a number for a number's, one value each, a weight above 0.
         var rows = new MeasuredRows([MeasuredColumn.Number("size", "pt", 1, "size"), MeasuredColumn.Word("kind", "kind")]);
         ThrowsNaming<ArgumentException>(() => rows.Add(1, "large", "a"), "a word for a number", "size");

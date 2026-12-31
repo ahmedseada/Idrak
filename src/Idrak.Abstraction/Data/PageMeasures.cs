@@ -582,6 +582,22 @@ public sealed class PageLikeness
     /// <summary>Whether the page is grey; null: as the run says.</summary>
     public bool? Grey { get; set; }
 
+    /// <summary>Whether the text the page will show runs right to left: shapes are then placed from the page's right side.</summary>
+    public bool RightToLeft { get; init; }
+
+    /// <summary>
+    /// A shape step's place, <c>at=X:Y,size=W:H</c>, for a box where it lay on the measured page: shares of the page's width
+    /// and height from its top-left corner. A step's X counts from the side the text starts at, which this takes into account.
+    /// </summary>
+    public string Place(double left, double top, double width, double height)
+    {
+        static double Share(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 1) : throw new ArgumentException("A shape's place is told in shares of the page.");
+        (left, top) = (Share(left), Share(top));
+        (width, height) = (Math.Min(Share(width), 1 - left), Math.Min(Share(height), 1 - top));
+        double start = RightToLeft ? 1 - left - width : left;
+        return string.Create(CultureInfo.InvariantCulture, $"at={Math.Max(0, start):0.####}:{top:0.####},size={width:0.####}:{height:0.####}");
+    }
+
     /// <summary>A page setting, as <c>--page KEY=VALUE</c> gives it.</summary>
     public void Page(string key, string value)
     {
