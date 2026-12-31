@@ -18,6 +18,11 @@ internal sealed class PixelOutline
 
     public int VerbCount => _verbCount;
 
+    public ReadOnlySpan<OutlineVerb> Verbs => _verbs.AsSpan(0, _verbCount);
+
+    /// <summary>The points added, y turned up (as <see cref="Build"/> gives them).</summary>
+    public ReadOnlySpan<float> Points => _points.AsSpan(0, _pointCount);
+
     public float MinX { get; private set; } = float.PositiveInfinity;
 
     public float MinY { get; private set; } = float.PositiveInfinity;

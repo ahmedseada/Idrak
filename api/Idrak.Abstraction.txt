@@ -1367,17 +1367,21 @@ public sealed record Idrak.Abstraction.Data.DocumentDrawOptions : System.IEquata
   public bool Hidden { get; init; }
   public bool MachineFonts { get; init; }
   public bool Printed { get; init; }
+  public bool WholePixels { get; init; }
   public const string AnnotationsVariable = "IDRAK_DOCUMENT_ANNOTATIONS"
   public const string BandPixelsVariable = "IDRAK_DOCUMENT_BAND_PIXELS"
   public const string DpiVariable = "IDRAK_DOCUMENT_DPI"
   public const string FillFlatnessVariable = "IDRAK_DOCUMENT_FILL_FLATNESS"
   public const string FontsVariable = "IDRAK_DOCUMENT_FONTS"
   public const string MachineFontsVariable = "IDRAK_DOCUMENT_MACHINE_FONTS"
+  public const string MaxSmoothMagnificationVariable = "IDRAK_DOCUMENT_SMOOTH_MAGNIFICATION"
   public const string MaxTilePixelsVariable = "IDRAK_DOCUMENT_MAX_TILE_PIXELS"
   public const string ShadingStepsVariable = "IDRAK_DOCUMENT_SHADING_STEPS"
   public const string StrokeFlatnessVariable = "IDRAK_DOCUMENT_STROKE_FLATNESS"
+  public const string WholePixelsVariable = "IDRAK_DOCUMENT_WHOLE_PIXELS"
   public float Dpi { get; init; }
   public float FillFlatness { get; init; }
+  public float MaxSmoothMagnification { get; init; }
   public float MaxSubstituteStretch { get; init; }
   public float MinSubstituteStretch { get; init; }
   public float PixelsPerPoint { get; init; }

@@ -34,7 +34,24 @@ internal sealed class DocumentScene
         // The library's rasterizer works each row and column in the outline's own frame, so a clip filled over its own box
         // is that box of the band-wide fill, value for value; any other rasterizer fills the band, as the drawer always did.
         _bounded = context.Rasterizer is CoverageRasterizer;
+        Blends = items.Exists(i => i.Blend != DocumentBlend.Normal || (i.Group >= 0 && Blend(i.Group)));
+
+        bool Blend(int group)
+        {
+            for (int g = group; g >= 0 && g < groups.Count; g = groups[g].Parent < g ? groups[g].Parent : -1)
+            {
+                if (groups[g].Blend != DocumentBlend.Normal)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
+
+    /// <summary>Whether any part is composed by a blend mode other than the normal one, itself or in a group.</summary>
+    public bool Blends { get; }
 
     /// <summary>
     /// <paramref name="page"/>'s parts (those of <paramref name="parts"/>; hidden text only when <paramref name="hidden"/>)
@@ -713,6 +730,7 @@ internal sealed class DocumentScene
         private readonly Dictionary<IFontFace, int> _absent = [];              // how often a document's font was asked for a glyph it lacks
         private readonly DocumentStandIns _standIns = new(page, context);
         private readonly float _scale = (float)map.Scale;
+        private readonly bool _whole = context.Options.WholePixels && drawings;   // a glyph's own drawing keeps its shape
 
         // The options' numbers, read once a scene: a stroke's flatness (pixels), a shading's steps, the largest tile, and a
         // stand-in's slant and stroke (DocumentDrawOptions).
@@ -802,6 +820,11 @@ internal sealed class DocumentScene
             if (path.Fill != DocumentFill.None)
             {
                 var outline = Outline(path.Verbs.Span, path.Points.Span);
+                if (_whole && path.FillPattern is null && path.FillColour.Alpha >= 1f && path.Blend == DocumentBlend.Normal)
+                {
+                    outline = WholePixels.Filled(outline, path.Fill == DocumentFill.EvenOdd) ?? outline;
+                }
+
                 if (!outline.IsEmpty)
                 {
                     var paint = Paint(path.FillPattern, path.FillColour);
@@ -813,7 +836,7 @@ internal sealed class DocumentScene
             if (path.Stroke is { } stroke)
             {
                 var outline = new PixelOutline();
-                float width = stroke > 0 ? stroke * _scale : 1f;   // 0: the thinnest line, a pixel
+                float width = stroke > 0 ? _whole ? MathF.Max(1f, stroke * _scale) : stroke * _scale : 1f;   // 0: the thinnest line, a pixel
                 float[] dash = path.Dash.Length == 0 ? [] : [.. path.Dash.ToArray().Select(d => d * _scale)];
                 if (stroke > 0 && Pen(path.StrokeMatrix) is { } pen)
                 {
@@ -849,16 +872,32 @@ internal sealed class DocumentScene
             }
 
             var outline = new PixelOutline();
-            Span<double> corners = stackalloc double[8];
+            Span<float> corners = stackalloc float[8];
             ReadOnlySpan<(double U, double V)> unit = [(0, 0), (1, 0), (1, 1), (0, 1)];
             for (int k = 0; k < 4; k++)
             {
-                (corners[2 * k], corners[2 * k + 1]) = placed.Apply(unit[k].U, unit[k].V);
+                var (x, y) = placed.Apply(unit[k].U, unit[k].V);
+                (corners[2 * k], corners[2 * k + 1]) = ((float)x, (float)y);
             }
 
-            outline.Polygon([(float)corners[0], (float)corners[1], (float)corners[2], (float)corners[3], (float)corners[4], (float)corners[5], (float)corners[6], (float)corners[7]]);
-            var item = new SceneItem(new ImageItem(outline.Build(), image, placed.Inverse(), context, page.Index).Render);
-            items.Add(Place(item, outline, image.Order, image.Clip, image.Group, image.SoftMask, image.Blend));
+            outline.Polygon(corners);
+            if (!float.IsFinite(outline.MaxX - outline.MinX + outline.MaxY - outline.MinY))
+            {
+                return;
+            }
+
+            // An upright image drawn on whole pixels covers every pixel it touches: the strips a scan is cut into meet.
+            bool whole = _whole && WholePixels.Upright(corners);
+            var (left, right) = WholePixels.Touched(outline.MinX, outline.MaxX, width);
+            var (top, bottom) = WholePixels.Touched(outline.MinY, outline.MaxY, height);
+            if (!whole)
+            {
+                (left, top, right, bottom) = ((int)Math.Clamp(MathF.Floor(outline.MinX), 0, width), (int)Math.Clamp(MathF.Floor(outline.MinY), 0, height),
+                    (int)Math.Clamp(MathF.Ceiling(outline.MaxX), 0, width), (int)Math.Clamp(MathF.Ceiling(outline.MaxY), 0, height));
+            }
+
+            var item = new SceneItem(new ImageItem(whole ? Abstraction.Data.GlyphOutline.Empty : outline.Build(), whole, (left, top, right, bottom), image, placed.Inverse(), context, page.Index).Render);
+            items.Add(Set(item, left, top, right, bottom, image.Order, image.Clip, image.Group, image.SoftMask, image.Blend));
         }
 
         public void Run(DocumentTextRun run, List<SceneItem> items)
@@ -1065,6 +1104,11 @@ internal sealed class DocumentScene
             }
 
             var path = Outline(clip.Verbs.Span, clip.Points.Span);
+            if (_whole)
+            {
+                path = WholePixels.Clipped(path) ?? path;
+            }
+
             return Made(path.Build(), clip.Fill == DocumentFill.EvenOdd ? OutlineFill.EvenOdd : OutlineFill.NonZero, parent);
         }
 
@@ -1970,165 +2014,50 @@ internal sealed class ShadingItem(ShadingPaint paint)
     }
 }
 
-/// <summary>An image placed by its matrix: its quadrilateral's coverage, its pixels sampled through the inverse map (blocks when magnified, means when shrunk), its mask, opacity and stencil colour.</summary>
-internal sealed class ImageItem
+/// <summary>
+/// An image placed by its matrix: its place's coverage (its quadrilateral's, or, with <paramref name="whole"/>, every pixel of
+/// its box: a page drawn on whole pixels), its pixels and mask as the surface's (<see cref="DocumentImageSampler"/>), its
+/// opacity and stencil colour. Decoded once, when a band first draws it; one that cannot be read is counted and left out.
+/// </summary>
+internal sealed class ImageItem(GlyphOutline quad, bool whole, (int Left, int Top, int Right, int Bottom) box, DocumentImage image, Affine toUnit, DrawContext context, int pageIndex)
 {
-    private readonly GlyphOutline _quad;
-    private readonly DocumentImage _image;
-    private readonly double[] _toImage;   // surface pixel to the image's unit square (a homography, 9 numbers)
-    private readonly Lazy<Source?> _source;
-
-    public ImageItem(GlyphOutline quad, DocumentImage image, Affine toUnit, DrawContext context, int pageIndex)
+    private readonly Lazy<DocumentImageSampler?> _sampler = new(() =>
     {
-        (_quad, _image) = (quad, image);
-        // The map from surface pixels to the unit square, as the shared homography of four corners.
-        var unit = toUnit.Inverse();
-        var (x0, y0) = unit.Apply(0, 0);
-        var (x1, y1) = unit.Apply(1, 0);
-        var (x2, y2) = unit.Apply(1, 1);
-        var (x3, y3) = unit.Apply(0, 1);
-        _toImage = PerspectiveWarp.Homography([x0, y0, x1, y1, x2, y2, x3, y3], [0, 0, 1, 0, 1, 1, 0, 1]);
-        _source = new Lazy<Source?>(() =>
+        try
         {
-            try
-            {
-                var pixels = image.Stencil is null ? image.Decode() : null;
-                var mask = image.Mask();
-                return new Source(pixels, mask);
-            }
-            catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException)
-            {
-                context.Issue(DocumentIssue.NotDrawn, $"page {pageIndex + 1}: an image ({image.Encoding}, {image.PixelWidth} x {image.PixelHeight}) is not drawn: {e.Message}");
-                return null;
-            }
-        }, LazyThreadSafetyMode.ExecutionAndPublication);
-    }
+            var pixels = image.Stencil is null ? image.Decode() : null;
+            var mask = image.Mask();
+            return pixels is null && mask is null ? null : new DocumentImageSampler(pixels, mask, toUnit, context.Options.MaxSmoothMagnification, box.Left, box.Top, box.Right, box.Bottom);
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException)
+        {
+            context.Issue(DocumentIssue.NotDrawn, $"page {pageIndex + 1}: an image ({image.Encoding}, {image.PixelWidth} x {image.PixelHeight}) is not drawn: {e.Message}");
+            return null;
+        }
+    }, LazyThreadSafetyMode.ExecutionAndPublication);
 
     public bool Render(SceneWork work, int x0, int x1, int y0, int y1, out (float R, float G, float B, float A) solid)
     {
         solid = default;
-        if (_source.Value is not { } source || (source.Pixels is null && _image.Stencil is null))
+        if (_sampler.Value is not { } sampler)
         {
             return true;   // nothing drawn: no coverage was written
         }
 
-        work.Rasterizer.Fill(_quad, 1f, 0f, -work.Top, work.CoverageSpan, work.Width, work.Rows, OutlineFill.NonZero, work.Flatness);
-        var h = _toImage;
-        var pixels = source.Pixels;
-        var mask = source.Mask;
-        int iw = pixels?.Width ?? mask!.Width, ih = pixels?.Height ?? mask!.Height;
-        // The footprint of a surface pixel in the image's pixels (the map is affine here: its derivatives are constant).
-        double fx = (Math.Abs(h[0]) + Math.Abs(h[1])) * iw, fy = (Math.Abs(h[3]) + Math.Abs(h[4])) * ih;
-        var stencil = _image.Stencil;
-        float alpha = _image.Alpha;
-        int w = work.Width;
-        for (int y = y0; y < y1; y++)
+        if (whole)
         {
-            int row = (y - work.Top) * w;
-            double py = y + 0.5;
-            for (int x = x0; x < x1; x++)
+            for (int y = y0; y < y1; y++)
             {
-                if (work.Coverage[row + x] <= 0f)
-                {
-                    continue;
-                }
-
-                double px = x + 0.5, d = h[6] * px + h[7] * py + h[8];
-                double u = (h[0] * px + h[1] * py + h[2]) / d, v = (h[3] * px + h[4] * py + h[5]) / d;
-                int k = 4 * (row + x);
-                float a = alpha;
-                if (mask is not null)
-                {
-                    a *= source.Sample(mask, 0, u, v, fx * mask.Width / iw, fy * mask.Height / ih);
-                }
-
-                if (stencil is { } s)
-                {
-                    (work.Colour[k], work.Colour[k + 1], work.Colour[k + 2], work.Colour[k + 3]) = (s.Red, s.Green, s.Blue, a * s.Alpha);
-                    continue;
-                }
-
-                float r = source.Sample(pixels!, 0, u, v, fx, fy);
-                float g = pixels!.Channels == 3 ? source.Sample(pixels, 1, u, v, fx, fy) : r;
-                float b = pixels.Channels == 3 ? source.Sample(pixels, 2, u, v, fx, fy) : r;
-                (work.Colour[k], work.Colour[k + 1], work.Colour[k + 2], work.Colour[k + 3]) = (r, g, b, a);
+                work.Coverage.AsSpan((y - work.Top) * work.Width + x0, x1 - x0).Fill(1f);
             }
         }
+        else
+        {
+            work.Rasterizer.Fill(quad, 1f, 0f, -work.Top, work.CoverageSpan, work.Width, work.Rows, OutlineFill.NonZero, work.Flatness);
+        }
 
+        sampler.Colours(work, x0, x1, y0, y1, image.Alpha, image.Stencil);
         return false;
-    }
-
-    // The decoded pixels and mask (8-bit planes read as they are, else their values).
-    private sealed class Source
-    {
-        private readonly ImagePlanes? _pixels;
-        private readonly ImagePlanes? _mask;
-
-        public Source(ImageData? pixels, ImageData? mask)
-        {
-            (Pixels, Mask) = (pixels, mask);
-            _pixels = pixels is null ? null : new ImagePlanes(pixels);
-            _mask = mask is null ? null : new ImagePlanes(mask);
-        }
-
-        public ImageData? Pixels { get; }
-
-        public ImageData? Mask { get; }
-
-        // A channel at (u, v) of the unit square: the pixel there when a surface pixel covers about one image pixel or
-        // less (a magnified image's blocks), else the mean of the pixels its footprint (fx x fy image pixels) covers.
-        public float Sample(ImageData image, int channel, double u, double v, double fx, double fy)
-        {
-            var planes = ReferenceEquals(image, Pixels) ? _pixels! : _mask!;
-            int w = image.Width, h = image.Height;
-            double ix = u * w, iy = v * h;
-            if (fx <= 1.5 && fy <= 1.5)
-            {
-                return planes.At(channel, Math.Clamp((int)Math.Floor(ix), 0, w - 1), Math.Clamp((int)Math.Floor(iy), 0, h - 1));
-            }
-
-            int x0 = Math.Clamp((int)Math.Floor(ix - fx / 2), 0, w - 1), x1 = Math.Clamp((int)Math.Ceiling(ix + fx / 2), x0 + 1, w);
-            int y0 = Math.Clamp((int)Math.Floor(iy - fy / 2), 0, h - 1), y1 = Math.Clamp((int)Math.Ceiling(iy + fy / 2), y0 + 1, h);
-            int sx = Math.Max(1, (x1 - x0) / 8), sy = Math.Max(1, (y1 - y0) / 8);
-            float sum = 0;
-            int n = 0;
-            for (int yy = y0; yy < y1; yy += sy)
-            {
-                for (int xx = x0; xx < x1; xx += sx)
-                {
-                    sum += planes.At(channel, xx, yy);
-                    n++;
-                }
-            }
-
-            return sum / n;
-        }
-    }
-
-    // An image's channels read where they are: its 8-bit planes through its levels, or its float values.
-    private sealed class ImagePlanes
-    {
-        private readonly ReadOnlyMemory<byte>[]? _planes;
-        private readonly float[]? _levels;
-        private readonly float[]? _values;
-        private readonly int _width, _size;
-
-        public ImagePlanes(ImageData image)
-        {
-            (_width, _size) = (image.Width, image.Width * image.Height);
-            if (image.TryGetPlanes(out var planes, out var levels))
-            {
-                (_planes, _levels) = (planes, levels.ToArray());
-            }
-            else
-            {
-                _values = image.Pixels;
-            }
-        }
-
-        public float At(int channel, int x, int y) => _planes is { } planes
-            ? _levels![planes[channel].Span[y * _width + x]]
-            : _values![channel * _size + y * _width + x];
     }
 }
 

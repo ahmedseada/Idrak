@@ -4,9 +4,9 @@
 namespace Idrak.Abstraction.Data;
 
 // The page drawer's numbers as settings: how a page is cut into bands, a shading's table, the largest tile, how a face
-// found for a font the document does not embed is fitted, and how closely curves are flattened. Each keeps the value the
-// drawer always had as its default; those an app or a bench run may change without code also have a variable, read
-// through DocumentSettings when the options are made.
+// found for a font the document does not embed is fitted, how closely curves are flattened, whether upright edges are put
+// on whole pixels and how far an image is magnified smoothly. Those an app or a bench run may change without code also
+// have a variable, read through DocumentSettings when the options are made.
 public sealed partial record DocumentDrawOptions
 {
     /// <summary>The variable that sets <see cref="BandPixels"/> (1 to 67,108,864; 131,072 unless set): "IDRAK_DOCUMENT_BAND_PIXELS".</summary>
@@ -24,11 +24,18 @@ public sealed partial record DocumentDrawOptions
     /// <summary>The variable that sets <see cref="StrokeFlatness"/> (pixels, 0.001 to 16; 0.1 unless set): "IDRAK_DOCUMENT_STROKE_FLATNESS".</summary>
     public const string StrokeFlatnessVariable = "IDRAK_DOCUMENT_STROKE_FLATNESS";
 
+    /// <summary>The variable that says whether upright edges are drawn on whole pixels (<see cref="WholePixels"/>; on unless set): "IDRAK_DOCUMENT_WHOLE_PIXELS".</summary>
+    public const string WholePixelsVariable = "IDRAK_DOCUMENT_WHOLE_PIXELS";
+
+    /// <summary>The variable that sets <see cref="MaxSmoothMagnification"/> (1 to 1,000,000; 2.8 unless set): "IDRAK_DOCUMENT_SMOOTH_MAGNIFICATION".</summary>
+    public const string MaxSmoothMagnificationVariable = "IDRAK_DOCUMENT_SMOOTH_MAGNIFICATION";
+
     // A band's or a tile's pixels at most: its float buffers (16 bytes a pixel each) stay within what one array holds.
     private const int MostPixels = 1 << 26;
     private const int MostRows = 1 << 16;
     private const int MostSteps = 1 << 20;
     private const float LeastFlatness = 1e-3f, MostFlatness = 16f;
+    private const float MostMagnification = 1e6f;
 
     private readonly int _bandPixels = DocumentSettings.Int(BandPixelsVariable, 1, MostPixels) ?? (1 << 17);
     private readonly int _minBandRows = 8;
@@ -171,6 +178,29 @@ public sealed partial record DocumentDrawOptions
     {
         get => _strokeFlatness;
         init => _strokeFlatness = value is >= LeastFlatness and <= MostFlatness ? value : throw OutOfRange(nameof(StrokeFlatness), value, "a number of pixels from 0.001 to 16");
+    }
+
+    /// <summary>
+    /// Whether what a page draws upright is put on whole pixels, as viewers do (true unless
+    /// <see cref="WholePixelsVariable"/> is off): a filled rectangle's edges at the nearest ones (a narrow one keeps its
+    /// width, never less than a pixel), a stroke never thinner than a pixel, a rectangular clip and an image out to every
+    /// pixel they touch. So a table's rules are dark lines rather than pale smears, and the strips a scan is cut into, or
+    /// two cells that share an edge, leave no pale line between them. False: each covers exactly the part of a pixel it does.
+    /// </summary>
+    public bool WholePixels { get; init; } = DocumentSettings.Switch(WholePixelsVariable) ?? true;
+
+    private readonly float _maxSmoothMagnification = DocumentSettings.Float(MaxSmoothMagnificationVariable, 1f, MostMagnification) ?? 2.8f;
+
+    /// <summary>
+    /// How many times its size, each way, an image may be magnified and still be read between its pixels (2.8, about eight
+    /// times its area, unless <see cref="MaxSmoothMagnificationVariable"/> sets it; 1 to 1,000,000): one magnified more is
+    /// drawn as blocks, a block a pixel; 1: any magnified image is. A shrunk image is always the mean of what each pixel covers.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Not within 1 to 1,000,000 (the message names the setting).</exception>
+    public float MaxSmoothMagnification
+    {
+        get => _maxSmoothMagnification;
+        init => _maxSmoothMagnification = value is >= 1f and <= MostMagnification ? value : throw OutOfRange(nameof(MaxSmoothMagnification), value, "a number of times from 1 to 1000000");
     }
 
     private static ArgumentOutOfRangeException OutOfRange(string setting, object value, string range) =>

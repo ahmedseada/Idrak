@@ -19,9 +19,10 @@ internal abstract partial class Tests
         string[] variables =
         [
             DocumentDrawOptions.BandPixelsVariable, DocumentDrawOptions.ShadingStepsVariable, DocumentDrawOptions.MaxTilePixelsVariable,
-            DocumentDrawOptions.FillFlatnessVariable, DocumentDrawOptions.StrokeFlatnessVariable,
+            DocumentDrawOptions.FillFlatnessVariable, DocumentDrawOptions.StrokeFlatnessVariable, DocumentDrawOptions.WholePixelsVariable,
+            DocumentDrawOptions.MaxSmoothMagnificationVariable,
         ];
-        Check(variables.All(v => v.StartsWith("IDRAK_DOCUMENT_", StringComparison.Ordinal)) && variables.Distinct().Count() == 5, "the five variables");
+        Check(variables.All(v => v.StartsWith("IDRAK_DOCUMENT_", StringComparison.Ordinal)) && variables.Distinct().Count() == 7, "the seven variables");
 
         // Unset: the numbers the drawer always had, and the band rows it always took.
         WithEnvironment(variables.ToDictionary(v => v, _ => (string?)null), () =>
@@ -29,7 +30,7 @@ internal abstract partial class Tests
             var d = new DocumentDrawOptions();
             Check(d.BandPixels == 1 << 17 && d.MinBandRows == 8 && d.MaxBandRows == 1024 && d.ShadingSteps == 1024 && d.MaxTilePixels == 1 << 20
                   && d.MinSubstituteStretch == 0.75f && d.MaxSubstituteStretch == 4f / 3f && d.SubstituteSlant == 0.21f && d.SubstituteStroke == 0.03f
-                  && d.FillFlatness == 1f / 32 && d.StrokeFlatness == 0.1f, $"the defaults: {d}");
+                  && d.FillFlatness == 1f / 32 && d.StrokeFlatness == 0.1f && d.WholePixels && d.MaxSmoothMagnification == 2.8f, $"the defaults: {d}");
             for (int width = 1; width <= 40_000; width += width < 300 ? 1 : 37)
             {
                 int rows = CoverageDocumentDrawer.BandRows(width, d.BandPixels, d.MinBandRows, d.MaxBandRows), always = Math.Clamp((1 << 17) / width, 8, 1024);
@@ -44,15 +45,17 @@ internal abstract partial class Tests
         {
             [DocumentDrawOptions.BandPixelsVariable] = "4096", [DocumentDrawOptions.ShadingStepsVariable] = "256", [DocumentDrawOptions.MaxTilePixelsVariable] = "65536",
             [DocumentDrawOptions.FillFlatnessVariable] = "0.25", [DocumentDrawOptions.StrokeFlatnessVariable] = "0.5",
+            [DocumentDrawOptions.WholePixelsVariable] = "off", [DocumentDrawOptions.MaxSmoothMagnificationVariable] = "12.5",
         }, () =>
         {
             var d = new DocumentDrawOptions();
-            Check(d.BandPixels == 4096 && d.ShadingSteps == 256 && d.MaxTilePixels == 65536 && d.FillFlatness == 0.25f && d.StrokeFlatness == 0.5f, $"read: {d}");
+            Check(d.BandPixels == 4096 && d.ShadingSteps == 256 && d.MaxTilePixels == 65536 && d.FillFlatness == 0.25f && d.StrokeFlatness == 0.5f && !d.WholePixels && d.MaxSmoothMagnification == 12.5f, $"read: {d}");
         });
         foreach (var (variable, value) in new[]
                  {
                      (DocumentDrawOptions.BandPixelsVariable, "0"), (DocumentDrawOptions.BandPixelsVariable, "128k"), (DocumentDrawOptions.ShadingStepsVariable, "1"),
                      (DocumentDrawOptions.MaxTilePixelsVariable, "-4"), (DocumentDrawOptions.FillFlatnessVariable, "0"), (DocumentDrawOptions.StrokeFlatnessVariable, "fine"),
+                     (DocumentDrawOptions.WholePixelsVariable, "perhaps"), (DocumentDrawOptions.MaxSmoothMagnificationVariable, "0.5"),
                  })
         {
             WithEnvironment(new Dictionary<string, string?> { [variable] = value }, () =>
@@ -88,6 +91,7 @@ internal abstract partial class Tests
                      (nameof(DocumentDrawOptions.FillFlatness), () => new DocumentDrawOptions { FillFlatness = float.PositiveInfinity }),
                      (nameof(DocumentDrawOptions.StrokeFlatness), () => new DocumentDrawOptions { StrokeFlatness = 1e-4f }),
                      (nameof(DocumentDrawOptions.StrokeFlatness), () => new DocumentDrawOptions { StrokeFlatness = float.NaN }),
+                     (nameof(DocumentDrawOptions.MaxSmoothMagnification), () => new DocumentDrawOptions { MaxSmoothMagnification = 0.9f }),
                  })
         {
             try

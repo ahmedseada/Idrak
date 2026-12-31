@@ -14,10 +14,11 @@ namespace Idrak.Imaging;
 /// even-odd rules); glyph runs through their faces' outlines (a run whose font the document does not embed, or whose
 /// program cannot be read, with a stand-in <see cref="DocumentDrawOptions.FontMatcher"/> finds in
 /// <see cref="DocumentDrawOptions.Fonts"/>, <see cref="DocumentStandIns"/>, else left out; both counted);
-/// images placed by their matrix (the homography of <see cref="PerspectiveWarp"/>: a magnified image's pixels as blocks, a
-/// shrunk one's averaged), stencils in their colour, masks and opacity; shadings (axial, radial, function-based, meshes of
+/// images placed by their matrix (<see cref="DocumentImageSampler"/>: each pixel the mean of the image under it, a much
+/// magnified one's pixels as blocks), stencils in their colour, masks and opacity; upright edges on whole pixels
+/// (<see cref="DocumentDrawOptions.WholePixels"/>); shadings (axial, radial, function-based, meshes of
 /// triangles) and tilings; clips (paths, and text); soft masks, transparency groups (isolated, knockout) and the sixteen
-/// blend modes; then, when <see cref="DocumentParts.Annotations"/> is asked, each annotation's appearance (or, with none, its
+/// blend modes; the page a group of its own when parts of it blend; then, unless <see cref="DocumentParts.Annotations"/> is left out, each annotation's appearance (or, with none, its
 /// look from its properties, <see cref="DocumentAnnotationLooks"/>) over the page's content, in the page's order. The page
 /// is drawn band by band (rows in order), the bands spread over the cores: a large
 /// page at a high resolution holds one band of coverage and colour a core, besides its pixels. Safe from several threads.
@@ -61,8 +62,20 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
                 {
                     int top = band * rows, count = Math.Min(rows, height - top);
                     var target = surface.AsSpan(0, 4 * width * count);
-                    Fill(target, background.Red, background.Green, background.Blue, 1f);
-                    scene.Render(target, top, count);
+                    if (scene.Blends)
+                    {
+                        // The page is a group of its own (ISO 32000-2, 11.4.7): its parts blend with one another, and what
+                        // they make is laid over the paper; drawn onto the paper they would blend with its white.
+                        target.Clear();
+                        scene.Render(target, top, count);
+                        Under(target, background.Red, background.Green, background.Blue);
+                    }
+                    else
+                    {
+                        Fill(target, background.Red, background.Green, background.Blue, 1f);
+                        scene.Render(target, top, count);
+                    }
+
                     foreach (var annotation in annotations)
                     {
                         annotation.Render(target, top, count);
@@ -148,6 +161,22 @@ internal sealed class CoverageDocumentDrawer : IDocumentPageDrawer
             rgba[i + 1] = g * a;
             rgba[i + 2] = b * a;
             rgba[i + 3] = a;
+        }
+    }
+
+    // An opaque colour laid under premultiplied pixels.
+    private static void Under(Span<float> rgba, float r, float g, float b)
+    {
+        for (int i = 0; i < rgba.Length; i += 4)
+        {
+            float left = 1f - rgba[i + 3];
+            if (left > 0f)
+            {
+                rgba[i] += r * left;
+                rgba[i + 1] += g * left;
+                rgba[i + 2] += b * left;
+                rgba[i + 3] = 1f;
+            }
         }
     }
 
