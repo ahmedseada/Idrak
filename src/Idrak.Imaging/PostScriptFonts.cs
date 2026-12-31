@@ -571,6 +571,8 @@ internal sealed class Type1Face : IFontFace
         return names;
     }
 
+    private static readonly System.Buffers.SearchValues<char> Digits = System.Buffers.SearchValues.Create("0123456789");
+
     // The embedding rights a program states (/FSType, the same bits as an OpenType font's fsType), as the fields of an "OS/2"
     // table up to them, version 0; none stated, no table.
     private static byte[] Rights(string text)
@@ -583,7 +585,7 @@ internal sealed class Type1Face : IFontFace
         }
 
         var value = text.AsSpan(at + Key.Length).TrimStart();
-        int end = value.IndexOfAnyExceptInRange('0', '9');
+        int end = value.IndexOfAnyExcept(Digits);
         if (!ushort.TryParse(end < 0 ? value : value[..end], NumberStyles.None, CultureInfo.InvariantCulture, out ushort rights))
         {
             return [];

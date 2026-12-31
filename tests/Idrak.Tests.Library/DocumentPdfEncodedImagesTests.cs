@@ -13,8 +13,8 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] DocumentPdfEncodedImagesGroup =
     [
         ("documents pdf: encoded images: JPEG, JPEG 2000, JBIG2 and CCITT images under every colour space (device, calibrated, ICC-based, Lab, indexed, Separation, DeviceN), /Decode array and colour key give the pixels and masks of the same samples stored raw; image masks, explicit and soft masks too", PdfEncodedColours),
-        ("documents pdf: encoded images: a black Separation or DeviceN JPEG is not a negative; ink of a JPEG means what the dictionary says; a JPEG 2000 image's own colours, opacity and multiplied colours (/SMaskInData)", PdfEncodedMeaning),
-        ("documents pdf: encoded images: a soft mask's /Matte is taken back from the colours it was blended with (grey, RGB, ink, 16 bits, indexed, tints; raw and encoded images and masks; masks of another size; clear pixels left)", PdfEncodedMatte),
+        ("documents pdf: encoded images: a black Separation or DeviceN JPEG is not a negative; ink of a JPEG means what the dictionary says; a JPEG 2000 image's own colours, opacity and multiplied colours (/SMaskInData)", device => WithInks(DocumentInks.Plain, () => PdfEncodedMeaning(device))),
+        ("documents pdf: encoded images: a soft mask's /Matte is taken back from the colours it was blended with (grey, RGB, ink, 16 bits, indexed, tints; raw and encoded images and masks; masks of another size; clear pixels left)", device => WithInks(DocumentInks.Plain, () => PdfEncodedMatte(device))),
         ("documents pdf: encoded images: a mask that is missing: none in a whole file, refused by name in a damaged one; an indexed space whose table is missing is refused by name, raw or encoded", PdfEncodedMissing),
         ("documents pdf: encoded images: damaged data gives what it holds, told in ImageData.Damage, or is refused naming the page, the object, the encoding and the reason; the limits hold", PdfEncodedDamage),
     ];

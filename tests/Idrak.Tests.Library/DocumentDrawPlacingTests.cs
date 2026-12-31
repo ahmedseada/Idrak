@@ -16,6 +16,7 @@ internal abstract partial class Tests
         ("documents drawers: upright rectangles, strokes, clips and images on whole pixels: a thin rule is one dark line, a scan's strips and cells that share an edge leave no pale line, a frame keeps its hole; off, each covers exactly its part", DocumentWholePixels),
         ("documents drawers: a page whose parts blend is a group of its own laid over the paper: a screened, lightened or excluded colour over nothing is that colour, over a part it blends with it", DocumentPageGroup),
         ("documents drawers: an image whose mask cannot be read is not drawn and says why", DocumentImageMaskLost),
+        ("documents drawers: an image read past damage is drawn as far as it was read and says what was damaged, of its pixels and of its mask, one damage once", DocumentImageDamageTold),
         ("documents drawers: a form's names are its own resources': a colour space and a pattern a form and its page call by one name are each its own, and a form drawn twice has its pattern in both places", DocumentFormNames),
         ("documents drawers: a page drawn from its document gives what reading it reported too, each once: a damaged image and one in an encoding no codec reads as the drawing tells them, a font and a colour space only reading knows of", DocumentDrawnIssues),
     ];
@@ -223,6 +224,28 @@ internal abstract partial class Tests
             }
         }
 
+        // A form through a luminosity mask (half) in a group that blends: over nothing it is its colour, half of it, and not
+        // what the blend makes of the paper's white; over grey 0.5 it blends with that.
+        foreach (var blend in (DocumentBlend[])[DocumentBlend.Color, DocumentBlend.Multiply, DocumentBlend.Overlay])
+        {
+            DocumentPath In(DocumentPath path) => new(path.Verbs.ToArray(), path.Points.ToArray()) { Fill = path.Fill, FillColour = path.FillColour, Order = path.Order, Group = 1 };
+            var whole = new DocumentPath([OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close], [0f, 0f, 8f, 0f, 8f, 4f, 0f, 4f]) { Fill = DocumentFill.NonZero, FillColour = DocumentColour.Grey(0.5f) };
+            var page = new DocumentPage(0, 8f, 4f)
+            {
+                Paths = [Box(4f, DocumentColour.Grey(0.5f), DocumentBlend.Normal, 0), In(Box(0f, paint, blend, 1)), In(Box(4f, paint, blend, 2))],
+                Groups = [new DocumentGroup { Blend = blend }, new DocumentGroup { Parent = 0, SoftMask = 0 }],
+                SoftMasks = [new DocumentSoftMask(new DocumentPage(0, 8f, 4f) { Paths = [whole] }, luminosity: true)],
+            };
+            byte[] pixels = PlacedDrawn(page, PlacedOptions, out _);
+            var (r, g, b) = BlendModes.Mix(blend, 0.5f, 0.5f, 0.5f, 0.2f, 0.4f, 0.6f);
+            float[] expected = [0.6f, 0.7f, 0.8f, (r + 0.5f) / 2, (g + 0.5f) / 2, (b + 0.5f) / 2];
+            byte[] seenThrough = [.. pixels[30..33], .. pixels[42..45]];
+            if (expected.Zip(seenThrough).Any(p => MathF.Abs(p.First * 255 - p.Second) > 1.01f))
+            {
+                failures.Add($"a form through a mask, {blend}: {string.Join(' ', seenThrough)}, not {string.Join(' ', expected.Select(v => MathF.Round(v * 255)))}");
+            }
+        }
+
         // What no part covers is the paper's, and a part half opaque shows it through.
         var half = new DocumentPage(0, 8f, 4f) { Paths = [Box(0f, DocumentColour.Rgb(0f, 0f, 0f).WithAlpha(0.5f), DocumentBlend.Multiply, 0)] };
         byte[] seen = PlacedDrawn(half, PlacedOptions with { Background = DocumentColour.Rgb(1f, 0.8f, 0.6f) }, out _);
@@ -241,6 +264,34 @@ internal abstract partial class Tests
         var image = new DocumentImage(DocumentImage.Raw, 8, 8, () => default, () => pixels, () => throw new InvalidDataException("the image's mask is not in the file")) { Box = new DocumentBox(0f, 0f, 8f, 8f) };
         byte[] drawn = PlacedDrawn(new DocumentPage(0, 8f, 8f) { Images = [image] }, PlacedOptions, out var issues);
         Check(drawn.All(v => v == 255) && issues is [{ Kind: DocumentIssue.NotDrawn, Count: 1 } issue] && issue.Detail.Contains("the image's mask is not in the file", StringComparison.Ordinal), FontIssues(issues));
+    }
+
+    private static void DocumentImageDamageTold(Device device)
+    {
+        CpuOnly(device);
+        static ImageData Read(int channels, string? damage) =>
+            new([.. Enumerable.Range(0, channels).Select(c => Enumerable.Range(0, 64).Select(i => (byte)(20 + 3 * i + c)).ToArray())], 8, 8, [.. Enumerable.Range(0, 256).Select(v => v / 255f)]) { Damage = damage };
+        static byte[] Drawn(string? pixels, string? mask, bool stencil, out IReadOnlyList<DocumentIssue> issues) => PlacedDrawn(new DocumentPage(0, 8f, 8f)
+        {
+            Images = [new DocumentImage(DocumentImage.Raw, 8, 8, () => default, () => Read(3, pixels), () => Read(1, mask))
+            {
+                Box = new DocumentBox(0f, 0f, 8f, 8f), Stencil = stencil ? DocumentColour.Black : null,
+            }],
+        }, PlacedOptions, out issues);
+        const string Rows = "rows 6 to 8 could not be read", Zeros = "a part read as zeros";
+        foreach (bool stencil in (bool[])[false, true])
+        {
+            byte[] whole = Drawn(null, null, stencil, out var none);
+            Check(none.Count == 0 && whole.Any(v => v < 200), $"nothing damaged, nothing told: {FontIssues(none)}");
+            foreach (var (pixels, mask, told) in ((string?, string?, string[])[])[(Rows, null, [Rows]), (null, Zeros, [Zeros]), (Rows, Zeros, [Rows, Zeros]), (Rows, Rows, [Rows])])
+            {
+                byte[] drawn = Drawn(pixels, mask, stencil, out var issues);
+                string[] expected = stencil ? mask is null ? [] : [mask] : told;                            // a stencil is its mask: its pixels are not asked for
+                Check(drawn.SequenceEqual(whole), "what was read is drawn");
+                Check(issues.Count == expected.Length && issues.All(i => i is { Kind: DocumentIssue.DamagedStream, Count: 1 }) && expected.All(e => issues.Count(i => i.Detail.EndsWith(e, StringComparison.Ordinal)) == 1),
+                    $"stencil {stencil}, pixels \"{pixels}\", mask \"{mask}\": {FontIssues(issues)}");
+            }
+        }
     }
 
     private static void DocumentFormNames(Device device)

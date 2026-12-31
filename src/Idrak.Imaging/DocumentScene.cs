@@ -2020,7 +2020,8 @@ internal sealed class ShadingItem(ShadingPaint paint)
 /// <summary>
 /// An image placed by its matrix: its place's coverage (its quadrilateral's, or, with <paramref name="whole"/>, every pixel of
 /// its box: a page drawn on whole pixels), its pixels and mask as the surface's (<see cref="DocumentImageSampler"/>), its
-/// opacity and stencil colour. Decoded once, when a band first draws it; one that cannot be read is counted and left out.
+/// opacity and stencil colour. Decoded once, when a band first draws it; one that cannot be read is counted and left out,
+/// and what was damaged of one that can (<see cref="ImageData.Damage"/>) is told.
 /// </summary>
 internal sealed class ImageItem(GlyphOutline quad, bool whole, (int Left, int Top, int Right, int Bottom) box, DocumentImage image, Affine toUnit, DrawContext context, int pageIndex)
 {
@@ -2030,12 +2031,26 @@ internal sealed class ImageItem(GlyphOutline quad, bool whole, (int Left, int To
         {
             var pixels = image.Stencil is null ? image.Decode() : null;
             var mask = image.Mask();
+            Tell("an image", (image.Stencil is null ? pixels : mask)?.Damage);
+            if (image.Stencil is null && mask?.Damage != pixels?.Damage)      // the same words are one damage: an opacity kept in the image's own data
+            {
+                Tell("the mask of an image", mask?.Damage);
+            }
+
             return pixels is null && mask is null ? null : new DocumentImageSampler(pixels, mask, toUnit, context.Options.MaxSmoothMagnification, box.Left, box.Top, box.Right, box.Bottom);
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException)
         {
             context.Issue(DocumentIssue.NotDrawn, $"page {pageIndex + 1}: an image ({image.Encoding}, {image.PixelWidth} x {image.PixelHeight}) is not drawn: {e.Message}");
             return null;
+        }
+
+        void Tell(string what, string? damage)
+        {
+            if (damage is not null)
+            {
+                context.Issue(DocumentIssue.DamagedStream, $"page {pageIndex + 1}: {what} ({image.Encoding}, {image.PixelWidth} x {image.PixelHeight}) is damaged and drawn as far as it could be read: {damage}");
+            }
         }
     }, LazyThreadSafetyMode.ExecutionAndPublication);
 
