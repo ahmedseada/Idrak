@@ -413,6 +413,13 @@ public sealed record SyntheticPage(ImageData Image, string Text, string Answer, 
     /// <summary>Why a font was used as it is where it lacks a character, a sentence each (its licence forbids changing it).</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
 
+    /// <summary>
+    /// What is drawn on the page besides its text, on a page that says it (<see cref="PageBlock.Name"/>: one with a colour, a
+    /// picture or a mark of its own, or whose shapes are named), each with its box on <see cref="Image"/>, in pixels: where its
+    /// look moved it (<see cref="IImageTransform.Moved"/>). Empty on any other page.
+    /// </summary>
+    public IReadOnlyList<SyntheticDrawing> Drawings { get; init; } = [];
+
     // How it was drawn like a measured page (SyntheticPageOptions.Like).
     internal SyntheticLikeness.Drawing Likeness { get; init; }
 
@@ -424,6 +431,14 @@ public sealed record SyntheticPage(ImageData Image, string Text, string Answer, 
     // The resolution the page was drawn at, when it is its own (a page drawn like a measured one), or 0: the options'.
     internal float Dpi { get; init; }
 }
+
+/// <summary>Something drawn on a synthetic page besides its text.</summary>
+/// <param name="Kind">What it is: as its shape step names it, or its shape's name; an emblem, a stamp, a signature or a rule of a letter.</param>
+/// <param name="X">The left edge of its box, in pixels of the page's image.</param>
+/// <param name="Y">Its top edge.</param>
+/// <param name="Width">Its width.</param>
+/// <param name="Height">Its height.</param>
+public readonly record struct SyntheticDrawing(string Kind, float X, float Y, float Width, float Height);
 
 /// <summary>What synthetic pages are written as (<see cref="SyntheticPageOptions.Output"/>).</summary>
 public enum SyntheticPageOutput
@@ -515,15 +530,16 @@ public static class SyntheticPages
         ["width", "height", "size", "spacing", "margin", "ink", "justify", "color", "rule", "emblem", "stamp", "blue-signature", "header-font", "crop", "crop-padding",
          "pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections",
          "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen",
-         "habits", "habit-chance", "habit.NAME", "label", "paper"];
+         "habits", "habit-chance", "habit.NAME", "label", "paper", "watermark", "watermark-shapes", "watermark-words", "watermark-pictures"];
 
     // The keys of StyleKeys that go into the style's options for the layouts that read them.
     private static readonly string[] OptionStyleKeys =
         ["pen", "bind", "blue-pen", "cell-align", "stroke", "least-size", "pose", "sections", "paper",
-         "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen"];
+         "emblem-shapes", "emblem-pen", "stamp-shapes", "stamp-pen", "stamp-turn", "stamp-ink", "stamp-black", "signature", "signature-shapes", "signature-pen",
+         "watermark", "watermark-shapes", "watermark-words", "watermark-pictures"];
 
-    // The letter's settings that name shape profiles: given again in one settings text, each adds to the list ('|').
-    private static readonly string[] ProfileListKeys = ["emblem-shapes", "stamp-shapes", "signature-shapes"];
+    // The settings that name shape profiles: given again in one settings text, each adds to the list ('|').
+    private static readonly string[] ProfileListKeys = ["emblem-shapes", "stamp-shapes", "signature-shapes", "watermark-shapes"];
 
     // The letter's settings that name a pen.
     private static readonly string[] LetterPenKeys = ["emblem-pen", "stamp-pen", "signature-pen"];
@@ -548,7 +564,9 @@ public static class SyntheticPages
     /// layout's emblem-shapes, stamp-shapes and signature-shapes (shape profiles between '|', one drawn per page; given
     /// again, each adds to its list), emblem-pen, stamp-pen and signature-pen (registered pens), stamp-turn (degrees, a
     /// range), stamp-ink (how uneven a stamp's ink is, 0 to 1, a range), stamp-black and signature (chances); for every layout,
-    /// paper (its colour, RRGGBB; a tint of its own on each colour page unless given) and
+    /// paper (its colour, RRGGBB; a tint of its own on each colour page unless given), watermark (the chance of a pale mark
+    /// behind the text or over it; 0), watermark-shapes (shape profiles between '|', one a page), watermark-words (what a mark
+    /// of words says, words between ':') and watermark-pictures (the picture, or the folder of pictures, a mark shows) and
     /// pose (a registered glyph pose: each glyph drawn a little differently); and every key a registered pen, text binding
     /// or glyph pose takes (<see cref="KindStyleKeys"/>, each value
     /// checked by the kinds that take it); habits (none, the
@@ -654,12 +672,18 @@ public static class SyntheticPages
                 _ = PageOptions.Choice(what, value, "none", "blank");
                 return;
             case "paper":
-                _ = value.Length == 6 && int.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _) ? value : throw new ArgumentException($"{what} is a colour, RRGGBB, not '{value}'.");
+                _ = PageOptions.Colour(what, value);
+                return;
+            case "watermark-words":
+                _ = PageOptions.List(what, value);
+                return;
+            case "watermark-pictures":
+                PagePictures.Get(PagePictures.Files).Check(new ShapePicture(PagePictures.Files, 0, 0, 1, 1) { Path = value });
                 return;
             case "pose":
                 _ = GlyphPoses.Find(value) ?? throw new ArgumentException($"{what} is a registered glyph pose ({string.Join(", ", GlyphPoses.Names)}), not '{value}'.");
                 return;
-            case "emblem-shapes" or "stamp-shapes" or "signature-shapes":
+            case "emblem-shapes" or "stamp-shapes" or "signature-shapes" or "watermark-shapes":
                 try
                 {
                     _ = ShapeProfiles.Choices(value);
@@ -679,7 +703,7 @@ public static class SyntheticPages
             case "stamp-ink":
                 _ = PageOptions.Range(what, value, 0, 1);
                 return;
-            case "stamp-black" or "signature":
+            case "stamp-black" or "signature" or "watermark":
                 _ = PageOptions.Chance(what, value);
                 return;
         }
@@ -1116,6 +1140,16 @@ public static class SyntheticPages
         about["width"] = page.Image.Width;
         about["height"] = page.Image.Height;
         about["channels"] = page.Image.Channels;
+        if (page.Drawings.Count > 0)
+        {
+            // What a detector of shapes would be asked for: a kind and a box [left, top, width, height], in the image's pixels.
+            about["drawn"] = new JsonArray([.. page.Drawings.Select(d => (JsonNode)new JsonObject
+            {
+                ["kind"] = d.Kind, ["box"] = new JsonArray(Pixel(d.X), Pixel(d.Y), Pixel(d.Width), Pixel(d.Height)),
+            })]);
+            static JsonNode Pixel(float at) => Math.Round(at, 1) + 0.0;
+        }
+
         if (page.Made.Count > 0)
         {
             about["made"] = new JsonArray([.. page.Made.Select(c => (JsonNode)$"U+{c:X4}")]);
@@ -1279,12 +1313,58 @@ public static class SyntheticPages
         // A vector document's page is the page as drawn: no look is put on it.
         bool look = options.Output != SyntheticPageOutput.VectorDocuments;
         var steps = look ? Profile(scanName)?.Sample(scanSeed) ?? ImageTransformPipeline.Empty : ImageTransformPipeline.Empty;
-        var image = steps.IsEmpty ? drawn : steps.Apply(drawn);
+        var (drawings, corners) = Drawings(rendered, shown);
+        var image = steps.IsEmpty ? drawn : corners.Length == 0 ? steps.Apply(drawn) : steps.Apply(drawn, corners);
         string label = options.Style.Label == PageLabel.Source ? Unvaried(rendered.Text, body, source) : rendered.Text;
         return new SyntheticPage(image, label, answer.With(label), seed, layoutName, steps.ToString(), description, look ? scanName : "none")
         {
-            Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Dpi = likeness.Dpi, Likeness = likeness, Made = rendered.Made, Unmatched = rendered.Unmatched, Refused = rendered.Refused,
+            Drawings = Boxed(drawings, corners, image), Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown, Dpi = likeness.Dpi, Likeness = likeness, Made = rendered.Made, Unmatched = rendered.Unmatched, Refused = rendered.Refused,
         };
+    }
+
+    // What a page has besides its text, on a page that says it: its kinds, and four corners each on the part of the page shown.
+    private static (string[] Kinds, (float X, float Y)[] Corners) Drawings(RenderedPage page, (int X, int Y, int Width, int Height) shown)
+    {
+        if (!page.Blocks.Any(b => b.Name is not null))
+        {
+            return ([], []);
+        }
+
+        var drawn = page.Blocks.Where(b => b.Name is not null || b.Kind is "emblem" or "stamp" or "scribble" or "rule").ToList();
+        var corners = new (float X, float Y)[4 * drawn.Count];
+        for (int k = 0; k < drawn.Count; k++)
+        {
+            float x = drawn[k].X - shown.X, y = drawn[k].Y - shown.Y;
+            (corners[4 * k], corners[4 * k + 1]) = ((x, y), (x + drawn[k].Width, y));
+            (corners[4 * k + 2], corners[4 * k + 3]) = ((x, y + drawn[k].Height), (x + drawn[k].Width, y + drawn[k].Height));
+        }
+
+        // "table-2" is a table, the second of the page's.
+        static string Kind(string name) => name.LastIndexOf('-') is > 0 and var at && at + 1 < name.Length && name.Skip(at + 1).All(char.IsAsciiDigit) ? name[..at] : name;
+        return ([.. drawn.Select(b => b.Name is { } name ? Kind(name) : b.Kind == "scribble" ? "signature" : b.Kind)], corners);
+    }
+
+    // The box around each drawing's corners, inside the page's image; one that is not on it is left out.
+    private static List<SyntheticDrawing> Boxed(string[] kinds, (float X, float Y)[] corners, ImageData image)
+    {
+        var boxes = new List<SyntheticDrawing>(kinds.Length);
+        for (int k = 0; k < kinds.Length; k++)
+        {
+            var own = corners.AsSpan(4 * k, 4);
+            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+            foreach (var (x, y) in own)
+            {
+                (x0, y0, x1, y1) = (Math.Min(x0, x), Math.Min(y0, y), Math.Max(x1, x), Math.Max(y1, y));
+            }
+
+            (x0, y0, x1, y1) = (Math.Max(0, x0), Math.Max(0, y0), Math.Min(image.Width, x1), Math.Min(image.Height, y1));
+            if (x1 > x0 && y1 > y0)
+            {
+                boxes.Add(new SyntheticDrawing(kinds[k], x0, y0, x1 - x0, y1 - y0));
+            }
+        }
+
+        return boxes;
     }
 
     // The drawn text with each body line habits changed back to its source (the drawn text keeps paragraphs whole, in order).
@@ -1336,13 +1416,13 @@ public static class SyntheticPages
         return [.. lines];
     }
 
-    // The box around a page's drawn parts with padding drawn from its range, within the page; null when nothing was drawn.
+    // The box around a page's drawn parts (a mark behind them is none of them) with padding drawn from its range, within the page; null when nothing was drawn.
     private static (int X, int Y, int Width, int Height)? Bounds(RenderedPage page, (float Min, float Max) padding, Random random)
     {
         float left = float.MaxValue, top = float.MaxValue, right = float.MinValue, bottom = float.MinValue;
         foreach (var block in page.Blocks)
         {
-            if (block.Width > 0 && block.Height > 0)
+            if (block.Width > 0 && block.Height > 0 && block.Kind != "mark")
             {
                 (left, top) = (Math.Min(left, block.X), Math.Min(top, block.Y));
                 (right, bottom) = (Math.Max(right, block.X + block.Width), Math.Max(bottom, block.Y + block.Height));

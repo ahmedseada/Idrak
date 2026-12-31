@@ -55,6 +55,13 @@ internal readonly record struct ShapeColour(float Red, float Green, float Blue)
     /// <summary>This colour laid over <paramref name="under"/> at <paramref name="alpha"/>.</summary>
     public ShapeColour Over(ShapeColour under, float alpha) => new(under.Red + (Red - under.Red) * alpha, under.Green + (Green - under.Green) * alpha, under.Blue + (Blue - under.Blue) * alpha);
 
+    /// <summary>This colour, as pale as it is on white, at its full strength: the ink that shows as it when only some of it does.</summary>
+    public ShapeColour Full()
+    {
+        float most = 1 - Math.Min(Red, Math.Min(Green, Blue));
+        return most <= 0 ? White : new ShapeColour(1 - (1 - Red) / most, 1 - (1 - Green) / most, 1 - (1 - Blue) / most);
+    }
+
     /// <summary>The hue's name ("none" under a saturation of <paramref name="grey"/>) and the saturation, as the measure "fonts" names colours.</summary>
     public (string Hue, double Saturation) Named(float grey) => FontsMeasure.ColourOf(DocumentColour.Rgb(Math.Clamp(Red, 0, 1), Math.Clamp(Green, 0, 1), Math.Clamp(Blue, 0, 1)), grey);
 }
@@ -122,6 +129,18 @@ internal sealed record FoundShape(string Kind, ShapeCertainty Certainty, float X
 
     /// <summary>What it is filled with, or null.</summary>
     public ShapeColour? Fill { get; init; }
+
+    /// <summary>Which cells of a grid are filled, where some are: whole rows "R1", whole columns "C1", single cells "2.3", from the top and the left; null when all or none are.</summary>
+    public string? Cells { get; init; }
+
+    /// <summary>What a watermark shows, "picture" or "words"; null where it is not told.</summary>
+    public string? Shows { get; init; }
+
+    /// <summary>Whether a watermark is of several hues, whose mean is none of them.</summary>
+    public bool Several { get; init; }
+
+    /// <summary>Whether a watermark lies over the page's text; null where it is not told.</summary>
+    public bool? Over { get; init; }
 
     /// <summary>How it is turned, counterclockwise in degrees; for a line, the way it runs (0 level, 90 upright).</summary>
     public float Turn { get; init; }
@@ -220,7 +239,7 @@ internal sealed class PageShapes(float width, float height, IReadOnlyList<FoundS
                 (shapes, words) = ShapePixels.Find(page, settings, unknown);
                 if (page is { Source: MeasuredPageSource.Mixed, Content: { } content })
                 {
-                    Lay(shapes, ShapeDrawn.Find(page, settings).Shapes, width / content.Width, width, height);
+                    Lay(shapes, ShapeDrawn.Find(page, settings).Shapes, width / content.Width, width, height, settings.Pale);
                 }
 
                 foreach (string kind in (ReadOnlySpan<string>)[ShapeKinds.Header, ShapeKinds.Footer, ShapeKinds.PageNumber])
@@ -303,7 +322,7 @@ internal sealed class PageShapes(float width, float height, IReadOnlyList<FoundS
 
     // The shapes a document draws over an image: they are exact, and take the place of what the pixels show of them. What
     // else is seen at their place stays (a frame behind a watermark), but in a small picture or a mark, which is one thing.
-    private static void Lay(List<FoundShape> seen, List<FoundShape> drawn, float scale, float width, float height)
+    private static void Lay(List<FoundShape> seen, List<FoundShape> drawn, float scale, float width, float height, float pale)
     {
         var own = drawn.ConvertAll(s => s with { X = s.X * scale, Y = s.Y * scale, Width = s.Width * scale, Height = s.Height * scale, Stroke = s.Stroke * scale });
         float near = SameWithin * width;
@@ -321,6 +340,7 @@ internal sealed class PageShapes(float width, float height, IReadOnlyList<FoundS
             bool whole = o.Kind is ShapeKinds.Picture or ShapeKinds.Emblem or ShapeKinds.Stamp or ShapeKinds.Signature or ShapeKinds.Bars && o.Width * o.Height < LargePicture * width * height;
             return a.Shared(b) > 0.6f && ratio < 3 && (whole || ratio > 1 / 3f || s.Kind == ShapeKinds.Watermark && o.Kind == ShapeKinds.Watermark);
         }));
+        ShapeTints.Spots(seen, own.FindAll(o => o.Kind == ShapeKinds.Watermark), pale);     // what the pixels show of a mark the document draws
         seen.AddRange(own);
 
         static FoundShape Larger(FoundShape shape, float by) => shape with { X = shape.X - by, Y = shape.Y - by, Width = shape.Width + 2 * by, Height = shape.Height + 2 * by };

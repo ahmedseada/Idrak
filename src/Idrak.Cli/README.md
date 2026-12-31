@@ -608,6 +608,7 @@ idrak data synth letters.txt -o like/pages.jsonl --fonts fonts --format pdf --li
 idrak data measure like/pages --compare letters.json                                  # how much of them is not alike, the worst first
 idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office  # page images, text hidden over them
 idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
+idrak data synth letters.txt -o marked/pages.jsonl --fonts fonts --page watermark=0.9 --watermark-pictures marks  # a pale mark behind the text
 idrak data fonts fonts --sets latin,arabic,punctuation                                 # what each font lacks of each set
 idrak data font-complete MyHand.ttf --chars latin,arabic -o MyHand-whole.ttf --proof hand.png --report hand.json
 idrak data synth letters.txt -o pages.jsonl --fonts fonts --complete latin-digits,arabic-marks   # completed as they are read
@@ -637,7 +638,8 @@ hold text, as often as the pages it stands for, and is laid out as that one was,
 together: its size and ground, its margins and columns, the line that stands apart at its head and foot, paragraphs as long
 and as far apart, justified or not, as many lines on as much of the page; its kinds of text (headings, coloured or bold
 lines, small ones), each in its size and colour and by its share of the text; its rules, tables, boxes, emblems and stamps,
-with text in the cells and none across a rule. The words are the input's, in its order.
+each in its colours, with text in the cells, light on the dark ones, and none across a rule; its watermarks, as large, as pale and
+where they were. The words are the input's, in its order.
 
 - **How the text comes to the pages** (`--flow`): plain text runs on from page to page, each as full as the measured one
   (`joined`; `auto` for a .txt input), its lines joined to paragraphs as long as that page's; empty lines part paragraphs that
@@ -645,9 +647,23 @@ with text in the cells and none across a rule. The words are the input's, in its
   gone through. A record's answer (ShareGPT, messages) stays whole on its page, so how full that is follows from it.
 - **What is given by hand wins:** `--page size=30`, `--scan`, `--layout`, `--shapes`.
 - **What the pages do not have is said, with its share of them:** a font the pages name that is not in `--fonts`, and the one
-  most like it by weight, slant, look and width that is drawn instead; what no setting draws yet (pictures, watermarks,
-  barcodes, a colour for each shape); an effect no pixel tells for sure, which is not to say that the measured pages have none;
+  most like it by weight, slant, look and width that is drawn instead; what no setting draws yet (pictures, barcodes,
+  filled circles); an effect no pixel tells for sure, which is not to say that the measured pages have none;
   a measure the file does not hold.
+
+**Watermarks.** `--page watermark=0.9` gives nine pages in ten a pale mark behind the text or over it, on every layout: one of
+the shape profiles `--watermark-shapes` names (`watermark-picture`, `watermark-words`, `watermark-tiles`, or one written:
+`"watermark=words,turn=40,tone=0.08,over=on"`). What it shows is `--watermark-pictures`, a picture or a folder of them (a PNG's
+clear parts stay clear), else a neutral mark of the library's own shapes and letters; what it says is `--watermark-words "FIRST
+WORD:SECOND WORD"`, else a generic word. Pages drawn with `--like` have theirs where, as large and as pale as measured. No word of
+the page is hidden by one, and its own words are no part of the page's text.
+
+**A shape's own colour** is `color=RRGGBB` on any step of `--shapes`: `"box,color=2e7d32"`, `"fill,at=0:0,size=1:0.05,color=c0392b"`;
+a grid's filled cells are `filled=head` (or `odd`, `even`, `all`, or rows, columns and cells: `R1:C2:3.4`) with `fill-color` or
+`fill-tone`. Text on a dark filling is light. **What is drawn, and where,** stands in the manifest of a page that has any of this,
+or is drawn with `--like`: `"drawn": [{"kind": "watermark", "box": [left, top, width, height]}, ...]`, in the pixels of the page's
+image, moved with it where its look turns it, so the pages can train a detector of shapes too. A step says what it draws with
+`as=NAME`; the steps of one name are one drawing.
 
 `idrak data measure drawn/ --compare letters.json` (or two statistics files) says how unlike two sets of pages are: one
 number a measure with what differs most in it, the worst columns one by one, and one number over all. A column's number is

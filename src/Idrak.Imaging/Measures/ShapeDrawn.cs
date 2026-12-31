@@ -279,7 +279,7 @@ internal sealed class ShapeDrawn
 
             float x = box.X + box.Width / 2, y = box.Y + box.Height / 2;
             var filled = fills ? Seen(fill, shown, x, y) : null;
-            var stroked = strokes ? Seen(path.StrokeColour, shown, x, y) : null;
+            var stroked = strokes ? Seen(path.StrokeColour, shown, x, y) ?? SeenBeside(path.StrokeColour, shown, contour, stroke) : null;
             if (filled is not null || stroked is not null)
             {
                 Contour(contour, box, open, filled, stroked, stroke, line);
@@ -287,10 +287,44 @@ internal sealed class ShapeDrawn
 
             if (fills && fill.Alpha * shown >= 0.5f && contour.Form == ContourForm.Box)
             {
-                Paint(box, filled ?? Under(x, y));
+                Paint(box, filled ?? Of(fill).Over(Under(x, y), Math.Clamp(fill.Alpha * shown, 0, 1)));     // a tint too faint to see is still the ground's
             }
         }
     }
+
+    // The colour a line shows that cannot be seen where the middle of its shape stands: a table's line runs along the edge of cells
+    // filled in its own colour, and through them; null where it is seen on neither side of any part of it, or is the paper's own.
+    private ShapeColour? SeenBeside(DocumentColour colour, float shown, ShapeContour contour, float stroke)
+    {
+        var p = contour.Points;
+        if (Of(colour).Over(Paper, Math.Clamp(colour.Alpha * shown, 0, 1)).Apart(Paper) < Unseen)
+        {
+            return null;
+        }
+
+        for (int i = 0; i + 3 < p.Length && i < 16; i += 2)
+        {
+            float dx = p[i + 2] - p[i], dy = p[i + 3] - p[i + 1], length = MathF.Sqrt(dx * dx + dy * dy), aside = stroke / 2 + 0.002f * _width;
+            if (!(length > 0))
+            {
+                continue;
+            }
+
+            foreach (float along in (ReadOnlySpan<float>)[0.1f, 0.3f, 0.5f, 0.7f, 0.9f])
+            {
+                float x = p[i] + along * dx, y = p[i + 1] + along * dy, nx = -dy / length * aside, ny = dx / length * aside;
+                if ((Seen(colour, shown, x + nx, y + ny) ?? Seen(colour, shown, x - nx, y - ny)) is { } seen)
+                {
+                    return seen;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // The colour of the page's own ground, as its corner shows it.
+    private ShapeColour Paper => Under(0.002f * _width, 0.002f * _height);
 
     private static DocumentColour ToColour(ShapeColour colour) => DocumentColour.Rgb(Math.Clamp(colour.Red, 0, 1), Math.Clamp(colour.Green, 0, 1), Math.Clamp(colour.Blue, 0, 1));
 
@@ -535,7 +569,7 @@ internal sealed class ShapeDrawn
         float turn = place.B == 0 && place.C == 0 ? 0 : MathF.Atan2(-place.B, place.A) * 180 / MathF.PI;
         if (size >= _settings.Watermark && (shown <= _settings.Pale || Pictures.IsPale(image, _settings.Pale)))
         {
-            _pale.Add(new FoundShape(ShapeKinds.Watermark, ShapeCertainty.Drawn, box.X, box.Y, box.Width, box.Height) { Turn = turn });
+            _pale.Add(Mark(image, box, shown) with { Turn = turn, Shows = "picture", Over = IsOver(image.Order) });
             return;
         }
 
@@ -545,6 +579,39 @@ internal sealed class ShapeDrawn
         }
 
         _parts.Add(new Part(box.X, box.Y, box.Right, box.Bottom, 0, 0, 0, ShapeColour.White, new FoundShape(ShapeKinds.Picture, ShapeCertainty.Drawn, box.X, box.Y, box.Width, box.Height) { Turn = turn }, image) { Hand = box.Y >= _settings.Foot * _height && ShapeMarks.IsHand(Pictured(image, new MarkLook(box.X, box.Y, box.Width, box.Height) { Turn = turn })) });
+    }
+
+    // A picture that is a pale mark: as large as what shows of it, in the colour that has on white paper.
+    private FoundShape Mark(DocumentImage image, DocumentBox box, float shown)
+    {
+        var mark = new FoundShape(ShapeKinds.Watermark, ShapeCertainty.Drawn, box.X, box.Y, box.Width, box.Height);
+        if (Pictures.Shown(image) is not { } on)
+        {
+            return mark;
+        }
+
+        mark = mark with { Ink = on.Ink.Over(ShapeColour.White, Math.Clamp(shown, 0, 1)), Several = on.Several };
+        if (image.Placement is not { A: > 0, B: 0, C: 0, D: > 0 } || !(on.Right > on.Left && on.Bottom > on.Top))
+        {
+            return mark;
+        }
+
+        var whole = image.Box;
+        float x0 = Math.Max(box.X, whole.X + on.Left * whole.Width), y0 = Math.Max(box.Y, whole.Y + on.Top * whole.Height);
+        float x1 = Math.Min(box.Right, whole.X + on.Right * whole.Width), y1 = Math.Min(box.Bottom, whole.Y + on.Bottom * whole.Height);
+        return x1 > x0 && y1 > y0 ? mark with { X = x0, Y = y0, Width = x1 - x0, Height = y1 - y0 } : mark;
+    }
+
+    // Whether what is drawn at a place of the page's order lies over its text: after most of its runs.
+    private bool IsOver(int order)
+    {
+        int before = 0, all = 0;
+        foreach (var run in _page.Runs)
+        {
+            (before, all) = (before + (run.Order < order ? 1 : 0), all + 1);
+        }
+
+        return 2 * before > all;
     }
 
     // How large a run of text is set: its glyphs' height as they are drawn.
@@ -585,15 +652,66 @@ internal sealed class ShapeDrawn
             }
 
             // The same words in rows and columns: a tiling.
-            var most = runs.GroupBy(r => r.Text, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).First().ToList();
+            var most = Words(runs, turn).GroupBy(w => w.Text, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).First().ToList();
             bool tiles = most.Count >= 4;
             var ink = runs[0].Colour;
+            var shown = Of(ink).Over(ShapeColour.White, Math.Clamp(ink.Alpha * Shown(runs[0].Group), 0, 1));
+            if (Paper is { Darkness: < 0.5f } paper && ink.Alpha * Shown(runs[0].Group) > 0.99f)
+            {
+                // An opaque pale colour is the paper's with some ink on it: that ink on white paper.
+                shown = new ShapeColour(Math.Min(1, shown.Red / paper.Red), Math.Min(1, shown.Green / paper.Green), Math.Min(1, shown.Blue / paper.Blue));
+            }
+
             _pale.Add(new FoundShape(ShapeKinds.Watermark, ShapeCertainty.Drawn, x0, y0, x1 - x0, y1 - y0)
             {
-                Turn = turn, Ink = Of(ink).Over(ShapeColour.White, Math.Clamp(ink.Alpha * Shown(runs[0].Group), 0, 1)),
-                Columns = tiles ? Places(most.ConvertAll(r => (r.Box.X + r.Box.Width / 2 - x0) / (x1 - x0))) : null, Rows = tiles ? Places(most.ConvertAll(r => (r.Box.Y + r.Box.Height / 2 - y0) / (y1 - y0))) : null,
+                Turn = turn, Shows = "words", Over = IsOver(runs[runs.Count / 2].Order), Ink = shown,
+                Columns = tiles ? Places(most.ConvertAll(w => (w.X - x0) / (x1 - x0))) : null, Rows = tiles ? Places(most.ConvertAll(w => (w.Y - y0) / (y1 - y0))) : null,
             });
         }
+    }
+
+    // The words of runs that lean one way, each with its middle: runs that follow one another closely on one line are one (turned
+    // text is often written a letter at a time).
+    private static List<(string Text, float X, float Y)> Words(List<DocumentTextRun> runs, int turn)
+    {
+        double angle = turn * Math.PI / 180;
+        float cos = (float)PortableMath.Cos(angle), sin = (float)PortableMath.Sin(angle);
+        // Along the line, and across it (counterclockwise as seen, y down); how far a run reaches along it follows from its box.
+        var placed = runs.ConvertAll(r =>
+        {
+            float x = r.Box.X + r.Box.Width / 2, y = r.Box.Y + r.Box.Height / 2, size = SizeOf(r);
+            float reach = Math.Max(0.1f * size, Math.Abs(cos) >= Math.Abs(sin) ? (r.Box.Width - size * Math.Abs(sin)) / (2 * Math.Abs(cos)) : (r.Box.Height - size * Math.Abs(cos)) / (2 * Math.Abs(sin)));
+            return (Run: r, Along: x * cos - y * sin, Across: x * sin + y * cos, X: x, Y: y, Size: size, Reach: reach);
+        });
+        var words = new List<(string, float, float)>();
+        var used = new bool[placed.Count];
+        int[] order = [.. Enumerable.Range(0, placed.Count).OrderBy(i => placed[i].Along).ThenBy(i => i)];
+        for (int s = 0; s < order.Length; s++)
+        {
+            if (used[order[s]])
+            {
+                continue;
+            }
+
+            var first = placed[order[s]];
+            var last = first;
+            var text = new System.Text.StringBuilder(first.Run.Text);
+            used[order[s]] = true;
+            for (int k = s + 1; k < order.Length && placed[order[k]].Along - last.Along <= last.Reach + 2 * last.Size + 0.1f * last.Size; k++)
+            {
+                var next = placed[order[k]];
+                if (!used[order[k]] && Math.Abs(next.Across - last.Across) <= 0.35f * last.Size && next.Along - next.Reach - last.Along - last.Reach <= 0.6f * last.Size)
+                {
+                    used[order[k]] = true;
+                    text.Append(next.Run.Text);
+                    last = next;
+                }
+            }
+
+            words.Add((text.ToString(), (first.X + last.X) / 2, (first.Y + last.Y) / 2));
+        }
+
+        return words;
     }
 
     // The different places of a tiling, with an end after the last: as many spaces as tiles.

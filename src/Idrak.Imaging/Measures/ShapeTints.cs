@@ -132,11 +132,19 @@ internal sealed class ShapeTints
     public static void Clear(List<FoundShape> found, float pale, float width)
     {
         var marks = found.FindAll(f => f.Kind == ShapeKinds.Watermark);
-        found.RemoveAll(f => f.Kind == ShapeKinds.Fill && f.Fill is { } fill && fill.Darkness <= pale && marks.Exists(m => m.Shared(f) > 0.9f && m.Width * m.Height > 20 * f.Width * f.Height));
+        Spots(found, marks, pale);
         found.RemoveAll(f => f.Kind is ShapeKinds.Line or ShapeKinds.Underline or ShapeKinds.Box or ShapeKinds.Grid && f.Ink is { } ink
             && (ink.Darkness <= pale || f.Stroke >= MarkStroke * width && Math.Max(f.Width, f.Height) < MarkStrokeLength * f.Stroke)
             && marks.Exists(m => m.Shared(f) > 0.9f && m.Width * m.Height > f.Width * f.Height));
     }
+
+    /// <summary>
+    /// Takes out of <paramref name="found"/> the spots of <paramref name="marks"/>: small pale areas inside one, with round corners
+    /// or without, where a stroke of it shows between the text's lines.
+    /// </summary>
+    public static void Spots(List<FoundShape> found, List<FoundShape> marks, float pale) =>
+        found.RemoveAll(f => (f.Kind == ShapeKinds.Fill || f is { Kind: ShapeKinds.Box, Line: "none" }) && f.Fill is { } fill && fill.Darkness <= pale
+            && marks.Exists(m => m.Shared(f) > 0.9f && m.Width * m.Height > 20 * f.Width * f.Height));
 
     // The levels that are ink for sure.
     private static readonly System.Buffers.SearchValues<byte> Dark = System.Buffers.SearchValues.Create([.. Enumerable.Range(0, 128).Select(v => (byte)v)]);
@@ -272,8 +280,42 @@ internal sealed class ShapeTints
             }
 
             var (x0, y0) = _view.Upright((area.Left + Reach) * Side, (area.Top + Reach) * Side);
-            _found.Add(new FoundShape(ShapeKinds.Watermark, ShapeCertainty.Likely, x0, y0, Math.Max(Side, (area.Wide - 2 * Reach) * Side), Math.Max(Side, (area.High - 2 * Reach) * Side)));
+            _found.Add(new FoundShape(ShapeKinds.Watermark, ShapeCertainty.Likely, x0, y0, Math.Max(Side, (area.Wide - 2 * Reach) * Side), Math.Max(Side, (area.High - 2 * Reach) * Side)) { Ink = Ink(blocks, area.Blocks.FindAll(b => pale[b]), across) });
         }
+    }
+
+    // The colour of a pale mark as it would be on white paper: of the pixels of its blocks darker than the paper beside them, less
+    // the paper's own.
+    private ShapeColour? Ink(ShapeGround.Tone[] blocks, List<int> pale, int across)
+    {
+        const int Side = ShapeGround.Block;
+        int least = Finest + 4 * _grain;
+        var (ink, paper) = (new ShapeInkMix(), new ShapeInkMix());
+        int step = Math.Max(1, pale.Count / 600);                                // enough of a large one
+        for (int k = 0; k < pale.Count; k += step)
+        {
+            int left = pale[k] % across * Side, top = pale[k] / across * Side, bright = blocks[pale[k]].Bright;
+            for (int y = top; y < Math.Min(_height, top + Side); y++)
+            {
+                for (int x = left; x < Math.Min(_width, left + Side); x++)
+                {
+                    int level = _ground.Grey[y * _width + x];
+                    if (level < bright - least)
+                    {
+                        ink.Add(_ground[x, y], 1);
+                    }
+                    else
+                    {
+                        paper.Add(_ground[x, y], 1);
+                    }
+                }
+            }
+        }
+
+        var (own, under) = (ink.Colour, paper.Colour);
+        return own == default ? null : new ShapeColour(Part(own.Red, under.Red), Part(own.Green, under.Green), Part(own.Blue, under.Blue));
+
+        static float Part(float of, float paper) => Math.Clamp(of / Math.Max(0.05f, paper), 0, 1);
     }
 
     // How round an area's corners are: how far in from each, along the diagonal, its tone begins (0.293 of the radius both ways).

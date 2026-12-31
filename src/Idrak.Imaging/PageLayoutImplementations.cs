@@ -16,6 +16,7 @@ internal sealed class PageCanvas : IDisposable
 {
     private float[]? _ink, _blue;
     private readonly List<((float R, float G, float B) Colour, float[] Layer)> _coloured = [];
+    private readonly List<Action<PageGround>> _under = [], _over = [];
 
     public PageCanvas(int width, int height)
     {
@@ -45,6 +46,9 @@ internal sealed class PageCanvas : IDisposable
         }
     }
 
+    /// <summary>The colours that have a layer of their own.</summary>
+    public IEnumerable<(float R, float G, float B)> Colours => _coloured.Select(c => c.Colour);
+
     /// <summary>The layer of what is drawn in a colour of its own (a heading), laid on after the ink.</summary>
     public Span<float> Coloured((float R, float G, float B) colour)
     {
@@ -61,6 +65,12 @@ internal sealed class PageCanvas : IDisposable
         _coloured.Add((colour, made));
         return made.AsSpan(0, Width * Height);
     }
+
+    /// <summary>
+    /// Has <paramref name="draw"/> draw on the page's ground, in its own colours, when the page is composed: before its ink and
+    /// text (after what was asked before), or, with <paramref name="over"/>, after them.
+    /// </summary>
+    public void Ground(Action<PageGround> draw, bool over = false) => (over ? _over : _under).Add(draw);
 
     /// <summary>A filled rectangle of ink (a rule).</summary>
     public void Rectangle(Span<float> layer, float x, float y, float w, float h)
@@ -123,6 +133,11 @@ internal sealed class PageCanvas : IDisposable
     /// <summary>The page: paper of the given colour, the ink layer laid on at its darkness, the blue layer in its colour.</summary>
     public ImageData Compose((float R, float G, float B) paper, float darkness, (float R, float G, float B) blue, bool color)
     {
+        if (_under.Count + _over.Count > 0)
+        {
+            return Laid(paper, darkness, blue, color);
+        }
+
         int size = Width * Height;
         int channels = color ? 3 : 1;
         var planes = new byte[channels][];
@@ -164,6 +179,49 @@ internal sealed class PageCanvas : IDisposable
         }
 
         return new ImageData(planes, Height, Width, levels);
+    }
+
+    // The page with a ground of its own colours: the paper, what is drawn on it, the ink, the colours and the second ink as
+    // above, then what lies over them.
+    private ImageData Laid((float R, float G, float B) paper, float darkness, (float R, float G, float B) blue, bool color)
+    {
+        static (float, float, float) Grey((float R, float G, float B) of) => ((of.R + of.G + of.B) / 3) is var mean ? (mean, mean, mean) : default;
+        (paper, blue) = color ? (paper, blue) : (Grey(paper), Grey(blue));
+        var ink = (paper.R * (1 - darkness), paper.G * (1 - darkness), paper.B * (1 - darkness));
+        using var ground = new PageGround(Width, Height, paper, ink, blue, color);
+        foreach (var draw in _under)
+        {
+            draw(ground);
+        }
+
+        ground.Lay(Ink, ink);
+        foreach (var (colour, layer) in _coloured)
+        {
+            ground.Lay(layer.AsSpan(0, Width * Height), colour);
+        }
+
+        if (_blue is not null)
+        {
+            ground.Lay(Blue, blue);
+        }
+
+        foreach (var draw in _over)
+        {
+            draw(ground);
+        }
+
+        var planes = new byte[ground.Channels][];
+        for (int c = 0; c < planes.Length; c++)
+        {
+            var values = ground.Plane(c);
+            var plane = planes[c] = GC.AllocateUninitializedArray<byte>(values.Length);
+            for (int i = 0; i < plane.Length; i++)
+            {
+                plane[i] = (byte)Math.Clamp((int)MathF.Round(values[i] * 255f), 0, 255);
+            }
+        }
+
+        return new ImageData(planes, Height, Width, ImageLevels.DividedLevels);
     }
 
     public void Dispose()
@@ -292,17 +350,32 @@ internal static class PageDrawing
     internal static (float R, float G, float B) Paper(Choices c, PageStyle style)
     {
         var tint = style.Color ? (1f, c.Between(0.97f, 1f), c.Between(0.92f, 1f)) : (1f, 1f, 1f);
-        return style.Options.TryGetValue("paper", out var asked) && asked.Length > 0 ? ReadPaper(asked) : tint;
+        return style.Options.TryGetValue("paper", out var asked) && asked.Length > 0 ? PageOptions.Colour("Page setting paper", asked) : tint;
     }
-
-    internal static (float R, float G, float B) ReadPaper(string value) =>
-        value.Length == 6 && int.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int colour)
-            ? ((colour >> 16) / 255f, (colour >> 8 & 0xFF) / 255f, (colour & 0xFF) / 255f) : throw new ArgumentException($"Page setting paper is a colour, RRGGBB, not '{value}'.");
 
     // How light a colour is, as a grey page shows it.
     internal static float Luma((float R, float G, float B) colour) => 0.299f * colour.R + 0.587f * colour.G + 0.114f * colour.B;
 
     internal static (float R, float G, float B) BlueInk(Choices c) => (c.Between(0.05f, 0.2f), c.Between(0.15f, 0.3f), c.Between(0.45f, 0.7f));
+
+    // The mark a page's settings give it (PageMarks), drawn on the canvas' ground when the page is composed, and kept in its
+    // record; its blocks are in `marks` then. What the description says of it; "" for none.
+    internal static string Mark(PageCanvas canvas, PageRecord? record, PageStyle style, int seed, int width, int height, bool rtl, TextStyle body, out List<PageBlock> marks)
+    {
+        marks = [];
+        if (PageMarks.Of(style, seed, width, height, rtl, body.Size) is not { Count: > 0 } drawn)
+        {
+            return "";
+        }
+
+        // Its words are its own: none of the page's, and no character of them counted as one the page's text made.
+        var lettering = new ShapeLettering(body with { Page = null, Features = null }, null, rtl);
+        float stroke = Math.Max(1, 0.05f * body.Size);
+        var pen = Pens.Get(Pens.Ideal);
+        record?.Shapes(drawn, stroke, lettering, blue: false, first: true);
+        ShapeDrawing.Lay(canvas, false, drawn, pen, pen.Read(PageOptions.None), 0, stroke, marks, lettering);
+        return $", {string.Join(" + ", drawn.Select(d => d.Step.ToString()))}";
+    }
 
     // The part number of a page's glyph poses (Mix): their seed is hashed from the layout's, never drawn from its Random.
     internal const int GlyphSeed = 5;
@@ -491,7 +564,7 @@ internal sealed class LetterLayout : IPageLayout
             var (drawn, _) = ShapesLayout.Plan(profile.Sample(Mix(e, 2)), box, Mix(e, 3));
             var lettering = new ShapeLettering(Lettering(header.Size), name, rtl);
             record?.Shapes(drawn, box.StrokeWidth, lettering, blue: false);
-            var ink = ShapeDrawing.Draw(canvas, canvas.Ink, drawn, ornaments.EmblemPen, ornaments.EmblemPenSettings, Mix(e, 4), box.StrokeWidth, null, lettering);
+            var ink = ShapeDrawing.Print(canvas, blue: false, drawn, ornaments.EmblemPen, ornaments.EmblemPenSettings, Mix(e, 4), box.StrokeWidth, lettering);
             blocks.Add(Ornament("emblem", box, ink, width, height));
             emblemName = Named(profile);
         }
@@ -514,8 +587,7 @@ internal sealed class LetterLayout : IPageLayout
             var (drawn, _) = ShapesLayout.Plan(profile.Sample(Mix(signing, 2)), box, Mix(signing, 3));
             var lettering = new ShapeLettering(Lettering(bodySize), name, rtl);
             record?.Shapes(drawn, signedStroke, lettering, blueSignature);
-            var ink = ShapeDrawing.Draw(canvas, blueSignature ? canvas.Blue : canvas.Ink, drawn, ornaments.SignaturePen, ornaments.SignaturePenSettings, Mix(signing, 4), signedStroke,
-                null, lettering);
+            var ink = ShapeDrawing.Print(canvas, blueSignature, drawn, ornaments.SignaturePen, ornaments.SignaturePenSettings, Mix(signing, 4), signedStroke, lettering);
             blocks.Add(Ornament("scribble", box, ink, width, height));
             signatureName = $"{Named(profile)} with {ornaments.SignaturePen.Name}";
         }
@@ -529,7 +601,6 @@ internal sealed class LetterLayout : IPageLayout
             var profile = ornaments.Stamps[stampChoices.Next(ornaments.Stamps.Count)];
             float turn = Between(stampChoices, ornaments.StampTurn) * MathF.PI / 180, uneven = Between(stampChoices, ornaments.StampInk);
             bool black = stampChoices.NextDouble() < ornaments.StampBlack;
-            var layer = style.Color && !black ? canvas.Blue : canvas.Ink;
             float stroke = Math.Max(1.5f, stampRadius * 0.045f);
             var box = new ShapeContext
             {
@@ -546,10 +617,14 @@ internal sealed class LetterLayout : IPageLayout
             record?.Shapes(ShapeDrawing.Turned(drawn, cx, cy, turn, 0, 0), stroke, lettering, blue: style.Color && !black);
             using (var own = new PageCanvas(extent, extent))
             {
-                var ink = ShapeDrawing.Draw(own, own.Ink, ShapeDrawing.Turned(drawn, cx, cy, turn, -left, -top), ornaments.StampPen, ornaments.StampPenSettings, Mix(st, 4), stroke, null,
-                    lettering);
-                ShapeDrawing.LayUneven(layer, width, height, own.Ink, left, top, extent, extent,
-                    new UnevenInk(Mix(st, 5), uneven, extent, extent, stampRadius * 0.35f, Math.Max(1.5f, stampRadius * 0.06f)));
+                var ink = ShapeDrawing.Print(own, blue: false, ShapeDrawing.Turned(drawn, cx, cy, turn, -left, -top), ornaments.StampPen, ornaments.StampPenSettings, Mix(st, 4), stroke, lettering);
+                var patches = new UnevenInk(Mix(st, 5), uneven, extent, extent, stampRadius * 0.35f, Math.Max(1.5f, stampRadius * 0.06f));
+                ShapeDrawing.LayUneven(style.Color && !black ? canvas.Blue : canvas.Ink, width, height, own.Ink, left, top, extent, extent, patches);
+                foreach (var colour in own.Colours)
+                {
+                    ShapeDrawing.LayUneven(canvas.Coloured(colour), width, height, own.Coloured(colour), left, top, extent, extent, patches);
+                }
+
                 blocks.Add(Ornament("stamp", box, (ink.X0 + left, ink.Y0 + top, ink.X1 + left, ink.Y1 + top), width, height));
             }
 
@@ -566,13 +641,16 @@ internal sealed class LetterLayout : IPageLayout
             blocks.Add(new PageBlock("footer", string.Join("\n", content.Footer), margin, footerTop, inner, footerBlock.Height));
         }
 
+        string marked = Mark(canvas, record, style, seed, width, height, rtl, body, out var marks);
+
         // The page's colours drawn in the order Compose takes them (its arguments, left to right).
         var paper = Paper(c, style);
         float darkness = c.Between(style.Ink);
         var blueInk = BlueInk(c);
         var image = canvas.Compose(paper, darkness, blueInk, style.Color);
+        blocks.InsertRange(0, marks);
         string description = string.Create(CultureInfo.InvariantCulture,
-            $"letter: body {Describe(body)}, header {Describe(header)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{(emblem ? $", emblem {emblemName}" : "")}{(rule ? ", rule" : "")}{(stamp ? $", stamp {stampName}" : "")}{(blueSignature ? ", blue signature" : "")}{(signed ? $", signed {signatureName}" : "")}{Paired(body)}{Posed(glyphs)}");
+            $"letter: body {Describe(body)}, header {Describe(header)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{(emblem ? $", emblem {emblemName}" : "")}{(rule ? ", rule" : "")}{(stamp ? $", stamp {stampName}" : "")}{(blueSignature ? ", blue signature" : "")}{(signed ? $", signed {signatureName}" : "")}{marked}{Paired(body)}{Posed(glyphs)}");
         return new RenderedPage(image, content.ReadingOrder(), blocks, description)
         {
             Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
@@ -720,13 +798,16 @@ internal sealed class PlainLayout : IPageLayout
             blocks.Add(new PageBlock(kind, text, margin, top, inner, block.Height));
         }
 
+        string marked = Mark(canvas, record, style, seed, width, height, rtl, body, out var marks);
+
         // The page's colours drawn in the order Compose takes them (its arguments, left to right).
         var paper = Paper(c, style);
         float darkness = c.Between(style.Ink);
         var blueInk = BlueInk(c);
         var image = canvas.Compose(paper, darkness, blueInk, style.Color);
+        blocks.InsertRange(0, marks);
         return new RenderedPage(image, content.ReadingOrder(), blocks,
-            string.Create(CultureInfo.InvariantCulture, $"plain: {Describe(body)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{Paired(body)}{Posed(glyphs)}"))
+            string.Create(CultureInfo.InvariantCulture, $"plain: {Describe(body)}, spacing {spacing:F2}, margin {margin:F0}px, {(justify ? "justified" : "start")}{marked}{Paired(body)}{Posed(glyphs)}"))
         {
             Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
         };

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace Idrak.Imaging.Measures;
@@ -103,6 +104,7 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
         Bars(upright, shapes);
         int first = shapes.Count;
         var alone = Touching(level, upright, shapes);
+        OneFrame(shapes, first);
         Framed(alone, shapes);
         Fill(fills, shapes, first);
         Tiles(fills, shapes);
@@ -414,15 +416,15 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
     {
         // The edges: where the lines run, and where the lines across them end (an open side has no line of its own).
         float left = rows.Min(r => r.From), right = rows.Max(r => r.To), top = columns.Min(c => c.From), bottom = columns.Max(c => c.To);
-        var xs = Edges(columns, left, right);
-        var ys = Edges(rows, top, bottom);
+        var (stroke, ink, line) = Look(rows, columns);
+        var xs = Single(Edges(columns, left, right), DoubleLine * stroke);
+        var ys = Single(Edges(rows, top, bottom), DoubleLine * stroke);
         float x0 = xs[0].At, x1 = xs[^1].At, y0 = ys[0].At, y1 = ys[^1].At, w = x1 - x0, h = y1 - y0;
         if (Math.Max(w, h) < settings.Least * width || Math.Min(w, h) < 0.25f * settings.Least * width)
         {
             return null;
         }
 
-        var (stroke, ink, line) = Look(rows, columns);
         var on = new bool[] { ys[0].Length >= Drawn * w, xs[^1].Length >= Drawn * h, ys[^1].Length >= Drawn * w, xs[0].Length >= Drawn * h };
         string[] names = ["top", "right", "bottom", "left"];
         string sides = on.All(s => s) ? "all" : on.Any(s => s) ? string.Join(':', names.Where((_, i) => on[i])) : "none";
@@ -436,6 +438,55 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
             Columns = grid ? [.. xs.Select(e => (e.At - x0) / w)] : null, Rows = grid ? [.. ys.Select(e => (e.At - y0) / h)] : null,
             Inner = !grid ? null : drawnRows && drawnColumns ? "on" : drawnRows ? "rows" : drawnColumns ? "cols" : "off",
         };
+    }
+
+    // Lines whose middles are this many strokes apart, or less, are one line drawn double: no row or column has room between them.
+    private const float DoubleLine = 2.5f;
+
+    // The edges with those of a double line as one: at a side of the grid the outer line, else the middle of both; and an end of
+    // the lines across that stands a little past the last line is that line.
+    private static List<(float At, float Length)> Single(List<(float At, float Length)> edges, float within)
+    {
+        for (int k = 0; k + 1 < edges.Count && edges.Count > 2;)
+        {
+            var (one, other) = (edges[k], edges[k + 1]);
+            if (other.At - one.At > within)
+            {
+                k++;
+                continue;
+            }
+
+            float at = one.Length <= 0 ? other.At : other.Length <= 0 || k == 0 ? one.At : k + 2 == edges.Count ? other.At : (one.At + other.At) / 2;
+            edges[k] = (at, Math.Max(one.Length, other.Length));
+            edges.RemoveAt(k + 1);
+        }
+
+        return edges;
+    }
+
+    // Boxes at one place whose drawn sides are not the same ones are the sides of one: a frame drawn double, or broken at its
+    // corners, falls into such parts.
+    private void OneFrame(List<FoundShape> shapes, int first)
+    {
+        for (int a = first; a < shapes.Count; a++)
+        {
+            for (int b = shapes.Count - 1; b > a; b--)
+            {
+                var (one, other) = (shapes[a], shapes[b]);
+                float near = 2 * _align + DoubleLine * Math.Max(one.Stroke, other.Stroke);
+                if (one is not { Kind: ShapeKinds.Box, Sides: { } sides } || other is not { Kind: ShapeKinds.Box, Sides: { } more } || sides is "all" or "none" || more is "all" or "none"
+                    || sides.Split(':').Intersect(more.Split(':')).Any()
+                    || Math.Abs(one.X - other.X) > near || Math.Abs(one.Y - other.Y) > near || Math.Abs(one.Right - other.Right) > near || Math.Abs(one.Bottom - other.Bottom) > near)
+                {
+                    continue;
+                }
+
+                string[] all = [.. ((string[])["top", "right", "bottom", "left"]).Where(s => sides.Split(':').Contains(s) || more.Split(':').Contains(s))];
+                float x = Math.Min(one.X, other.X), y = Math.Min(one.Y, other.Y);
+                shapes[a] = one with { X = x, Y = y, Width = Math.Max(one.Right, other.Right) - x, Height = Math.Max(one.Bottom, other.Bottom) - y, Sides = all.Length == 4 ? "all" : string.Join(':', all) };
+                shapes.RemoveAt(b);
+            }
+        }
     }
 
     // The places lines run at (those closer than two edges can be are one), each with how much line there is, with the two
@@ -513,8 +564,57 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
 
             fills.RemoveAll(own.Contains);
             float covered = Math.Min(size, own.Sum(f => f.Size));
-            shapes[s] = shape with { Filled = covered >= 0.9f * size ? "yes" : "part", Fill = Mean(own) };
+            bool all = covered >= 0.9f * size;
+            shapes[s] = shape with { Filled = all ? "yes" : "part", Fill = Mean(own), Cells = all ? null : Cells(shape, own) };
         }
+    }
+
+    // The cells of a grid that fills lie on: whole rows, then whole columns, then those left one by one; null for no grid.
+    private static string? Cells(FoundShape shape, List<FilledArea> fills)
+    {
+        if (shape is not { Kind: ShapeKinds.Grid, Columns: { Length: > 1 } columns, Rows: { Length: > 1 } rows })
+        {
+            return null;
+        }
+
+        int down = rows.Length - 1, across = columns.Length - 1;
+        var filled = new bool[down * across];
+        for (int k = 0; k < filled.Length; k++)
+        {
+            float x = shape.X + (columns[k % across] + columns[k % across + 1]) / 2 * shape.Width, y = shape.Y + (rows[k / across] + rows[k / across + 1]) / 2 * shape.Height;
+            filled[k] = fills.Exists(f => x > f.X && x < f.Right && y > f.Y && y < f.Bottom);
+        }
+
+        var said = new List<string>();
+        for (int r = 0; r < down; r++)
+        {
+            if (!filled.AsSpan(r * across, across).Contains(false))
+            {
+                said.Add(string.Create(CultureInfo.InvariantCulture, $"R{r + 1}"));
+                continue;
+            }
+
+            for (int c = 0; c < across; c++)
+            {
+                // A cell of a column that is filled from the top to the bottom is told with the column.
+                if (filled[r * across + c] && !Whole(c))
+                {
+                    said.Add(string.Create(CultureInfo.InvariantCulture, $"{r + 1}.{c + 1}"));
+                }
+            }
+        }
+
+        for (int c = 0; c < across && said.Count(s => s[0] == 'R') < down; c++)
+        {
+            if (Whole(c))
+            {
+                said.Add(string.Create(CultureInfo.InvariantCulture, $"C{c + 1}"));
+            }
+        }
+
+        return said.Count == 0 ? null : string.Join(':', said);
+
+        bool Whole(int c) => Enumerable.Range(0, down).All(r => filled[r * across + c]);
     }
 
     // Whether both ends lie on edges of a grid.

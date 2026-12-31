@@ -94,7 +94,7 @@ internal sealed class ShapesLayout : IPageLayout
         {
             X = left, Y = top, Width = Math.Max(1, width - 2 * left), Height = Math.Max(lineHeight, style.Height - top - bottomMargin),
             RightToLeft = rtl, GrowsDown = true, TextSize = size, LineHeight = lineHeight, Lines = Math.Max(1, lines.Count), MostUnits = mostUnits,
-            StrokeWidth = strokeWidth,
+            StrokeWidth = strokeWidth, Settings = options,
         };
 
         int shapeSeed = Mix(seed, 1), penSeed = Mix(seed, 2), bindSeed = Mix(seed, 3), placeSeed = Mix(seed, 4);
@@ -102,7 +102,7 @@ internal sealed class ShapesLayout : IPageLayout
         if (sections || pipeline.Steps.Any(Composes))
         {
             return Composed(new Setup(content, style, profile, pipeline, pen, penSettings, binding, bindSettings, align, leastSize, glyphs, rtl, width, margin, body, size,
-                spacing, strokeWidth, blue, paper, darkness, blueInk, lineHeight, stray, area, bottomMargin, shapeSeed, penSeed, bindSeed, placeSeed, sections));
+                spacing, strokeWidth, blue, paper, darkness, blueInk, lineHeight, stray, area, bottomMargin, shapeSeed, penSeed, bindSeed, placeSeed, sections, seed));
         }
 
         var (drawn, regions) = Plan(pipeline, area, shapeSeed);
@@ -152,6 +152,11 @@ internal sealed class ShapesLayout : IPageLayout
             {
                 bottom = Math.Max(bottom, t.Bounds().MaxY);
             }
+
+            foreach (var picture in plan.Pictures)
+            {
+                bottom = Math.Max(bottom, picture.Y + picture.Height);
+            }
         }
 
         bottom += strokeWidth * widest / 2 + stray;
@@ -163,11 +168,13 @@ internal sealed class ShapesLayout : IPageLayout
         int height = (int)Math.Ceiling(Math.Max(style.Height, bottom + bottomMargin));
         using var canvas = new PageCanvas(width, height);
         var layer = blue ? canvas.Blue : canvas.Ink;
-        var blocks = new List<PageBlock>(drawn.Count + usable.Count);
+        List<PageBlock> blocks = new(usable.Count), shown = new(drawn.Count);
         var record = style.Vectors ? new PageRecord() : null;
         var lettering = new ShapeLettering(body, null, rtl);
-        record?.Shapes(drawn, strokeWidth, lettering, blue);
-        ShapeDrawing.Draw(canvas, layer, drawn, pen, penSettings, penSeed, strokeWidth, blocks, lettering);
+        var shapes = Marked(drawn, style, seed, width, height, rtl, size);
+        record?.Shapes(shapes, strokeWidth, lettering, blue);
+        ShapeDrawing.Lay(canvas, blue, shapes, pen, penSettings, penSeed, strokeWidth, shown, lettering);
+        var on = new Ground(shapes, paper, darkness);
 
         // Each region's text, fitted inside it, placed as a hand would (aimed at its alignment, a little off).
         var place = new Random(placeSeed);
@@ -193,8 +200,9 @@ internal sealed class ShapesLayout : IPageLayout
             float x = at switch { "start" => rtl ? freeX : 0, "end" => rtl ? 0 : freeX, _ => freeX / 2 };
             x = Math.Clamp(x + (float)(offX - 0.5) * Math.Min(freeX, size) * 0.3f, 0, freeX);
             float y = Math.Clamp(freeY / 2 + (float)(offY - 0.5) * freeY * 0.4f, 0, freeY);
-            record?.Text(block, region.X + x - inkLeft, region.Y + y - inkTop, blue, glyphs, glyphs.Line, (region.Group, region.Index, 0));
-            glyphs.Draw(block, region.X + x - inkLeft, region.Y + y - inkTop, layer, width, height);
+            var light = on.TextAt(region);
+            record?.Text(block, region.X + x - inkLeft, region.Y + y - inkTop, blue, glyphs, glyphs.Line, (region.Group, region.Index, 0), light);
+            glyphs.Draw(block, region.X + x - inkLeft, region.Y + y - inkTop, light is { } own ? canvas.Coloured(own) : layer, width, height);
             texts.Add((region, text));
         }
 
@@ -216,6 +224,7 @@ internal sealed class ShapesLayout : IPageLayout
         }
 
         var image = canvas.Compose(paper, darkness, blueInk, style.Color);
+        blocks.InsertRange(0, shown);                                          // the shapes' blocks are there once the page is composed
         string described = profile.Name == "custom" ? "written" : profile.Name;
         string description = string.Create(CultureInfo.InvariantCulture,
             $"shapes: {described} [{pipeline}], pen {pen.Name}, bind {binding.Name}, {Describe(body)}, spacing {spacing:F2}, stroke {strokeWidth:F1}px, margin {margin:F0}px, {drawn.Count} shapes, {usable.Count} regions, {texts.Count} with text{(blue ? ", blue pen" : "")}{Paired(body)}{Posed(glyphs)}");
@@ -223,6 +232,55 @@ internal sealed class ShapesLayout : IPageLayout
         {
             Vectors = record?.Finish(width, height, paper, darkness, blueInk, style.Color), Made = letters.Made, Unmatched = letters.Unmatched, Refused = letters.Refused,
         };
+    }
+
+    // The page's shapes with the mark its settings give it, if any: under them all.
+    private static List<(ShapeStep Step, ShapePlan Plan)> Marked(List<(ShapeStep Step, ShapePlan Plan)> drawn, PageStyle style, int seed, int width, int height, bool rtl, float size) =>
+        PageMarks.Of(style, seed, width, height, rtl, size) is { Count: > 0 } marks ? [.. marks, .. drawn] : drawn;
+
+    // What a page's text stands on, where the page has colours of its own: on a filling too dark for its ink, light text.
+    private sealed class Ground(IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, (float R, float G, float B) paper, float darkness)
+    {
+        // Text and what is under it are read apart from this difference in lightness on.
+        private const float Readable = 0.4f;
+
+        private readonly bool _coloured = ShapeDrawing.NeedsGround(drawn);
+
+        public (float R, float G, float B)? TextAt(ShapeRegion region)
+        {
+            if (!_coloured)
+            {
+                return null;
+            }
+
+            float light = Luma(paper), ink = light * (1 - darkness), x = region.X + region.Width / 2, y = region.Y + region.Height / 2;
+            foreach (var (_, plan) in drawn)
+            {
+                foreach (var area in plan.Areas)
+                {
+                    if (IsInside(area.Points.Span, x, y))
+                    {
+                        light += ((area.Colour is { } own ? Luma(own) : ink) - light) * area.Tone;
+                    }
+                }
+            }
+
+            return light - ink < Readable && 1 - light > light - ink ? (1, 1, 1) : null;
+        }
+
+        private static bool IsInside(ReadOnlySpan<float> points, float x, float y)
+        {
+            bool inside = false;
+            for (int i = 0, j = points.Length - 2; i < points.Length; j = i, i += 2)
+            {
+                if (points[i + 1] > y != points[j + 1] > y && x < points[i] + (y - points[i + 1]) / (points[j + 1] - points[i + 1]) * (points[j] - points[i]))
+                {
+                    inside = !inside;
+                }
+            }
+
+            return inside;
+        }
     }
 
     private static string? Option(IReadOnlyDictionary<string, string> options, string key) => options.TryGetValue(key, out var value) && value.Length > 0 ? value : null;
@@ -246,7 +304,7 @@ internal sealed class ShapesLayout : IPageLayout
                 {
                     var parent = regions[previous[b]]!.Value;
                     var box = area with { X = parent.X, Y = parent.Y, Width = parent.Width, Height = parent.Height, GrowsDown = false, Seed = Mix(shapeSeed, 1 + s * 65_536 + b) };
-                    var plan = shape.Plan(step, box.Place(step));
+                    var plan = shape.Plan(step, box.Place(step)).Coloured(step.Colour());
                     drawn.Add((step, plan));
                     if (plan.Regions.Count > 0)
                     {
@@ -261,7 +319,7 @@ internal sealed class ShapesLayout : IPageLayout
             }
             else
             {
-                var plan = shape.Plan(step, (area with { Seed = Mix(shapeSeed, 1 + s * 65_536) }).Place(step));
+                var plan = shape.Plan(step, (area with { Seed = Mix(shapeSeed, 1 + s * 65_536) }).Place(step)).Coloured(step.Colour());
                 drawn.Add((step, plan));
                 groups = Add(plan.Regions, groups, regions, next);
             }
@@ -383,7 +441,7 @@ internal sealed class ShapesLayout : IPageLayout
     private sealed record Setup(PageContent Content, PageStyle Style, IShapeProfile Profile, ShapePipeline Pipeline, IPen Pen, PenSettings PenSettings,
         ITextBinding Binding, TextBindingSettings BindSettings, string Align, float LeastSize, GlyphPainter Glyphs, bool Rtl, int Width, float Margin,
         TextStyle Body, float Size, float Spacing, float StrokeWidth, bool Blue, (float R, float G, float B) Paper, float Darkness, (float R, float G, float B) BlueInk,
-        float LineHeight, float Stray, ShapeContext Area, float BottomMargin, int ShapeSeed, int PenSeed, int BindSeed, int PlaceSeed, bool Sections);
+        float LineHeight, float Stray, ShapeContext Area, float BottomMargin, int ShapeSeed, int PenSeed, int BindSeed, int PlaceSeed, bool Sections, int Seed);
 
     // A page of parts: steps placed in the page or stacked down it (flow=down, each its height from what it holds), the
     // page's lines shared between the steps that take text (lines=N|rest, or a section each with sections=blank), regions
@@ -450,7 +508,7 @@ internal sealed class ShapesLayout : IPageLayout
                         X = parent.X, Y = parent.Y, Width = parent.Width, Height = parent.Height, GrowsDown = false, Seed = Mix(p.ShapeSeed, 1 + s * 65_536 + b),
                         Lines = Math.Max(1, slice.Count), MostUnits = Units(slice),
                     };
-                    var plan = shape.Plan(step, box.Place(step));
+                    var plan = shape.Plan(step, box.Place(step)).Coloured(step.Colour());
                     drawn.Add((step, plan));
                     if (plan.Regions.Count > 0)
                     {
@@ -481,6 +539,7 @@ internal sealed class ShapesLayout : IPageLayout
                     plan = shape.Plan(step, context.Place(step));
                 }
 
+                plan = plan.Coloured(step.Colour());
                 drawn.Add((step, plan));
                 groups = Add(plan.Regions, groups, regions, next);
                 while (owners.Count < regions.Count)
@@ -589,6 +648,11 @@ internal sealed class ShapesLayout : IPageLayout
             {
                 bottom = Math.Max(bottom, t.Bounds().MaxY);
             }
+
+            foreach (var picture in plan.Pictures)
+            {
+                bottom = Math.Max(bottom, picture.Y + picture.Height);
+            }
         }
 
         bottom += p.StrokeWidth * widest / 2 + p.Stray;
@@ -601,11 +665,13 @@ internal sealed class ShapesLayout : IPageLayout
         int width = p.Width, height = (int)Math.Ceiling(Math.Max(p.Style.Height, bottom + p.BottomMargin));
         using var canvas = new PageCanvas(width, height);
         var layer = p.Blue ? canvas.Blue : canvas.Ink;
-        var blocks = new List<PageBlock>(drawn.Count + usable.Count);
+        List<PageBlock> blocks = new(usable.Count), shown = new(drawn.Count);
         var record = p.Style.Vectors ? new PageRecord() : null;
         var lettering = new ShapeLettering(p.Body, null, p.Rtl);
-        record?.Shapes(drawn, p.StrokeWidth, lettering, p.Blue);
-        ShapeDrawing.Draw(canvas, layer, drawn, p.Pen, p.PenSettings, p.PenSeed, p.StrokeWidth, blocks, lettering);
+        var shapes = Marked(drawn, p.Style, p.Seed, width, height, p.Rtl, p.Size);
+        record?.Shapes(shapes, p.StrokeWidth, lettering, p.Blue);
+        ShapeDrawing.Lay(canvas, p.Blue, shapes, p.Pen, p.PenSettings, p.PenSeed, p.StrokeWidth, shown, lettering);
+        var on = new Ground(shapes, p.Paper, p.Darkness);
 
         // Each region's text: one line fitted as a hand would place it, or paragraphs wrapped inside its edge.
         var place = new Random(p.PlaceSeed);
@@ -614,12 +680,13 @@ internal sealed class ShapesLayout : IPageLayout
         {
             double aim = place.NextDouble(), offX = place.NextDouble(), offY = place.NextDouble();       // drawn for every region
             var region = usable[i].Region;
+            var light = on.TextAt(region);
             if (columns[i] is { } column)
             {
                 for (int k = 0; k < column.Blocks.Count; k++)
                 {
                     var (block, paragraph, x, y) = column.Blocks[k];
-                    var colour = styles[columnStarts[i] + paragraph].Colour;
+                    var colour = styles[columnStarts[i] + paragraph].Colour ?? light;
                     record?.Text(block, region.X + x, region.Y + y, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, k), colour);
                     p.Glyphs.Draw(block, region.X + x, region.Y + y, colour is { } own ? canvas.Coloured(own) : layer, width, height);
                 }
@@ -640,8 +707,8 @@ internal sealed class ShapesLayout : IPageLayout
                 for (int k = 0; k < placed.Count; k++)
                 {
                     var (block, x, y) = placed[k];
-                    record?.Text(block, x, y, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, k));
-                    p.Glyphs.Draw(block, x, y, layer, width, height);
+                    record?.Text(block, x, y, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, k), light);
+                    p.Glyphs.Draw(block, x, y, light is { } own ? canvas.Coloured(own) : layer, width, height);
                 }
 
                 string text = string.Join("\n", held.Take(kept));
@@ -666,8 +733,8 @@ internal sealed class ShapesLayout : IPageLayout
             float ox = at switch { "start" => p.Rtl ? freeX : 0, "end" => p.Rtl ? 0 : freeX, _ => freeX / 2 };
             ox = Math.Clamp(ox + (float)(offX - 0.5) * Math.Min(freeX, p.Size) * 0.3f, 0, freeX);
             float oy = Math.Clamp(freeY / 2 + (float)(offY - 0.5) * freeY * 0.4f, 0, freeY);
-            record?.Text(one, region.X + ox - inkLeft, region.Y + oy - inkTop, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, 0));
-            p.Glyphs.Draw(one, region.X + ox - inkLeft, region.Y + oy - inkTop, layer, width, height);
+            record?.Text(one, region.X + ox - inkLeft, region.Y + oy - inkTop, p.Blue, p.Glyphs, p.Glyphs.Line, (region.Group, region.Index, 0), light);
+            p.Glyphs.Draw(one, region.X + ox - inkLeft, region.Y + oy - inkTop, light is { } bright ? canvas.Coloured(bright) : layer, width, height);
             label.Add((region.Group, region.Index, unit, false));
         }
 
@@ -695,6 +762,7 @@ internal sealed class ShapesLayout : IPageLayout
         }
 
         var image = canvas.Compose(p.Paper, p.Darkness, p.BlueInk, p.Style.Color);
+        blocks.InsertRange(0, shown);                                          // the shapes' blocks are there once the page is composed
         string described = p.Profile.Name == "custom" ? "written" : p.Profile.Name;
         string description = string.Create(CultureInfo.InvariantCulture,
             $"shapes: {described} [{p.Pipeline}], pen {p.Pen.Name}, bind {p.Binding.Name}, {Describe(p.Body)}, spacing {p.Spacing:F2}, stroke {p.StrokeWidth:F1}px, margin {p.Margin:F0}px, {drawn.Count} shapes, {usable.Count} regions, {label.Count} with text, composed{(p.Sections ? ", sections" : "")}{(p.Blue ? ", blue pen" : "")}{Paired(p.Body)}{Posed(p.Glyphs)}");

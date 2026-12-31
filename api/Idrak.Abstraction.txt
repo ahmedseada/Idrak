@@ -2851,6 +2851,7 @@ public interface Idrak.Abstraction.Data.IDocumentInks : Idrak.Abstraction.IKind
 
 public interface Idrak.Abstraction.Data.IDocumentPageBuilder
   public (default) void Glyphs(Idrak.Abstraction.Data.IFontFace face, System.ReadOnlySpan<Idrak.Abstraction.Data.DocumentGlyph> glyphs, System.ReadOnlySpan<Idrak.Abstraction.Data.DocumentMatrix> matrices, string text, Idrak.Abstraction.Data.DocumentTextMode mode, Idrak.Abstraction.Data.DocumentColour colour)
+  public (default) void Image(Idrak.Abstraction.Data.ImageData image, Idrak.Abstraction.Data.ImageData mask, Idrak.Abstraction.Data.DocumentBox box, Idrak.Abstraction.Data.DocumentImageEncoding encoding)
   public float Height { get; }
   public float Width { get; }
   public int Index { get; }
@@ -2933,6 +2934,7 @@ public interface Idrak.Abstraction.Data.IGlyphSource : Idrak.Abstraction.IConfig
   public Idrak.Abstraction.Data.GlyphSourceSettings Read(System.Collections.Generic.IReadOnlyDictionary<string, string> options)
 
 public interface Idrak.Abstraction.Data.IImageCodec
+  public (default) Idrak.Abstraction.Data.ImageData? DecodeAlpha(System.ReadOnlySpan<byte> file)
   public (default) Idrak.Abstraction.Data.ImageSamples? DecodeSamples(System.ReadOnlySpan<byte> data, Idrak.Abstraction.Data.ImageCodecOptions options)
   public (default) int Orientation(System.ReadOnlySpan<byte> file)
   public Idrak.Abstraction.Data.ImageData Decode(System.ReadOnlySpan<byte> file)
@@ -2947,6 +2949,7 @@ public interface Idrak.Abstraction.Data.IImageEncoder
   public string Name { get; }
 
 public interface Idrak.Abstraction.Data.IImageTransform : Idrak.Abstraction.IConfigurableKind, Idrak.Abstraction.IKind
+  public (default) (float, float) Moved((float, float) point, Idrak.Abstraction.Data.ImageData before, Idrak.Abstraction.Data.ImageData after, Idrak.Abstraction.Data.ImageTransformStep step)
   public (default) System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageTransformParameter> Parameters { get; }
   public (default) string Label { get; }
   public Idrak.Abstraction.Data.ImageData Apply(Idrak.Abstraction.Data.ImageData image, Idrak.Abstraction.Data.ImageTransformStep step)
@@ -2977,6 +2980,10 @@ public interface Idrak.Abstraction.Data.IPageMeasure : Idrak.Abstraction.IConfig
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.MeasuredColumn> Columns { get; }
   public string Of { get; }
   public void Measure(Idrak.Abstraction.Data.MeasuredPage page, Idrak.Abstraction.Data.PageMeasureSettings settings, Idrak.Abstraction.Data.MeasuredRows rows)
+
+public interface Idrak.Abstraction.Data.IPagePicture : Idrak.Abstraction.IKind
+  public Idrak.Abstraction.Data.PagePictureImage? Draw(Idrak.Abstraction.Data.ShapePicture picture, Idrak.Abstraction.Data.PagePictureContext context)
+  public void Check(Idrak.Abstraction.Data.ShapePicture picture)
 
 public interface Idrak.Abstraction.Data.IPageVectors
   public int Height { get; }
@@ -3069,6 +3076,7 @@ public static class Idrak.Abstraction.Data.ImageCodecs
   public static Idrak.Abstraction.Data.ImageData Decode(System.ReadOnlySpan<byte> file, out int orientation)
   public static Idrak.Abstraction.Data.ImageData Decode(string path)
   public static Idrak.Abstraction.Data.ImageData Decode(string path, out int orientation)
+  public static Idrak.Abstraction.Data.ImageData? DecodeAlpha(System.ReadOnlySpan<byte> file)
   public static Idrak.Abstraction.Data.ImageInfo? ReadInfo(System.ReadOnlySpan<byte> file)
   public static Idrak.Abstraction.Data.ImageInfo? ReadInfo(string path)
   public static System.Collections.Generic.IReadOnlyCollection<string> Extensions { get; }
@@ -3161,6 +3169,7 @@ public sealed record Idrak.Abstraction.Data.ImageTransformParameter : System.IEq
 
 public sealed class Idrak.Abstraction.Data.ImageTransformPipeline : System.IEquatable<Idrak.Abstraction.Data.ImageTransformPipeline>
   public Idrak.Abstraction.Data.ImageData Apply(Idrak.Abstraction.Data.ImageData image)
+  public Idrak.Abstraction.Data.ImageData Apply(Idrak.Abstraction.Data.ImageData image, System.Span<(float, float)> points)
   public Idrak.Abstraction.Data.ImageTransformPipeline Then(Idrak.Abstraction.Data.ImageTransformPipeline? next)
   public ImageTransformPipeline(System.Collections.Generic.IEnumerable<Idrak.Abstraction.Data.ImageTransformStep> steps)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageTransformStep> Steps { get; }
@@ -3436,6 +3445,7 @@ public readonly record struct Idrak.Abstraction.Data.PageBlock : System.IEquatab
   public float Y { get; init; }
   public string Kind { get; init; }
   public string Text { get; init; }
+  public string? Name { get; init; }
 
 public sealed record Idrak.Abstraction.Data.PageContent : System.IEquatable<Idrak.Abstraction.Data.PageContent>
   public PageContent()
@@ -3534,6 +3544,7 @@ public static class Idrak.Abstraction.Data.PageMeasures
 
 public static class Idrak.Abstraction.Data.PageOptions
   public static (float, float) Range(string what, string value, float least, float most)
+  public static (float, float, float) Colour(string what, string value)
   public static System.Collections.Generic.IReadOnlyDictionary<string, string> None { get; }
   public static System.Collections.Generic.IReadOnlyDictionary<string, string> Only(System.Collections.Generic.IReadOnlyDictionary<string, string> options, System.Collections.Generic.IReadOnlySet<string> keys)
   public static System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> Split(string? settings)
@@ -3545,6 +3556,7 @@ public static class Idrak.Abstraction.Data.PageOptions
   public static float[] Numbers(string what, string value, float least, float most)
   public static int Integer(string what, string value, int least, int most)
   public static string Choice(string what, string value, scoped params System.ReadOnlySpan<string> choices)
+  public static string Hex((float, float, float) colour)
 
 public sealed record Idrak.Abstraction.Data.PageParagraph : System.IEquatable<Idrak.Abstraction.Data.PageParagraph>
   public (float, float, float)? Colour { get; init; }
@@ -3553,6 +3565,31 @@ public sealed record Idrak.Abstraction.Data.PageParagraph : System.IEquatable<Id
   public PageParagraph()
   public float Before { get; init; }
   public float? Size { get; init; }
+
+public sealed record Idrak.Abstraction.Data.PagePictureContext : System.IEquatable<Idrak.Abstraction.Data.PagePictureContext>
+  public PagePictureContext(int Width, int Height)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts { get; init; }
+  public bool RightToLeft { get; init; }
+  public int Height { get; init; }
+  public int Width { get; init; }
+
+public sealed record Idrak.Abstraction.Data.PagePictureImage : System.IEquatable<Idrak.Abstraction.Data.PagePictureImage>
+  public Idrak.Abstraction.Data.ImageData Image { get; init; }
+  public Idrak.Abstraction.Data.ImageData? Mask { get; init; }
+  public PagePictureImage(Idrak.Abstraction.Data.ImageData Image, Idrak.Abstraction.Data.ImageData? Mask = null)
+
+public static class Idrak.Abstraction.Data.PagePictures
+  public const string Files = "files"
+  public const string Mark = "mark"
+  public static Idrak.Abstraction.Data.IPagePicture Get(System.ReadOnlySpan<char> name)
+  public static Idrak.Abstraction.Data.IPagePicture? Default(string name)
+  public static Idrak.Abstraction.Data.IPagePicture? Find(System.ReadOnlySpan<char> name)
+  public static System.Collections.Generic.IReadOnlyCollection<string> Names { get; }
+  public static bool Unregister(string name)
+  public static string Describe()
+  public static string? Origin(string name)
+  public static void Register(Idrak.Abstraction.Data.IPagePicture picture)
+  public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
 public sealed class Idrak.Abstraction.Data.PageSample
   public Idrak.Abstraction.Data.MeasuredRows? Of(string name)
@@ -3668,6 +3705,11 @@ public static class Idrak.Abstraction.Data.Pens
   public static void Register(Idrak.Abstraction.Data.IPen pen)
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
+public enum Idrak.Abstraction.Data.PictureFit : int
+  Contain = 0
+  Cover = 1
+  Stretch = 2
+
 public readonly record struct Idrak.Abstraction.Data.PixelBox : System.IEquatable<Idrak.Abstraction.Data.PixelBox>
   public Idrak.Abstraction.Data.BoundingBox ToBoundingBox()
   public Idrak.Abstraction.Data.PixelBox Union(Idrak.Abstraction.Data.PixelBox other)
@@ -3741,6 +3783,7 @@ public static class Idrak.Abstraction.Data.ScanProfiles
   public static void SetPolicy(string name, Idrak.Abstraction.SlotPolicy policy, double shadowRate = 0.01)
 
 public sealed class Idrak.Abstraction.Data.ShapeArea
+  public (float, float, float)? Colour { get; init; }
   public (float, float, float, float) Bounds()
   public ShapeArea(float[] points, float tone)
   public System.ReadOnlyMemory<float> Points { get; }
@@ -3749,6 +3792,7 @@ public sealed class Idrak.Abstraction.Data.ShapeArea
 public sealed record Idrak.Abstraction.Data.ShapeContext : System.IEquatable<Idrak.Abstraction.Data.ShapeContext>
   public Idrak.Abstraction.Data.ShapeContext Place(Idrak.Abstraction.Data.ShapeStep step)
   public ShapeContext()
+  public System.Collections.Generic.IReadOnlyDictionary<string, string> Settings { get; init; }
   public bool GrowsDown { get; init; }
   public bool RightToLeft { get; init; }
   public float Bottom { get; }
@@ -3768,6 +3812,7 @@ public sealed record Idrak.Abstraction.Data.ShapeContext : System.IEquatable<Idr
   public int Seed { get; init; }
 
 public sealed class Idrak.Abstraction.Data.ShapePath
+  public (float, float, float)? Colour { get; init; }
   public (float, float, float, float) Bounds()
   public ShapePath(float[] points, bool closed = false, float width = 1f, float[]? dash = null, float tone = 1f)
   public System.ReadOnlyMemory<float> Dash { get; }
@@ -3776,6 +3821,22 @@ public sealed class Idrak.Abstraction.Data.ShapePath
   public float Tone { get; }
   public float Width { get; }
   public int Count { get; }
+
+public sealed class Idrak.Abstraction.Data.ShapePicture
+  public (float, float, float)? Colour { get; init; }
+  public Idrak.Abstraction.Data.PictureFit Fit { get; init; }
+  public ShapePicture(string source, float x, float y, float width, float height)
+  public System.Collections.Generic.IReadOnlyList<(float, float, float)> Colours { get; init; }
+  public System.Collections.Generic.IReadOnlyList<string> Words { get; init; }
+  public float Height { get; }
+  public float Turn { get; init; }
+  public float Width { get; }
+  public float X { get; }
+  public float Y { get; }
+  public float? Tone { get; init; }
+  public int Seed { get; init; }
+  public string Source { get; }
+  public string? Path { get; init; }
 
 public sealed class Idrak.Abstraction.Data.ShapePipeline : System.IEquatable<Idrak.Abstraction.Data.ShapePipeline>
   public Idrak.Abstraction.Data.ShapePipeline Then(Idrak.Abstraction.Data.ShapePipeline? next)
@@ -3793,12 +3854,16 @@ public sealed class Idrak.Abstraction.Data.ShapePipeline : System.IEquatable<Idr
   public static void Check(Idrak.Abstraction.Data.IShape shape, Idrak.Abstraction.Data.ShapeStep step)
 
 public sealed class Idrak.Abstraction.Data.ShapePlan
+  public Idrak.Abstraction.Data.ShapePlan Coloured((float, float, float)? colour)
   public ShapePlan(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapePath> paths, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapeArea>? areas = null, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapeRegion>? regions = null)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapeArea> Areas { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapePath> Paths { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapePicture> Pictures { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapeRegion> Regions { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapeText> Texts { get; init; }
+  public bool HasColour { get; }
   public bool IsEmpty { get; }
+  public bool Over { get; init; }
   public override string ToString()
   public static Idrak.Abstraction.Data.ShapePlan Empty { get; }
 
@@ -3840,6 +3905,7 @@ public sealed class Idrak.Abstraction.Data.ShapeStep : System.IEquatable<Idrak.A
   public (float, float) Pair(string key, (float, float) otherwise, float least, float most)
   public (float, float) Range(string key, (float, float) otherwise, float least, float most)
   public (float, float) Size()
+  public (float, float, float)? Colour()
   public (int, bool)? Lines()
   public Idrak.Abstraction.Data.ShapeStep With(string key, string value)
   public ShapeStep(string name, string? value = null, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, string>>? options = null)
@@ -3867,12 +3933,14 @@ public sealed class Idrak.Abstraction.Data.ShapeStep : System.IEquatable<Idrak.A
   public override string ToString()
   public string Choice(string key, string otherwise, scoped params System.ReadOnlySpan<string> choices)
   public string Name { get; }
+  public string? As()
   public string? Option(string key, string? otherwise = null)
   public string? Value { get; }
   public void CheckCommon()
   public void ThrowIfUnknownOptions(System.Collections.Generic.IReadOnlySet<string> keys)
 
 public sealed class Idrak.Abstraction.Data.ShapeText
+  public (float, float, float)? Colour { get; init; }
   public (float, float, float, float) Bounds()
   public ShapeText(float[] path, float size, System.Collections.Generic.IReadOnlyList<string>? words = null, int pick = 0, bool initials = false, float tone = 1f)
   public System.Collections.Generic.IReadOnlyList<string> Words { get; }

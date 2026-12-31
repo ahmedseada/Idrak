@@ -370,7 +370,7 @@ internal sealed class BoxShape : IShape
 /// </summary>
 internal sealed class GridShape : IShape
 {
-    private static readonly OptionKeys Own = new("widths", "heights", "row-height", "heavy-every", "heavy-from", "heavy-width", "border", "inner", "pad");
+    private static readonly OptionKeys Own = new("widths", "heights", "row-height", "heavy-every", "heavy-from", "heavy-width", "border", "inner", "pad", "filled", "fill-tone", "fill-color");
 
     // The value ("": rows and columns) and the heavy lines' columns are drawn whole by a profile.
     private static readonly FrozenSet<string> Whole = new[] { "", "heavy-every", "heavy-from" }.ToFrozenSet(StringComparer.Ordinal);
@@ -381,7 +381,8 @@ internal sealed class GridShape : IShape
 
     public string Summary => "a grid, grid=ROWSxCOLS (auto: a row a text line, a column a unit of its longest line; auto x auto), each line drawn once across it, a region a cell: "
         + "widths and heights (relative, columns in reading order), row-height (text line heights; 1.3..2), heavy-every, heavy-from and heavy-width (heavier lines after column "
-        + "heavy-from and every heavy-every after it, heavy-width times as wide; 2), border (on, off or sides top:end:bottom:start), inner (on, off, rows, cols), pad (text sizes; 0.12)";
+        + "heavy-from and every heavy-every after it, heavy-width times as wide; 2), border (on, off or sides top:end:bottom:start), inner (on, off, rows, cols), pad (text sizes; 0.12), filled (which cells: all, head, odd or even rows, "
+        + "or a list of rows R1, columns C2 from the start side and cells 2.3, R1:C1:4.2; none), fill-tone (how dark, a share of the ink; 0.12, all of a fill-color) and fill-color (RRGGBB)";
 
     public IReadOnlySet<string> Keys => Own;
 
@@ -399,6 +400,9 @@ internal sealed class GridShape : IShape
         _ = Border(step);
         _ = step.Choice("inner", "on", "on", "off", "rows", "cols");
         _ = step.Number("pad", 0.12f, 0, 20);
+        _ = Filled(step, 1, 1);
+        _ = step.Number("fill-tone", 0.12f, 0, 1);
+        _ = step.Option("fill-color") is { } colour ? PageOptions.Colour("grid's fill-color", colour) : default;
     }
 
     public ShapePlan Plan(ShapeStep step, ShapeContext context)
@@ -532,7 +536,96 @@ internal sealed class GridShape : IShape
             }
         }
 
-        return new ShapePlan(paths, null, regions);
+        return new ShapePlan(paths, Fills(step, xs, ys), regions);
+    }
+
+    // The filled cells' areas, under the lines: those beside one another in a row as one.
+    private static List<ShapeArea>? Fills(ShapeStep step, float[] xs, float[] ys)
+    {
+        int rows = ys.Length - 1, cols = xs.Length - 1;
+        if (Filled(step, rows, cols) is not { } filled)
+        {
+            return null;
+        }
+
+        (float, float, float)? colour = step.Option("fill-color") is { } text ? PageOptions.Colour("grid's fill-color", text) : null;
+        float tone = step.Number("fill-tone", colour is null ? 0.12f : 1, 0, 1);
+        var areas = new List<ShapeArea>();
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                int from = c;
+                while (c < cols && filled[r * cols + c])
+                {
+                    c++;
+                }
+
+                if (c > from)
+                {
+                    areas.Add(new ShapeArea([xs[from], ys[r], xs[c], ys[r], xs[c], ys[r + 1], xs[from], ys[r + 1]], tone) { Colour = colour });
+                }
+            }
+        }
+
+        return areas;
+    }
+
+    // Which cells are filled, row by row from the top, each from the start side; null for none. What a list names past the
+    // grid's rows and columns is not there to fill.
+    private static bool[]? Filled(ShapeStep step, int rows, int cols)
+    {
+        if (step.Option("filled") is not { } text)
+        {
+            return null;
+        }
+
+        var filled = new bool[rows * cols];
+        void Row(int r) => filled.AsSpan(r * cols, cols).Fill(true);
+        foreach (string item in PageOptions.List("grid's filled", text))
+        {
+            switch (item.ToLowerInvariant())
+            {
+                case "all":
+                    Array.Fill(filled, true);
+                    continue;
+                case "head":
+                    Row(0);
+                    continue;
+                case "odd" or "even":
+                    for (int r = item.Equals("odd", StringComparison.OrdinalIgnoreCase) ? 0 : 1; r < rows; r += 2)
+                    {
+                        Row(r);
+                    }
+
+                    continue;
+            }
+
+            static int Place(string item, ReadOnlySpan<char> digits) => int.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int at) && at > 0 ? at - 1
+                : throw new ArgumentException($"grid's filled is all, head, odd, even, or a list of rows R1, columns C2 and cells 2.3 (row.column), not '{item}'.");
+            int dot = item.IndexOf('.');
+            if (item[0] is 'R' or 'r')
+            {
+                if (Place(item, item.AsSpan(1)) is var r && r < rows)
+                {
+                    Row(r);
+                }
+            }
+            else if (item[0] is 'C' or 'c')
+            {
+                int c = Place(item, item.AsSpan(1));
+                for (int r = 0; r < rows && c < cols; r++)
+                {
+                    filled[r * cols + c] = true;
+                }
+            }
+            else if (Place(item, item.AsSpan(0, Math.Max(0, dot))) is var row && Place(item, item.AsSpan(dot + 1)) is var col && row < rows && col < cols)
+            {
+                filled[row * cols + col] = true;
+            }
+        }
+
+        return filled;
     }
 
     private static double Weight(float[]? weights, int index) => weights is not null && index < weights.Length ? weights[index] : 1;
@@ -729,7 +822,7 @@ internal sealed class FillShape : IShape
 {
     public string Name => "fill";
 
-    public string Summary => "a solid tint over its box (tone: how dark, a share of the ink; 0.12)";
+    public string Summary => "a solid tint over its box (tone: how dark, a share of the ink; 0.12, and all of a color of its own)";
 
     public IReadOnlySet<string> Keys => OptionKeys.None;
 
@@ -737,7 +830,7 @@ internal sealed class FillShape : IShape
 
     public ShapePlan Plan(ShapeStep step, ShapeContext context) =>
         context.Width <= 0 || context.Height <= 0 ? ShapePlan.Empty
-        : new ShapePlan([], [new ShapeArea([context.X, context.Y, context.Right, context.Y, context.Right, context.Bottom, context.X, context.Bottom], step.Tone(0.12f))]);
+        : new ShapePlan([], [new ShapeArea([context.X, context.Y, context.Right, context.Y, context.Right, context.Bottom, context.X, context.Bottom], step.Tone(step.Has("color") ? 1 : 0.12f))]);
 }
 
 /// <summary>"hatch": parallel lines across its box.</summary>

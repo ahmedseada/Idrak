@@ -9,11 +9,11 @@ namespace Idrak.Imaging;
 /// lettering, its rules, each in its layer (the ink, or the second ink of signatures and stamps), and the colours the page
 /// was composed in. Nothing is copied: the blocks and plans the page was drawn from are kept, and written through
 /// <see cref="DocumentShapes"/> when the page is written, in the order they were drawn, the ink's before the second ink's
-/// (the page lays its second ink over its ink).
+/// (the page lays its second ink over its ink), a mark behind the text before them all and one over it after them.
 /// </summary>
 internal sealed class PageRecord : IPageVectors
 {
-    private readonly List<Part> _parts = [];
+    private readonly List<Part> _parts = [], _over = [];
     private int _texts;
     private bool _grey;
     private DocumentColour _paper = DocumentColour.White, _ink = DocumentColour.Black, _blue = DocumentColour.Black;
@@ -31,9 +31,23 @@ internal sealed class PageRecord : IPageVectors
     public void Text(TextBlock block, float x, float y, bool blue, GlyphPainter painter, int firstLine, (int Group, int Index, int Part)? order = null, (float R, float G, float B)? colour = null) =>
         _parts.Add(new Part(PartKind.Text, blue) { Block = block, X = x, Y = y, Painter = painter, FirstLine = firstLine, Order = order ?? (0, _texts, 0), Sequence = _texts++, Colour = colour });
 
-    /// <summary>Shape plans drawn with strokes <paramref name="strokeWidth"/> wide and their texts set by <paramref name="lettering"/> (none without it).</summary>
-    public void Shapes(IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, float strokeWidth, ShapeLettering? lettering, bool blue) =>
-        _parts.Add(new Part(PartKind.Shapes, blue) { Drawn = drawn, StrokeWidth = strokeWidth, Lettering = lettering });
+    /// <summary>
+    /// Shape plans drawn with strokes <paramref name="strokeWidth"/> wide and their texts set by <paramref name="lettering"/> (none
+    /// without it): <paramref name="first"/>, before what was recorded before them; those that lie over the text after everything.
+    /// </summary>
+    public void Shapes(IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, float strokeWidth, ShapeLettering? lettering, bool blue, bool first = false)
+    {
+        var over = drawn.Where(d => d.Plan.Over).ToList();
+        if (over.Count < drawn.Count)
+        {
+            _parts.Insert(first ? 0 : _parts.Count, new Part(PartKind.Shapes, blue) { Drawn = over.Count == 0 ? drawn : [.. drawn.Where(d => !d.Plan.Over)], StrokeWidth = strokeWidth, Lettering = lettering });
+        }
+
+        if (over.Count > 0)
+        {
+            _over.Add(new Part(PartKind.Shapes, blue) { Drawn = over, StrokeWidth = strokeWidth, Lettering = lettering });
+        }
+    }
 
     /// <summary>A filled rectangle of full ink (a rule).</summary>
     public void Rule(float x, float y, float width, float height) =>
@@ -86,6 +100,11 @@ internal sealed class PageRecord : IPageVectors
                 }
             }
         }
+
+        foreach (var part in _over)
+        {
+            WritePart(page, part, part.Blue ? blue : ink, DocumentTextMode.Fill);
+        }
     }
 
     public void WriteText(IDocumentPageBuilder page, float scale, float x, float y, DocumentTextMode mode)
@@ -118,11 +137,7 @@ internal sealed class PageRecord : IPageVectors
                 var stroked = style with { StrokeWidth = part.StrokeWidth };
                 foreach (var (_, plan) in part.Drawn!)
                 {
-                    DocumentShapes.Write(page, plan, stroked);
-                    if (part.Lettering is { } lettering)
-                    {
-                        DocumentShapes.WriteTexts(page, plan, stroked, lettering);
-                    }
+                    DocumentShapes.Write(page, plan, stroked, part.Lettering);
                 }
 
                 break;
@@ -149,7 +164,7 @@ internal sealed class PageRecord : IPageVectors
             throw new ArgumentOutOfRangeException(nameof(scale), scale, "A page's scale is a finite number of points a pixel above 0.");
         }
 
-        return new DocumentShapeStyle { Scale = scale, Left = x, Top = y, Ink = ink, Paper = _paper };
+        return new DocumentShapeStyle { Scale = scale, Left = x, Top = y, Ink = ink, Paper = _paper, Grey = _grey };
     }
 
     private enum PartKind : byte

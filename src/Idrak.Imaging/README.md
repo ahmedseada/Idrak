@@ -205,9 +205,13 @@ one.
   stand for. An emblem is compact, at the page's head and clear of its edge; a stamp has a rim, or is one coloured ink over
   text or in many pieces round a drawing; a signature is a pen's long thin line away from the running text, taller than it or
   in a colour the page is not printed in. What stands in a stamp is a part of it.
-- **Drawn again:** `Set` writes each shape as a step of the layout `shapes` at its place, an emblem, a stamp or a signature
-  as one of the library's own designs. Pictures, watermarks, rows of bars, free curves, a shape's own colour, a filled
-  circle and joined cells are measured and have no step yet.
+- **A watermark's row** says what it shows (`shows`: a picture or words), whether it lies over the text (`over`), as large as
+  what is seen of it (a picture's empty edges are none), how dark it looks on the mean, and its hue as it is at its full
+  strength, since a pale colour is near white whatever it is (`several` for more than one). A grid that is filled in part names
+  its cells (`filled-cells`: `R1`, `C2`, `3.4`), and a filling says how strong its colour is (`fill-saturation`).
+- **Drawn again:** `Set` writes each shape as a step of the layout `shapes` at its place, in its colours, an emblem, a stamp or
+  a signature as one of the library's own designs, a watermark as words, or as the user's picture, else a neutral mark.
+  Pictures, rows of bars, free curves, a filled circle and joined cells are measured and have no step yet.
 - **Settings** (`idrak data measure --set shapes.KEY=VALUE`, the same keys for `shape-counts`): `least`, `line-least`,
   `line-most`, `join`, `align`, `rule`, `grey`, `pale`, `watermark`, `band`, `repeat-pages`, `repeat-share`, `mark-least`,
   `mark-most`, `head`, `foot`, `pixels-least` (an image smaller than this, 400 pixels, says nothing of its shapes: they are
@@ -333,7 +337,18 @@ its script's shaper in the first face that has its characters, lines broken at s
 lays a form field's value out with it, so a field fills right in every script; an app writing text sets it the same way
 (Idrak.Data's README shows a page written with it). Nothing in it is for one language or script.
 
-**Pages of shapes written.** `DocumentShapes.Write(page, plan, style)` writes a `ShapePlan`'s areas and strokes, and
+**Colours, marks and pictures on a page.** A step of a shape profile has a colour of its own with `color=RRGGBB`; a
+`ShapePlan`'s paths, areas and texts carry it (`Colour`; null: the page's ink), and `ShapePlan.Pictures` places pictures: a box,
+a turn, how dark, and the source that draws them, of `PagePictures`: `files` (a picture given, or one of a folder's, by the seed)
+and `mark` (a neutral mark of the library's own shapes and letters), or an app's `IPagePicture`
+(`Conformance.CheckPagePicture` checks one). The shape `watermark` uses both: `watermark=picture`, `mark` or `words`, with
+`tone`, `turn`, `tiles=7x4` and `over=on`; the page settings `watermark` (a chance) and `watermark-shapes` put one on a page
+of any built-in layout. On a page that has any of this, the shapes are drawn on its ground in their order, its text above them,
+and a mark that lies over the text last, showing the text through, so nothing hides a word; a page that has none is drawn
+as it always was. `PageBlock.Name` says what each drawing is (`as=NAME` on its step, else its shape). A vector page writes
+the same: pictures as images with their masks (`IDocumentPageBuilder.Image` with a mask), marks over the text as part-clear ink.
+
+**Pages of shapes written.** `DocumentShapes.Write(page, plan, style)` writes a `ShapePlan`'s pictures, areas and strokes, and
 `DocumentShapes.Write(page, block, text, x, y, style)` a `TextBlock`'s lines (as `TextLayout` laid them out), through any `IDocumentPageBuilder`:
 a synthetic page or a glyph sheet as vector paths and real, searchable text, not only as an image.
 `DocumentShapes.Write(page, plan, style, lettering, pageText)` also writes the plan's texts (an emblem's name round its
@@ -348,4 +363,4 @@ page's image (`WriteText`); `idrak data synth --format pdf` and `pdf-vector` wri
 
 Every contract this package serves is shared, in Idrak.Abstraction (`ImageCodecs`, `ImageEncoders`, `ImageTransforms`,
 `Augmentations`, `SampleSources`, `ImageData`, `CharacterSets`, `FontFormats`, `FontWriters`, `FontCache`, `OutlineRasterizers`,
-`TextShapers`, `PageLayouts`, `ScanProfiles`, `DocumentPageDrawers`, `DocumentTextSetters`), and this package registers its built-ins into them.
+`TextShapers`, `PageLayouts`, `PagePictures`, `ScanProfiles`, `DocumentPageDrawers`, `DocumentTextSetters`), and this package registers its built-ins into them.

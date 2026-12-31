@@ -11,7 +11,7 @@ namespace Idrak.Imaging;
 /// What this assembly adds to the registries of Idrak.Abstraction, which cannot name it: the image codecs (png, jpeg, bmp,
 /// netpbm, jpeg2000, jbig2, ccitt) and encoders (png, jpeg, netpbm), Pillow's image transforms byte for byte, the flip and shift augmentations (Idrak.Vision adds the others) and
 /// the "images" sample source, the "opentype", "cff" and "type1" font formats and the font mapper, the "truetype" font writer, the library's font maps (legacy layouts, as data), the "coverage"
-/// outline rasterizer and page drawer, the "likeness" document font matcher, the "shaped" document text setter, the reading orders (bidi, runs), the page layouts (letter, plain, shapes), the shapes, shape profiles, pens and text
+/// outline rasterizer and page drawer, the "likeness" document font matcher, the "shaped" document text setter, the reading orders (bidi, runs), the page layouts (letter, plain, shapes), the shapes, shape profiles, the sources of a page's pictures, pens and text
 /// bindings the "shapes" layout draws with, and the glyph poses every layout writes its text with. <c>LibraryDefaults.Ensure</c> (in
 /// Idrak.Abstraction) calls <see cref="RegisterFor"/> once
 /// per registry, before that registry is first used.
@@ -77,8 +77,13 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
             PageLayouts.Register(new PlainLayout());
             PageLayouts.Register(new ShapesLayout());
         },
-        [typeof(Shapes)] = RegisterShapes,                                       // line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text; ring-text, lettering, star, shield, scribble
-        [typeof(ShapeProfiles)] = RegisterShapeProfiles,                         // none, grid, ruled, boxed, text-grid-text, framed, circled; the letter's emblems, stamps and signature
+        [typeof(Shapes)] = RegisterShapes,                                       // line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text; ring-text, lettering, star, shield, scribble, watermark
+        [typeof(ShapeProfiles)] = RegisterShapeProfiles,                         // none, grid, ruled, boxed, text-grid-text, framed, circled; the letter's emblems, stamps and signature; the watermarks
+        [typeof(PagePictures)] = () =>                                           // mark, files
+        {
+            PagePictures.Register(new MarkPicture());
+            PagePictures.Register(new FilePictures());
+        },
         [typeof(Pens)] = () =>                                                   // ideal, ballpoint
         {
             Pens.Register(new IdealPen());
@@ -107,7 +112,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
     {
         foreach (var shape in (IShape[])[new LineShape(), new PolylineShape(), new PolygonShape(), new BoxShape(), new GridShape(), new CircleShape(), new EllipseShape(),
                      new ArcShape(), new ArrowShape(), new FillShape(), new HatchShape(), new TextShape(), new RingTextShape(), new LetteringShape(), new StarShape(), new ShieldShape(),
-                     new ScribbleShape()])
+                     new ScribbleShape(), new WatermarkShape()])
         {
             Shapes.Register(shape);
         }
@@ -125,6 +130,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         ShapeProfiles.Register(new ShapeProfile("framed", "box,holds=paragraphs,flow=down,pad=0.6", "a box around every line of the text, set as wrapped paragraphs"));
         ShapeProfiles.Register(new ShapeProfile("circled", "circle,holds=paragraphs,flow=down,pad=0.3", "a ring with the text written inside it, its lines shortened to the ring"));
         Ornaments.Register();
+        PageMarks.Register();
     }
 
     private static void RegisterImageCodecs()

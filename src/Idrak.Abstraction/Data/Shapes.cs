@@ -43,6 +43,9 @@ public interface IShape : IConfigurableKind
 /// </summary>
 public sealed record ShapeContext
 {
+    /// <summary>The page's settings by key (<see cref="PageStyle.Options"/>), for a shape that takes some of what it draws from them (a watermark's words); none unless given.</summary>
+    public IReadOnlyDictionary<string, string> Settings { get; init; } = PageOptions.None;
+
     /// <summary>The box's left edge.</summary>
     public float X { get; init; }
 
@@ -193,6 +196,9 @@ public sealed class ShapePath
     /// <summary>How dark it is drawn, a share of the ink.</summary>
     public float Tone { get; }
 
+    /// <summary>Its own colour, red, green and blue in [0, 1], which its tone mixes the paper towards; null: the page's ink.</summary>
+    public (float Red, float Green, float Blue)? Colour { get; init; }
+
     /// <summary>The smallest box around its points.</summary>
     public (float MinX, float MinY, float MaxX, float MaxY) Bounds() => ShapePlan.Bounds(Points.Span);
 }
@@ -219,6 +225,9 @@ public sealed class ShapeArea
 
     /// <summary>How dark it is filled, a share of the ink.</summary>
     public float Tone { get; }
+
+    /// <summary>Its own colour, red, green and blue in [0, 1], which its tone mixes the paper towards; null: the page's ink.</summary>
+    public (float Red, float Green, float Blue)? Colour { get; init; }
 
     /// <summary>The smallest box around its points.</summary>
     public (float MinX, float MinY, float MaxX, float MaxY) Bounds() => ShapePlan.Bounds(Points.Span);
@@ -291,6 +300,9 @@ public sealed class ShapeText
     /// <summary>How dark it is drawn, a share of the ink.</summary>
     public float Tone { get; }
 
+    /// <summary>Its own colour, red, green and blue in [0, 1], which its tone mixes the paper towards; null: the page's ink.</summary>
+    public (float Red, float Green, float Blue)? Colour { get; init; }
+
     /// <summary>The smallest box around where its ink may be: every point of its path and the points <see cref="Size"/> away across the path from it.</summary>
     public (float MinX, float MinY, float MaxX, float MaxY) Bounds()
     {
@@ -320,7 +332,79 @@ public sealed class ShapeText
     }
 }
 
-/// <summary>What a shape draws, as data: the ideal paths a pen strokes, the filled areas, the texts it sets along paths and the regions it makes for text.</summary>
+/// <summary>How a picture lies in a box of another shape.</summary>
+public enum PictureFit
+{
+    /// <summary>All of it, as large as the box lets it be, in the box's middle.</summary>
+    Contain,
+
+    /// <summary>The whole box full of it, what stands over at its sides cut off.</summary>
+    Cover,
+
+    /// <summary>Drawn out to the box's own width and height.</summary>
+    Stretch,
+}
+
+/// <summary>
+/// A picture a shape places: what draws it (a source of <see cref="PagePictures"/>, with what that takes), its box, and how
+/// it shows. A plan says only this; the source draws the picture when the page is drawn.
+/// </summary>
+public sealed class ShapePicture
+{
+    /// <summary>The picture <paramref name="source"/> draws in the box at (<paramref name="x"/>, <paramref name="y"/>), <paramref name="width"/> by <paramref name="height"/> pixels.</summary>
+    /// <exception cref="ArgumentException">No source, or a box that is not finite or has no size.</exception>
+    public ShapePicture(string source, float x, float y, float width, float height)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !(width > 0 && height > 0) || !float.IsFinite(width) || !float.IsFinite(height))
+        {
+            throw new ArgumentException($"A picture's box is finite, with a width and a height above 0 ({x}, {y}, {width} x {height}).", nameof(width));
+        }
+
+        (Source, X, Y, Width, Height) = (source, x, y, width, height);
+    }
+
+    /// <summary>What draws it: a <see cref="PagePictures"/> name.</summary>
+    public string Source { get; }
+
+    /// <summary>Its box's left edge.</summary>
+    public float X { get; }
+
+    /// <summary>Its box's top edge.</summary>
+    public float Y { get; }
+
+    /// <summary>Its box's width.</summary>
+    public float Width { get; }
+
+    /// <summary>Its box's height.</summary>
+    public float Height { get; }
+
+    /// <summary>The file or folder the source draws from, where it takes one.</summary>
+    public string? Path { get; init; }
+
+    /// <summary>The words the source may write in it.</summary>
+    public IReadOnlyList<string> Words { get; init; } = [];
+
+    /// <summary>The colours the source draws with, the main one first; empty: its own.</summary>
+    public IReadOnlyList<(float Red, float Green, float Blue)> Colours { get; init; } = [];
+
+    /// <summary>The seed of what the source draws (which of a folder's pictures, which design).</summary>
+    public int Seed { get; init; }
+
+    /// <summary>How it is turned in its box, counterclockwise in degrees.</summary>
+    public float Turn { get; init; }
+
+    /// <summary>How it lies in its box.</summary>
+    public PictureFit Fit { get; init; }
+
+    /// <summary>One colour it is all printed in, as that looks on white paper (its dark parts in it, its light ones clear); null: its own colours.</summary>
+    public (float Red, float Green, float Blue)? Colour { get; init; }
+
+    /// <summary>How dark what is on it looks on the mean, 0 to 1 (a pale mark 0.1): it shows through as much as makes it so; null: as it is.</summary>
+    public float? Tone { get; init; }
+}
+
+/// <summary>What a shape draws, as data: the ideal paths a pen strokes, the filled areas, the texts it sets along paths, the pictures it places and the regions it makes for text.</summary>
 public sealed class ShapePlan
 {
     /// <summary>A plan of <paramref name="paths"/>, <paramref name="areas"/> and <paramref name="regions"/> (each list kept as given).</summary>
@@ -347,8 +431,25 @@ public sealed class ShapePlan
     /// <summary>The texts it sets along paths (an emblem's name round its ring, a stamp's word), drawn after the paths; ornament, not the page's text. None unless given.</summary>
     public IReadOnlyList<ShapeText> Texts { get; init; } = [];
 
+    /// <summary>The pictures, drawn before all else of the plan.</summary>
+    public IReadOnlyList<ShapePicture> Pictures { get; init; } = [];
+
+    /// <summary>Whether it lies over the page's text, which shows through it (its colours as they look on white paper); else under it.</summary>
+    public bool Over { get; init; }
+
+    /// <summary>Whether any of it has a colour of its own.</summary>
+    public bool HasColour => Paths.Any(p => p.Colour is not null) || Areas.Any(a => a.Colour is not null) || Texts.Any(t => t.Colour is not null);
+
+    /// <summary>This plan with <paramref name="colour"/> on all of its paths, areas and texts that have none of their own; itself when that is null.</summary>
+    public ShapePlan Coloured((float Red, float Green, float Blue)? colour) => colour is null ? this
+        : new ShapePlan([.. Paths.Select(p => p.Colour is not null ? p : new ShapePath(p.Points.ToArray(), p.Closed, p.Width, p.Dash.ToArray(), p.Tone) { Colour = colour })],
+            [.. Areas.Select(a => a.Colour is not null ? a : new ShapeArea(a.Points.ToArray(), a.Tone) { Colour = colour })], Regions)
+        {
+            Texts = [.. Texts.Select(t => t.Colour is not null ? t : new ShapeText(t.Path.ToArray(), t.Size, t.Words, t.Pick, t.Initials, t.Tone) { Colour = colour })], Pictures = Pictures, Over = Over,
+        };
+
     /// <summary>Whether it draws nothing and makes no region.</summary>
-    public bool IsEmpty => Paths.Count == 0 && Areas.Count == 0 && Regions.Count == 0 && Texts.Count == 0;
+    public bool IsEmpty => Paths.Count == 0 && Areas.Count == 0 && Regions.Count == 0 && Texts.Count == 0 && Pictures.Count == 0;
 
     /// <summary>A line on what it holds (counts and the box around it), for comparisons and descriptions.</summary>
     public override string ToString()
@@ -358,6 +459,16 @@ public sealed class ShapePlan
         if (Texts.Count > 0)
         {
             text.Append(System.Globalization.CultureInfo.InvariantCulture, $", {Texts.Count} texts");
+        }
+
+        if (Pictures.Count > 0)
+        {
+            text.Append(System.Globalization.CultureInfo.InvariantCulture, $", {Pictures.Count} pictures");
+        }
+
+        if (Over)
+        {
+            text.Append(", over the text");
         }
 
         foreach (var path in Paths)
@@ -376,6 +487,17 @@ public sealed class ShapePlan
             var (x0, y0, x1, y1) = said.Bounds();
             text.Append(System.Globalization.CultureInfo.InvariantCulture,
                 $"; text {said.Count} {said.Size:F2}px {x0:F2},{y0:F2},{x1:F2},{y1:F2} {(said.Words.Count == 0 ? "page" : string.Join(":", said.Words))}#{said.Pick}{(said.Initials ? " initials" : "")}");
+        }
+
+        foreach (var picture in Pictures)
+        {
+            text.Append(System.Globalization.CultureInfo.InvariantCulture,
+                $"; picture {picture.Source}#{picture.Seed} {picture.X:F2},{picture.Y:F2} {picture.Width:F2}x{picture.Height:F2} turned {picture.Turn:F1} tone {picture.Tone} {picture.Path} {string.Join(":", picture.Words)}");
+        }
+
+        foreach (var colour in Paths.Select(p => p.Colour).Concat(Areas.Select(a => a.Colour)).Concat(Texts.Select(t => t.Colour)).Concat(Pictures.Select(p => p.Colour)).Where(c => c is not null).Distinct())
+        {
+            text.Append(System.Globalization.CultureInfo.InvariantCulture, $"; colour {colour!.Value.Red:F3},{colour.Value.Green:F3},{colour.Value.Blue:F3}");
         }
 
         return text.ToString();
@@ -530,6 +652,17 @@ public sealed class ShapeStep : IEquatable<ShapeStep>
     /// <summary>How dark the shape is drawn, a share of the ink (<c>tone</c>); <paramref name="otherwise"/> when not given.</summary>
     public float Tone(float otherwise = 1) => Number("tone", otherwise, 0, 1);
 
+    /// <summary>The shape's own colour, red, green and blue in [0, 1] (<c>color=RRGGBB</c>); null: the page's ink.</summary>
+    public (float Red, float Green, float Blue)? Colour() => Option("color") is { } text ? PageOptions.Colour(What("color"), text) : null;
+
+    /// <summary>
+    /// What the step says it draws (<c>as</c>), for a page to tell of itself (<see cref="PageBlock.Name"/>): letters, digits,
+    /// '-' and '.'; the steps of one name are one drawing ("table-1": a table, the first of them); null when not given.
+    /// </summary>
+    /// <exception cref="ArgumentException">Another character.</exception>
+    public string? As() => Option("as") is not { } name ? null
+        : name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.') ? name : throw new ArgumentException($"{What("as")} is a name of letters, digits, '-' and '.', not '{name}'.");
+
     /// <summary>
     /// Whether the step is stacked below the parts before it down the page (<c>flow=down</c>), its height from what it
     /// holds, rather than placed in the page by <c>at</c> and <c>size</c> (<c>flow=page</c>, the default).
@@ -588,6 +721,8 @@ public sealed class ShapeStep : IEquatable<ShapeStep>
         _ = WidthFactor();
         _ = Dash();
         _ = Tone();
+        _ = Colour();
+        _ = As();
         _ = FlowsDown();
         _ = Gap();
         _ = FlowHeight();
@@ -815,10 +950,12 @@ public sealed class ShapePipeline : IEquatable<ShapePipeline>
 /// <c>hatch</c>. Every shape also takes the common options (<see cref="CommonKeys"/>): <c>at=X:Y</c> and <c>size=W:H</c>
 /// (shares of the box it is placed in, X from the start side), <c>in=page|last</c> (<c>last</c>: drawn once inside each
 /// region the step before made), <c>margin</c>, <c>width</c> (a factor of the stroke width), <c>dash</c>
-/// (solid|dashed|dotted), <c>tone</c>, <c>flow</c> (page|down: stacked below the parts before it, its height from what it
+/// (solid|dashed|dotted), <c>tone</c>, <c>color</c> (RRGGBB: its own colour instead of the page's ink), <c>flow</c> (page|down: stacked below the parts before it, its height from what it
 /// holds), <c>gap</c> (below a stacked step, line heights), <c>height</c> (a stacked step's own, line heights),
-/// <c>lines</c> (N|rest: how many of the page's lines it takes), <c>holds</c> (lines|paragraphs) and <c>valign</c>
-/// (center|top|bottom|a share: where wrapped paragraphs sit down their region). Built in also:
+/// <c>lines</c> (N|rest: how many of the page's lines it takes), <c>holds</c> (lines|paragraphs), <c>valign</c>
+/// (center|top|bottom|a share: where wrapped paragraphs sit down their region) and <c>as</c> (what the page says was drawn:
+/// the steps of one name are one drawing, "emblem-1" an emblem). Built in also: <c>watermark</c> (pale words,
+/// a picture or a neutral mark behind or over the page's text),
 /// <c>text</c> (no lines drawn, one region of wrapped paragraphs), and the emblems', stamps' and signatures' pieces:
 /// <c>ring-text</c> (a text round a ring), <c>lettering</c> (a line of text across its box), <c>star</c>, <c>shield</c>
 /// and <c>scribble</c> (a hand's signature-like scribble, never text). Register another with <see cref="Register"/>; one under a library name shadows
@@ -831,8 +968,8 @@ public static class Shapes
 
     static Shapes() => LibraryDefaults.Ensure(typeof(Shapes));
 
-    /// <summary>The options every shape takes besides its own: at, size, in, margin, width, dash, tone, flow, gap, height, lines, holds, valign.</summary>
-    public static OptionKeys CommonKeys { get; } = new("at", "size", "in", "margin", "width", "dash", "tone", "flow", "gap", "height", "lines", "holds", "valign");
+    /// <summary>The options every shape takes besides its own: at, size, in, margin, width, dash, tone, color, flow, gap, height, lines, holds, valign, as.</summary>
+    public static OptionKeys CommonKeys { get; } = new("at", "size", "in", "margin", "width", "dash", "tone", "color", "flow", "gap", "height", "lines", "holds", "valign", "as");
 
     /// <summary>Registers <paramref name="shape"/> under its <see cref="IKind.Name"/> (over the library's of that name, which stays behind it).</summary>
     /// <exception cref="ArgumentException">A name with ',' or '=', or one that is a common option's key.</exception>

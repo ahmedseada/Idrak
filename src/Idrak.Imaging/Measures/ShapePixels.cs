@@ -190,7 +190,33 @@ internal sealed class ShapePixels
 
         _found.AddRange(OneEach(marks));
         ShapeMarks.Clear(_found);
+        OneCode();
         return _found;
+    }
+
+    // Rows of bars beside one another, and the dark blocks beside them that are as high (bars run together on a poor scan), are
+    // one code.
+    private void OneCode()
+    {
+        const float Dark = 0.5f, Beside = 0.03f;                                 // how dark a block of bars is, and how far apart two pieces stand, a share of the page's width
+        for (int a = 0; a < _found.Count; a++)
+        {
+            while (_found[a] is { Kind: ShapeKinds.Bars } code)
+            {
+                int piece = _found.FindIndex(s => !ReferenceEquals(s, code) && (s.Kind == ShapeKinds.Bars || s is { Kind: ShapeKinds.Fill or ShapeKinds.Box, Line: "none" } && s.Fill is { } fill && fill.Darkness >= Dark)
+                    && Math.Abs(s.Y - code.Y) <= 0.25f * code.Height && Math.Abs(s.Bottom - code.Bottom) <= 0.25f * code.Height && s.X - code.Right <= Beside * _width && code.X - s.Right <= Beside * _width);
+                if (piece < 0)
+                {
+                    break;
+                }
+
+                var other = _found[piece];
+                float x = Math.Min(code.X, other.X), y = Math.Min(code.Y, other.Y);
+                _found[a] = code with { X = x, Y = y, Width = Math.Max(code.Right, other.Right) - x, Height = Math.Max(code.Bottom, other.Bottom) - y };
+                _found.RemoveAt(piece);
+                a -= piece < a ? 1 : 0;
+            }
+        }
     }
 
     // Whether a line is one of the page's (a long one, or one of a large box or grid), and not a stroke of a mark.

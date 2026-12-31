@@ -150,6 +150,7 @@ public static class Idrak.Abstraction.Testing.Conformance
   public static Idrak.Abstraction.Testing.ConformanceReport CheckOutlineTracer(Idrak.Abstraction.Data.IOutlineTracer tracer, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.GlyphOutline>? outlines = null, int unitsPerEm = 1000, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string, string>>? settings = null, Idrak.Abstraction.Testing.ContractCheckOptions? options = null)
   public static Idrak.Abstraction.Testing.ConformanceReport CheckPageLayout(string name, Idrak.Abstraction.Data.PageStyle style, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.PageContent> contents, Idrak.Abstraction.Data.IPageLayout? layout = null, Idrak.Abstraction.Testing.ContractCheckOptions? options = null)
   public static Idrak.Abstraction.Testing.ConformanceReport CheckPageMeasure(Idrak.Abstraction.Data.IPageMeasure measure, System.Collections.Generic.IReadOnlyList<(string, System.Func<Idrak.Abstraction.Data.MeasuredPage>)> pages, System.Collections.Generic.IReadOnlyDictionary<string, string>? settings = null, Idrak.Abstraction.Testing.ContractCheckOptions? options = null)
+  public static Idrak.Abstraction.Testing.ConformanceReport CheckPagePicture(string name, Idrak.Abstraction.Data.IPagePicture? picture = null, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapePicture>? pictures = null, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace>? fonts = null, Idrak.Abstraction.Testing.ContractCheckOptions? options = null)
   public static Idrak.Abstraction.Testing.ConformanceReport CheckPen(string name, Idrak.Abstraction.Data.IPen? pen = null, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string, string>>? settings = null, bool exact = false, Idrak.Abstraction.Testing.ContractCheckOptions? options = null)
   public static Idrak.Abstraction.Testing.ConformanceReport CheckPolicyLoss(Idrak.Abstraction.Reinforcement.IPolicyLoss loss, System.Collections.Generic.IReadOnlyDictionary<string, string>? lossOptions = null, Idrak.Abstraction.Reinforcement.IPolicyLoss? reference = null, bool needsReference = false, bool needsValues = false, Idrak.Abstraction.Testing.ContractCheckOptions? options = null)
   public static Idrak.Abstraction.Testing.ConformanceReport CheckPreferencePairSource(Idrak.Abstraction.Reinforcement.IPreferencePairSource source, System.Collections.Generic.IReadOnlyDictionary<string, string>? sourceOptions = null, Idrak.Abstraction.Reinforcement.IPreferencePairSource? reference = null, Idrak.Abstraction.Testing.ContractCheckOptions? options = null)
@@ -520,6 +521,15 @@ public sealed class Idrak.Abstraction.Testing.PageMeasureSuite : Idrak.Abstracti
   public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Testing.ContractCase> FixedCases()
   public override string Name { get; }
   public override void Run(Idrak.Abstraction.Data.IPageMeasure implementation, Idrak.Abstraction.Testing.ContractCase case, Idrak.Abstraction.Testing.CaseChecks checks)
+
+public sealed class Idrak.Abstraction.Testing.PagePictureSuite : Idrak.Abstraction.Testing.ContractSuite<Idrak.Abstraction.Data.IPagePicture>
+  public PagePictureSuite(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapePicture> pictures, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace>? fonts = null)
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fonts { get; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ShapePicture> Pictures { get; }
+  public override Idrak.Abstraction.Testing.ContractCase RandomCase(System.Random random, bool large)
+  public override System.Collections.Generic.IEnumerable<Idrak.Abstraction.Testing.ContractCase> FixedCases()
+  public override string Name { get; }
+  public override void Run(Idrak.Abstraction.Data.IPagePicture implementation, Idrak.Abstraction.Testing.ContractCase case, Idrak.Abstraction.Testing.CaseChecks checks)
 
 public sealed class Idrak.Abstraction.Testing.PenSuite : Idrak.Abstraction.Testing.ContractSuite<Idrak.Abstraction.Data.IPen>
   public PenSuite(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string, string>>? settings = null, bool exact = false)

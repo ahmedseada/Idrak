@@ -13,7 +13,7 @@ namespace Idrak.Imaging;
 /// <summary>
 /// PNG (ISO/IEC 15948): grey, grey with alpha, RGB, RGBA and palette images at every allowed bit depth (1, 2, 4, 8 and
 /// 16), interlaced (Adam7) or not. The image data is inflated with .NET's <see cref="ZLibStream"/>; ancillary chunks
-/// (transparency, gamma, colour profiles) are ignored, and alpha is dropped.
+/// (gamma, colour profiles) are ignored; alpha, a palette's or one colour's transparency are read apart (<see cref="DecodeAlpha"/>).
 /// </summary>
 internal sealed class PngCodec : IImageCodec
 {
@@ -38,10 +38,15 @@ internal sealed class PngCodec : IImageCodec
         return new ImageInfo(w, h, header[25] is 0 or 4 ? 1 : 3, Name);
     }
 
-    public ImageData Decode(ReadOnlySpan<byte> file)
+    public ImageData Decode(ReadOnlySpan<byte> file) => Read(file, alpha: false)!;
+
+    public ImageData? DecodeAlpha(ReadOnlySpan<byte> file) => Read(file, alpha: true);
+
+    // The file's pixels, or how much each of them shows: null when the file says nothing of that.
+    private static ImageData? Read(ReadOnlySpan<byte> file, bool alpha)
     {
         int position = 8, w = 0, h = 0, depth = 0, color = -1, interlace = 0;
-        byte[]? palette = null;
+        byte[]? palette = null, clear = null;
         using var compressed = new MemoryStream();
         while (position + 8 <= file.Length)
         {
@@ -64,6 +69,10 @@ internal sealed class PngCodec : IImageCodec
             else if (type.SequenceEqual("PLTE"u8))
             {
                 palette = data.ToArray();
+            }
+            else if (type.SequenceEqual("tRNS"u8))
+            {
+                clear = data.ToArray();
             }
             else if (type.SequenceEqual("IDAT"u8))
             {
@@ -95,6 +104,16 @@ internal sealed class PngCodec : IImageCodec
             throw new InvalidDataException("a PNG palette image without a palette.");
         }
 
+        if (alpha && color is not (4 or 6) && clear is null)
+        {
+            return null;
+        }
+
+        if (alpha && color is 0 or 2 && clear is not null && clear.Length < 2 * samples)
+        {
+            throw new InvalidDataException("a PNG transparent colour shorter than its channels.");
+        }
+
         var passes = interlace == 1 ? Adam7 : [(0, 0, 1, 1)];
         int bitsPerPixel = samples * depth, bpp = Math.Max(1, bitsPerPixel / 8);
         long total = 0;
@@ -107,7 +126,7 @@ internal sealed class PngCodec : IImageCodec
         // The inflated rows, in a pooled buffer (returned in finally, used only before).
         int rawLength = checked((int)total);
         byte[] raw = ArrayPool<byte>.Shared.Rent(rawLength);
-        int channels = color is 2 or 3 or 6 ? 3 : 1;
+        int channels = !alpha && color is 2 or 3 or 6 ? 3 : 1;
         // 8-bit files (palette ones too) as 8-bit planes with their values k / 255 (made in floats only if someone reads them);
         // other depths as floats. Every pixel is written below (each pass its own).
         byte[][]? bytePlanes = depth == 8 ? [.. Enumerable.Range(0, channels).Select(_ => GC.AllocateUninitializedArray<byte>(checked(h * w)))] : null;
@@ -155,6 +174,12 @@ internal sealed class PngCodec : IImageCodec
             // One unfiltered row of a pass into the pixels (row y, columns x0, x0 + dx, …).
             void Samples(ReadOnlySpan<byte> line, int y, int x0, int dx, int pw)
             {
+                if (alpha)
+                {
+                    Showing(line, y, x0, dx, pw);
+                    return;
+                }
+
                 if (bytePlanes is not null && color != 3 && dx == 1)
                 {
                     // A whole row of 8-bit samples (not interlaced): each channel's row copied in order.
@@ -203,6 +228,43 @@ internal sealed class PngCodec : IImageCodec
                             int sample = SampleAt(line, px, ch, samples, depth);
                             pixels![ch * h * w + at] = levels is null ? sample / max : levels[sample];
                         }
+                    }
+                }
+            }
+
+            // How much each pixel of such a row shows: its alpha, its palette entry's, or none of it in the one clear colour.
+            void Showing(ReadOnlySpan<byte> line, int y, int x0, int dx, int pw)
+            {
+                for (int px = 0; px < pw; px++)
+                {
+                    float shown;
+                    if (color is 4 or 6)
+                    {
+                        shown = SampleAt(line, px, samples - 1, samples, depth) / max;
+                    }
+                    else if (color == 3)
+                    {
+                        int entry = SampleAt(line, px, 0, 1, depth);
+                        shown = entry < clear!.Length ? clear[entry] / 255f : 1;
+                    }
+                    else
+                    {
+                        bool same = true;
+                        for (int ch = 0; ch < samples; ch++)
+                        {
+                            same &= SampleAt(line, px, ch, samples, depth) == BinaryPrimitives.ReadUInt16BigEndian(clear.AsSpan(2 * ch));
+                        }
+
+                        shown = same ? 0 : 1;
+                    }
+
+                    if (bytePlanes is not null)
+                    {
+                        bytePlanes[0][y * w + x0 + px * dx] = (byte)MathF.Round(shown * 255);
+                    }
+                    else
+                    {
+                        pixels![y * w + x0 + px * dx] = shown;
                     }
                 }
             }

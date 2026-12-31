@@ -31,6 +31,7 @@ public sealed record Idrak.Imaging.DocumentShapeStyle : System.IEquatable<Idrak.
   public Idrak.Abstraction.Data.DocumentColour Tone(float tone)
   public Idrak.Abstraction.Data.DocumentLineCap Cap { get; init; }
   public Idrak.Abstraction.Data.DocumentLineJoin Join { get; init; }
+  public bool Grey { get; init; }
   public float Left { get; init; }
   public float Scale { get; init; }
   public float StrokeWidth { get; init; }

@@ -7,6 +7,9 @@ using System.Runtime.CompilerServices;
 
 namespace Idrak.Imaging.Measures;
 
+/// <summary>What a picture shows on white paper: the mean colour of what is on it, whether that is of several hues, and the part of it that lies on (shares of its width and height).</summary>
+internal readonly record struct PictureShown(ShapeColour Ink, bool Several, float Left, float Top, float Right, float Bottom);
+
 /// <summary>
 /// What a document's pictures look like (pale all over, cut out by a mask, their strokes), each decoded once: a mark at the
 /// head of every page, or behind it, is one picture stored once and shown on all of them. Known by its size, its encoding
@@ -22,6 +25,7 @@ internal sealed class ShapePictures
         public Lazy<bool>? Whole;
         public Lazy<float>? Darkest;
         public Lazy<MarkLook?>? Look;
+        public Lazy<PictureShown?>? Shown;
     }
 
     // The bytes a picture is known by, at most.
@@ -128,6 +132,45 @@ internal sealed class ShapePictures
             return float.MaxValue;
         }
     }) <= most;
+
+    /// <summary>
+    /// What a picture shows on white paper, its light places left out: their mean colour, and where they lie in it, as shares of
+    /// its width and height; null when nothing is on it or it cannot be read.
+    /// </summary>
+    public PictureShown? Shown(DocumentImage image) => Once(ref Of(image).Shown, () =>
+    {
+        const int Steps = 160;
+        const float Paper = 0.02f, OneHue = 0.75f;                               // lighter is paper; colours that lie further apart than this are several
+        try
+        {
+            var pixels = image.Stencil is null ? new ShapePixelReader(image.Decode()) : null;
+            var stencil = image.Stencil is { } paint ? ShapeDrawn.Of(paint) : default;
+            var mask = image.Mask();
+            var shown = mask is null ? null : new ShapePixelReader(mask);
+            var (ink, hues) = (new ShapeInkMix(), new ShapeInkMix());
+            int x0 = Steps, y0 = Steps, x1 = -1, y1 = -1;
+            for (int y = 0; y < Steps; y++)
+            {
+                for (int x = 0; x < Steps; x++)
+                {
+                    var colour = pixels is null ? stencil : pixels[x * image.PixelWidth / Steps, y * image.PixelHeight / Steps];
+                    colour = shown is null ? colour : colour.Over(ShapeColour.White, shown[x * mask!.Width / Steps, y * mask.Height / Steps].Red);
+                    if (colour.Darkness > Paper)
+                    {
+                        ink.Add(colour, 1);
+                        hues.Add(colour.Full(), colour.Darkness);                 // a pale mark's hues as they are at their full strength
+                        (x0, y0, x1, y1) = (Math.Min(x0, x), Math.Min(y0, y), Math.Max(x1, x), Math.Max(y1, y));
+                    }
+                }
+            }
+
+            return x1 < 0 ? null : (PictureShown?)new PictureShown(ink.Colour, hues.OneHue < OneHue, x0 / (float)Steps, y0 / (float)Steps, (x1 + 1) / (float)Steps, (y1 + 1) / (float)Steps);
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException)
+        {
+            return null;
+        }
+    });
 
     /// <summary>The look of a picture in a box whose longer side is 1, its place left out; null when it cannot be read.</summary>
     public MarkLook? Look(DocumentImage image) => Once(ref Of(image).Look, () =>

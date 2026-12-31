@@ -37,7 +37,7 @@ internal sealed class PdfAnnotationDraft
     /// </summary>
     /// <exception cref="ArgumentException">No kind, or a box that is not finite.</exception>
     public static PdfAnnotationDraft Make(DocumentAnnotation annotation, int index, float width, float height, PdfMatrix? frame, Func<IFontFace, PdfWriterFont> font,
-        Func<ImageData, DocumentImageEncoding, int> image)
+        Func<ImageData, ImageData?, DocumentImageEncoding, int> image)
     {
         ArgumentNullException.ThrowIfNull(annotation);
         ArgumentException.ThrowIfNullOrWhiteSpace(annotation.Kind, nameof(annotation));

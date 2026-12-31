@@ -40,6 +40,12 @@ public interface IImageCodec
     ImageData Decode(ReadOnlySpan<byte> file);
 
     /// <summary>
+    /// How much each pixel of <see cref="Decode"/> shows (one channel of the same size, 0 clear to 1 opaque), where the file
+    /// says it; null when it says nothing (every pixel opaque) or the codec does not read it, the default.
+    /// </summary>
+    ImageData? DecodeAlpha(ReadOnlySpan<byte> file) => null;
+
+    /// <summary>
     /// How the file asks for the pixels of <see cref="Decode"/> to be turned to stand upright (an EXIF orientation, 1 to 8;
     /// 1: as they are), from a whole file or its start. By default the EXIF tag of a JPEG or a PNG
     /// (<see cref="ImageOrientation.Read"/>); a codec whose <see cref="Decode"/> turns the picture itself answers 1.
@@ -63,7 +69,7 @@ public interface IImageCodec
 /// "jpeg" (baseline and progressive, grey, YCbCr, RGB, CMYK and YCCK, any whole sampling ratio, decoded to Pillow's RGB; not
 /// 12-bit or arithmetic-coded), "bmp" (1, 4, 8, 16, 24 and 32 bits, uncompressed or with bit fields), "netpbm"
 /// (PGM and PPM, text or binary), "jpeg2000" (JP2 files and raw codestreams, 1 to 16 bits), "jbig2" (standalone files, and
-/// the segments a document holds) and "ccitt" (fax data a document holds: it has no file of its own). Alpha is dropped.
+/// the segments a document holds) and "ccitt" (fax data a document holds: it has no file of its own). Alpha is no part of the pixels: <see cref="DecodeAlpha"/> gives it for the formats whose codec reads it (png).
 /// Register a codec for another format with <see cref="Register"/>.
 /// </summary>
 public static class ImageCodecs
@@ -259,6 +265,34 @@ public static class ImageCodecs
         throw new InvalidDataException($"{path}: not an image format of the registered codecs ({string.Join(", ", Names)}); register one with ImageCodecs.Register.");
     }
 
+    /// <summary>
+    /// How much each pixel of an image file held in memory shows, as <see cref="Decode(ReadOnlySpan{byte})"/> gives the pixels
+    /// (one channel, 0 clear to 1 opaque); null when the file does not say, or its codec does not read it: all of it shows.
+    /// </summary>
+    /// <exception cref="InvalidDataException">No registered codec reads the bytes, or they are damaged.</exception>
+    public static ImageData? DecodeAlpha(ReadOnlySpan<byte> file)
+    {
+        var header = file[..Math.Min(file.Length, HeaderBytes)];
+        foreach (var codec in Codecs())
+        {
+            if (codec.ReadInfo(header) is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                return codec.DecodeAlpha(file) is not { } stored ? null : Upright ? ImageOrientation.Apply(stored, codec.Orientation(file)) : stored;
+            }
+            catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or EndOfStreamException)
+            {
+                throw new InvalidDataException($"a damaged {codec.Name} file ({e.Message}).", e);
+            }
+        }
+
+        throw new InvalidDataException($"not an image format of the registered codecs ({string.Join(", ", Names)}); register one with ImageCodecs.Register.");
+    }
+
     /// <summary>Decodes an image file and resizes it to <paramref name="channels"/> x <paramref name="height"/> x <paramref name="width"/> (<see cref="ImageData.Resize(int, int, int)"/>).</summary>
     public static float[] Load(string path, int channels, int height, int width) => Decode(path).Resize(channels, height, width);
 
@@ -334,6 +368,23 @@ public static class ImageCodecs
             catch (Exception e) when (slot.Failed(e))
             {
                 return library.Decode(file);
+            }
+        }
+
+        public ImageData? DecodeAlpha(ReadOnlySpan<byte> file)
+        {
+            if (slot.Policy == SlotPolicy.Shadow)
+            {
+                return library.DecodeAlpha(file);                           // the pixels given are the library's
+            }
+
+            try
+            {
+                return app.DecodeAlpha(file);
+            }
+            catch (Exception e) when (slot.Failed(e))
+            {
+                return library.DecodeAlpha(file);
             }
         }
 

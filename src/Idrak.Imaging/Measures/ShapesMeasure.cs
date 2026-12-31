@@ -15,8 +15,14 @@ internal sealed class ShapesMeasure : IPageMeasure
 {
     /// <summary>The columns' names.</summary>
     public const string Kind = "kind", Found = "found", X = "x", Y = "y", Width = "width", Height = "height", Stroke = "stroke", Line = "line", Ink = "ink", Colour = "colour",
-        Saturation = "saturation", Filled = "filled", Fill = "fill", FillColour = "fill-colour", Turn = "turn", Corner = "corner", Corners = "corners", Sides = "sides", RowCount = "rows", ColumnCount = "columns",
+        Saturation = "saturation", Filled = "filled", Fill = "fill", FillColour = "fill-colour", FillSaturation = "fill-saturation", Cells = "filled-cells", Shows = "shows", Over = "over", Turn = "turn", Corner = "corner", Corners = "corners", Sides = "sides", RowCount = "rows", ColumnCount = "columns",
         Heights = "heights", Widths = "widths", Inner = "inner", TextLines = "text-lines", Repeats = "repeats";
+
+    /// <summary>The colour of a watermark of more hues than one.</summary>
+    public const string Several = "several";
+
+    // A pale mark whose channels lie less than this apart has no hue to read.
+    private const double LeastHue = 0.01;
 
     // The most rows or columns whose sizes are written out: more are told by their number.
     private const int MostSizes = 40;
@@ -47,11 +53,15 @@ internal sealed class ShapesMeasure : IPageMeasure
         MeasuredColumn.Number(Stroke, "thousandths", 0.1, "how wide its line is, in thousandths of the page's width") with { Tolerance = 0.5 },
         MeasuredColumn.Word(Line, "its line: solid, dashed, dotted or none"),
         MeasuredColumn.Number(Ink, "", 0.02, "how dark its line or its ink is (0 white, 1 black)") with { Tolerance = 0.1 },
-        MeasuredColumn.Word(Colour, "that colour's hue by name, none for black, grey and white"),
+        MeasuredColumn.Word(Colour, "that colour's hue by name, none for black, grey and white, several for a watermark of more than one"),
         MeasuredColumn.Number(Saturation, "", 0.05, "how strong that colour is (0 grey, 1 pure)") with { Tolerance = 0.1 },
         MeasuredColumn.Word(Filled, "whether it is filled: yes, no, or part (some cells of a grid)"),
         MeasuredColumn.Number(Fill, "", 0.02, "how dark what fills it is (0 white, 1 black)") with { Tolerance = 0.05 },
         MeasuredColumn.Word(FillColour, "the filling's hue by name"),
+        MeasuredColumn.Number(FillSaturation, "", 0.05, "how strong the filling's colour is (0 grey, 1 pure)") with { Tolerance = 0.1 },
+        MeasuredColumn.Word(Cells, $"which of a grid's cells are filled, where some are: whole rows R1, whole columns C1, single cells 2.3 (row.column), from the top and the left (at most {MostSizes})"),
+        MeasuredColumn.Word(Shows, "what a watermark shows: a picture or words"),
+        MeasuredColumn.Word(Over, "whether a watermark lies over the page's text: yes or no"),
         MeasuredColumn.Number(Turn, "degrees", 1, "how it is turned, counterclockwise; of a line, the way it runs (0 level, 90 upright)") with { Tolerance = 2 },
         MeasuredColumn.Number(Corner, "share", 0.01, "how round a box's corners are: their radius over its smaller side") with { Tolerance = 0.03 },
         MeasuredColumn.Number(Corners, "", 1, "how many corners a polygon has"),
@@ -81,11 +91,20 @@ internal sealed class ShapesMeasure : IPageMeasure
         foreach (var shape in found.Shapes)
         {
             var (hue, saturation) = shape.Ink is { } ink ? ink.Named(own.Grey) : default;
+            if (shape is { Kind: ShapeKinds.Watermark, Ink: { } pale })
+            {
+                // A pale colour is near white whatever its hue: that is read as it is at its full strength, unless next to nothing of it is left.
+                hue = shape.Several ? Several : saturation >= LeastHue ? pale.Full().Named(own.Grey).Hue : "none";
+            }
+
             rows.Add(1, shape.Kind, shape.Certainty switch { ShapeCertainty.Drawn => "drawn", ShapeCertainty.Seen => "seen", _ => "likely" },
                 Share(shape.X, found.Width), Share(shape.Y, found.Height), Share(shape.Width, found.Width), Share(shape.Height, found.Height),
                 shape.Stroke > 0 ? Math.Round(1000 * shape.Stroke / found.Width, 2) : MeasuredValue.None, shape.Line,
                 shape.Ink is { } dark ? Math.Round(Math.Clamp(dark.Darkness, 0, 1), 2) : MeasuredValue.None, hue is null ? MeasuredValue.None : hue, hue is null ? MeasuredValue.None : saturation,
                 shape.Filled, shape.Fill is { } fill ? Math.Round(Math.Clamp(fill.Darkness, 0, 1), 2) : MeasuredValue.None, shape.Fill is { } tint ? tint.Named(own.Grey).Hue : MeasuredValue.None,
+                shape.Fill is { } strong ? strong.Named(own.Grey).Saturation : MeasuredValue.None,
+                shape.Cells is { } cells ? cells.Count(c => c == ':') < MostSizes ? cells : MeasuredValue.Unknown("more cells than are written out") : MeasuredValue.None,
+                shape.Shows is { } shows ? shows : MeasuredValue.None, shape.Over is { } over ? over ? "yes" : "no" : MeasuredValue.None,
                 Math.Round(shape.Turn, 1) + 0.0, shape.Kind == ShapeKinds.Box ? Math.Round(shape.Corner, 3) : MeasuredValue.None, shape.Corners is > 0 and var corners ? corners : MeasuredValue.None, shape.Sides is { } sides ? sides : MeasuredValue.None,
                 shape.Rows is { } r ? r.Length - 1 : MeasuredValue.None, shape.Columns is { } c ? c.Length - 1 : MeasuredValue.None, Sizes(shape.Rows), Sizes(shape.Columns),
                 shape.Inner is { } inner ? inner : MeasuredValue.None, shape.Lines is { } lines ? lines : MeasuredValue.None,

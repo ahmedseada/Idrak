@@ -34,6 +34,9 @@ public sealed record DocumentShapeStyle
     /// <summary>The paper a tone of 0 leaves (white).</summary>
     public DocumentColour Paper { get; init; } = DocumentColour.White;
 
+    /// <summary>Whether what has a colour of its own is written as the grey that is as light (a grey page's).</summary>
+    public bool Grey { get; init; }
+
     /// <summary>The strokes' ends (round, as a pen leaves them).</summary>
     public DocumentLineCap Cap { get; init; } = DocumentLineCap.Round;
 
@@ -57,15 +60,25 @@ public sealed record DocumentShapeStyle
     }
 
     /// <summary>The colour a tone gives: the paper mixed towards the ink by <paramref name="tone"/> (grey when both are grey, else RGB).</summary>
-    public DocumentColour Tone(float tone)
+    public DocumentColour Tone(float tone) => Tone(tone, null, over: false);
+
+    // The same of a part's own colour (null: the ink); of a part that lies over the text, that colour itself, as much of it
+    // showing: what is under it shows through.
+    internal DocumentColour Tone(float tone, (float Red, float Green, float Blue)? colour, bool over)
     {
         float t = Math.Clamp(tone, 0f, 1f);
-        if (Ink.Space == DocumentColourSpace.Grey && Paper.Space == DocumentColourSpace.Grey)
+        var own = colour is not { } c ? Ink : Grey ? DocumentColour.Grey(PageDrawing.Luma(c)) : DocumentColour.Rgb(c.Red, c.Green, c.Blue);
+        if (over)
         {
-            return DocumentColour.Grey(Mix(Paper[0], Ink[0], t));
+            return own.WithAlpha(t);
         }
 
-        var (paper, ink) = (Paper.Light, Ink.Light);
+        if (own.Space == DocumentColourSpace.Grey && Paper.Space == DocumentColourSpace.Grey)
+        {
+            return DocumentColour.Grey(Mix(Paper[0], own[0], t));
+        }
+
+        var (paper, ink) = (Paper.Light, own.Light);
         return DocumentColour.Rgb(Mix(paper.Red, ink.Red, t), Mix(paper.Green, ink.Green, t), Mix(paper.Blue, ink.Blue, t));
     }
 
@@ -81,13 +94,36 @@ public sealed record DocumentShapeStyle
 /// </summary>
 public static class DocumentShapes
 {
-    /// <summary>The plan's areas (filled, in their tones) then its paths (stroked), as <see cref="Paths"/> gives them, written to <paramref name="page"/>.</summary>
-    public static void Write(IDocumentPageBuilder page, ShapePlan plan, DocumentShapeStyle style)
+    /// <summary>
+    /// The plan's pictures (each an image showing as much as its mask says), then its areas (filled, in their tones) and its
+    /// paths (stroked), as <see cref="Paths"/> gives them, written to <paramref name="page"/>.
+    /// </summary>
+    public static void Write(IDocumentPageBuilder page, ShapePlan plan, DocumentShapeStyle style) => Write(page, plan, style, (ShapeLettering?)null);
+
+    // The same with its texts, set by the page's lettering, which holds its pictures as the page's image shows them.
+    internal static void Write(IDocumentPageBuilder page, ShapePlan plan, DocumentShapeStyle style, ShapeLettering? lettering)
     {
         ArgumentNullException.ThrowIfNull(page);
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(style);
+        foreach (var picture in plan.Pictures)
+        {
+            if ((lettering is null ? PlacedPicture.Of(picture, [], rightToLeft: false) : lettering.Placed(picture)) is { } placed)
+            {
+                var (image, mask) = placed.Images(style.Grey);
+                page.Image(image, mask, new DocumentBox((placed.X - style.Left) * style.Scale, (placed.Y - style.Top) * style.Scale, placed.Width * style.Scale, placed.Height * style.Scale),
+                    DocumentImageEncoding.Auto);
+            }
+        }
+
         foreach (var path in Paths(plan, style))
         {
             page.Path(path);
+        }
+
+        if (lettering is not null)
+        {
+            WriteTexts(page, plan, style, lettering);
         }
     }
 
@@ -108,8 +144,7 @@ public static class DocumentShapes
     public static void Write(IDocumentPageBuilder page, ShapePlan plan, DocumentShapeStyle style, TextStyle lettering, string? pageText = null, bool rightToLeft = false)
     {
         ArgumentNullException.ThrowIfNull(lettering);
-        Write(page, plan, style);
-        WriteTexts(page, plan, style, new ShapeLettering(lettering, pageText, rightToLeft));
+        Write(page, plan, style, new ShapeLettering(lettering, pageText, rightToLeft));
     }
 
     // The plan's texts, each as the page draws it (ShapeDrawing.Text), glyph by glyph.
@@ -117,13 +152,13 @@ public static class DocumentShapes
     {
         foreach (var text in plan.Texts)
         {
-            WriteText(page, text, style, lettering);
+            WriteText(page, text, style, lettering, plan.Over);
         }
     }
 
     // A text along its path: its glyphs (spaces too, so a reader keeps its words apart) in reading order, a call for each
     // stretch of one face and scale, each glyph through the matrix that turns it onto the path at its place.
-    private static void WriteText(IDocumentPageBuilder page, ShapeText text, DocumentShapeStyle style, ShapeLettering lettering)
+    private static void WriteText(IDocumentPageBuilder page, ShapeText text, DocumentShapeStyle style, ShapeLettering lettering, bool over)
     {
         if (ShapeDrawing.Place(text, lettering, blanks: true) is not { } placed || placed.Glyphs.Count == 0)
         {
@@ -147,7 +182,7 @@ public static class DocumentShapes
             end--;
         }
 
-        var colour = style.Tone(text.Tone);
+        var colour = style.Tone(text.Tone, text.Colour, over);
         float scale = style.Scale;
         int first = 0;
         while (first < order.Length)
@@ -197,7 +232,7 @@ public static class DocumentShapes
             var verbs = new OutlineVerb[p.Length / 2 + 1];
             Array.Fill(verbs, OutlineVerb.Line);
             (verbs[0], verbs[^1]) = (OutlineVerb.Move, OutlineVerb.Close);
-            paths.Add(new DocumentPath(verbs, Scaled(p, style)) { Fill = DocumentFill.NonZero, FillColour = style.Tone(area.Tone) });
+            paths.Add(new DocumentPath(verbs, Scaled(p, style)) { Fill = DocumentFill.NonZero, FillColour = style.Tone(area.Tone, area.Colour, plan.Over) });
         }
 
         foreach (var shape in plan.Paths)
@@ -228,7 +263,7 @@ public static class DocumentShapes
 
             paths.Add(new DocumentPath(verbs, points)
             {
-                Fill = DocumentFill.None, Stroke = width, Cap = style.Cap, Join = style.Join, Dash = lengths, StrokeColour = style.Tone(shape.Tone),
+                Fill = DocumentFill.None, Stroke = width, Cap = style.Cap, Join = style.Join, Dash = lengths, StrokeColour = style.Tone(shape.Tone, shape.Colour, plan.Over),
             });
         }
 

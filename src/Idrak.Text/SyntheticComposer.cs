@@ -61,6 +61,9 @@ internal sealed class SyntheticComposer
     private readonly List<(double Left, double Top, double Width, double Height, int Lines)> _places = [];
     private FlowRecord? _from;
 
+    // Whether the measured page has light words, which stand on its dark fillings.
+    private readonly bool _bright;
+
     // The lines that stand alone, where they were set: an underline's.
     private readonly List<(double X, double Base, double Width, double Size)> _alones = [];
 
@@ -91,6 +94,7 @@ internal sealed class SyntheticComposer
             "justified" => PageAlignment.Justify, "centred" => PageAlignment.Center, "left" when rightward => PageAlignment.End, "right" when !rightward => PageAlignment.End, _ => PageAlignment.Start,
         };
         _alignment = Of(Word("align"));
+        _bright = like.Fonts.Any(f => f.Colour is { } colour && 0.299 * colour.Red + 0.587 * colour.Green + 0.114 * colour.Blue > 0.85);
 
         foreach (var kind in kinds.Skip(1))
         {
@@ -302,9 +306,10 @@ internal sealed class SyntheticComposer
 
         double Across(double at) => Math.Clamp((at - Edge) / (_width - 2 * Edge), 0, 1);
         double Down(double at) => Math.Clamp((at - Edge) / (page - 2 * Edge), 0, 1);
+        int underlined = 0;
         foreach (var (x, y, w, tone) in Underlines())
         {
-            Add(string.Create(CultureInfo.InvariantCulture, $"line,{_like.Place(Across(x), Down(y), Across(x + w) - Across(x), 0)},width=1{(tone < 0.97 ? $",tone={tone:0.##}" : "")},lines=0"));
+            Add(string.Create(CultureInfo.InvariantCulture, $"line,{_like.Place(Across(x), Down(y), Across(x + w) - Across(x), 0)},width=1{(tone < 0.97 ? $",tone={tone:0.##}" : "")},lines=0,as=underline-{++underlined}"));
         }
 
         foreach (var (x, y, w, h, lines) in _places)
@@ -367,13 +372,17 @@ internal sealed class SyntheticComposer
 
                 // A row's lines are counted over all its columns: its fullest cell has as many, the others fewer.
                 double a = Math.Max(1, lines / heights.Length), down = y;
-                foreach (double high in heights)
+                bool some = rows.Value(row, "filled").Or("no") == "part";
+                string[] filled = some ? rows.Value(row, "filled-cells").Or("R1").Split(':') : [];
+                for (int r = 0; r < heights.Length; r++)
                 {
-                    double across = x;
+                    double across = x, high = heights[r];
                     var line = new List<Cell>();
-                    foreach (double part in widths)
+                    for (int c = 0; c < widths.Length; c++)
                     {
-                        line.Add(new Cell(across, down, part * w, high * h, (int)Math.Max(1, Math.Round(a * (0.4 + 0.7 * _like.Random.NextDouble()))), Light(across + part * w / 2, down + high * h / 2)));
+                        double part = widths[c];
+                        bool own = some && (filled.Contains($"R{r + 1}") || filled.Contains($"C{c + 1}") || filled.Contains($"{r + 1}.{c + 1}"));
+                        line.Add(new Cell(across, down, part * w, high * h, (int)Math.Max(1, Math.Round(a * (0.4 + 0.7 * _like.Random.NextDouble()))), own ? Ground * (1 - Of(row, "fill")) : Light(across + part * w / 2, down + high * h / 2)));
                         across += part * w;
                     }
 
@@ -457,9 +466,14 @@ internal sealed class SyntheticComposer
             text = text[..at].Trim();
         }
 
-        // Dark text on a dark filling, or light on light, turns to the other.
+        // Dark text on a dark filling, or light on light, turns to the other; and where the page has light words, they stand on
+        // its fillings, as long as those are dark enough for them.
         var style = _body.Style with { Size = (float)size, Alignment = width < 8 * size ? PageAlignment.Center : Alignment ?? _alignment };
-        if (Math.Abs(cell.Light - TextLight) < 0.35)
+        if (cell.Light < Math.Min(Ground, 0.75) && _bright)
+        {
+            style = style with { Colour = (1, 1, 1) };
+        }
+        else if (Math.Abs(cell.Light - TextLight) < 0.35)
         {
             style = style with { Colour = cell.Light < 0.5 ? (1, 1, 1) : (0, 0, 0) };
         }

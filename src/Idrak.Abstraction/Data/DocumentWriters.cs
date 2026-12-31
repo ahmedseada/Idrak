@@ -201,6 +201,28 @@ public interface IDocumentPageBuilder
     /// </summary>
     void Image(ImageData image, DocumentBox box, DocumentImageEncoding encoding);
 
+    /// <summary>
+    /// Places <paramref name="image"/> as <see cref="Image(ImageData, DocumentBox, DocumentImageEncoding)"/> does, showing as much
+    /// as <paramref name="mask"/> says (one channel: 0 clear, 1 all of it, its size any): what lies under it shows through.
+    /// </summary>
+    /// <exception cref="ArgumentException">The mask has more than one channel.</exception>
+    /// <exception cref="NotSupportedException">The writer places whole images only and the mask leaves some of this one out (the message says so).</exception>
+    void Image(ImageData image, ImageData mask, DocumentBox box, DocumentImageEncoding encoding)
+    {
+        ArgumentNullException.ThrowIfNull(mask);
+        if (mask.Channels != 1)
+        {
+            throw new ArgumentException($"An image's mask has one channel, not {mask.Channels}.", nameof(mask));
+        }
+
+        if (mask.Pixels.AsSpan().ContainsAnyExcept(1f))
+        {
+            throw new NotSupportedException($"This document writer's pages ({GetType().Name}) place whole images only; one that shows in part, or through which the page shows, is not written.");
+        }
+
+        Image(image, box, encoding);
+    }
+
     /// <summary>Draws <paramref name="path"/>: filled and stroked as it says, under the current clip.</summary>
     void Path(DocumentPath path);
 
@@ -852,6 +874,12 @@ public static class DocumentWriters
         {
             owner.Library(() => library.Image(image, box, encoding));
             Other(page => page.Image(image, box, encoding));
+        }
+
+        public void Image(ImageData image, ImageData mask, DocumentBox box, DocumentImageEncoding encoding)
+        {
+            owner.Library(() => library.Image(image, mask, box, encoding));
+            Other(page => page.Image(image, mask, box, encoding));
         }
 
         public void Path(DocumentPath path)

@@ -34,6 +34,24 @@ internal static class PdfWriterImages
     private const double PredictorPays = 0.8;
 
     /// <summary>
+    /// Writes <paramref name="image"/> as an image XObject of a number of its own, returned; <paramref name="mask"/>, where given,
+    /// first as the grey image it shows through (exact, whatever <paramref name="requested"/> says of the image).
+    /// </summary>
+    public static int Write(PdfFileWriter file, ImageData image, ImageData? mask, DocumentImageEncoding requested, DocumentWriteOptions options)
+    {
+        int soft = 0;
+        if (mask is not null)
+        {
+            soft = file.Allocate();
+            Write(file, soft, mask, DocumentImageEncoding.Flate, options);
+        }
+
+        int number = file.Allocate();
+        Write(file, number, image, requested, options, soft);
+        return number;
+    }
+
+    /// <summary>
     /// Writes <paramref name="image"/> as image XObject <paramref name="number"/>; <paramref name="requested"/>
     /// <see cref="DocumentImageEncoding.Auto"/> takes the options' encoding (measured when that is Auto too); a
     /// <paramref name="softMask"/> above 0 names the grey image object it shows through. The encoding written.

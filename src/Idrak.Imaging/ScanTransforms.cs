@@ -21,11 +21,13 @@ internal static class ScanTransforms
             new LibraryImageTransforms.Transform("rotate", "rotate=DEG: turn the page DEG degrees (-180 to 180) counterclockwise about its centre (bilinear, same size); fill=V the grey level of the corners it uncovers (the paper's, measured, unless given)",
                 ["fill"], s => Check(s, -180, 180, "fill"), (i, s) => ScanImageOps.Rotate(i, s.Number(), Fill(s)))
             {
+                Moves = (p, i, s) => ScanImageOps.Moved(p, s.Number() == 0 ? null : ScanImageOps.RotateMap(i.Width, i.Height, s.Number())),
                 Label = "Rotate", Parameters = [Number("Degrees", -180, 180, 0.1, "a scan is rarely more than a few degrees off; 90 or 180 for a page fed sideways or upside down"), FillInput],
             },
             new LibraryImageTransforms.Transform("perspective", "perspective=S: move each corner up to S of the page's size (a photographed page); seed=N, fill=V as rotate",
                 ["seed", "fill"], s => Check(s, 0, 0.25, "fill"), (i, s) => ScanImageOps.Perspective(i, s.Number(), Seed(s), Fill(s)))
             {
+                Moves = (p, i, s) => ScanImageOps.Moved(p, s.Number() == 0 ? null : ScanImageOps.PerspectiveMap(i.Width, i.Height, s.Number(), Seed(s))),
                 Label = "Perspective", Parameters = [Number("Corner shift, share of the size", 0, 0.25, 0.005, "0.01 to 0.03 for a phone photo"), SeedInput, FillInput],
             },
             new LibraryImageTransforms.Transform("noise", "noise=SIGMA: add grain, normal with SIGMA grey levels (0 to 100); seed=N",
@@ -218,33 +220,54 @@ internal static class ScanImageOps
     /// <summary>The image turned <paramref name="degrees"/> counterclockwise about its centre (bilinear, same size).</summary>
     public static ImageData Rotate(ImageData image, double degrees, int? fill)
     {
-        if (degrees == 0)
+        return degrees == 0 ? image : PerspectiveWarp.Warp(image, RotateMap(image.Width, image.Height, degrees), fill);
+    }
+
+    /// <summary>
+    /// Where what an image shows at <paramref name="point"/> (from its top-left corner) stands after a warp by
+    /// <paramref name="map"/>, which gives for each pixel of the new image the place it is read from; the same for none.
+    /// </summary>
+    public static (float X, float Y) Moved((float X, float Y) point, double[]? map)
+    {
+        if (map is null)
         {
-            return image;
+            return point;
         }
 
+        // The map the other way: its matrix' adjoint, which is its inverse up to a factor the division takes out. Pixels are
+        // counted from their middles there, half a pixel from the corner.
+        double x = point.X - 0.5, y = point.Y - 0.5;
+        double[] m = map;
+        double u = (m[4] * m[8] - m[5] * m[7]) * x + (m[2] * m[7] - m[1] * m[8]) * y + (m[1] * m[5] - m[2] * m[4]);
+        double v = (m[5] * m[6] - m[3] * m[8]) * x + (m[0] * m[8] - m[2] * m[6]) * y + (m[2] * m[3] - m[0] * m[5]);
+        double w = (m[3] * m[7] - m[4] * m[6]) * x + (m[1] * m[6] - m[0] * m[7]) * y + (m[0] * m[4] - m[1] * m[3]);
+        return w == 0 ? point : ((float)(u / w + 0.5), (float)(v / w + 0.5));
+    }
+
+    /// <summary>For each pixel of an image turned about its centre, where it was.</summary>
+    public static double[] RotateMap(int width, int height, double degrees)
+    {
         double a = degrees * Math.PI / 180, cos = PortableMath.Cos(a), sin = PortableMath.Sin(a);
-        double cx = (image.Width - 1) / 2.0, cy = (image.Height - 1) / 2.0;
+        double cx = (width - 1) / 2.0, cy = (height - 1) / 2.0;
 
         // From an output pixel back to where it was: turned the other way about the centre.
-        double[] map =
+        return
         [
             cos, -sin, cx - cos * cx + sin * cy,
             sin, cos, cy - sin * cx - cos * cy,
             0, 0, 1,
         ];
-        return PerspectiveWarp.Warp(image, map, fill);
     }
 
     /// <summary>The image with each corner moved up to <paramref name="strength"/> of its size, as a photographed page.</summary>
     public static ImageData Perspective(ImageData image, double strength, int seed, int? fill)
     {
-        if (strength == 0)
-        {
-            return image;
-        }
+        return strength == 0 ? image : PerspectiveWarp.Warp(image, PerspectiveMap(image.Width, image.Height, strength, seed), fill);
+    }
 
-        int w = image.Width, h = image.Height;
+    /// <summary>For each pixel of an image whose corners were moved, where it was.</summary>
+    public static double[] PerspectiveMap(int w, int h, double strength, int seed)
+    {
         var random = new Random(seed);
         double[] corners = [0, 0, w - 1, 0, w - 1, h - 1, 0, h - 1];
         var moved = new double[8];
@@ -256,7 +279,7 @@ internal static class ScanImageOps
             moved[2 * k + 1] = corners[2 * k + 1] + sy * random.NextDouble() * strength * h;
         }
 
-        return PerspectiveWarp.Warp(image, PerspectiveWarp.Homography(moved, corners), fill);
+        return PerspectiveWarp.Homography(moved, corners);
     }
 
     // 65536 quantiles of the standard normal distribution (the midpoints of equal-probability slices), made once: a

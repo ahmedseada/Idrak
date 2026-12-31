@@ -39,6 +39,7 @@ internal static class LibraryImageTransforms
             new Transform("pad", "pad=N: ImageOps.expand: a margin of N pixels on every side; fill=V its grey level (255, white, unless given)",
                 ["fill"], s => Pad(s, null), (i, s) => Pad(s, i))
             {
+                Moves = (p, _, s) => (p.X + (float)s.Number(), p.Y + (float)s.Number()),
                 Label = "Pad", Parameters = [Pixels("Margin, pixels", 0, 1024, 1), Byte("fill", "Margin grey level (255 white)")],
             },
             new Transform("contrast", "contrast=F: ImageEnhance.Contrast(image).enhance(F) (1 unchanged, above 1 more contrast)", [],
@@ -306,5 +307,11 @@ internal static class LibraryImageTransforms
         public void Check(ImageTransformStep step) => check(step);
 
         public ImageData Apply(ImageData image, ImageTransformStep step) => apply(image, step);
+
+        // Where the transform moves a point of an image, where that is not to the same share of its size.
+        public Func<(float X, float Y), ImageData, ImageTransformStep, (float X, float Y)>? Moves { get; init; }
+
+        public (float X, float Y) Moved((float X, float Y) point, ImageData before, ImageData after, ImageTransformStep step) =>
+            Moves?.Invoke(point, before, step) ?? (point.X * after.Width / before.Width, point.Y * after.Height / before.Height);
     }
 }

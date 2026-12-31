@@ -102,6 +102,22 @@ public static class PageOptions
                 : throw new ArgumentException($"{what} is on or off, not '{value}'."));
     }
 
+    /// <summary>A colour, <c>RRGGBB</c> in hexadecimal: red, green and blue in [0, 1].</summary>
+    /// <exception cref="ArgumentException">Not six hexadecimal digits; the message names <paramref name="what"/>.</exception>
+    public static (float Red, float Green, float Blue) Colour(string what, string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return value.Length == 6 && int.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int colour)
+            ? ((colour >> 16) / 255f, (colour >> 8 & 0xFF) / 255f, (colour & 0xFF) / 255f) : throw new ArgumentException($"{what} is a colour, RRGGBB, not '{value}'.");
+    }
+
+    /// <summary><paramref name="colour"/> as <see cref="Colour"/> reads it, <c>RRGGBB</c>, each part to the nearest of its 256 levels.</summary>
+    public static string Hex((float Red, float Green, float Blue) colour)
+    {
+        static int Level(float part) => (int)MathF.Round(Math.Clamp(part, 0, 1) * 255);
+        return string.Create(CultureInfo.InvariantCulture, $"{Level(colour.Red):x2}{Level(colour.Green):x2}{Level(colour.Blue):x2}");
+    }
+
     /// <summary>One of <paramref name="choices"/> (ignoring case), as the choice is written there.</summary>
     /// <exception cref="ArgumentException">None of them; the message names <paramref name="what"/> and the choices.</exception>
     public static string Choice(string what, string value, params ReadOnlySpan<string> choices)

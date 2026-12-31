@@ -59,7 +59,7 @@ internal sealed partial class PdfEditor : IDocumentEditor
     private Stream _destination;
     private readonly Dictionary<IFontFace, PdfWriterFont> _fonts = new(ReferenceEqualityComparer.Instance);
     private readonly List<PdfWriterFont> _fontOrder = [];
-    private readonly List<(ImageData? Image, DocumentImageEncoding Encoding, int Number)> _images = [];
+    private readonly List<(ImageData? Image, ImageData? Mask, DocumentImageEncoding Encoding, int Number)> _images = [];
     private DocumentInfo? _info;
     private DocumentEncryption? _encryption;
     private PdfFormEditor? _forms;
@@ -334,8 +334,8 @@ internal sealed partial class PdfEditor : IDocumentEditor
         return font;
     }
 
-    /// <summary>Takes <paramref name="image"/> for the document (written when it is saved); the number a page's resources name it by until then.</summary>
-    public int WriteImage(ImageData image, DocumentImageEncoding encoding)
+    /// <summary>Takes <paramref name="image"/>, showing through <paramref name="mask"/> where there is one, for the document (written when it is saved); the number a page's resources name it by until then.</summary>
+    public int WriteImage(ImageData image, ImageData? mask, DocumentImageEncoding encoding)
     {
         ArgumentNullException.ThrowIfNull(image);
         if (image.Channels is not (1 or 3))
@@ -343,7 +343,7 @@ internal sealed partial class PdfEditor : IDocumentEditor
             throw new ArgumentException($"A document's image is grey (1 channel) or RGB (3), not {image.Channels} channels.", nameof(image));
         }
 
-        _images.Add((image, encoding, 0));
+        _images.Add((image, mask, encoding, 0));
         return -_images.Count;
     }
 
@@ -814,12 +814,11 @@ internal sealed partial class PdfEditor : IDocumentEditor
     private int ImageNumber(PdfFileWriter file, int placeholder)
     {
         int k = -placeholder - 1;
-        var (image, encoding, number) = _images[k];
+        var (image, mask, encoding, number) = _images[k];
         if (number == 0)
         {
-            number = file.Allocate();
-            PdfWriterImages.Write(file, number, image!, encoding, _options);
-            _images[k] = (null, encoding, number);                             // the pixels let go
+            number = PdfWriterImages.Write(file, image!, mask, encoding, _options);
+            _images[k] = (null, null, encoding, number);                             // the pixels let go
         }
 
         return number;

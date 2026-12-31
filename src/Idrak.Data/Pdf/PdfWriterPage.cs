@@ -21,7 +21,7 @@ internal sealed partial class PdfPageBuilder : IDocumentPageBuilder
     private const double Placed = 2.5e-4;
 
     private readonly Func<IFontFace, PdfWriterFont> _font;
-    private readonly Func<ImageData, DocumentImageEncoding, int> _image;
+    private readonly Func<ImageData, ImageData?, DocumentImageEncoding, int> _image;
     private readonly List<GraphicsState> _saved = [];
     private readonly List<int> _images = [];
     private readonly List<PdfWriterFont> _fonts = [];
@@ -34,13 +34,13 @@ internal sealed partial class PdfPageBuilder : IDocumentPageBuilder
     private bool _written;
 
     /// <param name="font">The face's font in the document the page belongs to (a builder's or an editor's), made on its first use.</param>
-    /// <param name="image">Takes an image as an image XObject of that document: the number the page's resources name it by.</param>
+    /// <param name="image">Takes an image, and its mask or null, as an image XObject of that document: the number the page's resources name it by.</param>
     /// <param name="index">The page's index.</param>
     /// <param name="width">Its width in points.</param>
     /// <param name="height">Its height in points.</param>
     /// <param name="frame">The map from page points (top-left origin, y down) to the page's user space; null for a new page's (its user space turned over).</param>
     /// <param name="names">What its resources' names start with ("" for a new page: /Im1, /F1, /GS1).</param>
-    public PdfPageBuilder(Func<IFontFace, PdfWriterFont> font, Func<ImageData, DocumentImageEncoding, int> image, int index, float width, float height,
+    public PdfPageBuilder(Func<IFontFace, PdfWriterFont> font, Func<ImageData, ImageData?, DocumentImageEncoding, int> image, int index, float width, float height,
         PdfMatrix? frame = null, string names = "") =>
         (_font, _image, Index, Width, Height, _frame, _names) = (font, image, index, width, height, frame, System.Text.Encoding.ASCII.GetBytes(names));
 
@@ -50,7 +50,15 @@ internal sealed partial class PdfPageBuilder : IDocumentPageBuilder
 
     public float Height { get; }
 
-    public void Image(ImageData image, DocumentBox box, DocumentImageEncoding encoding)
+    public void Image(ImageData image, DocumentBox box, DocumentImageEncoding encoding) => Place(image, null, box, encoding);
+
+    public void Image(ImageData image, ImageData mask, DocumentBox box, DocumentImageEncoding encoding)
+    {
+        ArgumentNullException.ThrowIfNull(mask);
+        Place(image, mask.Channels == 1 ? mask : throw new ArgumentException($"An image's mask has one channel, not {mask.Channels}.", nameof(mask)), box, encoding);
+    }
+
+    private void Place(ImageData image, ImageData? mask, DocumentBox box, DocumentImageEncoding encoding)
     {
         ArgumentNullException.ThrowIfNull(image);
         if (!(box.Width > 0 && box.Height > 0) || !float.IsFinite(box.X) || !float.IsFinite(box.Y) || !float.IsFinite(box.Width) || !float.IsFinite(box.Height))
@@ -59,7 +67,7 @@ internal sealed partial class PdfPageBuilder : IDocumentPageBuilder
         }
 
         var content = Content();
-        int number = _image(image, encoding);
+        int number = _image(image, mask, encoding);
         int resource = _images.IndexOf(number);
         if (resource < 0)
         {
@@ -67,6 +75,8 @@ internal sealed partial class PdfPageBuilder : IDocumentPageBuilder
             resource = _images.Count - 1;
         }
 
+        // What was drawn before in part leaves its transparency set: an image shows as its own mask says.
+        Alpha(content, 1f, _state.StrokeAlpha);
         // The unit square onto the box, its first row at the top (the page's frame is y down).
         content.Raw("q "u8).Number(box.Width).Raw(" 0 0 "u8).Number(-box.Height).Space().Number(box.X).Space().Number(box.Y + box.Height)
             .Raw(" cm /"u8).Raw(_names).Raw("Im"u8).Integer(resource + 1).Raw(" Do Q\n"u8);

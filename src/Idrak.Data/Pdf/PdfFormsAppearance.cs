@@ -718,7 +718,7 @@ internal static class PdfFieldAppearances
     }
 
     // A widget's appearance has no images: a field draws text and paths alone.
-    private static int NoImages(ImageData image, DocumentImageEncoding encoding) =>
+    private static int NoImages(ImageData image, ImageData? mask, DocumentImageEncoding encoding) =>
         throw new InvalidOperationException("A form field's appearance holds no images.");
 
     // The distance from the box's edge to its text: the border (when drawn: a beveled or inset box's shading always, twice

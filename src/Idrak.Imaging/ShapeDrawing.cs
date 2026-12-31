@@ -11,10 +11,26 @@ namespace Idrak.Imaging;
 /// the page's own text for a text with no words of its own (null: none; such a text is left out), and the page's
 /// direction (a text's words read that way are said first).
 /// </summary>
-internal sealed record ShapeLettering(TextStyle Style, string? PageText, bool RightToLeft);
+internal sealed record ShapeLettering(TextStyle Style, string? PageText, bool RightToLeft)
+{
+    private readonly List<(ShapePicture Picture, PlacedPicture? Placed)> _placed = [];
+
+    /// <summary>A plan's picture as the page shows it, made once: for the page's image and for its vector page. Null when there is none to show.</summary>
+    public PlacedPicture? Placed(ShapePicture picture)
+    {
+        int at = _placed.FindIndex(p => ReferenceEquals(p.Picture, picture));
+        if (at < 0)
+        {
+            at = _placed.Count;
+            _placed.Add((picture, PlacedPicture.Of(picture, [Style.Font, .. Style.Fallbacks], RightToLeft)));
+        }
+
+        return _placed[at].Placed;
+    }
+}
 
 /// <summary>
-/// Shape plans drawn on a page, the one way every layout draws them: each plan's areas, then its paths through a pen,
+/// Shape plans drawn on a page, the one way every layout draws them: each plan's pictures and areas, then its paths through a pen,
 /// then its texts along their paths (upright to the path's left, centred, smaller to fit); plans turned and moved; a
 /// stamp's coverage laid on with uneven ink.
 /// </summary>
@@ -27,6 +43,109 @@ internal static class ShapeDrawing
     /// <paramref name="blocks"/> is given. Returns the box around everything drawn (its right below its left when nothing was).
     /// </summary>
     public static (float X0, float Y0, float X1, float Y1) Draw(PageCanvas canvas, Span<float> layer, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen,
+        PenSettings settings, int penSeed, float strokeWidth, List<PageBlock>? blocks, ShapeLettering? lettering) =>
+        Draw(new Surface(canvas, layer), drawn, pen, settings, penSeed, strokeWidth, blocks, lettering);
+
+    /// <summary>The same on a page's ground: each part in its own colour, or in the ink (<paramref name="second"/>: the second ink), its pictures too.</summary>
+    public static (float X0, float Y0, float X1, float Y1) Draw(PageGround ground, bool second, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen,
+        PenSettings settings, int penSeed, float strokeWidth, List<PageBlock>? blocks, ShapeLettering? lettering) =>
+        Draw(new Surface(ground, second), drawn, pen, settings, penSeed, strokeWidth, blocks, lettering);
+
+    /// <summary>Whether what is <paramref name="drawn"/> needs the page's ground: a colour or a picture of its own, a mark, or a place over the text.</summary>
+    public static bool NeedsGround(IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn) => drawn.Any(d => d.Step.Name == Watermark || d.Plan.HasColour || d.Plan.Pictures.Count > 0 || d.Plan.Over);
+
+    /// <summary>
+    /// Draws a page's shapes: on its ink's layer (<paramref name="blue"/>: its second ink's) as long as they are all of that ink; else on its ground when it is
+    /// composed (<see cref="PageCanvas.Ground"/>), in their order, those over the text after it. Their blocks go to
+    /// <paramref name="blocks"/>, which holds them once the page is composed.
+    /// </summary>
+    public static void Lay(PageCanvas canvas, bool blue, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen, PenSettings settings, int penSeed, float strokeWidth,
+        List<PageBlock> blocks, ShapeLettering lettering)
+    {
+        if (!NeedsGround(drawn))
+        {
+            Draw(canvas, blue ? canvas.Blue : canvas.Ink, drawn, pen, settings, penSeed, strokeWidth, blocks, lettering);
+            return;
+        }
+
+        var over = drawn.Where(d => d.Plan.Over).ToList();
+        canvas.Ground(ground => Draw(ground, blue, over.Count == 0 ? drawn : [.. drawn.Where(d => !d.Plan.Over)], pen, settings, penSeed, strokeWidth, blocks, lettering));
+        if (over.Count > 0)
+        {
+            canvas.Ground(ground => Draw(ground, blue, over, pen, settings, penSeed, strokeWidth, blocks, lettering), over: true);
+        }
+    }
+
+    /// <summary>
+    /// Draws an ornament in the ink (<paramref name="blue"/>: the second ink), what has a colour of its own in that colour's layer
+    /// (<see cref="PageCanvas.Coloured"/>): over the page's text, as a print is. Returns the box around everything drawn.
+    /// </summary>
+    public static (float X0, float Y0, float X1, float Y1) Print(PageCanvas canvas, bool blue, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen, PenSettings settings,
+        int penSeed, float strokeWidth, ShapeLettering lettering)
+    {
+        var box = (X0: float.MaxValue, Y0: float.MaxValue, X1: float.MinValue, Y1: float.MinValue);
+        foreach (var inks in drawn.GroupBy(d => d.Step.Colour()))
+        {
+            var (x0, y0, x1, y1) = Draw(canvas, inks.Key is { } own ? canvas.Coloured(own) : blue ? canvas.Blue : canvas.Ink, [.. inks], pen, settings, penSeed, strokeWidth, null, lettering);
+            box = (Math.Min(box.X0, x0), Math.Min(box.Y0, y0), Math.Max(box.X1, x1), Math.Max(box.Y1, y1));
+        }
+
+        return box;
+    }
+
+    // What shapes are drawn on: a layer of a canvas, all in its one ink, or a page's ground, each in its own colour.
+    private readonly ref struct Surface
+    {
+        private readonly PageCanvas? _canvas;
+        private readonly Span<float> _layer;
+        private readonly (float R, float G, float B) _ink;
+
+        public Surface(PageCanvas canvas, Span<float> layer)
+        {
+            _layer = layer;
+            (_canvas, Width, Height) = (canvas, canvas.Width, canvas.Height);
+        }
+
+        public Surface(PageGround ground, bool second) => (Ground, _ink, Width, Height) = (ground, second ? ground.Blue : ground.Ink, ground.Width, ground.Height);
+
+        public PageGround? Ground { get; }
+
+        public int Width { get; }
+
+        public int Height { get; }
+
+        public void Fill(GlyphOutline outline, float share, (float Red, float Green, float Blue)? colour)
+        {
+            if (Ground is not null)
+            {
+                Ground.Fill(outline, share, colour ?? _ink);
+            }
+            else
+            {
+                _canvas!.Fill(_layer, outline, share);
+            }
+        }
+    }
+
+    // What a drawn shape is called on a page that says it: as its step names it, or by its shape's name on the page's ground.
+    private static string? Named(ShapeStep step, bool ground) => step.As() ?? (ground ? step.Name : null);
+
+    // One drawing's block grown by another of its steps: the steps of one name are one drawing.
+    private static bool Joined(List<PageBlock> blocks, string? name, bool named, PageBlock block)
+    {
+        int at = named ? blocks.FindIndex(b => b.Name == name) : -1;
+        if (at < 0)
+        {
+            return false;
+        }
+
+        var own = blocks[at];
+        float x = Math.Min(own.X, block.X), y = Math.Min(own.Y, block.Y);
+        blocks[at] = own with { X = x, Y = y, Width = Math.Max(own.X + own.Width, block.X + block.Width) - x, Height = Math.Max(own.Y + own.Height, block.Y + block.Height) - y };
+        return true;
+    }
+
+    private static (float X0, float Y0, float X1, float Y1) Draw(Surface on, IReadOnlyList<(ShapeStep Step, ShapePlan Plan)> drawn, IPen pen,
         PenSettings settings, int penSeed, float strokeWidth, List<PageBlock>? blocks, ShapeLettering? lettering)
     {
         float allX0 = float.MaxValue, allY0 = float.MaxValue, allX1 = float.MinValue, allY1 = float.MinValue;
@@ -36,14 +155,26 @@ internal static class ShapeDrawing
         try
         {
             int strokes = 0;
-            foreach (var (_, plan) in drawn)
+            foreach (var (step, plan) in drawn)
             {
                 float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+                if (on.Ground is { } ground && lettering is not null)
+                {
+                    foreach (var picture in plan.Pictures)
+                    {
+                        if (lettering.Placed(picture) is { } placed)
+                        {
+                            ground.Lay(placed);
+                            (x0, y0, x1, y1) = (Math.Min(x0, placed.X), Math.Min(y0, placed.Y), Math.Max(x1, placed.X + placed.Width), Math.Max(y1, placed.Y + placed.Height));
+                        }
+                    }
+                }
+
                 foreach (var area in plan.Areas)
                 {
                     outline.Clear();
                     outline.Polygon(area.Points.Span);
-                    canvas.Fill(layer, outline.ToOutline(), area.Tone);
+                    on.Fill(outline.ToOutline(), area.Tone, area.Colour);
                     var (ax0, ay0, ax1, ay1) = area.Bounds();
                     (x0, y0, x1, y1) = (Math.Min(x0, ax0), Math.Min(y0, ay0), Math.Max(x1, ax1), Math.Max(y1, ay1));
                 }
@@ -67,7 +198,7 @@ internal static class ShapeDrawing
                     pen.Stroke(path.AsSpan(0, count), shapePath.Closed, settings, PageDrawing.Mix(penSeed, strokes++), stroke);
                     outline.Clear();
                     StrokeOutline.Add(outline, stroke.Points, stroke.Closed, shapePath.Dash.Span, w);
-                    canvas.Fill(layer, outline.ToOutline(), stroke.MeanInk() * shapePath.Tone);
+                    on.Fill(outline.ToOutline(), stroke.MeanInk() * shapePath.Tone, shapePath.Colour);
                     var (px0, py0, px1, py1) = shapePath.Bounds();
                     float reach = w / 2 + pen.Stray(settings, w);
                     (x0, y0, x1, y1) = (Math.Min(x0, px0 - reach), Math.Min(y0, py0 - reach), Math.Max(x1, px1 + reach), Math.Max(y1, py1 + reach));
@@ -77,7 +208,7 @@ internal static class ShapeDrawing
                 {
                     foreach (var text in plan.Texts)
                     {
-                        if (Text(canvas, layer, text, lettering) is { } box)
+                        if (Text(on, text, lettering) is { } box)
                         {
                             (x0, y0, x1, y1) = (Math.Min(x0, box.X0), Math.Min(y0, box.Y0), Math.Max(x1, box.X1), Math.Max(y1, box.Y1));
                         }
@@ -86,7 +217,16 @@ internal static class ShapeDrawing
 
                 if (x1 > x0 && y1 > y0)
                 {
-                    blocks?.Add(new PageBlock("shape", "", Math.Max(0, x0), Math.Max(0, y0), Math.Min(canvas.Width, x1) - Math.Max(0, x0), Math.Min(canvas.Height, y1) - Math.Max(0, y0)));
+                    if (blocks is not null)
+                    {
+                        string? name = Named(step, on.Ground is not null);
+                        var block = new PageBlock(step.Name == Watermark ? "mark" : "shape", "", Math.Max(0, x0), Math.Max(0, y0), Math.Min(on.Width, x1) - Math.Max(0, x0), Math.Min(on.Height, y1) - Math.Max(0, y0)) { Name = name };
+                        if (!Joined(blocks, name, step.As() is not null, block))
+                        {
+                            blocks.Add(block);
+                        }
+                    }
+
                     (allX0, allY0, allX1, allY1) = (Math.Min(allX0, x0), Math.Min(allY0, y0), Math.Max(allX1, x1), Math.Max(allY1, y1));
                 }
             }
@@ -105,7 +245,12 @@ internal static class ShapeDrawing
     /// its ink within the size of the path, centred along it, each glyph turned to the path where its middle falls. Returns
     /// the box around its outline, or null when nothing is drawn (no word the fonts draw, a path of no length).
     /// </summary>
-    public static (float X0, float Y0, float X1, float Y1)? Text(PageCanvas canvas, Span<float> layer, ShapeText text, ShapeLettering lettering)
+    public static (float X0, float Y0, float X1, float Y1)? Text(PageCanvas canvas, Span<float> layer, ShapeText text, ShapeLettering lettering) => Text(new Surface(canvas, layer), text, lettering);
+
+    // The shape whose drawing is a mark behind or over the page's text, not a part of the page's own.
+    private const string Watermark = "watermark";
+
+    private static (float X0, float Y0, float X1, float Y1)? Text(Surface on, ShapeText text, ShapeLettering lettering)
     {
         if (Place(text, lettering, blanks: false) is not { } placed)
         {
@@ -117,11 +262,11 @@ internal static class ShapeDrawing
         var verbs = new List<OutlineVerb>(glyphs.Count * 16);
         var points = new List<float>(glyphs.Count * 64);
         float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
-        foreach (var on in glyphs)
+        foreach (var at in glyphs)
         {
-            var g = on.Glyph;
-            var glyph = on.Outline;
-            float middle = on.Middle, lift = on.Lift, k = on.K, px = on.Px, py = on.Py, tx = on.Tx, ty = on.Ty;
+            var g = at.Glyph;
+            var glyph = at.Outline;
+            float middle = at.Middle, lift = at.Lift, k = at.K, px = at.Px, py = at.Py, tx = at.Tx, ty = at.Ty;
             var source = glyph.Points.Span;
             for (int i = 0; i < source.Length; i += 2)
             {
@@ -141,7 +286,7 @@ internal static class ShapeDrawing
             return null;
         }
 
-        canvas.Fill(layer, new GlyphOutline([.. verbs], [.. points]), text.Tone);
+        on.Fill(new GlyphOutline([.. verbs], [.. points]), text.Tone, text.Colour);
         return (x0, y0, x1, y1);
     }
 
@@ -156,7 +301,7 @@ internal static class ShapeDrawing
 
     /// <summary>
     /// What <paramref name="text"/> says, its line as laid out, and its glyphs as set along its path (see
-    /// <see cref="Text"/>): each glyph with ink at its middle, in the line's drawing order, and with
+    /// <see cref="Text(PageCanvas, Span{float}, ShapeText, ShapeLettering)"/>): each glyph with ink at its middle, in the line's drawing order, and with
     /// <paramref name="blanks"/> each glyph without ink too (a space) at the middle of its advance; null when nothing is
     /// drawn (no word the fonts draw, a path of no length, no ink).
     /// </summary>
@@ -378,13 +523,24 @@ internal static class ShapeDrawing
         var turned = new List<(ShapeStep, ShapePlan)>(drawn.Count);
         foreach (var (step, plan) in drawn)
         {
-            var paths = plan.Paths.Select(s => new ShapePath(Move(s.Points.Span), s.Closed, s.Width, s.Dash.ToArray(), s.Tone)).ToList();
-            var areas = plan.Areas.Select(a => new ShapeArea(Move(a.Points.Span), a.Tone)).ToList();
-            var texts = plan.Texts.Select(t => new ShapeText(Move(t.Path.Span), t.Size, t.Words, t.Pick, t.Initials, t.Tone)).ToList();
-            turned.Add((step, new ShapePlan(paths, areas) { Texts = texts }));
+            var paths = plan.Paths.Select(s => new ShapePath(Move(s.Points.Span), s.Closed, s.Width, s.Dash.ToArray(), s.Tone) { Colour = s.Colour }).ToList();
+            var areas = plan.Areas.Select(a => new ShapeArea(Move(a.Points.Span), a.Tone) { Colour = a.Colour }).ToList();
+            var texts = plan.Texts.Select(t => new ShapeText(Move(t.Path.Span), t.Size, t.Words, t.Pick, t.Initials, t.Tone) { Colour = t.Colour }).ToList();
+            turned.Add((step, new ShapePlan(paths, areas) { Texts = texts, Pictures = [.. plan.Pictures.Select(p => Moved(p, cx, cy, cos, sin, angle, dx, dy))], Over = plan.Over }));
         }
 
         return turned;
+    }
+
+    // A picture turned about a point with the plan it belongs to: its middle moved, itself turned as much more (its turn is
+    // counterclockwise, the plan's clockwise), its box as it was.
+    private static ShapePicture Moved(ShapePicture picture, float cx, float cy, float cos, float sin, float angle, float dx, float dy)
+    {
+        float x = picture.X + picture.Width / 2 - cx, y = picture.Y + picture.Height / 2 - cy;
+        return new ShapePicture(picture.Source, cx + x * cos - y * sin + dx - picture.Width / 2, cy + x * sin + y * cos + dy - picture.Height / 2, picture.Width, picture.Height)
+        {
+            Path = picture.Path, Words = picture.Words, Colours = picture.Colours, Seed = picture.Seed, Turn = picture.Turn - angle * 180 / MathF.PI, Fit = picture.Fit, Colour = picture.Colour, Tone = picture.Tone,
+        };
     }
 
     /// <summary>

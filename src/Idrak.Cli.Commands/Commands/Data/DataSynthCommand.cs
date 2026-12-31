@@ -81,9 +81,17 @@ internal sealed class DataSynthCommand : Command
                                   box around the text) or one written as text, steps NAME[=VALUE][@CHANCE] with their
                                   options, "grid=auto x 18,widths=1:4:1*16,heavy-every=4,heavy-width=2..3" (shapes:
                                   line, polyline, polygon, box, grid, circle, ellipse, arc, arrow, fill, hatch, text,
-                                  ring-text, lettering, star, shield, scribble; any takes flow=down to stack down the
+                                  ring-text, lettering, star, shield, scribble, watermark; any takes flow=down to stack down the
                                   page, lines=N|rest, holds=paragraphs, valign=center|top|bottom|SHARE (where
-                                  paragraphs sit); also text-grid-text, framed, circled; none)
+                                  paragraphs sit), color=RRGGBB (its own colour instead of the ink; text on a dark one is
+                                  light) and as=NAME (what the manifest calls it); a grid's filled=head|odd|R1:C2:3.4 with
+                                  fill-color or fill-tone fills cells; also text-grid-text, framed, circled; none)
+              --watermark-words W what a watermark of words says, words between ':', one drawn per page (generic ones)
+              --watermark-pictures P  the picture a watermark shows, or a folder of them, one drawn per page, clear where a
+                                  file is (a neutral mark of the library's own shapes and letters)
+              --watermark-shapes S  the marks a page has one of: shape profiles between |, by name or written as text,
+                                  "watermark=words,turn=40,tone=0.08,over=on". The three apply where pages have watermarks:
+                                  --page watermark (the last to it alone), --shapes watermark, or --like
               --complete SETS     complete the fonts first where they lack characters: character sets and U+XXXX between
                                   commas (latin-digits,punctuation; idrak data font-complete --list); not given: the
                                   characters of a page's text that no font has are made for it to match its font, and
@@ -93,7 +101,10 @@ internal sealed class DataSynthCommand : Command
                                   font-complete --set; IDRAK_FONT_COMPLETION)
               --grey P            the share of pages in grey (0.3)
               --page SETTINGS     page settings, KEY=VALUE,...: width, height, size, spacing, margin, ink, justify,
-                                  color, rule, emblem, stamp, blue-signature, header-font, paper (RRGGBB), crop (a chance
+                                  color, rule, emblem, stamp, blue-signature, header-font, paper (RRGGBB), watermark (the
+                                  chance of a pale mark behind the text or over it, on every layout; 0), watermark-shapes
+                                  (watermark-picture, watermark-words and watermark-tiles unless given), watermark-words,
+                                  watermark-pictures (as the options of those names), crop (a chance
                                   the page is cut to its text), crop-padding (pixels; ranges as MIN..MAX); for the
                                   shapes layout: pen (ideal, ballpoint), pen-wobble, pen-jitter, pen-pressure,
                                   pen-overshoot, pen-tilt (ranges), bind (sequence), take (units per region, as
@@ -151,6 +162,7 @@ internal sealed class DataSynthCommand : Command
           idrak data synth rows.txt -o rows.jsonl --fonts fonts --layout shapes --shapes grid --page pen=ballpoint
           idrak data synth letters.txt -o letters.jsonl --fonts fonts --parts parts.json --layout letter
             --page "emblem=1,stamp=0.6,stamp-shapes=stamp-seal|stamp-oval"
+          idrak data synth letters.txt -o marked/pages.jsonl --fonts fonts --page watermark=0.9 --watermark-pictures marks
           idrak data synth letters.txt -o like/pages.jsonl --fonts fonts --like letters.json
           idrak data synth letters.txt -o scans/pages.jsonl --fonts fonts --format pdf --scan office
           idrak data synth letters.txt -o vectors/pages.jsonl --fonts fonts --format pdf-vector --pdf-pages 10
@@ -158,7 +170,7 @@ internal sealed class DataSynthCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--out", "--fonts", "--parts", "--count", "--layout", "--scan", "--shapes", "--grey", "--page", "--records", "--full-text", "--prompt", "--answer-key",
-         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", "--like", "--like-dpi", "--flow", .. FontMapSettings.Options];
+         "--image-format", "--quality", "--workers", "--limit", "--writer", "--pdf-pages", "--pdf-images", "--pdf-fonts", "--dpi", "--complete", "--complete-from", "--complete-set", "--like", "--like-dpi", "--flow", "--watermark-words", "--watermark-pictures", "--watermark-shapes", .. FontMapSettings.Options];
 
     // The documents --format names, over the common output formats; the option names that apply to them alone.
     private static readonly string[] PdfFormats = ["pdf", "pdf-vector"];
@@ -204,7 +216,7 @@ internal sealed class DataSynthCommand : Command
             var shapes = context.Options("--shapes").SelectMany(s => s.Contains('=') ? [s] : s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList();
             options = defaults with
             {
-                Style = FontCompletionSettings.OnDemand(context, SyntheticPages.Style(defaults.Style, context.Option("--page")), "--complete", "--complete-set"),
+                Style = FontCompletionSettings.OnDemand(context, Marked(context, SyntheticPages.Style(defaults.Style, context.Option("--page"))), "--complete", "--complete-set"),
                 Parts = context.Option("--parts") is { } parts ? SyntheticPageParts.Read(parts) : SyntheticPageParts.Empty,
                 Variants = context.IntOption("--count", defaults.Variants),
                 Layouts = layouts.Count > 0 ? layouts : defaults.Layouts,
@@ -330,6 +342,20 @@ internal sealed class DataSynthCommand : Command
             },
         });
         return ExitCodes.Ok;
+    }
+
+    // What a watermark says or shows: page settings whose values may hold a comma, given as options of their own.
+    private static PageStyle Marked(CommandContext context, PageStyle style)
+    {
+        foreach (string setting in (string[])["watermark-words", "watermark-pictures", "watermark-shapes"])
+        {
+            if (context.Option("--" + setting) is { } value)
+            {
+                style = style with { Options = new Dictionary<string, string>(style.Options, StringComparer.OrdinalIgnoreCase) { [setting] = value } };
+            }
+        }
+
+        return style;
     }
 
     // --like: the measured pages to be like, and what was given by hand, which wins over them.

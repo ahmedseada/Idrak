@@ -190,18 +190,21 @@ internal sealed class FontsMeasure : IPageMeasure
         }
     }
 
-    // A colour of the hue's name, as strong and as dark as measured.
-    private static (float Red, float Green, float Blue) Painted(string hue, double saturation, double ink)
+    // How strong a colour is where that is not known: a share of the strongest one as dark as it.
+    private const double Usual = 0.8;
+
+    // A colour of the hue's name, as strong and as dark as measured; as strong as one so dark is where that is not known (null).
+    internal static (float Red, float Green, float Blue) Painted(string hue, double? strong, double ink)
     {
         double light = Math.Clamp(1 - ink, 0, 1);
         int at = Array.FindIndex(Hues, h => h.Name == hue);
-        if (at < 0 || !(saturation > 0))
+        if (at < 0 || strong is <= 0)
         {
             return ((float)light, (float)light, (float)light);
         }
 
         // The hue's middle, then the pure colour there laid on the grey that gives the whole its lightness.
-        double middle = at == 0 ? 0 : (Hues[at - 1].End + Hues[at].End) / 2, spread = Math.Clamp(saturation, 0, 1);
+        double middle = at == 0 ? 0 : (Hues[at - 1].End + Hues[at].End) / 2;
         double Part(double from)
         {
             double k = (from + middle / 60) % 6;
@@ -209,7 +212,9 @@ internal sealed class FontsMeasure : IPageMeasure
         }
 
         var (red, green, blue) = (Part(0), Part(4), Part(2));
-        double low = Math.Clamp(light - spread * (0.299 * red + 0.587 * green + 0.114 * blue), 0, 1 - spread);
+        double pure = 0.299 * red + 0.587 * green + 0.114 * blue;               // how light the hue is at its strongest: paler, some of it on white; darker, less of it
+        double spread = Math.Clamp(strong ?? Usual * Math.Min(1, light > pure ? (1 - light) / (1 - pure) : light / pure), 0, 1);
+        double low = Math.Clamp(light - spread * pure, 0, 1 - spread);
         return ((float)(low + spread * red), (float)(low + spread * green), (float)(low + spread * blue));
     }
 

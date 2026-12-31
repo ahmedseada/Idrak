@@ -352,13 +352,8 @@ internal sealed partial class PdfDocumentBuilder : IDocumentBuilder
         return font;
     }
 
-    /// <summary>Writes <paramref name="image"/> to the file now as an image XObject; its object number.</summary>
-    internal int WriteImage(ImageData image, DocumentImageEncoding encoding)
-    {
-        int number = _file.Allocate();
-        PdfWriterImages.Write(_file, number, image, encoding, _options);
-        return number;
-    }
+    /// <summary>Writes <paramref name="image"/> to the file now as an image XObject, showing through <paramref name="mask"/> where there is one; its object number.</summary>
+    internal int WriteImage(ImageData image, ImageData? mask, DocumentImageEncoding encoding) => PdfWriterImages.Write(_file, image, mask, encoding, _options);
 
     internal static NotSupportedException NotYet(string what, string phase) =>
         new($"The PDF writer does not write {what} yet: they come with phase {phase} of the documents plan.");

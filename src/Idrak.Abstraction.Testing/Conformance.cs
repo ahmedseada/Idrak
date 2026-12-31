@@ -395,6 +395,15 @@ public static class Conformance
         Check(pen ?? Pens.Get(name), new PenSuite(settings, exact), options);
 
     /// <summary>
+    /// Checks a source of a page's pictures (<see cref="PagePictureSuite"/>): every value from 0 to 1, a mask of the picture's
+    /// size, something showing, the same pixels asked again; on <paramref name="pictures"/> (one with nothing but its source and
+    /// box when none: give them for a source that needs a file or words) in <paramref name="fonts"/>.
+    /// </summary>
+    public static ConformanceReport CheckPagePicture(string name, IPagePicture? picture = null, IReadOnlyList<ShapePicture>? pictures = null, IReadOnlyList<IFontFace>? fonts = null,
+        ContractCheckOptions? options = null) =>
+        Check(picture ?? PagePictures.Get(name), new PagePictureSuite(pictures is { Count: > 0 } ? pictures : [new ShapePicture(name, 0, 0, 1, 1)], fonts), options);
+
+    /// <summary>
     /// Checks a glyph pose (<see cref="GlyphPoseSuite"/>): the same pose for the same input (one pose a cluster), every
     /// pose within the bounds its settings declare, neighbouring clusters changing only smoothly, and with
     /// <paramref name="identity"/> every pose the identity; with its defaults and each of <paramref name="settings"/>.

@@ -445,8 +445,34 @@ internal abstract partial class DesktopTests : Tests
                     && ((string)m["page"]!).Contains("pen ballpoint", StringComparison.Ordinal)),
                 $"the shapes and pen recorded in the manifest: {string.Join(" | ", shapedManifest.Select(m => m["shapes"]))}");
 
+            // A mark on every page: its words are no part of the records' text; the manifest says what is drawn and where it stands
+            // on the image, turned with the page by its look.
+            var drawn = new List<List<JsonNode>>();
+            foreach (string look in (string[])["none", "rotate=5"])
+            {
+                string name = look.Replace('=', '-');
+                var marked = SynthCli(["data", "synth", input, "-o", Path.Combine(folder, name, "pages.jsonl"), "-n", "1", "--layout", "plain", "--scan", look, "--watermark-words", "NORTH, OFFICE",
+                    "--watermark-shapes", "watermark=words,at=0.6:0.1,size=0.3:0.2,turn=20", "--fonts", fonts, "--page", "width=620,height=877,size=14..18,watermark=1", "--seed", "3", "-j"]);
+                Check(marked.Code == 0, $"--watermark-words: exit {marked.Code}: {marked.Err}");
+                var made = JsonNode.Parse(marked.Out)!;
+                Check(!File.ReadAllText((string)made["data"]!).Contains("NORTH", StringComparison.Ordinal), "the mark's words are not the page's");
+                drawn.Add([.. File.ReadAllLines((string)made["manifest"]!).Select(l => JsonNode.Parse(l)!["drawn"]!)]);
+            }
+
+            Check(drawn[0].Zip(drawn[1]).All(pages =>
+            {
+                static double[] Box(JsonNode page) => page.AsArray() is [var only] && (string)only!["kind"]! == "watermark" ? [.. only["box"]!.AsArray().Select(n => (double)n!)] : [0, 0, 0, 0];
+                double[] flat = Box(pages.First), turned = Box(pages.Second);
+                // Counterclockwise by 5 degrees about the page's middle, what stands right of it and above goes up and to the left.
+                double cos = Math.Cos(5 * Math.PI / 180), sin = Math.Sin(5 * Math.PI / 180), dx = flat[0] + flat[2] / 2 - 310, dy = flat[1] + flat[3] / 2 - 438.5;
+                double x = 310 + dx * cos + dy * sin, y = 438.5 - dx * sin + dy * cos;
+                return flat[2] > 60 && Math.Abs(turned[0] + turned[2] / 2 - x) < 1.5 && Math.Abs(turned[1] + turned[3] / 2 - y) < 1.5;
+            }), $"the marks' boxes: {string.Join(' ', drawn.SelectMany(d => d.Select(n => n.ToJsonString())))}");
+            Check(manifest.All(m => m["drawn"] is null), "a page without colours or marks says nothing more than before");
+
             foreach (var (args, why) in new (string[], string)[]
             {
+                (["data", "synth", input, "-o", Path.Combine(folder, "m.jsonl"), "--fonts", fonts, "--watermark-pictures", Path.Combine(folder, "gone")], "a folder of marks that is not there"),
                 (["data", "synth", input, "-o", Path.Combine(folder, "c.jsonl")], "no --fonts"),
                 (["data", "synth", Path.Combine(folder, "gone.txt"), "-o", Path.Combine(folder, "c.jsonl"), "--fonts", fonts], "a missing records file"),
                 (["data", "synth", input, "-o", Path.Combine(folder, "c.jsonl"), "--fonts", Path.Combine(folder, "nope")], "a missing fonts folder"),

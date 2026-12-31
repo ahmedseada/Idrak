@@ -184,7 +184,10 @@ public sealed record PageStyle
     /// <c>emblem-pen</c>, <c>stamp-pen</c> (ideal) and <c>signature-pen</c> (ballpoint) with the pens' own keys,
     /// <c>stamp-turn</c> (degrees, a range; -12..12), <c>stamp-ink</c> (how uneven a stamp's ink is, 0 to 1, a range;
     /// 0.2..0.65), <c>stamp-black</c> (the chance a colour page's stamp is black; 0.2) and <c>signature</c> (the chance a
-    /// signature is drawn over the signature block's name; 1); every built-in layout's <c>paper</c> (its colour, RRGGBB; a tint
+    /// signature is drawn over the signature block's name; 1); the "letter" and "plain" layouts' <c>watermark</c> (the chance of a
+    /// mark behind or over the text; 0) and <c>watermark-shapes</c> (shape profiles between '|', one drawn per page); every
+    /// built-in layout's <c>watermark-words</c> (what a mark of words says, words between ':'), <c>watermark-pictures</c> (the
+    /// picture, or the folder of pictures, a mark shows) and <c>paper</c> (its colour, RRGGBB; a tint
     /// of its own on each colour page unless set), <c>pose</c> (a glyph pose,
     /// <see cref="GlyphPoses"/>; none by default) and that pose's own keys. A layout reads its own keys and leaves the
     /// others; none by default.
@@ -259,13 +262,20 @@ public enum PageLabel
 }
 
 /// <summary>A drawn part of a page: what it is, its text and its box (pixels).</summary>
-/// <param name="Kind">"header", "title", "subject", "body", "signature", "footer", "emblem", "stamp", "scribble" (a pen-drawn signature, not text) or "rule"; "shape" (a drawn shape's box) or "region" (a region a shape made, with its text).</param>
+/// <param name="Kind">"header", "title", "subject", "body", "signature", "footer", "emblem", "stamp", "scribble" (a pen-drawn signature, not text) or "rule"; "shape" (a drawn shape's box), "mark" (a pale mark behind the text or over it) or "region" (a region a shape made, with its text).</param>
 /// <param name="Text">Its text in reading order (empty for a drawing).</param>
 /// <param name="X">Its left edge.</param>
 /// <param name="Y">Its top edge.</param>
 /// <param name="Width">Its width.</param>
 /// <param name="Height">Its height.</param>
-public readonly record struct PageBlock(string Kind, string Text, float X, float Y, float Width, float Height);
+public readonly record struct PageBlock(string Kind, string Text, float X, float Y, float Width, float Height)
+{
+    /// <summary>
+    /// What a drawing is, where the page says it: the name its steps give (<see cref="ShapeStep.As"/>), else its shape's, on a
+    /// page with a colour, a picture or a mark of its own; null on any other, and for text.
+    /// </summary>
+    public string? Name { get; init; }
+}
 
 /// <summary>A page drawn by a layout: its image, its text in reading order (what an OCR of it should read), and its parts.</summary>
 /// <param name="Image">The page, red, green and blue (or grey) in [0, 1].</param>

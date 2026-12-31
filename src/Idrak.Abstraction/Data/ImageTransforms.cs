@@ -39,6 +39,18 @@ public interface IImageTransform : IConfigurableKind
     /// <summary>The image after this step (a new image, or <paramref name="image"/> itself when nothing changes).</summary>
     ImageData Apply(ImageData image, ImageTransformStep step);
 
+    /// <summary>
+    /// Where what <paramref name="before"/> shows at a point (pixels, from its top-left corner) stands on
+    /// <paramref name="after"/>, the image <see cref="Apply"/> made of it: at the same share of its width and height, unless
+    /// the transform moves what the image shows (a turn). For the places of what is drawn on a page to follow its look.
+    /// </summary>
+    (float X, float Y) Moved((float X, float Y) point, ImageData before, ImageData after, ImageTransformStep step)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        return (point.X * after.Width / before.Width, point.Y * after.Height / before.Height);
+    }
+
     /// <summary>A short name for people ("Thicken dark strokes"); <see cref="IKind.Name"/> unless the transform gives one.</summary>
     string Label => Name;
 
@@ -346,6 +358,28 @@ public sealed class ImageTransformPipeline : IEquatable<ImageTransformPipeline>
         return image;
     }
 
+    /// <summary>
+    /// <see cref="Apply(ImageData)"/>, with <paramref name="points"/> of the image (pixels) moved to where what they show stands
+    /// after every step (<see cref="IImageTransform.Moved"/>).
+    /// </summary>
+    public ImageData Apply(ImageData image, Span<(float X, float Y)> points)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        foreach (var step in Steps)
+        {
+            var transform = ImageTransforms.Get(step.Name);
+            var after = transform.Apply(image, step);
+            foreach (ref var point in points)
+            {
+                point = transform.Moved(point, image, after, step);
+            }
+
+            image = after;
+        }
+
+        return image;
+    }
+
     /// <summary>The pipeline as JSON text (a string; null when empty).</summary>
     public JsonNode? ToJson() => IsEmpty ? null : JsonValue.Create(ToString());
 
@@ -428,6 +462,9 @@ public static class ImageTransforms
         public IReadOnlyList<ImageTransformParameter> Parameters => app.Parameters;
 
         public void Check(ImageTransformStep step) => app.Check(step);
+
+        public (float X, float Y) Moved((float X, float Y) point, ImageData before, ImageData after, ImageTransformStep step) =>
+            slot.Call(() => app.Moved(point, before, after, step), () => library.Moved(point, before, after, step), (a, b) => Comparisons.Close(a.X, b.X, 1e-3f) && Comparisons.Close(a.Y, b.Y, 1e-3f) ? null : $"{a}, the override's {b}");
 
         public ImageData Apply(ImageData image, ImageTransformStep step) => slot.Call(() => app.Apply(image, step), () => library.Apply(image, step),
             (a, b) => Comparisons.Exact((a.Channels, a.Height, a.Width), (b.Channels, b.Height, b.Width)) ?? Comparisons.Difference(a.Pixels, b.Pixels, 1e-6f));
