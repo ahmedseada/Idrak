@@ -198,7 +198,8 @@ public sealed class ChatModelService : IChatModelService
         if (limit is { } set)
         {
             long room = Math.Max(0, set - ComputeResources.GetMemoryUsage(device).InUse);
-            if (measured is not { } m || room < m)
+            // (What the device reports is within the limit already: the same number means the limit bounds it.)
+            if (measured is not { } m || room <= m)
             {
                 return (room, $"the {(device.IsGpu ? "GPU" : "CPU")} memory limit of {ProgressText.Bytes(set)} in Settings");
             }
