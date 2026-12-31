@@ -19,7 +19,7 @@ the user, who brings the results in as a dataset. To revisit much later.
 ## Model families the library does not fully cover
 
 What the contracts offer these models and what they lack, read from the models' published settings and the code at commit
-3228033b2; none of it was built or run. Every family is a plug-in: the library holds the contracts and the shared parts only.
+3228033b2 (the voice rows: with the voice contracts that followed); no model was run. Every family is a plug-in: the library holds the contracts and the shared parts only.
 
 | Model | Area | Takes in | Abstraction | Missing in the library | Plug-in |
 |---|---|---|---|---|---|
@@ -33,9 +33,9 @@ What the contracts offer these models and what they lack, read from the models' 
 | Inkling 2 Mini 26B | Code | Text, images | Least | Its position method, layers that run several times, limits on its experts | New |
 | GLM 5.3 Flash | Leading agents | Text, images, video | Partly | Compressed (latent) attention, expert scoring, a limited activation | New |
 | DeepSeek V4.1 Flash | Code | Text, images | Partly | The same kinds as GLM, layers that share another layer's cache | New |
-| Kokoro 82M | Text to speech | Text | Partly | Language and style settings, normalization controlled by a style, the Snake activation | New |
-| Qwen3 TTS 1.7B | Text to speech, voice cloning | Text, a voice sample | Partly | Sound codes to sound, a voice given to the model while it speaks, the Snake activation | New |
-| Parakeet 0.6B | Speech to text | Audio | Partly | Decoding with a prediction network, its relative attention, a shared Conformer block | New |
+| Kokoro 82M | Text to speech | Text | Fully | Nothing found by reading; its networks are the plug-in's | New |
+| Qwen3 TTS 1.7B | Text to speech, voice cloning | Text, a voice sample | Mostly | A ready way to give the text decoder vectors at every step (today in the prompt only), a contract from sound to codes | New |
+| Parakeet 0.6B | Speech to text | Audio | Fully to run it | The training loss of a prediction network | New |
 
 Abstractions the text and image models lack:
 
