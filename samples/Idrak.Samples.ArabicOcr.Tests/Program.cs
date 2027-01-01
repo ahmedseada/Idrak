@@ -104,6 +104,21 @@ var timings = new List<string>();
         Check(best <= 0.2 && best <= first / 3, $"cer {first} at the first epoch, best {best}");
         Check(json["alphabet"]!.AsArray().Count == 9 && (string?)json["direction"] == "rtl", "alphabet of 8 letters and the space, right to left");
     }),
+    ("ocr train: --from goes on from a trained recognizer with its own alphabet and network; options that would change them, and a folder without one, are refused", () =>
+    {
+        string model = TrainedModel(), more = Path.Combine(root, "model-more"), data = Path.Combine(root, "data", "train"), eval = Path.Combine(root, "data", "eval");
+        var (code, output, error) = App("train", "--data", data, "--eval", eval, "--from", model, "-o", more, "--epochs", "1", "--batch", "8", "--lr", "0.0003", "--augment", "none", "-j");
+        Check(code == 0, error);
+        var before = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(model, CrnnRecognizer.ConfigFile)))!;
+        var after = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(more, CrnnRecognizer.ConfigFile)))!;
+        double had = (double)before["training"]!["cer"]!, has = (double)after["training"]!["cer"]!;
+        Check(has <= had + 0.05, $"cer {had} before, {has} after one more epoch: it did not start from the trained weights");
+        Check(JsonNode.DeepEquals(before["alphabet"], after["alphabet"]) && (int)after["height"]! == 16 && (string?)after["training"]!["from"] == model, "the trained recognizer's alphabet and height, and where it came from");
+        (code, _, error) = App("train", "--data", data, "--from", model, "-o", more, "--height", "32");
+        Check(code != 0 && error.Contains("--height", StringComparison.Ordinal), $"a height with --from: {error}");
+        (code, _, error) = App("train", "--data", data, "--from", data, "-o", more);
+        Check(code != 0 && error.Contains("no trained line recognizer", StringComparison.Ordinal), $"a folder without a recognizer: {error}");
+    }),
     ("ocr read: lines reader on a synthetic page returns its text in logical order", () =>
     {
         string model = TrainedModel();

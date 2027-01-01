@@ -114,6 +114,7 @@ $heldOut = "D:\Data\arabic-legal-ocr\lines-val"
 ```powershell
 & $ocr train --data $lines --eval $heldOut -o D:\Models\arabic-lines --device cuda
 & $ocr train --data $lines --eval $heldOut -o D:\Models\arabic-lines --device cpu
+& $ocr train --data $newLines --eval $heldOut --from D:\Models\arabic-lines -o D:\Models\arabic-lines-2 --lr 0.0003 --epochs 4   # goes on from a trained one
 ```
 
 **7. Compare both readers** on the held-out lines and on the validation pages:

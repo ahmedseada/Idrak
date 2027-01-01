@@ -34,7 +34,10 @@ internal static class TrainCommand
           (NAME.png + NAME.txt; cut writes this layout). Only corrected .txt files are used unless --include-drafts
           (then a line without one uses its .aligned.txt, else its .draft.txt).
           --eval DIR           held-out lines: CER and WER every epoch; the best epoch is kept (else the lowest loss)
-          -o, --out MODEL      the model folder (default: recognizer): recognizer.ikm + recognizer.json
+          -o, --out MODEL      the model folder (default: recognizer): config.json + model.safetensors
+          --from MODEL         starts from a trained recognizer instead of random weights and trains it on: its alphabet,
+                               height, direction and network stay as they are (--height, --channels, --hidden, --layers and
+                               --direction are not given then); a smaller --lr than a new run's suits it
           --epochs N           (30)        --batch N   lines per step (16)      --lr X   (0.001)      --seed N (1)
           --schedule NAME      the learning rate over the run's steps (the library's LearningRateSchedules): cosine
                                (default), linear, constant, wsd    --warmup F  warm-up share of the steps (0.03)
@@ -57,7 +60,7 @@ internal static class TrainCommand
     {
         if (OcrApp.Context(args, output, error,
                 ["--data", "--eval", "--out", "--epochs", "--batch", "--lr", "--seed", "--height", "--channels", "--hidden", "--layers", "--direction", "--augment", "--log", "--profile", "--profile-after",
-                    "--schedule", "--warmup", "--min-lr"],
+                    "--schedule", "--warmup", "--min-lr", "--from"],
                 ["--include-drafts"], Help) is not { } context)
         {
             return 0;
@@ -76,6 +79,17 @@ internal static class TrainCommand
                                      + $"{string.Join(", ", LearningRateSchedules.Names)} and a warm-up share under 1.");
         }
         bool drafts = a.Flag("--include-drafts");
+        string? from = a.Option("--from");
+        if (from is not null && new[] { "--height", "--channels", "--hidden", "--layers", "--direction" }.FirstOrDefault(o => a.Option(o) is not null) is { } fixedOption)
+        {
+            throw new UsageException($"{fixedOption} cannot be given with --from: a trained recognizer keeps its own.");
+        }
+
+        if (from is not null && !CrnnRecognizer.IsRecognizerFolder(from))
+        {
+            throw new UsageException($"--from {from}: no trained line recognizer there ({CrnnRecognizer.ConfigFile} and {CrnnRecognizer.WeightsFile}).");
+        }
+
         string direction = a.Option("--direction") ?? "rtl";
         if (direction is not ("rtl" or "ltr"))
         {
@@ -117,7 +131,8 @@ internal static class TrainCommand
 
         var evaluation = a.Option("--eval") is { } evalFolder ? LineFiles.Read(evalFolder, drafts: false, Phase("reading the held-out transcriptions", "files")) : [];
         var alphabet = train.SelectMany(s => s.Text.EnumerateRunes()).Select(r => r.ToString()).Distinct().Order(StringComparer.Ordinal).ToArray();
-        var settings = new CrnnSettings
+        using var trained = from is null ? null : CrnnRecognizer.Load(from, context.Device, OcrText.Normalize);
+        var settings = trained is not null ? trained.Settings with { Augment = augment.Count == 0 ? "none" : augmentText } : new CrnnSettings
         {
             Alphabet = alphabet,
             Height = a.Integer("--height", 48, 8),
@@ -133,7 +148,8 @@ internal static class TrainCommand
             throw new UsageException($"--height must be a multiple of 4, at least 8 (given {settings.Height}).");
         }
 
-        using var recognizer = CrnnRecognizer.Create(settings, context.Device, seed, OcrText.Normalize);
+        using var made = trained is null ? CrnnRecognizer.Create(settings, context.Device, seed, OcrText.Normalize) : null;
+        var recognizer = made ?? trained!;
         var clock = Stopwatch.StartNew();
         var trainLines = Prepare(recognizer, train, Phase("decoding and preparing the training lines", "lines"));
         var evalLines = new ImageData[evaluation.Count];
@@ -155,6 +171,8 @@ internal static class TrainCommand
             }
         }
 
+        var missing = trained is null ? [] : alphabet.Except(settings.Alphabet).ToArray();
+
         int tooNarrow = Enumerable.Range(0, train.Count).Count(i => trainLines[i].Steps < MinimumSteps(labels[i]));
         var kinds = train.GroupBy(s => s.Kind).ToDictionary(g => g.Key, g => g.Count());
         context.Say($"Data      {train.Count:N0} training lines ({string.Join(", ", kinds.Select(k => $"{k.Value} {k.Key}"))}), {evaluation.Count:N0} evaluation lines, "
@@ -165,12 +183,17 @@ internal static class TrainCommand
                         + string.Join(" ", unknown.Select(u => $"{Describe(u.Key)}×{u.Value}")));
         }
 
+        if (missing.Length > 0)
+        {
+            context.Say($"          training characters the trained recognizer does not know (left out of the labels): {string.Join(" ", missing.Select(Describe))}");
+        }
+
         if (tooNarrow > 0)
         {
             context.Say($"          {tooNarrow} lines are too narrow for their text at height {settings.Height} (fewer steps than CTC needs); they count 0 in the loss");
         }
 
-        context.Say($"Network   {recognizer.Network.ParameterCount:N0} parameters on {context.Device} · height {settings.Height} · {(settings.RightToLeft ? "right to left" : "left to right")} · "
+        context.Say($"Network   {(from is null ? "" : $"from {from} · ")}{recognizer.Network.ParameterCount:N0} parameters on {context.Device} · height {settings.Height} · {(settings.RightToLeft ? "right to left" : "left to right")} · "
                     + $"batch {batchSize} · AdamW {learningRate.ToString("G", CultureInfo.InvariantCulture)} ({scheduleName}, warm-up {warmup.ToString("P0", CultureInfo.InvariantCulture)}) · {epochs} epochs · augment {settings.Augment}");
 
         if (a.Option("--log") is { } logFolder && Path.GetDirectoryName(Path.GetFullPath(logFolder)) is { } parent)
@@ -372,7 +395,8 @@ internal static class TrainCommand
             ["device"] = context.Device.ToString(),
             ["train_lines"] = train.Count,
             ["eval_lines"] = evaluation.Count,
-            ["characters"] = alphabet.Length,
+            ["characters"] = settings.Alphabet.Count,
+            ["from"] = from,
             ["best_epoch"] = bestEpoch,
             ["cer"] = double.IsNaN(bestCer) ? null : Round(bestCer),
             ["wer"] = double.IsNaN(bestWer) ? null : Round(bestWer),
