@@ -104,7 +104,8 @@ foreach (var line in found.Lines) { Console.WriteLine($"{line.Index}: ({line.X},
 
 A small picture of a page, its letters under `SmallLetters` pixels high (13; 0: never), is enlarged first by `linked` until
 they are `EnlargedLetters` high (17): points of a pixel or two are then told from noise. The lines are cut from the larger
-picture, `PageLines.Enlarged` times as large; their boxes stay in the page's own pixels.
+picture, `PageLines.Enlarged` times as large; their boxes stay in the page's own pixels. A pen's stroke through two rows
+leaves them two lines.
 
 Every other length in `LineSegmentationOptions` is relative to the letters or the page, so one setting holds for any resolution.
 Words along a curve (the ring of a stamp) make no line.

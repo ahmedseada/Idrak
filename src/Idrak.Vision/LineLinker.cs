@@ -43,6 +43,9 @@ internal sealed class LineLinker
     // from fewer letters on.
     private const double TallestLetter = 4.2, TallWide = 2.6, TallEmpty = 3;
 
+    // A stroke of a pen through two rows is no taller than this many letters.
+    private const double TallestStroke = 7;
+
     // Parts at least this share of the letters' height are letters, lower ones marks.
     private const double LetterShare = 0.45;
 
@@ -59,6 +62,10 @@ internal sealed class LineLinker
 
     // The middles of two rows are at least this share of the letters' height apart.
     private const double RowShare = 0.72;
+
+    // Two rows of one chain are told apart where no more of it stands than ValleyShare of the less wide row, which is at least
+    // HillShare as wide as the other.
+    private const double ValleyShare = 0.35, HillShare = 0.15, ThroughShare = 0.62;
 
     // A chain whose parts climb more than this is written along a curve (the ring of a stamp): no line.
     private const double CurveSlope = 0.16;
@@ -273,6 +280,7 @@ internal sealed class LineLinker
 
         var lines = Chain(Select(parts, body), Letter, _walls.Length > 0);
         SmallPrint(parts, free, lines);
+        GiveStrokes(lines, parts.FindAll(p => p.Height > TallestLetter * Letter && p.Height < TallestStroke * Letter));
         if (_options.SideText)
         {
             SideText(parts, body, free, lines);
@@ -283,11 +291,18 @@ internal sealed class LineLinker
             return lines;
         }
 
+        // Against the rows as their letters make them: a line that took a mark over it reaches no further up for the next one.
+        var rows = new (int Top, int Bottom)[lines.Count];
+        for (int k = 0; k < rows.Length; k++)
+        {
+            rows[k] = (lines[k].Top, lines[k].Bottom);
+        }
+
         for (int i = 0; i < n; i++)
         {
             if (free[i])
             {
-                GiveMark(all[i], lines);
+                GiveMark(all[i], lines, rows);
             }
         }
 
@@ -623,6 +638,13 @@ internal sealed class LineLinker
 
         Array.Sort(heights);
         double middle = n % 2 == 1 ? heights[n / 2] : (heights[n / 2 - 1] + heights[n / 2]) / 2.0, tall = bottom - top;
+        // A stroke, a picture or a deep letter that touches both rows, or a row of smaller print under a large one: the middles
+        // of the parts leave no gap, their ink does.
+        if (n >= 4 && tall >= 1.3 * Math.Max(middle, 0.8 * letter) && CutAtValley(chain, middle, letter, pieces))
+        {
+            return;
+        }
+
         if (n >= 4 && tall >= 1.9 * Math.Max(middle, 0.8 * letter))
         {
             var rows = new List<InkPart>(chain);
@@ -630,9 +652,12 @@ internal sealed class LineLinker
             {
                 return;
             }
+        }
 
+        if (n >= 4 && tall >= 1.9 * Math.Max(middle, 0.8 * letter))
+        {
             // A tall part beside two rows (a mark next to an address, a frame's side) holds them together: without it they part.
-            rows = chain.FindAll(p => p.Height <= 1.6 * middle);
+            var rows = chain.FindAll(p => p.Height <= 1.6 * middle);
             if (rows.Count >= 4 && rows.Count < n && Cut(rows))
             {
                 foreach (var p in chain)
@@ -719,7 +744,7 @@ internal sealed class LineLinker
                 }
             }
 
-            if (!(widest > 0.28 * middle && at >= 1 && count - at - 1 >= 2 && Mean(rows, at + 1, count) - Mean(rows, 0, at + 1) > RowShare * Math.Max(middle, 0.7 * letter)))
+            if (!(widest > 0.28 * middle && at >= 1 && count - at - 1 >= 2 && MeanMiddle(rows, at + 1, count) - MeanMiddle(rows, 0, at + 1) > RowShare * Math.Max(middle, 0.7 * letter)))
             {
                 return false;
             }
@@ -728,19 +753,89 @@ internal sealed class LineLinker
             CutRows(rows.GetRange(at + 1, count - at - 1), letter, pieces);
             return true;
         }
+    }
 
-        // The mean of the parts' middles, each weighing as much as it is wide.
-        static double Mean(List<InkPart> rows, int from, int to)
+    // Cuts a chain in two at the rows of the page where hardly any of its parts stand, between two rows of words where many do.
+    // A part that reaches well into both belongs to neither and is a piece of its own.
+    private static bool CutAtValley(List<InkPart> chain, double middle, float letter, List<LinePiece> pieces)
+    {
+        int top = int.MaxValue, bottom = 0;
+        foreach (var p in chain)
         {
-            double sum = 0, weight = 0;
-            for (int i = from; i < to; i++)
+            (top, bottom) = (Math.Min(top, p.Top), Math.Max(bottom, p.Bottom));
+        }
+
+        // How much of the chain's width stands on each row of the page; what goes through most of the chain's height holds its
+        // rows together and is left out.
+        var across = new double[bottom - top];
+        foreach (var p in chain)
+        {
+            if (p.Height <= ThroughShare * (bottom - top))
             {
-                sum += rows[i].MiddleY * (double)rows[i].Width;
-                weight += rows[i].Width;
+                for (int y = p.Top - top; y < p.Bottom - top; y++)
+                {
+                    across[y] += p.Width;
+                }
+            }
+        }
+
+        // The cut with the deepest valley: the least there against the lower one of the two hills beside it.
+        var over = new double[across.Length];
+        for (int y = 0; y < across.Length; y++)
+        {
+            over[y] = Math.Max(y > 0 ? over[y - 1] : 0, across[y]);
+        }
+
+        double under = 0, best = ValleyShare;
+        int cut = -1;
+        for (int y = across.Length - 1; y > 0; y--)
+        {
+            double share = across[y] / Math.Max(1, Math.Min(over[y], under));
+            if (share < best && Math.Min(over[y], under) >= HillShare * Math.Max(over[y], under))
+            {
+                (best, cut) = (share, y + top);
             }
 
-            return sum / Math.Max(1, weight);
+            under = Math.Max(under, across[y]);
         }
+
+        if (cut < 0)
+        {
+            return false;
+        }
+
+        List<InkPart> upper = [], lower = [], both = [];
+        foreach (var p in chain)
+        {
+            (Math.Min(cut - p.Top, p.Bottom - cut) > 0.5 * middle ? both : p.MiddleY < cut ? upper : lower).Add(p);
+        }
+
+        if (upper.Count < 2 || lower.Count < 2 || MeanMiddle(lower, 0, lower.Count) - MeanMiddle(upper, 0, upper.Count) <= RowShare * Math.Max(middle, 0.7 * letter))
+        {
+            return false;
+        }
+
+        foreach (var p in both)
+        {
+            pieces.Add(new LinePiece { Left = p.Left, Top = p.Top, End = p.End, Bottom = p.Bottom, Ink = p.Ink, Count = 1 });
+        }
+
+        CutRows(upper, letter, pieces);
+        CutRows(lower, letter, pieces);
+        return true;
+    }
+
+    // The mean of the parts' middles, each weighing as much as it is wide.
+    private static double MeanMiddle(List<InkPart> rows, int from, int to)
+    {
+        double sum = 0, weight = 0;
+        for (int i = from; i < to; i++)
+        {
+            sum += rows[i].MiddleY * (double)rows[i].Width;
+            weight += rows[i].Width;
+        }
+
+        return sum / Math.Max(1, weight);
     }
 
     // Joins the pieces of a row. A gap wider than a word's stays open when it is a column's: a wall in it, or no row over or
@@ -781,7 +876,7 @@ internal sealed class LineLinker
 
             double low = Math.Min(h, b.Height), high = Math.Max(h, b.Height), gap = b.Left - a.End, hull = Math.Max(a.Bottom, b.Bottom) - Math.Min(a.Top, b.Top);
             if (gap < nearest && gap < _options.ColumnGap * high && Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) > 0.5 * low && (gap > -0.7 * high || hull < 1.45 * high)
-                && high < 2.3 * Math.Max(low, 0.5 * letter) && !IsMarkBeside(a, b))
+                && high < 2.3 * Math.Max(low, 0.5 * letter) && !IsMarkBeside(a, b) && !IsBesideTwoRows(pieces, a, b))
             {
                 (next, nearest) = (k, gap);
             }
@@ -824,29 +919,90 @@ internal sealed class LineLinker
         return tall.Count <= 3 && low.Count >= 4 && tall.Height > 1.6 * low.Height;
     }
 
-    // A mark goes to the line it stands nearest to, measured in that line's height.
-    private static void GiveMark(in InkPart p, List<LinePiece> lines)
+    // What stands beside two rows at once (a drawing, a large sign, a stroke) is no part of either: another piece over or under
+    // the lower one of the two is as much beside the taller one.
+    private static bool IsBesideTwoRows(List<LinePiece> pieces, LinePiece a, LinePiece b)
     {
-        LinePiece? best = null;
-        double least = double.MaxValue, aside = 0, away = 0;
-        foreach (var l in lines)
+        var (tall, low) = a.Height >= b.Height ? (a, b) : (b, a);
+        if (tall.Height < 1.3 * low.Height || low.Count < 2)
         {
+            return false;
+        }
+
+        foreach (var r in pieces)
+        {
+            if (r != tall && r != low && r.Count >= 2 && !r.Turned && Math.Min(r.End, low.End) - Math.Max(r.Left, low.Left) > 0.5 * Math.Min(r.Width, low.Width)
+                && Math.Min(r.Bottom, low.Bottom) - Math.Max(r.Top, low.Top) < 0.2 * Math.Min(r.Height, low.Height)
+                && Math.Min(r.Bottom, tall.Bottom) - Math.Max(r.Top, tall.Top) > 0.5 * r.Height)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // A stroke through two rows (a tick, a crossing out, a long tail) that touches letters of theirs holds those letters in one
+    // part with it: both rows go on over that part, which is no line of its own then. The part is a line of a few parts so far, or
+    // one of those too tall for a letter.
+    private void GiveStrokes(List<LinePiece> lines, List<InkPart> tall)
+    {
+        foreach (var p in tall)
+        {
+            Give(new LinePiece { Left = p.Left, Top = p.Top, End = p.End, Bottom = p.Bottom, Ink = p.Ink, Count = 1 });
+        }
+
+        lines.RemoveAll(s => s.Count <= 3 && !s.Turned && s.Height > 1.6 * Letter && Give(s));
+
+        bool Give(LinePiece s)
+        {
+            if (s.Width > 4 * Letter)
+            {
+                return false;
+            }
+
+            var rows = lines.FindAll(r => r.Count > 3 && !r.Turned && r.Height < s.Height && Math.Min(r.Bottom, s.Bottom) - Math.Max(r.Top, s.Top) > 0.6 * r.Height
+                && Math.Max(r.Left, s.Left) - Math.Min(r.End, s.End) < 0.8 * Letter);
+            bool letters = s.Width > 0.8 * s.Height || rows.Exists(r => Math.Min(r.End, s.End) - Math.Max(r.Left, s.Left) > 0.3 * Letter);
+            if (!letters || !rows.Exists(r => rows.Exists(q => q.Top > r.Middle && r.Bottom - q.Top < 0.2 * Math.Min(r.Height, q.Height))))
+            {
+                return false;
+            }
+
+            foreach (var r in rows)
+            {
+                r.Take(s.Left, r.Top, s.End, r.Bottom, (int)((long)s.Ink * r.Height / s.Height), 1);
+            }
+
+            return true;
+        }
+    }
+
+    // A mark goes to the line it stands nearest to, measured in the height of that line's letters (rows: their top and bottom).
+    private static void GiveMark(in InkPart p, List<LinePiece> lines, (int Top, int Bottom)[] rows)
+    {
+        int best = -1;
+        double least = double.MaxValue, aside = 0, away = 0;
+        for (int k = 0; k < rows.Length; k++)
+        {
+            var l = lines[k];
             if (l.Turned)
             {
                 continue;
             }
 
-            double h = l.Height, dx = Math.Max(0, Math.Max(l.Left - p.MiddleX, p.MiddleX - l.End)), dy = Math.Max(0, Math.Max(l.Top - p.MiddleY, p.MiddleY - l.Bottom));
-            double far = dy / h + dx / h + 0.12 * Math.Abs(p.MiddleY - l.Middle) / h;
+            var (top, bottom) = rows[k];
+            double h = bottom - top, dx = Math.Max(0, Math.Max(l.Left - p.MiddleX, p.MiddleX - l.End)), dy = Math.Max(0, Math.Max(top - p.MiddleY, p.MiddleY - bottom));
+            double far = dy / h + dx / h + 0.12 * Math.Abs(p.MiddleY - (top + bottom) / 2f) / h;
             if (far < least)
             {
-                (least, best, aside, away) = (far, l, dx, dy);
+                (least, best, aside, away) = (far, k, dx, dy);
             }
         }
 
-        if (best is not null && aside < 0.9 * best.Height && away < MarkReach * best.Height)
+        if (best >= 0 && aside < 0.9 * (rows[best].Bottom - rows[best].Top) && away < MarkReach * (rows[best].Bottom - rows[best].Top))
         {
-            best.Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 0);
+            lines[best].Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 0);
         }
     }
 

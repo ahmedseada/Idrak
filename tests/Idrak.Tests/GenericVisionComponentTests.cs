@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: image blocks: the library's image-blocks rule beside causal sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 use it and register no rule of their own; an app's rule over it falls back under FallBack", GenericImageBlocks),
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
-        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture touches stay apart; a page of small letters is enlarged, its boxes its own; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
+        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a page of small letters is enlarged, its boxes its own; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -228,6 +228,16 @@ internal abstract partial class DesktopTests : Tests
             for (int row = Math.Max(0, y); row < Math.Min(_height, y + height); row++)
             {
                 _pixels.AsSpan(row * _width + x, width).Fill(value);
+            }
+        }
+
+        // A stroke of a pen, from one place to another.
+        public void Stroke(int x0, int y0, int x1, int y1, int thick)
+        {
+            int steps = Math.Max(Math.Abs(x1 - x0), Math.Abs(y1 - y0));
+            for (int k = 0; k <= steps; k++)
+            {
+                Fill(x0 + (x1 - x0) * k / steps, y0 + (y1 - y0) * k / steps, thick, thick, Ink);
             }
         }
 
@@ -464,6 +474,33 @@ internal abstract partial class DesktopTests : Tests
         }
 
         Check(TextLineSegmenters.Segment(page.Image, null, TextLineSegmenters.Linked) is { Enlarged: 1, LetterHeight: > 12 }, "rows of points do not make the letters low");
+
+        // A tick through two rows that touches a letter of each: two rows still, each as long as its words.
+        page = new DrawnPage(900, 260);
+        for (int row = 0; row < 4; row++)
+        {
+            page.Words(40, 790, 40 + row * 40, 16);
+            for (int k = 0; k < 8; k++)
+            {
+                page.Fill(780 + k * 10, 40 + k % 2 * 5 + row * 40, 4, 16 - k % 2 * 5, DrawnPage.Ink);
+            }
+        }
+
+        page.Stroke(866, 82, 848, 132, 3);
+        page.Stroke(848, 132, 840, 122, 3);
+        lines = Find(page);
+        Check(lines.Count == 4 && lines.All(l => l.Height < 34 && l.X < 45 && l.X + l.Width > 850), $"a tick through the second and third row: {Boxes(lines)}");
+
+        // Marks over marks: a row that takes one reaches no further up for the next.
+        page = new DrawnPage(900, 200);
+        page.Words(40, 860, 120, 18);
+        for (int k = 0; k < 4; k++)
+        {
+            page.Fill(300, 113 - k * 8, 5, 4, DrawnPage.Ink);
+        }
+
+        lines = Find(page);
+        Check(lines.Count == 1 && lines[0].Height < 42, $"a column of points over a row: {Boxes(lines)}");
 
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { SmallLetters = -1 }), "letters under no height", ["SmallLetters"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { EnlargedLetters = 0 }), "letters of no height", ["EnlargedLetters"]);
