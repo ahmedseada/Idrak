@@ -48,7 +48,7 @@ internal sealed class PageSizeMeasure : IPageMeasure
         MeasuredColumn.Number(PixelsWide, "pixels", 1, "the width of the image the page is") with { Tolerance = 16 },
         MeasuredColumn.Number(PixelsHigh, "pixels", 1, "the height of the image the page is") with { Tolerance = 16 },
         MeasuredColumn.Number(Dpi, "dpi", 1, "the image's resolution on the page") with { Tolerance = 5 },
-        MeasuredColumn.Number(GroundRed, "levels", 1, "the red of the colour most of a drawn page has under its text, 0 to 255 (white: 255 of each)") with { Tolerance = 6 },
+        MeasuredColumn.Number(GroundRed, "levels", 1, "the red of the colour most of a drawn page, or of an image dark all over, has under its text, 0 to 255 (white: 255 of each)") with { Tolerance = 6 },
         MeasuredColumn.Number(GroundGreen, "levels", 1, "its green") with { Tolerance = 6 },
         MeasuredColumn.Number(GroundBlue, "levels", 1, "its blue") with { Tolerance = 6 },
     ];
@@ -99,7 +99,15 @@ internal sealed class PageSizeMeasure : IPageMeasure
             return;
         }
 
-        rows.Add(1, source, WayOf(width, height), MeasuredValue.None, MeasuredValue.Unknown(NoPaper), MeasuredValue.Unknown(NoPaper), (double)width / height, width, height, MeasuredValue.Unknown(NoPaper), MeasuredValue.None, MeasuredValue.None, MeasuredValue.None);
+        // An image that is dark all over says its ground; light paper is its look's.
+        var (dark, darkGreen, darkBlue) = (MeasuredValue.None, MeasuredValue.None, MeasuredValue.None);
+        if (page.HasPixels && PageInk.Of(page).IsDark)
+        {
+            int[] middle = [.. LookColour.Planes(page.Pixels).Select(Middle)];
+            (dark, darkGreen, darkBlue) = middle.Length >= 3 ? (middle[0], middle[1], middle[2]) : (middle[0], middle[0], middle[0]);
+        }
+
+        rows.Add(1, source, WayOf(width, height), MeasuredValue.None, MeasuredValue.Unknown(NoPaper), MeasuredValue.Unknown(NoPaper), (double)width / height, width, height, MeasuredValue.Unknown(NoPaper), dark, darkGreen, darkBlue);
     }
 
     /// <inheritdoc/>
@@ -132,6 +140,24 @@ internal sealed class PageSizeMeasure : IPageMeasure
             page.Page("width", Math.Clamp(Math.Round(wide), 64, 20000));
             page.Page("height", Math.Clamp(Math.Round(high), 64, 20000));
         }
+    }
+
+    // The level half of a plane is under.
+    private static int Middle(byte[] plane)
+    {
+        var counts = new int[256];
+        foreach (byte level in plane)
+        {
+            counts[level]++;
+        }
+
+        int at = 0;
+        for (int seen = counts[0]; seen < plane.Length / 2 && at < 255; seen += counts[at])
+        {
+            at++;
+        }
+
+        return at;
     }
 
     private static string WayOf(float width, float height) => MathF.Abs(width - height) <= Math.Max(width, height) / Square ? "square" : width > height ? "landscape" : "portrait";

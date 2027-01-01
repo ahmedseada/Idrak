@@ -118,8 +118,8 @@ internal sealed class ParagraphsMeasure : IPageMeasure
     // edge is half paper.
     private static (bool Bold, DocumentColour Colour)[] Strokes(MeasuredPage page, PageLines found)
     {
-        var ink = PageInk.Of(page);
-        var grey = page.Grey.Span;
+        var (ink, read) = PageInk.Reading(page);
+        var grey = read.Span;
         byte[][] planes = LookColour.Planes(page.Pixels);
         var thick = new double[found.Paragraphs.Count];
         var colours = new DocumentColour[thick.Length];

@@ -231,7 +231,7 @@ internal abstract partial class Tests
         var page = RowsBy("page", [("source", "drawn"), ("way", "portrait"), ("width", 595), ("height", 842), ("aspect", 0.7067)]);
         var layout = RowsBy("layout", [("left", 0.1), ("right", 0.1), ("top", 0.05), ("bottom", 0.05), ("columns", 1), ("in-columns", 0), ("lines", 12), ("pitch-share", 0.02), ("paragraph-lines", 2), ("align", "left"), ("centred", 0), ("runs", "left-to-right")]);
         var places = RowsBy("paragraphs", ParagraphRow(0.1, 0.1, 0.03), ParagraphRow(0.3, 0.1, 0.06, scale: 1.8), ParagraphRow(0.1, 0.2, 0.25, 3, 0.24), ParagraphRow(0.1, 0.4, 0.8, 4, 0.47), ParagraphRow(0.5, 0.2, 0.1, 2, 0.22),
-            ParagraphRow(0.1, 0.94, 0.25), ParagraphRow(0.4, 0.94, 0.2, 2, 0.943), ParagraphRow(0.65, 0.941, 0.25), ParagraphRow(0.1, 0.946, 0.8));
+            ParagraphRow(0, 0.6, 0.14), ParagraphRow(0.93, 0.6, 0.07), ParagraphRow(0.1, 0.94, 0.25), ParagraphRow(0.4, 0.94, 0.2, 2, 0.943), ParagraphRow(0.65, 0.941, 0.25), ParagraphRow(0.1, 0.946, 0.8));
         var builder = new PageStatisticsBuilder([.. new[] { "page", "layout", "paragraphs" }.Select(n => PageMeasures.Get(n))]);
         builder.Add(0, [page, layout, places]);
         string text = string.Join("\n", Enumerable.Range(1, 60).Select(i => $"Incomprehensibilities of week {i} came on {i % 28 + 1} /{i % 12 + 1} /2026 to the long-standing MDS-F-V{i} administration"));
@@ -286,6 +286,20 @@ internal abstract partial class Tests
         rows = PageMeasurer.Measure(PageMeasurer.Page(new ImageData(green, 3, height, width)), "paragraphs");
         Check(rows.Count >= 3 && Enumerable.Range(0, rows.Count).All(r => rows.Value(r, "base").Number > 0.44 ? rows.Value(r, "colour") == "green" && rows.Value(r, "ink").Number is > 0.5 and < 0.8 : rows.Value(r, "colour").IsNone), $"the green paragraph: {rows}");
         Check(FontLikeness.WeightOf(MeasuredBodyFont()) < 600, "the body font is not bold");
+
+        // Light words on a dark bar, and a page that is dark all over: the same paragraphs, and the page says its ground.
+        float[] barred = [.. light], turned = [.. light.Select(v => 0.2f + 0.8f * (1 - v))];
+        for (int at = 0; at < barred.Length; at++)
+        {
+            int y = at % plane / width, x = at % width;
+            barred[at] = y > 0.44 * height && y < 0.66 * height && x > 0.06 * width && x < 0.94 * width ? turned[at] : light[at];
+        }
+
+        string Places(float[] pixels) => PageMeasurer.Measure(PageMeasurer.Page(new ImageData(pixels, image.Channels, height, width)), "paragraphs") is var found
+            ? string.Join(" ", Enumerable.Range(0, found.Count).Select(r => $"{found.Value(r, "x").Number:0.00}:{found.Value(r, "base").Number:0.00}:{found.Value(r, "lines").Number}")) : "";
+        Check(Places(barred) == Places(light) && Places(turned) == Places(light), $"light words: on a bar {Places(barred)}, on a dark page {Places(turned)}, dark ones {Places(light)}");
+        var size = PageMeasurer.Measure(PageMeasurer.Page(new ImageData(turned, image.Channels, height, width)), "page");
+        Check(Math.Abs(size.Value(0, "ground-red").Number - 51) <= 2 && PageMeasurer.Measure(PageMeasurer.Page(new ImageData(light, image.Channels, height, width)), "page").Value(0, "ground-red").IsNone, $"the dark page's ground: {size}");
     }
 
     private static void ParagraphFlow(Device device)

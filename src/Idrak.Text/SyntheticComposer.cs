@@ -294,7 +294,13 @@ internal sealed class SyntheticComposer
     // like it. What the flow has more of stays for the next place.
     private void FillPlace(PageLikenessParagraph place)
     {
-        double size = _style.Size * place.Scale, width = place.Width * _width, x = place.X * _width, on = place.Base * _height;
+        // (The layout keeps the page's edges clear: what stands on one starts beside it, with the room that leaves.)
+        double size = _style.Size * place.Scale, x = Math.Max(Edge, place.X * _width), width = Math.Min(_width - Edge, (place.X + place.Width) * _width) - x, on = place.Base * _height;
+        if (width <= 0)
+        {
+            return;
+        }
+
         if (place.Kind == PageParts.PageNumber && _numberAt < 0)
         {
             Count(x + width / 2, on, size, place);

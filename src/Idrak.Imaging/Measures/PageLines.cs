@@ -197,7 +197,7 @@ internal sealed class PageLines
 
     private static PageLines FromInk(MeasuredPage page)
     {
-        var ink = PageInk.Of(page);
+        var ink = PageInk.Reading(page).Ink;
         var lines = new PageLines(ink.Width, ink.Height, exact: false) { Outlined = page.Source == MeasuredPageSource.Drawn };
         ReadOnlySpan<InkParts.Part> parts = ink.Parts.Parts;
         var owner = ink.Parts.Owner;
