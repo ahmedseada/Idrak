@@ -37,8 +37,8 @@ public sealed record CrnnSettings
 
     /// <summary>
     /// The reading order (a <see cref="ReadingOrders"/> name) that turns a transcription to the line's column order and a
-    /// reading back: "runs" by default (digits and Latin runs reversed in a right-to-left line; UAX #9's "bidi" maps a
-    /// number before a Latin word and after it to the same columns, so it cannot read them back).
+    /// reading back: "runs" by default (the columns as the line's picture shows them; where several texts give one picture, as
+    /// a number before a Latin word and after it do, it reads back the likelier one, which "bidi" does not).
     /// </summary>
     public string ReadingOrder { get; init; } = ReadingOrders.Runs;
 

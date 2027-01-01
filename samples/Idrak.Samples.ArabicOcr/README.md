@@ -160,7 +160,8 @@ The recognizer reads a line image's columns one after another. For a right-to-le
 default) each line image is flipped horizontally before the network sees it, so its columns run in reading order, and the
 labels are the transcription in logical Unicode order (as typed and stored: NFC, white space as single spaces). Inside a
 right-to-left line, a run of digits or Latin letters is drawn left to right, so the flipped image shows it reversed; such
-runs are reversed in the labels for training and back after decoding, and the output is logical order throughout. Use
+runs are reversed in the labels for training and back after decoding (by the Unicode bidirectional algorithm, brackets as the
+flipped image shows them; a line of Latin letters only from end to end), and the output is logical order throughout. Use
 `--direction ltr` for left-to-right scripts (no flip).
 
 ## Training details

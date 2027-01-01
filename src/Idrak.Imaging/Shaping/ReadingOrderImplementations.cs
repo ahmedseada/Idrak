@@ -131,7 +131,7 @@ internal sealed class BidiReadingOrder : IReadingOrder
     // (X1-X10) and no Arabic number (I1, I2); in a left-to-right line no R or AL (European numbers then follow sos L, W7,
     // and neutrals and brackets the strong L around them, N0-N2); in a right-to-left line no L or European number (all the
     // rest resolves to R). Separators and trailing whitespace go to the paragraph's level anyway (L1).
-    private static bool Unchanged(ReadOnlySpan<char> text, bool rightToLeft)
+    internal static bool Unchanged(ReadOnlySpan<char> text, bool rightToLeft)
     {
         for (int i = 0; i < text.Length; i++)
         {
@@ -241,15 +241,20 @@ internal sealed class BidiReadingOrder : IReadingOrder
 }
 
 /// <summary>
-/// "runs" (<see cref="ReadingOrders.Runs"/>): in a right-to-left line, every run of left-to-right characters (digits,
-/// Arabic-Indic ones too, and letters of left-to-right scripts), with the spaces and separators between two of them
-/// (<c>space . , : / -</c> and the Arabic decimal and thousands separators), reversed; in a left-to-right line, every run
-/// of right-to-left characters (letters and marks of the right-to-left blocks, not their digits) with the same separators
-/// reversed. Its own inverse, so <see cref="FromColumns"/> is <see cref="ToColumns"/>. Text is read as Unicode scalars
-/// (a lone surrogate becomes U+FFFD); a text with nothing to reverse is given back as it is, nothing allocated.
+/// "runs" (<see cref="ReadingOrders.Runs"/>): the columns as the line's picture shows them, and the likeliest text of
+/// columns read from a picture. The order is the Unicode bidirectional algorithm's (<see cref="Bidi"/>, UAX #9), with two
+/// things a picture needs: a line whose letters are all of the other direction (an English line on an Arabic page) is a
+/// paragraph of that direction, so its full stop or bracket stands at the end that direction puts it; and a bracket drawn
+/// against the line's direction is mirrored, so a column's character has the shape the line shows there, read in the line's
+/// direction. Several texts can give one picture (a number before a Latin word or after it, a name before its bracket or
+/// after it), so <see cref="FromColumns"/> is not the inverse of every text: it gives the text that has the word before its
+/// number and its bracket, and whose columns are the ones given; where no text has them (a picture set by hand), the text
+/// with each run turned. A text with nothing drawn against the line's direction is given back as it is, nothing allocated.
 /// </summary>
 internal sealed class RunsReadingOrder : IReadingOrder
 {
+    private const int Rounds = 8;
+
     public string Name => ReadingOrders.Runs;
 
     public bool? RightToLeft(string text) => FirstStrong.RightToLeft(text);
@@ -257,90 +262,214 @@ internal sealed class RunsReadingOrder : IReadingOrder
     public string ToColumns(string logical, bool rightToLeft)
     {
         ArgumentNullException.ThrowIfNull(logical);
-        return ReverseRuns(logical, rightToLeft);
+        if (BidiReadingOrder.Unchanged(logical, rightToLeft))
+        {
+            return logical;
+        }
+
+        int[] text = Points(logical);
+        return Text(Arrange(text, rightToLeft, Paragraph(text, rightToLeft)).Columns);
     }
 
     public string FromColumns(string columns, bool rightToLeft)
     {
         ArgumentNullException.ThrowIfNull(columns);
-        return ReverseRuns(columns, rightToLeft);
-    }
-
-    public override string ToString() => "the runs drawn against the line's direction reversed (digits and Latin in a right-to-left line); its own inverse";
-
-    /// <summary>Whether a character is drawn left to right inside a right-to-left line: a digit (Arabic-Indic too) or a letter of a left-to-right script.</summary>
-    internal static bool IsLeftToRight(Rune rune) => Rune.IsDigit(rune) || Rune.IsLetter(rune) && !InRightToLeftBlock(rune);
-
-    // A character of a right-to-left run inside a left-to-right line: a letter or mark of the right-to-left blocks.
-    private static bool IsRightToLeft(Rune rune) => InRightToLeftBlock(rune) && !Rune.IsDigit(rune) && (Rune.IsLetter(rune) || IsMark(rune));
-
-    private static bool IsMark(Rune rune) => Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.NonSpacingMark
-        or System.Globalization.UnicodeCategory.SpacingCombiningMark or System.Globalization.UnicodeCategory.EnclosingMark;
-
-    private static bool InRightToLeftBlock(Rune rune) => rune.Value is >= 0x0590 and <= 0x08FF or >= 0xFB1D and <= 0xFDFF or >= 0xFE70 and <= 0xFEFF
-        or >= 0x10800 and <= 0x10FFF or >= 0x1E800 and <= 0x1EFFF;
-
-    // Inside a number or a phrase: a space, a separator or punctuation that keeps the run together.
-    private static bool IsJoiner(Rune rune) => rune.Value is ' ' or '.' or ',' or ':' or '/' or '-' or '٫' or '٬';
-
-    // A run: characters drawn against the line's direction, with the joiners between two of them (not at its ends).
-    private static string ReverseRuns(string text, bool rightToLeft)
-    {
-        if (NothingAgainst(text, rightToLeft))
+        if (BidiReadingOrder.Unchanged(columns, rightToLeft))
         {
-            return text;
+            return columns;
         }
 
-        var runes = text.EnumerateRunes().ToArray();
-        var builder = new StringBuilder(text.Length);
-        Span<char> pair = stackalloc char[2];
-        bool Against(Rune rune) => rightToLeft ? IsLeftToRight(rune) : IsRightToLeft(rune);
-        for (int i = 0; i < runes.Length;)
+        int[] met = Points(columns);
+        bool paragraph = Paragraph(met, rightToLeft);
+        int[] likely = Likely(met, rightToLeft, paragraph);
+        return Text(Refined(likely, met, rightToLeft, paragraph) ?? Refined(met, met, rightToLeft, paragraph) ?? likely);
+    }
+
+    public override string ToString() => "the columns as the picture shows them (UAX #9; a line of the other direction's letters is its own paragraph, brackets mirrored), read back as the likeliest text";
+
+    // A text whose columns are `met`, looked for from `text` on; null when a few rounds find none.
+    private static int[]? Refined(int[] text, int[] met, bool rightToLeft, bool paragraph)
+    {
+        for (int round = 0; round < Rounds; round++)
         {
-            if (!Against(runes[i]))
+            var (shown, order, against) = Arrange(text, rightToLeft, paragraph);
+            if (shown.AsSpan().SequenceEqual(met))
             {
-                builder.Append(pair[..runes[i++].EncodeToUtf16(pair)]);
+                return text;
+            }
+
+            // The order this text's levels give, undone on the columns.
+            var next = new int[met.Length];
+            for (int k = 0; k < met.Length; k++)
+            {
+                next[order[k]] = against[order[k]] ? Bidi.Mirror(met[k]) : met[k];
+            }
+
+            if (next.AsSpan().SequenceEqual(text))
+            {
+                break;
+            }
+
+            text = next;
+        }
+
+        return null;
+    }
+
+    // The direction of the paragraph a line is: the line's own, unless all its letters are of the other direction.
+    private static bool Paragraph(int[] text, bool rightToLeft)
+    {
+        bool own = false, other = false;
+        foreach (int point in text)
+        {
+            var type = Bidi.ClassOf(point);
+            bool left = type == BidiClass.L, right = type is BidiClass.R or BidiClass.AL;
+            own |= rightToLeft ? right : left;
+            other |= rightToLeft ? left : right;
+        }
+
+        return own || !other ? rightToLeft : !rightToLeft;
+    }
+
+    // A text's columns, read in the line's direction; each column's place in the text; and, by place, whether the character
+    // is drawn against the line's direction.
+    private static (int[] Columns, int[] Order, bool[] Against) Arrange(int[] text, bool rightToLeft, bool paragraph)
+    {
+        var classes = Array.ConvertAll(text, Bidi.ClassOf);
+        sbyte[] resolved = Bidi.Levels(classes, text, paragraph ? 1 : 0, out int previous);
+        var levels = new byte[text.Length];
+        for (int i = 0; i < levels.Length; i++)
+        {
+            previous = resolved[i] < 0 ? previous : resolved[i];                    // a character X9 removes takes the level before it
+            levels[i] = (byte)previous;
+        }
+
+        var (order, line) = Bidi.Reorder(levels, classes, 0, text.Length, paragraph);
+        if (rightToLeft)
+        {
+            Array.Reverse(order);
+        }
+
+        bool[] against = Array.ConvertAll(line, level => (level & 1) == 1 != rightToLeft);
+        return (Array.ConvertAll(order, i => against[i] ? Bidi.Mirror(text[i]) : text[i]), order, against);
+    }
+
+    // The text columns are likeliest to be: each run of the other direction's letters turned, with all that stands between
+    // two of them and, as they are met before it, the numbers and the whole brackets that follow it in the text (in a
+    // left-to-right line a European number only when no space parts them: else it is the word's before it); each number in
+    // its own order. An Arabic number in a left-to-right line stands as a run's letter does.
+    private static int[] Likely(int[] met, bool rightToLeft, bool paragraph)
+    {
+        var text = (int[])met.Clone();
+        var classes = Array.ConvertAll(met, Bidi.ClassOf);
+        bool Letter(int i) => rightToLeft ? classes[i] == BidiClass.L : classes[i] is BidiClass.R or BidiClass.AL or BidiClass.AN;
+        bool Ends(int i) => rightToLeft ? classes[i] is BidiClass.R or BidiClass.AL or BidiClass.AN : classes[i] == BidiClass.L;
+        bool Digit(int i) => classes[i] is BidiClass.EN or BidiClass.AN;
+        void Turn(int from, int to, bool mirror)
+        {
+            Array.Reverse(text, from, to - from + 1);
+            for (int i = from; mirror && i <= to; i++)
+            {
+                text[i] = Bidi.Mirror(text[i]);
+            }
+        }
+
+        var run = new bool[met.Length];
+        if (paragraph != rightToLeft)
+        {
+            Turn(0, met.Length - 1, mirror: true);
+            Array.Fill(run, true);
+        }
+
+        for (int i = 0; i < met.Length && paragraph == rightToLeft; i++)
+        {
+            if (!Letter(i))
+            {
                 continue;
             }
 
-            int end = i, j = i;
-            while (j < runes.Length && (Against(runes[j]) || IsJoiner(runes[j])))
+            int from = i, to = i;
+            for (int j = i + 1; j < met.Length && !Ends(j); j++)
             {
-                if (Against(runes[j]))
-                {
-                    end = j;
-                }
-
-                j++;
+                to = Letter(j) ? j : to;
             }
 
-            for (int k = end; k >= i; k--)
+            for (int j = i - 1; j >= 0 && !run[j] && !Ends(j) && (rightToLeft || classes[j] != BidiClass.EN || !Array.Exists(classes[(j + 1)..from], c => c == BidiClass.WS)); j--)
             {
-                builder.Append(pair[..runes[k].EncodeToUtf16(pair)]);
+                bool sign = rightToLeft && j == from - 1 && classes[j] == BidiClass.ET && (classes[from] is BidiClass.EN or BidiClass.ET);   // 12%
+                from = Digit(j) || sign || Closes(met, j, from, to) ? j : from;
             }
 
-            i = end + 1;
+            Turn(from, to, mirror: true);
+            Array.Fill(run, true, from, to - from + 1);
+            i = to;
         }
 
-        return builder.ToString();
+        // Numbers run left to right whatever the line does: in a right-to-left line those outside a run are turned, in a
+        // left-to-right one those inside a run are turned back.
+        for (int i = 0; i < text.Length; i++)
+        {
+            bool Number(int k) => k < text.Length && Bidi.ClassOf(text[k]) is BidiClass.EN or BidiClass.AN && run[k] != rightToLeft;
+            if (!Number(i))
+            {
+                continue;
+            }
+
+            int to = i;
+            while (Number(to + 1) || to + 2 < text.Length && Bidi.ClassOf(text[to + 1]) == BidiClass.CS && Number(to + 2))
+            {
+                to++;
+            }
+
+            Turn(i, to, mirror: false);
+            i = to;
+        }
+
+        return text;
     }
 
-    // Whether no scalar of `text` is drawn against the line's direction and none is a lone surrogate (which reads as
-    // U+FFFD): every scalar is then written back as it is, so the text is its own columns.
-    private static bool NothingAgainst(string text, bool rightToLeft)
+    // Whether the character met at `at` opens a bracket that closes inside [from, to].
+    private static bool Closes(int[] met, int at, int from, int to)
     {
-        var rest = text.AsSpan();
-        while (!rest.IsEmpty)
+        int open = met[at], close = Bidi.Mirror(open), depth = 0;
+        if (close <= open)                                                          // no bracket, or a closing one
         {
-            if (Rune.DecodeFromUtf16(rest, out var rune, out int used) != OperationStatus.Done || (rightToLeft ? IsLeftToRight(rune) : IsRightToLeft(rune)))
-            {
-                return false;
-            }
-
-            rest = rest[used..];
+            return false;
         }
 
-        return true;
+        for (int i = at; i <= to; i++)
+        {
+            depth += met[i] == open ? 1 : met[i] == close ? -1 : 0;
+            if (depth == 0)
+            {
+                return i >= from;
+            }
+        }
+
+        return false;
+    }
+
+    private static int[] Points(string text)
+    {
+        var points = new List<int>(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            bool pair = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
+            points.Add(pair ? char.ConvertToUtf32(text[i], text[++i]) : text[i]);
+        }
+
+        return [.. points];
+    }
+
+    private static string Text(int[] points)
+    {
+        var text = new StringBuilder(points.Length);
+        foreach (int point in points)
+        {
+            _ = point < 0x10000 ? text.Append((char)point) : text.Append(char.ConvertFromUtf32(point));
+        }
+
+        return text.ToString();
     }
 }
 

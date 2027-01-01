@@ -26,7 +26,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
         ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light), small print under a title, a tilted page, words up the side; rows a pale picture touches stay apart; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
-        ("generic components: reading order: ReadingOrders' runs (its own inverse) and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; a line neither reorders comes back as the same string", GenericReadingOrder),
+        ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
         ("generic components: line recognition cli: idrak train --task line-recognition trains a builder network on line images with .txt beside them (CTC, cer and wer) and fine-tunes a family; idrak predict reads lines with a package or a family and --weights; wrong options and a network of the wrong width are refused", GenericLineRecognitionCli),
     ];
@@ -438,7 +438,7 @@ internal abstract partial class DesktopTests : Tests
         _ = device;
         Check(ReadingOrders.Names.Contains(ReadingOrders.Bidi) && ReadingOrders.Names.Contains(ReadingOrders.Runs)
               && ReadingOrders.Origin(ReadingOrders.Bidi) == Overrides.Library && ReadingOrders.Origin(ReadingOrders.Runs) == Overrides.Library, "the library registers bidi and runs");
-        Conformance.CheckReadingOrder(ReadingOrders.Runs, invertible: true).ThrowIfFailed();
+        Conformance.CheckReadingOrder(ReadingOrders.Runs).ThrowIfFailed();
         Conformance.CheckReadingOrder(ReadingOrders.Bidi).ThrowIfFailed();
         Conformance.CheckReadingOrder(ReadingOrders.Bidi, ReadingOrders.Get(ReadingOrders.Bidi)).ThrowIfFailed();
         var runs = ReadingOrders.Get(ReadingOrders.Runs);
@@ -451,6 +451,51 @@ internal abstract partial class DesktopTests : Tests
         Check(runs.ToColumns("the river", false) == "the river" && bidi.ToColumns("the river", false) == "the river", "a left-to-right line of Latin as it is");
         Check(runs.ToColumns("the باب سم end", false) == "the مس باب end", "runs: Arabic reversed in a left-to-right line");
 
+        // The columns are what the picture shows, brackets in the shape it shows; read back, the word comes before its number
+        // and its bracket. Signs between letters, a bracket that follows them and the numbers in a run are the run's; numbers
+        // keep their own order in it; a line of the other direction's letters alone is a paragraph of that direction.
+        foreach (var (text, met, rightToLeft) in new[]
+        {
+            ("name@place.org", "gro.ecalp@eman", true), ("this & that | 12", "21 | taht & siht", true), ("one (two) three.", ".eerht (owt) eno", true), ("(6) ab [c]", "[c] ba (6)", true),
+            ("باب ab (cd) ef سم", "باب fe (dc) ba سم", true), ("باب (ab) سم", "باب (ba) سم", true), ("باب (سم) ab & cd", "باب (سم) dc & ba", true), ("(12)", "(21)", true),
+            ("باب river name (RN) سم", "باب (NR) eman revir سم", true), ("باب river (RN).", "باب (NR) revir.", true), ("باب river 12% سم", "باب %21 revir سم", true), ("باب 12-3-4 سم", "باب 21-3-4 سم", true),
+            ("باب (سم).", ".(مس) باب", false), ("the باب & سم end", "the مس & باب end", false), ("the باب (سم) end", "the (مس) باب end", false), 
+            ("the باب 16/1/1443 سم end", "the مس 16/1/1443 باب end", false), ("the باب 16-1 سم end", "the مس 1-16 باب end", false), ("river-491 باب", "river-491 باب", false), ("the باب12 end", "the 12باب end", false),
+        })
+        {
+            Check(runs.ToColumns(text, rightToLeft) == met, $"runs: '{text}' is met as '{runs.ToColumns(text, rightToLeft)}', not '{met}'");
+            Check(runs.FromColumns(met, rightToLeft) == text, $"runs: '{met}' is read back as '{runs.FromColumns(met, rightToLeft)}', not '{text}'");
+        }
+
+        // On lines of words of both directions, numbers, short forms in brackets and signs: the Unicode order's columns
+        // (brackets' shapes aside), and read back, a text with the same columns.
+        var random = new Random(7);
+        string[] words = ["باب", "سم", "النهر", "river", "name", "AB-2", "12", "3.14", "١٢", "12-3", "50%"];
+        string[] joints = [" ", " ", " ", " - ", ", ", " & ", "/"];
+        static string Plain(string text) => text.Replace(')', '(');
+        int lost = 0;                                                     // left-to-right lines whose run begins with a number behind a bracket
+        for (int i = 0; i < 2000; i++)
+        {
+            string text = "";
+            for (int w = random.Next(1, 9); w > 0; w--)
+            {
+                string word = words[random.Next(words.Length)];
+                text += (text.Length == 0 ? "" : joints[random.Next(joints.Length)]) + (random.Next(5) == 0 ? $"({word})" : word);
+            }
+
+            foreach (bool rightToLeft in new[] { true, false })
+            {
+                string shown = runs.ToColumns(text, rightToLeft), back = runs.FromColumns(shown, rightToLeft);
+                bool both = text.Any(char.IsAsciiLetter) && text.Any(x => x is >= 'ء' and <= 'ي');
+                Check(!both || Plain(shown) == Plain(bidi.ToColumns(text, rightToLeft)), $"runs: '{text}' is met as '{shown}', by the Unicode order as '{bidi.ToColumns(text, rightToLeft)}'");
+                bool same = runs.ToColumns(back, rightToLeft) == shown;
+                lost += same ? 0 : 1;
+                Check(same || !rightToLeft, $"runs: '{text}' is read back as '{back}', which has other columns");
+            }
+        }
+
+        Check(lost <= 40, $"runs: {lost} of 2,000 left-to-right lines are read back as a text with other columns");
+
         // A line neither order reorders (Latin and European digits left to right, Arabic words alone right to left) comes back
         // as the same string, nothing allocated.
         string latin = "the river 12%", arabic = "باب سم";
@@ -460,8 +505,8 @@ internal abstract partial class DesktopTests : Tests
                   && ReferenceEquals(order.ToColumns(arabic, true), arabic) && ReferenceEquals(order.FromColumns(arabic, true), arabic), $"{order.Name}: an unchanged line is not given back as it is");
         }
 
-        // Where UAX #9 differs from the app's order: a number after a Latin word reads back before it (both texts give the
-        // same columns), and Arabic-Indic digits after Latin letters are a run of their own.
+        // Where the two differ: bidi reads a number after a Latin word back before it (both texts give the same columns), and
+        // takes a line of Latin letters in a right-to-left line for a right-to-left paragraph.
         string latinNumber = "س abc 123", latinColumns = "س 321 cba";
         Check(runs.ToColumns(latinNumber, true) == latinColumns && bidi.ToColumns(latinNumber, true) == latinColumns, "a Latin word and a number: the same columns");
         Check(runs.FromColumns(latinColumns, true) == latinNumber && bidi.FromColumns(latinColumns, true) == "س 123 abc"

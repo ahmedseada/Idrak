@@ -11,7 +11,8 @@ namespace Idrak.Abstraction.Data;
 /// (numbers, Latin words) drawn the other way. A recognizer that reads a line's columns in its reading direction (a
 /// right-to-left line flipped first) meets the characters in column order: <see cref="ToColumns"/> gives that order for a
 /// transcription (the labels a line recognizer trains on) and <see cref="FromColumns"/> turns a reading back to logical
-/// order. Characters are kept as they are (no mirrored glyphs).
+/// order. Characters are kept as they are, except that an order may mirror the brackets of a run it reverses ("runs" does), so
+/// that a column holds the shape the flipped line shows; <see cref="FromColumns"/> then mirrors them back.
 /// </summary>
 public interface IReadingOrder
 {
@@ -39,16 +40,17 @@ public interface IReadingOrder
 /// <summary>
 /// The reading orders, by name (ignoring case). Built in (Idrak.Imaging): <see cref="Bidi"/> (the Unicode bidirectional
 /// algorithm, UAX #9: levels resolved for a paragraph of the line's direction, reordered by rules L1 and L2) and
-/// <see cref="Runs"/> (in a right-to-left line, each run of digits and left-to-right letters, with the spaces and
-/// separators inside it, reversed; its own inverse). Register another with <see cref="Register"/>; one under a library
-/// name takes its place, which stays behind it (see <see cref="SetPolicy"/>).
+/// <see cref="Runs"/> (the same columns as a line's picture shows them: a line whose letters are all of the other direction
+/// is a paragraph of that direction, brackets in a run against the line's direction are mirrored; read back, the text that
+/// has a word before its number and its bracket, where several texts give one picture). Register another with
+/// <see cref="Register"/>; one under a library name takes its place, which stays behind it (see <see cref="SetPolicy"/>).
 /// </summary>
 public static class ReadingOrders
 {
     /// <summary>"bidi": the Unicode bidirectional algorithm (UAX #9).</summary>
     public const string Bidi = "bidi";
 
-    /// <summary>"runs": left-to-right runs reversed in a right-to-left line (right-to-left runs in a left-to-right one).</summary>
+    /// <summary>"runs": the columns as a line's picture shows them (the runs against the line's direction reversed, as UAX #9 has them), read back as the likeliest text.</summary>
     public const string Runs = "runs";
 
     private static readonly SlotTable<string, IReadingOrder> Registry =

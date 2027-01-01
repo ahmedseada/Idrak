@@ -62,6 +62,11 @@ var timings = new List<string>();
         string columns = order.ToColumns(logical, rightToLeft: true);
         Check(columns == Beh + Alef + " 321 " + Seen + " ed cba " + Meem + " ٢١", $"columns: {columns}");
         Check(order.FromColumns(columns, rightToLeft: true) == logical, "not its own inverse");
+        foreach (var (line, met) in new[] { ("name@place.org", "gro.ecalp@eman"), ("this & that", "taht & siht"), ("one (two) three.", ".eerht (owt) eno"), (Beh + " ab (cd) ef " + Seen, Beh + " fe (dc) ba " + Seen), (Beh + " (ab) " + Seen, Beh + " (ba) " + Seen) })
+        {
+            Check(order.ToColumns(line, rightToLeft: true) == met && order.FromColumns(met, rightToLeft: true) == line, $"'{line}' is met as '{order.ToColumns(line, rightToLeft: true)}', not '{met}'");
+        }
+
         Check(OcrText.Normalize("﻿  a\r\n\tb  ") == "a b" && OcrText.Normalize("é") == "é", "normalization");
     }),
     ("ocr text: JSON answers give their text values in order; drafts snap to the page's text in order", () =>
