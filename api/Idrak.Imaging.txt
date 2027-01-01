@@ -50,6 +50,7 @@ public sealed record Idrak.Imaging.FontChoice : System.IEquatable<Idrak.Imaging.
 
 public static class Idrak.Imaging.FontLikeness
   public static Idrak.Imaging.FontChoice? Choose(Idrak.Abstraction.Data.PageLikenessFont wanted, System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> faces, string text = "")
+  public static int WeightOf(Idrak.Abstraction.Data.IFontFace face)
 
 public static class Idrak.Imaging.FontProof
   public static Idrak.Abstraction.Data.ImageData Draw(Idrak.Abstraction.Data.FontCompletion completion, Idrak.Imaging.FontProofOptions? options = null)

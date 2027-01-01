@@ -17,7 +17,7 @@ internal abstract partial class Tests
         ("page paragraphs: the places in the order they are read, in both directions: parts side by side, a table row by row, a line parted at an emblem and a box; none on a stamp, a scan's specks and strokes left out; beside a code and under it, line by line, and no line on another's", ParagraphPlaces),
         ("page paragraphs: text that runs on stands in those places: every page's paragraphs where the measured one's are, as many lines, none over another or over a mark, every word once and in order", ParagraphsDrawn),
         ("page paragraphs: a page's letters are as tall as measured in every font, whatever short lines its text begins with; where nothing says how tall, as large as on a page of its width", ParagraphLetters),
-        ("page paragraphs: no word and no date is parted between two places, however narrow, a hyphenated one neither; no line stands on another where the measured ones are too near; a scan's bold lines are told by their strokes", ParagraphsSound),
+        ("page paragraphs: no word and no date is parted between two places, however narrow, a hyphenated one neither; no line stands on another where the measured ones are too near; a scan's bold lines are told by their strokes, and its coloured ones by their ink", ParagraphsSound),
         ("page paragraphs: the measure passes the suite; the head line of a page that flows stands beside its emblem, and no cell has text much smaller than the page's", ParagraphFlow),
     ];
 
@@ -274,6 +274,18 @@ internal abstract partial class Tests
 
         var rows = PageMeasurer.Measure(PageMeasurer.Page(new ImageData(bold, image.Channels, height, width)), "paragraphs");
         Check(rows.Count >= 3 && Enumerable.Range(0, rows.Count).All(r => rows.Value(r, "weight").Number == (rows.Value(r, "base").Number > 0.44 ? 700 : 400)), $"the bold paragraph: {rows}");
+
+        // The same page with its second paragraph printed in green: its ink where the page is dark, paper where it is light.
+        float[] green = new float[3 * plane];
+        for (int at = 0; at < plane; at++)
+        {
+            bool printed = at / width > 0.44 * height && at / width < 0.66 * height;
+            (green[at], green[plane + at], green[2 * plane + at]) = (light[at], printed ? 0.5f + 0.5f * light[at] : light[at], printed ? 0.2f + 0.8f * light[at] : light[at]);
+        }
+
+        rows = PageMeasurer.Measure(PageMeasurer.Page(new ImageData(green, 3, height, width)), "paragraphs");
+        Check(rows.Count >= 3 && Enumerable.Range(0, rows.Count).All(r => rows.Value(r, "base").Number > 0.44 ? rows.Value(r, "colour") == "green" && rows.Value(r, "ink").Number is > 0.5 and < 0.8 : rows.Value(r, "colour").IsNone), $"the green paragraph: {rows}");
+        Check(FontLikeness.WeightOf(MeasuredBodyFont()) < 600, "the body font is not bold");
     }
 
     private static void ParagraphFlow(Device device)

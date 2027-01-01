@@ -75,7 +75,14 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
         bool rightToLeft = TextLayout.IsRightToLeft(some);
         some = text.Compared(some, rightToLeft);
         var faces = Showing(options.Style.Fonts, ahead);
-        var chance = faces.Count == 0 ? null : faces[random.Next(faces.Count)];
+        // A page with bold lines among others has the others in a font that is not bold itself.
+        var usual = faces;
+        if (HasBold(sample) && faces.Where(f => FontLikeness.WeightOf(f) < Bold).ToList() is { Count: > 0 } light)
+        {
+            usual = light;
+        }
+
+        var chance = usual.Count == 0 ? null : usual[random.Next(usual.Count)];
         var choices = new Dictionary<(string?, int?, bool?), FontChoice?>();
         FontChoice? Choice(PageLikenessFont? wanted)
         {
@@ -157,9 +164,17 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
             if (like.Paragraphs.Any(p => p.Weight >= Bold) && !kinds.Exists(k => k.Measured?.Weight >= Bold))
             {
                 var wanted = new PageLikenessFont(kinds[0].Measured?.Family ?? kinds[0].Face.Family, 700, null, 0);
-                if (Choice(wanted) is { } choice && choice.Face.Style.Contains("bold", StringComparison.OrdinalIgnoreCase))
+                var heavy = Choice(wanted) is { Named: true } family && FontLikeness.WeightOf(family.Face) >= Bold ? family.Face : null;
+                if (heavy is null)
                 {
-                    kinds.Add(new ComposedKind(wanted, choice.Face, false, kinds[0].Style with { Font = choice.Face }));
+                    // (A font without a bold face: a title is as often set in another one.)
+                    var others = faces.Where(f => FontLikeness.WeightOf(f) >= Bold).ToList();
+                    heavy = others.Count > 0 ? others[random.Next(others.Count)] : null;
+                }
+
+                if (heavy is not null)
+                {
+                    kinds.Add(new ComposedKind(wanted, heavy, false, kinds[0].Style with { Font = heavy }));
                 }
             }
 
@@ -304,6 +319,18 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
 
     // A page has none where its lines, or its fonts, are known and there are none.
     private static bool HasText(PageSample sample) => (sample.Of(PageMeasures.Layout) ?? sample.Of(PageMeasures.Fonts)) is not { Why: null, Count: 0 };
+
+    // Whether the measure of an image's paragraphs found bold ones beside others: a document's fonts say their own weights.
+    private static bool HasBold(PageSample sample)
+    {
+        if (sample.Of(PageMeasures.Paragraphs) is not { Why: null } rows || sample.Of(PageMeasures.Fonts) is { Why: null, Count: > 0 })
+        {
+            return false;
+        }
+
+        var weights = Enumerable.Range(0, rows.Count).Select(r => rows.Value(r, "weight").Or(0)).ToList();
+        return weights.Exists(w => w >= Bold) && weights.Exists(w => w is > 0 and < Bold);
+    }
 
     // Letters of this weight and more are bold.
     private const int Bold = 600;

@@ -61,12 +61,22 @@ public static class FontLikeness
         return new FontChoice(best!, named);
     }
 
+    /// <summary>How heavy the letters of <paramref name="face"/> are (400 regular, 700 bold), as the font says of itself, or as its name does.</summary>
+    /// <param name="face">The font.</param>
+    public static int WeightOf(IFontFace face)
+    {
+        ArgumentNullException.ThrowIfNull(face);
+        var os2 = face.Table("OS/2").Span;
+        return os2.Length >= 6 && BinaryPrimitives.ReadUInt16BigEndian(os2[4..]) is >= 100 and <= 1000 and var says && !(says < 600 && FontNameParts.Of($"{face.Family} {face.Style}").Bold) ? says
+            : FontNameParts.Of($"{face.Family} {face.Style}").Bold ? 700 : 400;
+    }
+
     private static double Away(PageLikenessFont wanted, IFontFace face, string text)
     {
         var os2 = face.Table("OS/2").Span;
         var post = face.Table("post").Span;
         var name = FontNameParts.Of($"{face.Family} {face.Style}");
-        int weight = os2.Length >= 6 && BinaryPrimitives.ReadUInt16BigEndian(os2[4..]) is >= 100 and <= 1000 and var says ? says : name.Bold ? 700 : 400;
+        int weight = WeightOf(face);
         bool slanted = name.Italic || (os2.Length >= 64 && (BinaryPrimitives.ReadUInt16BigEndian(os2[62..]) & 0x201) != 0);
         double away = 0;
         if (wanted.Weight is { } heavy)

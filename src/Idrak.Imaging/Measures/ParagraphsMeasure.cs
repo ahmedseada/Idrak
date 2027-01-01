@@ -44,8 +44,8 @@ internal sealed class ParagraphsMeasure : IPageMeasure
         MeasuredColumn.Word(Lies, "how it lies: justified, left, right or centred, a line alone by the edge it keeps"),
         MeasuredColumn.Number(Scale, "", 0.05, "how large it is set, over the size most of the page is; on an image, how tall its letters are over most of them") with { Tolerance = 0.1 },
         MeasuredColumn.Number(Weight, "", 100, "how heavy its letters are (400 regular, 700 bold), as the document's font says; on an image, bold where its strokes are clearly thicker than the page's") with { Tolerance = 0 },
-        MeasuredColumn.Number(Ink, "", 0.02, "how dark it is (0 white, 1 black), as the document says") with { Tolerance = 0.05 },
-        MeasuredColumn.Word(Colour, "its colour's hue by name, none for black, grey and white, as the document says"),
+        MeasuredColumn.Number(Ink, "", 0.02, "how dark it is (0 white, 1 black), as the document says; on an image, where its letters are of a colour") with { Tolerance = 0.05 },
+        MeasuredColumn.Word(Colour, "its colour's hue by name, none for black, grey and white, as the document says; on an image, the colour its strokes have"),
         MeasuredColumn.Number(Saturation, "", 0.05, "how strong that colour is (0 grey, 1 pure)") with { Tolerance = 0.1 },
         MeasuredColumn.Word(Part, "where the part of the page it stands in lies among the others, by the cuts that part them, the widest first: a above, l left, r right, u under; nothing on a page of one part"),
     ];
@@ -67,7 +67,7 @@ internal sealed class ParagraphsMeasure : IPageMeasure
         }
 
         float near = Edge * found.LetterHeight;
-        bool[]? heavy = found.Runs.Count == 0 && page.HasPixels ? Heavy(page, found) : null;
+        var seen = found.Runs.Count == 0 && page.HasPixels ? Strokes(page, found) : null;
         for (int p = 0; p < found.Paragraphs.Count; p++)
         {
             var (first, count) = found.Paragraphs[p];
@@ -87,9 +87,13 @@ internal sealed class ParagraphsMeasure : IPageMeasure
                 var (named, saturation) = FontsMeasure.ColourOf(colour, Grey);
                 (weight, ink, hue, strong) = (FontsMeasure.WeightOf(run), Math.Round(1 - colour.Luma, 2), named, saturation);
             }
-            else if (heavy is not null)
+            else if (seen is not null)
             {
-                weight = heavy[p] ? Bold : Regular;
+                weight = seen[p].Bold ? Bold : Regular;
+                if (FontsMeasure.ColourOf(seen[p].Colour, Coloured) is { Hue: not "none" } shown)
+                {
+                    (ink, hue, strong) = (Math.Round(1 - seen[p].Colour.Luma, 2), shown.Hue, shown.Saturation);
+                }
             }
 
             string cut = found.Cuts[one.Column];
@@ -105,18 +109,25 @@ internal sealed class ParagraphsMeasure : IPageMeasure
     // Ink paler than this share of black is a mark printed behind the text, not a letter's stroke.
     private const float Pale = 0.35f;
 
-    // Which paragraphs of an image are bold: by how thick their strokes are, twice the ink over the length of its edges, over
-    // the thickness most of the page's text has.
-    private static bool[] Heavy(MeasuredPage page, PageLines found)
+    // Strokes of an image are of a colour where its strongest and weakest parts are this far apart: a compressed black is a
+    // little blue or brown.
+    private const float Coloured = 0.2f;
+
+    // What the strokes of each of an image's paragraphs are like. Bold is by how thick they are, twice the ink over the length
+    // of its edges, over the thickness most of the page's text has; the colour is that of their darkest parts, for a stroke's
+    // edge is half paper.
+    private static (bool Bold, DocumentColour Colour)[] Strokes(MeasuredPage page, PageLines found)
     {
         var ink = PageInk.Of(page);
         var grey = page.Grey.Span;
+        byte[][] planes = LookColour.Planes(page.Pixels);
         var thick = new double[found.Paragraphs.Count];
+        var colours = new DocumentColour[thick.Length];
         var usual = new List<(double Thick, double Width)>();
         for (int p = 0; p < thick.Length; p++)
         {
             var (first, count) = found.Paragraphs[p];
-            double area = 0, edges = 0, width = 0;
+            double area = 0, edges = 0, width = 0, red = 0, green = 0, blue = 0, core = 0;
             for (int k = first; k < first + count; k++)
             {
                 var line = found.Lines[k];
@@ -132,11 +143,18 @@ internal sealed class ParagraphsMeasure : IPageMeasure
                         area += here;
                         edges += Math.Abs(here - before) + (y > y0 ? Math.Abs(here - Dark(grey[(y - 1) * ink.Width + x])) : here);
                         before = here;
+                        if (here > 0 && planes.Length >= 3)
+                        {
+                            int at = y * ink.Width + x;
+                            double much = here * here * here * here;
+                            (red, green, blue, core) = (red + much * planes[0][at], green + much * planes[1][at], blue + much * planes[2][at], core + much);
+                        }
                     }
                 }
             }
 
             thick[p] = edges > 0 ? 2 * area / edges : 0;
+            colours[p] = core > 0 ? DocumentColour.Rgb((float)(red / core / 255), (float)(green / core / 255), (float)(blue / core / 255)) : DocumentColour.Black;
             usual.Add((thick[p], width));
         }
 
@@ -152,7 +170,7 @@ internal sealed class ParagraphsMeasure : IPageMeasure
             }
         }
 
-        return [.. thick.Select((t, p) => most > 0 && t / most >= Thicker * Math.Max(1, found.Lines[found.Paragraphs[p].First].Size / found.Size is var scale && scale is > 1.25f ? scale : 1))];
+        return [.. thick.Select((t, p) => (most > 0 && t / most >= Thicker * Math.Max(1, found.Lines[found.Paragraphs[p].First].Size / found.Size is var scale && scale is > 1.25f ? scale : 1), colours[p]))];
 
         float Dark(byte level)
         {
