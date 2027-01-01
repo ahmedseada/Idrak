@@ -813,28 +813,28 @@ internal sealed class ShapeLines(float width, float height, ShapeSettings settin
     private void Alone((Bar Bar, bool Level) line, IReadOnlyList<WordSpan> words, List<FoundShape> shapes)
     {
         var (bar, level) = line;
-        bool under = level && IsUnderWords(bar, words);
-        if (bar.Length < (under ? settings.Least : settings.LineLeast) * width)
+        bool under = level && IsUnderWords(bar, words), through = level && !under && IsUnderWords(bar, words, through: true);
+        if (bar.Length < (under || through ? settings.Least : settings.LineLeast) * width)
         {
             return;
         }
 
-        string kind = under ? ShapeKinds.Underline : level && bar.Length >= settings.Rule * width ? ShapeKinds.Rule : ShapeKinds.Line;
+        string kind = under ? ShapeKinds.Underline : through ? ShapeKinds.Strike : level && bar.Length >= settings.Rule * width ? ShapeKinds.Rule : ShapeKinds.Line;
         shapes.Add((level ? new FoundShape(kind, certainty, bar.From, bar.At - bar.Width / 2, bar.Length, bar.Width) : new FoundShape(kind, certainty, bar.At - bar.Width / 2, bar.From, bar.Width, bar.Length)) with
         {
             Stroke = bar.Width, Line = bar.Line, Ink = bar.Ink, Turn = level ? 0 : 90,
         });
     }
 
-    // Whether a level line runs right under words, no longer than they are.
-    private bool IsUnderWords(in Bar bar, IReadOnlyList<WordSpan> words)
+    // Whether a level line runs right under words, or through the middle of them, no longer than they are.
+    private bool IsUnderWords(in Bar bar, IReadOnlyList<WordSpan> words, bool through = false)
     {
         float covered = 0, first = float.MaxValue, last = float.MinValue, size = 0, start = float.MaxValue, end = float.MaxValue;
         foreach (var word in words)
         {
             // A line across the page stands clear of the words over it, unless it is right under them.
             float down = bar.At - word.Baseline, most = bar.Length >= settings.Rule * width ? 0.22f : 0.4f;
-            if (down < -0.08f * word.Size || down > most * word.Size || word.X1 <= bar.From || word.X0 >= bar.To)
+            if (down < (through ? -0.42f : -0.08f) * word.Size || down > (through ? -0.16f : most) * word.Size || word.X1 <= bar.From || word.X0 >= bar.To)
             {
                 continue;
             }

@@ -124,7 +124,7 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Abstraction.Data.IDocumentWriter` | interface | public | — | DocumentWriters.GuardedWriter, PdfWriter |  | Abstraction, Data, Text | Abstraction |
 | `Idrak.Abstraction.Data.IDownloader` | interface | public | — | Downloader |  | Abstraction, Data, Idrak, Text | Abstraction |
 | `Idrak.Abstraction.Data.IFontCompleter` | interface | public | — | FontCompleters.GuardedCompleter, MatchedFontCompleter |  | Abstraction, Data, Imaging, Text | Abstraction |
-| `Idrak.Abstraction.Data.IFontFace` | interface | public | — | CffFace, CompletedFontFace, DocumentFontFace, EmbeddedFace, LetterShapes.NoGlyphs, MadeFontFace, +5 |  | Abstraction, AspNetCore, Audio, Data, Imaging, Imaging.Plugins, Mcp, Text, Vision | Abstraction |
+| `Idrak.Abstraction.Data.IFontFace` | interface | public | — | CffFace, CompletedFontFace, DocumentFontFace, EmbeddedFace, LetterShapes.NoGlyphs, MadeFontFace, +6 |  | Abstraction, AspNetCore, Audio, Data, Imaging, Imaging.Plugins, Mcp, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IFontFormat` | interface | public | — | CffFontFormat, FontFormats.GuardedFormat, OpenTypeFormat, Type1FontFormat, WoffFormat |  | Abstraction, Data, Imaging, Imaging.Plugins, Text, Vision | Abstraction |
 | `Idrak.Abstraction.Data.IFontMaker` | interface | public | — | FontMakers.GuardedMaker, TracedFontMaker |  | Imaging | Abstraction |
 | `Idrak.Abstraction.Data.IFontMapper` | interface | public | — | FontMappers.GuardedMapper, OpenTypeFontMapper |  | Abstraction, Data, Imaging, Imaging.Plugins, Text, Vision | Abstraction |

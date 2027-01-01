@@ -47,6 +47,9 @@ public sealed record TextStyle(IFontFace Font, float Size)
     /// <summary>The distance between baselines as a multiple of the font's line height (1: as the font says).</summary>
     public float LineSpacing { get; init; } = 1f;
 
+    /// <summary>The lines drawn with the text: under each of its lines, through it, both or none.</summary>
+    public TextDecoration Decoration { get; init; }
+
     /// <summary>The text's language, a BCP 47 tag ("ar"), or null.</summary>
     public string? Language { get; init; }
 
@@ -606,5 +609,7 @@ public static class TextRenderer
                 fill.Fill(g.Font.Outline(g.Glyph), g.Scale, x + g.X, y + g.Y, ink, width, height);
             }
         }
+
+        TextDecorations.Draw(block, x, y, fill, ink, width, height);
     }
 }

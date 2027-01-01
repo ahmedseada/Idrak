@@ -77,6 +77,20 @@ public enum PageAlignment
     End,
 }
 
+/// <summary>Lines drawn with a text.</summary>
+[Flags]
+public enum TextDecoration
+{
+    /// <summary>None.</summary>
+    None = 0,
+
+    /// <summary>A line under each of its lines.</summary>
+    Underline = 1,
+
+    /// <summary>A line through the middle of each of its lines.</summary>
+    LineThrough = 2,
+}
+
 /// <summary>How one paragraph of a page's body is set, where that is not as the page's style says (<see cref="PageContent.BodyStyles"/>).</summary>
 public sealed record PageParagraph
 {
@@ -96,6 +110,9 @@ public sealed record PageParagraph
 
     /// <summary>Its colour, red, green and blue in [0, 1]; null: the page's ink.</summary>
     public (float Red, float Green, float Blue)? Colour { get; init; }
+
+    /// <summary>The lines drawn with it: under it, through it, both or none.</summary>
+    public TextDecoration Decoration { get; init; }
 
     /// <summary>How it lies; null: as the page's body.</summary>
     public PageAlignment? Alignment { get; init; }

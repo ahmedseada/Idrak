@@ -143,8 +143,10 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
                     continue;                                                  // white on a dark fill: nothing on the page's own ground
                 }
 
+                // (A style the font at hand has no file of is made from its letters.)
                 var choice = Choice(kind);
-                kinds.Add(new ComposedKind(kind, choice?.Face ?? main, choice?.Named == true, new PageParagraph { Font = choice?.Face ?? main, Size = (float)Math.Clamp((kind.Size ?? was) * size / was, 4, 400), Colour = Given.Contains("ink") ? null : kind.Colour }));
+                var styled = FontVariants.Make(choice?.Face ?? main, (kind.Weight >= Bold ? FontVariant.Bold : 0) | (kind.Slanted == true ? FontVariant.Italic : 0));
+                kinds.Add(new ComposedKind(kind, styled, choice?.Named == true, new PageParagraph { Font = styled, Size = (float)Math.Clamp((kind.Size ?? was) * size / was, 4, 400), Colour = Given.Contains("ink") ? null : kind.Colour }));
             }
 
             int body = kinds.FindIndex(k => Math.Abs((k.Style.Size ?? size) / size - 1) <= 0.1);
@@ -164,18 +166,9 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
             if (like.Paragraphs.Any(p => p.Weight >= Bold) && !kinds.Exists(k => k.Measured?.Weight >= Bold))
             {
                 var wanted = new PageLikenessFont(kinds[0].Measured?.Family ?? kinds[0].Face.Family, 700, null, 0);
-                var heavy = Choice(wanted) is { Named: true } family && FontLikeness.WeightOf(family.Face) >= Bold ? family.Face : null;
-                if (heavy is null)
-                {
-                    // (A font without a bold face: a title is as often set in another one.)
-                    var others = faces.Where(f => FontLikeness.WeightOf(f) >= Bold).ToList();
-                    heavy = others.Count > 0 ? others[random.Next(others.Count)] : null;
-                }
-
-                if (heavy is not null)
-                {
-                    kinds.Add(new ComposedKind(wanted, heavy, false, kinds[0].Style with { Font = heavy }));
-                }
+                // (Where the font has no bold of its own among those given, it is made from its letters.)
+                var heavy = Choice(wanted) is { Named: true } family && FontLikeness.WeightOf(family.Face) >= Bold ? family.Face : FontVariants.Make(kinds[0].Face, FontVariant.Bold);
+                kinds.Add(new ComposedKind(wanted, heavy, false, kinds[0].Style with { Font = heavy }));
             }
 
             // On a ground nothing of its text is readable on, the text takes the other end of the scale.

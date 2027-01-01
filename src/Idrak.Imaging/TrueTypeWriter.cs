@@ -767,7 +767,14 @@ internal sealed class TrueTypeFont
             records.Add((3, 1, 0x409, (int)FontNameKind.Style, Encoding.BigEndianUnicode.GetBytes(_face.Style)));
         }
 
-        foreach (var (kind, text) in (_options.Names ?? new Dictionary<FontNameKind, string>()).OrderBy(n => n.Key))
+        // (A style made from a font is called by its own names.)
+        var given = new Dictionary<FontNameKind, string>((_face as VariantFontFace)?.Names ?? new Dictionary<FontNameKind, string>());
+        foreach (var (kind, text) in _options.Names ?? new Dictionary<FontNameKind, string>())
+        {
+            given[kind] = text;
+        }
+
+        foreach (var (kind, text) in given.OrderBy(n => n.Key))
         {
             int id = (int)kind;
             records.RemoveAll(r => r.Id == id);

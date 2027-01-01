@@ -66,6 +66,21 @@ public sealed record Idrak.Imaging.FontProofOptions : System.IEquatable<Idrak.Im
   public int Most { get; init; }
   public int Threads { get; init; }
 
+[Flags] public enum Idrak.Imaging.FontVariant : int
+  Bold = 1
+  Italic = 2
+  Regular = 0
+
+public sealed record Idrak.Imaging.FontVariantSettings : System.IEquatable<Idrak.Imaging.FontVariantSettings>
+  public FontVariantSettings()
+  public double Bolder { get; init; }
+  public double Slant { get; init; }
+
+public static class Idrak.Imaging.FontVariants
+  public static Idrak.Abstraction.Data.IFontFace Make(Idrak.Abstraction.Data.IFontFace face, Idrak.Imaging.FontVariant variant, Idrak.Imaging.FontVariantSettings? settings = null)
+  public static Idrak.Imaging.FontVariant Of(Idrak.Abstraction.Data.IFontFace face)
+  public static double StrokeOf(Idrak.Abstraction.Data.IFontFace face)
+
 public sealed class Idrak.Imaging.GaussianNoise : Idrak.Abstraction.Data.ISampleTransform
   public GaussianNoise(float standardDeviation, bool clamp = false)
   public bool Clamp { get; }
@@ -470,6 +485,7 @@ public static class Idrak.Imaging.TextRenderer
 
 public sealed record Idrak.Imaging.TextStyle : System.IEquatable<Idrak.Imaging.TextStyle>
   public Idrak.Abstraction.Data.IFontFace Font { get; init; }
+  public Idrak.Abstraction.Data.TextDecoration Decoration { get; init; }
   public System.Collections.Generic.IReadOnlyCollection<string>? Features { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.IFontFace> Fallbacks { get; init; }
   public TextStyle(Idrak.Abstraction.Data.IFontFace Font, float Size)

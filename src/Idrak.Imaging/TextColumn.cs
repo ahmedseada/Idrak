@@ -136,12 +136,12 @@ public sealed class TextColumn
     {
         if (own.Font is null && own.Size is null && own.Spacing is null)
         {
-            return body;
+            return own.Decoration == TextDecoration.None ? body : body with { Decoration = own.Decoration };
         }
 
         var font = own.Font ?? body.Font;
         float size = own.Size ?? body.Size;
-        var style = body with { Font = font, Size = size, LineSpacing = 1, Features = ReferenceEquals(font, body.Font) ? body.Features : null };
+        var style = body with { Font = font, Size = size, LineSpacing = 1, Decoration = own.Decoration, Features = ReferenceEquals(font, body.Font) ? body.Features : null };
         return style with { LineSpacing = distance * (own.Spacing ?? size / body.Size) / Math.Max(1e-3f, LineDistance(style)) };
     }
 }

@@ -300,6 +300,15 @@ public static class DocumentShapes
             paragraphs.Add(i + 1);
         }
 
+        if (mode != DocumentTextMode.Hidden)
+        {
+            foreach (var (left, top, wide, tall) in TextDecorations.Of(block))
+            {
+                page.Path(new DocumentPath([OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close],
+                    Scaled([x + left, y + top, x + left + wide, y + top, x + left + wide, y + top + tall, x + left, y + top + tall], style)) { Fill = DocumentFill.NonZero, FillColour = style.Tone(1f) });
+            }
+        }
+
         int at = 0;                                                            // the line's first glyph among the poses
         foreach (var line in block.Lines)
         {

@@ -52,6 +52,10 @@ internal abstract partial class DesktopTests : Tests
             Check(sets.Code == 0 && CharacterSets.Names.All(n => sets.Out.Contains(n, StringComparison.Ordinal)), $"--list: {sets.Out}");
             Check(SynthCli(["data", "font-sheet", "--list"]).Out == sets.Out, "the sheet's command names the same sets");
 
+            // The completed font in other styles, each beside it under its style's name.
+            var styles = SynthCli(["data", "font-complete", font, "--chars", "latin-digits", "-o", Path.Combine(folder, "styles", "one.ttf"), "--styles", "bold,italic,bold-italic"]);
+            Check(styles.Code == 0 && new[] { ("bold", "Bold"), ("italic", "Italic"), ("bold-italic", "Bold Italic") }.All(s => FontFormats.Read(Path.Combine(folder, "styles", $"one-{s.Item1}.ttf")).Single().Style == s.Item2), $"--styles: {styles.Out} {styles.Err}");
+
             // A character no way makes: said, and the exit is 1.
             var left = SynthCli(["data", "font-complete", font, "--chars", "U+4E00"]);
             Check(left.Code == 1 && left.Out.Contains("U+4E00", StringComparison.Ordinal) && left.Out.Contains("no way to make it", StringComparison.Ordinal), $"left out: exit {left.Code}: {left.Out}");
@@ -60,6 +64,7 @@ internal abstract partial class DesktopTests : Tests
                 ([], "Give the fonts"), ([Path.Combine(folder, "gone.ttf")], "gone.ttf"), ([font, "--chars", "no-such-set"], "no-such-set"), ([font, "--set", "weight=3"], "weight"),
                 ([font, "--completer", "nobody"], "nobody"), ([font, "--from", Path.Combine(folder, "gone.ttf")], "gone.ttf"), ([font, "-o", font], "elsewhere"), ([font, "--chars-file", Path.Combine(folder, "gone.txt")], "gone.txt"),
                 ([font, "-o", Path.Combine(folder, "x.zip")], ".zip"), ([Path.Combine(folder, "in"), "-o", output], "folder"), ([font, "--proof-text-sizes", "big"], "big"),
+                ([font, "--styles", "bold"], "--out"), ([font, "-o", output, "--styles", "wide"], "wide"), ([font, "-o", output, "--styles", "bold", "--bolder", "9"], "1 to 3"),
             })
             {
                 var bad = SynthCli(["data", "font-complete", .. args]);

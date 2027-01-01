@@ -270,7 +270,13 @@ internal sealed class SyntheticComposer
         double Across(double at) => Math.Clamp((at - Edge) / (_width - 2 * Edge), 0, 1);
         double Down(double at) => Math.Clamp((at - Edge) / (page - 2 * Edge), 0, 1);
         int underlined = 0;
-        foreach (var (x, y, w, tone) in Underlines())
+        foreach (var (x, y, w, tone) in Underlines("strike", -0.27))
+        {
+            Add(string.Create(CultureInfo.InvariantCulture, $"line,{_like.Place(Across(x), Down(y), Across(x + w) - Across(x), 0)},width=1{(tone < 0.97 ? $",tone={tone:0.##}" : "")},lines=0,as=strike-{++underlined}"));
+        }
+
+        underlined = 0;
+        foreach (var (x, y, w, tone) in Underlines("underline", 0.16))
         {
             Add(string.Create(CultureInfo.InvariantCulture, $"line,{_like.Place(Across(x), Down(y), Across(x + w) - Across(x), 0)},width=1{(tone < 0.97 ? $",tone={tone:0.##}" : "")},lines=0,as=underline-{++underlined}"));
         }
@@ -839,8 +845,9 @@ internal sealed class SyntheticComposer
         }
     }
 
-    // As many underlines as the measured page has, each under one of the lines that stand alone, the nearest to where it was.
-    private IEnumerable<(double X, double Y, double Width, double Tone)> Underlines()
+    // As many underlines (or lines through words) as the measured page has, each under one of the lines that stand alone, the
+    // nearest to where it was: so far under its baseline, in sizes.
+    private IEnumerable<(double X, double Y, double Width, double Tone)> Underlines(string kind, double under)
     {
         if (ShapeRows is not { } rows)
         {
@@ -849,7 +856,7 @@ internal sealed class SyntheticComposer
 
         var free = _alones.ToList();
         double before = double.NegativeInfinity;
-        foreach (int row in Enumerable.Range(0, rows.Count).Where(k => rows.Value(k, "kind") == "underline").OrderBy(k => rows.Value(k, "y").Or(0)))
+        foreach (int row in Enumerable.Range(0, rows.Count).Where(k => rows.Value(k, "kind") == kind).OrderBy(k => rows.Value(k, "y").Or(0)))
         {
             // Pieces of one line's underline are one.
             double y = rows.Value(row, "y").Or(0) * _height;
@@ -861,7 +868,7 @@ internal sealed class SyntheticComposer
             before = y;
             var line = free.MinBy(l => Math.Abs(l.Base - y));
             free.Remove(line);
-            yield return (line.X, line.Base + 0.16 * line.Size, line.Width, rows.Value(row, "ink").Or(1));
+            yield return (line.X, line.Base + under * line.Size, line.Width, rows.Value(row, "ink").Or(1));
         }
     }
 

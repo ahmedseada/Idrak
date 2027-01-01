@@ -45,6 +45,11 @@ internal sealed class DataFontCompleteCommand : Command
           -o, --out OUT           where the completed font goes: a file ({{Extensions()}}) for one font, or a
                                   folder, each font under its own name; without it nothing is written, only reported
               --writer NAME       the font writer for a folder ({{string.Join(", ", FontWriters.Names)}}; truetype)
+              --styles LIST       the completed font in these styles too, made from its own letters where it is not of
+                                  that style itself: bold, italic, bold-italic, between commas; each written beside it
+                                  (OUT-bold.ttf)
+              --bolder N          how thick a made bold's strokes are over the font's own (1.45)
+              --lean N            how far a made italic leans, across per unit up (0.21, about 12 degrees)
               --family NAME       the family name the completed font is given (a font's licence may ask for another
                                   name once it is changed); its own unless set
               --completer NAME    the font completer ({{string.Join(", ", FontCompleters.Names)}}; {{FontCompleters.Matched}})
@@ -75,13 +80,14 @@ internal sealed class DataFontCompleteCommand : Command
           idrak data font-complete MyHand.ttf --chars latin-digits,arabic-marks -o MyHand-complete.ttf
           idrak data font-complete fonts --chars latin,arabic -o complete --report test-output\fonts.json
           idrak data font-complete Title.ttf --text letters.txt --from DejaVuSans.ttf -o Title.woff --proof title.png
+          idrak data font-complete MyHand.ttf -o MyHand-full.ttf --styles bold,italic,bold-italic
           idrak data font-complete Old.ttf --detail
           idrak data font-complete --list
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--chars", "--chars-file", "--text", "--from", "--out", "--writer", "--family", "--completer", "--set", "--report", "--proof", "--proof-size", "--proof-columns", "--proof-text",
-         "--proof-text-sizes", .. FontMapSettings.Options];
+         "--proof-text-sizes", "--styles", "--bolder", "--lean", .. FontMapSettings.Options];
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--list", "--detail"];
 
@@ -154,6 +160,7 @@ internal sealed class DataFontCompleteCommand : Command
         }
 
         var output = Output(context, fonts.Count);
+        var (styles, style) = Styles(context, output is not null);
         string? proofs = context.Option("--proof");
         if (proofs is not null && fonts.Count > 1 && Path.HasExtension(proofs))
         {
@@ -189,8 +196,20 @@ internal sealed class DataFontCompleteCommand : Command
                 ImageEncoders.Save(picture, FontProof.Draw(made, proof));
             }
 
+            List<string> styled = [];
+            foreach (var (called, variant) in styles)
+            {
+                string beside = written!;
+                styled.Add(Written(context, FontVariants.Make(made.Face, variant, style), Path.Combine(Path.GetDirectoryName(beside)!, $"{Path.GetFileNameWithoutExtension(beside)}-{called}{Path.GetExtension(beside)}"), files));
+            }
+
             problems += made.Count(FontCompletionWay.LeftOut) + made.Ligatures.Count(l => l.Way == FontCompletionWay.LeftOut) > 0 ? 1 : 0;
             Say(context, name, face, made, sets, written, picture, seconds);
+            foreach (string one in styled)
+            {
+                context.Write(Messages.T("  written: {0} ({1} bytes)", one, new FileInfo(one).Length.ToString("N0", CultureInfo.InvariantCulture)));
+            }
+
             reports.Add(item: Report(relative, index, face, made, sets, written, picture, seconds));
         }
 
@@ -233,6 +252,39 @@ internal sealed class DataFontCompleteCommand : Command
         }
 
         return context.Option("--text") is { } empty ? throw new UsageException(Messages.T("{0} holds no character.", empty)) : [.. CharacterSets.Get("all").CodePoints];
+    }
+
+    // The styles of --styles, by the names their files end with, and how they are made.
+    private static (List<(string Name, FontVariant Variant)> Styles, FontVariantSettings Settings) Styles(CommandContext context, bool written)
+    {
+        var settings = new FontVariantSettings();
+        try
+        {
+            settings = settings with { Bolder = Factor("--bolder", settings.Bolder), Slant = Factor("--lean", settings.Slant) };
+        }
+        catch (ArgumentOutOfRangeException e)
+        {
+            throw new UsageException(e.Message);
+        }
+
+        if (context.Option("--styles") is not { } list)
+        {
+            return ([], settings);
+        }
+
+        if (!written)
+        {
+            throw new UsageException(Messages.T("--styles writes fonts: say where with --out."));
+        }
+
+        return ([.. list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(s => s.ToLowerInvariant()).Distinct().Select(s => (s, s switch
+        {
+            "bold" => FontVariant.Bold, "italic" => FontVariant.Italic, "bold-italic" => FontVariant.Bold | FontVariant.Italic,
+            _ => throw new UsageException(Messages.T("--styles takes bold, italic and bold-italic, not '{0}'.", s)),
+        }))], settings);
+
+        double Factor(string option, double usual) => context.Option(option) is not { } said ? usual
+            : double.TryParse(said, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : throw new UsageException(Messages.T("{0} takes a number, not '{1}'.", option, said));
     }
 
     // Where completed fonts go: one file, or a folder and the extension each gets; null for a report alone.

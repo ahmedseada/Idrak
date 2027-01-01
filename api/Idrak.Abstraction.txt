@@ -3589,6 +3589,7 @@ public sealed record Idrak.Abstraction.Data.PageParagraph : System.IEquatable<Id
   public (float, float, float)? Colour { get; init; }
   public Idrak.Abstraction.Data.IFontFace? Font { get; init; }
   public Idrak.Abstraction.Data.PageAlignment? Alignment { get; init; }
+  public Idrak.Abstraction.Data.TextDecoration Decoration { get; init; }
   public PageParagraph()
   public float Before { get; init; }
   public float? Size { get; init; }
@@ -4161,6 +4162,11 @@ public static class Idrak.Abstraction.Data.TextBindings
 public enum Idrak.Abstraction.Data.TextClusters : int
   Characters = 1
   Graphemes = 0
+
+[Flags] public enum Idrak.Abstraction.Data.TextDecoration : int
+  LineThrough = 2
+  None = 0
+  Underline = 1
 
 public sealed record Idrak.Abstraction.Data.TextFonts : System.IEquatable<Idrak.Abstraction.Data.TextFonts>
   public Idrak.Abstraction.Data.IFontFace? Completed { get; init; }

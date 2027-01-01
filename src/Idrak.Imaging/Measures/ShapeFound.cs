@@ -9,7 +9,7 @@ namespace Idrak.Imaging.Measures;
 /// <summary>The kinds of shapes the measures "shapes" and "shape-counts" tell apart, by name.</summary>
 internal static class ShapeKinds
 {
-    public const string Line = "line", Rule = "rule", Underline = "underline", Box = "box", Grid = "grid", Circle = "circle", Ellipse = "ellipse", Polygon = "polygon", Curve = "curve",
+    public const string Line = "line", Rule = "rule", Underline = "underline", Strike = "strike", Box = "box", Grid = "grid", Circle = "circle", Ellipse = "ellipse", Polygon = "polygon", Curve = "curve",
         Fill = "fill", Bars = "bars", Picture = "picture", Watermark = "watermark", Emblem = "emblem", Stamp = "stamp", Signature = "signature", Header = "header", Footer = "footer",
         PageNumber = "page-number";
 
@@ -19,6 +19,7 @@ internal static class ShapeKinds
         (Line, "lines", "straight lines, any way they run"),
         (Rule, "rules", "level lines across a good part of the page that touch no other"),
         (Underline, "underlines", "lines right under words, as long as the words"),
+        (Strike, "strikes", "level lines through the middle of words, as long as the words"),
         (Box, "boxes", "rectangles, with square or round corners, all sides drawn or some"),
         (Grid, "grids", "rows and columns: tables, ruled lines"),
         (Circle, "circles", "rings and discs"),

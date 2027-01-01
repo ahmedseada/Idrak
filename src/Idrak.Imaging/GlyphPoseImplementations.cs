@@ -231,6 +231,7 @@ internal sealed class GlyphPainter
             }
         }
 
+        TextDecorations.Draw(block, x, y, fill, layer, width, height);
         _line += block.Lines.Count;
     }
 
