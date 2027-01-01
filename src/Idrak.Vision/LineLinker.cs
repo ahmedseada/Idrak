@@ -46,6 +46,14 @@ internal sealed class LineLinker
     // Parts at least this share of the letters' height are letters, lower ones marks.
     private const double LetterShare = 0.45;
 
+    // A tilt is as good as the sharpest when its rows are at least PeakShare as sharp, counted from the least sharp one, and
+    // between the two they blur to less than Valley of its own.
+    private const double PeakShare = 0.5, Valley = 0.92;
+
+    // A tilt that lifts a row by less than this share of a letter's height from one side of the page to the other is no more
+    // than the letters' feet tell apart; rows are followed without undoing it, and undoing one that is not there blurs them.
+    private const double LeastRise = 0.5;
+
     // A mark belongs to a line when it is no further over or under it than this share of the line's height.
     private const double MarkReach = 0.42;
 
@@ -135,28 +143,35 @@ internal sealed class LineLinker
     }
 
     /// <summary>
-    /// The slope of the page's rows (rows down a column to the right), from the feet of its parts: the one of the slopes up to
-    /// <paramref name="most"/>, in steps of <paramref name="step"/> and finer around the best, that gathers them into the
-    /// fewest rows; 0 unless it is <paramref name="gain"/> times sharper than none.
+    /// The slope of the page's rows (rows down a column to the right), from the feet of its parts (the dots of a dotted line
+    /// with them): of the slopes up to <paramref name="most"/>, in steps of <paramref name="step"/> and finer around the one
+    /// taken, one that gathers them into few rows; 0 unless it is <paramref name="gain"/> times sharper than none and lifts a row by
+    /// half a letter from side to side. What stands
+    /// far apart on a row (a name at one side of the page, its number at the other) meets the next row's too when the page is
+    /// turned a little, often a trifle more sharply. Then both slopes are peaks, where a page that is really turned has none
+    /// at the smaller one; so the smallest slope wins that is a peak of its own, not far below the highest.
     /// </summary>
     public static double Slope(ReadOnlySpan<InkPart> parts, int width, int pageHeight, double most, double step, double gain)
     {
         float letter = TypicalHeight(parts, pageHeight);
         var feet = new List<(float X, float Y, float Weight)>(parts.Length);
+        int letters = 0;
         foreach (ref readonly var p in parts)
         {
-            if (p.Height > LetterShare * letter && p.Height < 2.5 * letter)
+            bool tall = p.Height > LetterShare * letter;
+            if (tall ? p.Height < 2.5 * letter : p.Height > 1 && p.Width < 3 * letter)
             {
                 feet.Add((p.MiddleX - width / 2f, p.Bottom, MathF.Sqrt(p.Width)));
+                letters += tall ? 1 : 0;
             }
         }
 
-        if (feet.Count < 30 || most <= 0)
+        if (letters < 30 || most <= 0)
         {
             return 0;
         }
 
-        int reach = (int)Math.Ceiling(most * width) + 2;
+        int reach = (int)Math.Ceiling((most + step) * width) + 2;
         var rows = new float[(pageHeight + 2 * reach) / 2 + 2];
         double Sharpness(double slope)
         {
@@ -176,29 +191,49 @@ internal sealed class LineLinker
             return sum;
         }
 
-        double flat = Sharpness(0), best = flat, at = 0;
         int steps = (int)Math.Round(most / step);
-        for (int k = -steps; k <= steps; k++)
+        double[] sharp = new double[2 * steps + 1];
+        for (int k = 0; k < sharp.Length; k++)
         {
-            Try(k * step);
+            sharp[k] = Sharpness((k - steps) * step);
         }
 
-        double rough = at;
-        for (int k = -6; k <= 6; k++)
+        double flat = sharp[steps], least = sharp.Min(), highest = sharp.Max(), enough = least + PeakShare * (highest - least);
+        int top = Array.IndexOf(sharp, highest), peak = top;
+        for (int k = 0; k < sharp.Length; k++)
         {
-            Try(rough + k * step / 6);
-        }
-
-        return best > gain * flat ? at : 0;
-
-        void Try(double slope)
-        {
-            double s = Sharpness(slope);
-            if (s > best)
+            int at = steps + (k % 2 == 0 ? k / 2 : -(k + 1) / 2);                           // none first, then ever further either way
+            if (at == top)
             {
-                (best, at) = (s, slope);
+                break;
+            }
+
+            // A peak of its own: the rows blur on the way to the highest. A tooth on the slope up to it does not.
+            if (sharp[at] >= enough && (at == 0 || sharp[at] >= sharp[at - 1]) && (at == sharp.Length - 1 || sharp[at] >= sharp[at + 1])
+                && sharp[Math.Min(at, top)..(Math.Max(at, top) + 1)].Min() <= least + Valley * (sharp[at] - least))
+            {
+                peak = at;
+                break;
             }
         }
+
+        // The top of that peak, past the small teeth on its side.
+        for (int k = Math.Max(0, peak - 2), last = Math.Min(sharp.Length - 1, peak + 2); k <= last; k++)
+        {
+            peak = sharp[k] > sharp[peak] ? k : peak;
+        }
+
+        double rough = (peak - steps) * step, slope = rough, best = sharp[peak];
+        for (int k = -6; k <= 6; k++)
+        {
+            double s = Sharpness(rough + k * step / 6);
+            if (s > best)
+            {
+                (best, slope) = (s, rough + k * step / 6);
+            }
+        }
+
+        return best > gain * flat && Math.Abs(slope) * width >= LeastRise * letter ? slope : 0;
     }
 
     /// <summary>The lines, in no order.</summary>

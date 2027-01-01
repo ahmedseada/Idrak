@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: image blocks: the library's image-blocks rule beside causal sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 use it and register no rule of their own; an app's rule over it falls back under FallBack", GenericImageBlocks),
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
-        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page, words up the side; rows a pale picture touches stay apart; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
+        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture touches stay apart; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -369,6 +369,39 @@ internal abstract partial class DesktopTests : Tests
         var tilted = TextLineSegmenters.Segment(page.Image, null, TextLineSegmenters.Linked);
         Check(tilted.Lines.Count == 8 && Math.Abs(tilted.Skew - 1.146) < 0.2 && tilted.Lines.All(l => l.Height < 32), $"tilt {tilted.Skew:0.000}: {Boxes(tilted.Lines)}");
         Check(TextLineSegmenters.Segment(page.Image, new LineSegmentationOptions { MaxSkew = 0 }, TextLineSegmenters.Linked) is { Skew: 0, Lines.Count: 8 }, "the rows of a tilted page are followed without undoing it too");
+
+        // A list: short names at one side whose last letter hangs under the line, their numbers at the other, a little lower.
+        // Turned by three degrees each number would stand on the next name's row; the list stands straight, and is found so.
+        // With a dotted line from name to number and really turned, its tilt is found.
+        static DrawnPage List(double slope, bool dotted)
+        {
+            var list = new DrawnPage(900, 708);
+            for (int row = 0; row < 16; row++)
+            {
+                int y = 40 + row * 38;
+                int At(int x) => y + (int)Math.Round(slope * (x - 450));
+                for (int k = 0; k < 9; k++)
+                {
+                    int x = 859 - k * 9, low = k % 3 == 0 ? 4 : 0;
+                    list.Fill(x, At(x) + low, 3, 12 - low, DrawnPage.Ink);
+                }
+
+                list.Fill(776, At(776) + 4, 6, 12, DrawnPage.Ink);
+                list.Fill(38, At(38) + 5, 5, 10, DrawnPage.Ink);
+                list.Fill(47, At(47) + 5, 5, 10, DrawnPage.Ink);
+                for (int x = 80; dotted && x < 750; x += 8)
+                {
+                    list.Fill(x, At(x) + 10, 2, 2, DrawnPage.Ink);
+                }
+            }
+
+            return list;
+        }
+
+        tilted = TextLineSegmenters.Segment(List(0, dotted: false).Image, null, TextLineSegmenters.Linked);
+        Check(Math.Abs(tilted.Skew) < 0.2 && tilted.Lines.Count == 32, $"a list that stands straight, tilt {tilted.Skew:0.000}: {tilted.Lines.Count} lines");
+        tilted = TextLineSegmenters.Segment(List(0.02, dotted: true).Image, null, TextLineSegmenters.Linked);
+        Check(Math.Abs(tilted.Skew - 1.146) < 0.2, $"a dotted list turned by 1.146 degrees: {tilted.Skew:0.000}");
 
         // Words up the side.
         page = new DrawnPage(900, 700);
