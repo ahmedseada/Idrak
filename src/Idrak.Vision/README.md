@@ -107,6 +107,14 @@ they are `EnlargedLetters` high (17): points of a pixel or two are then told fro
 picture, `PageLines.Enlarged` times as large; their boxes stay in the page's own pixels. A pen's stroke through two rows
 leaves them two lines.
 
+Words that are pale, small or beside a drawing are found better when the caller says where: `linked` looks at each of
+`Regions` a second time by itself, for paler ink, and joins what it finds to the page's lines. Name only places known to hold
+such words; over a whole head or foot it also reads what is no text.
+
+```csharp
+var options = new LineSegmentationOptions { Regions = [new LineRegion(80, 60, 300, 180) { ShortestKept = 1.6 }] };   // mostly a drawing: short pieces are left out
+```
+
 Every other length in `LineSegmentationOptions` is relative to the letters or the page, so one setting holds for any resolution.
 Words along a curve (the ring of a stamp) make no line.
 

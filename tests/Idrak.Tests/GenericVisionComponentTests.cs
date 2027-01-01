@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: image blocks: the library's image-blocks rule beside causal sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 use it and register no rule of their own; an app's rule over it falls back under FallBack", GenericImageBlocks),
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
-        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a page of small letters is enlarged, its boxes its own; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
+        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a page of small letters is enlarged, its boxes its own; pale words in a place the caller names; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -501,6 +501,31 @@ internal abstract partial class DesktopTests : Tests
 
         lines = Find(page);
         Check(lines.Count == 1 && lines[0].Height < 42, $"a column of points over a row: {Boxes(lines)}");
+
+        // A place the caller names: two pale rows beside a drawing are found there, the drawing's pieces are left out when asked,
+        // and the page's other lines, one of them running through the place, stay as they were.
+        page = new DrawnPage(900, 420);
+        for (int row = 0; row < 3; row++)
+        {
+            page.Words(40, 860, 40 + row * 50, 24);
+        }
+
+        page.Words(520, 800, 240, 24, 0.72f);
+        page.Words(520, 800, 290, 24, 0.72f);
+        page.Fill(420, 236, 26, 26, DrawnPage.Ink);
+        page.Fill(440, 276, 26, 26, DrawnPage.Ink);
+        page.Words(40, 860, 350, 24);
+        var place = new LineRegion(400, 225, 420, 150);
+        lines = Find(page);
+        var named = Find(page, new LineSegmentationOptions { Regions = [place] });
+        var bare = Find(page, new LineSegmentationOptions { Regions = [place with { ShortestKept = 1.6 }] });
+        static bool IsPale(PageLine l) => l.X is > 500 and < 520 && l.Width is > 250 and < 300 && l.Y is > 220 and < 300 && l.Height < 40;
+        static bool IsLong(PageLine l) => l.Width > 780;
+        Check(!lines.Any(IsPale) && lines.Count(IsLong) == 4 && named.Count(IsPale) == 2 && named.Count == lines.Count + 2 && named.Select(l => l.Index).SequenceEqual(Enumerable.Range(1, named.Count)),
+            $"two pale rows in a named place: {Boxes(lines)}; named: {Boxes(named)}");
+        Check(bare.Count == 6 && bare.Count(IsPale) == 2 && lines.Where(IsLong).Select(l => (l.X, l.Y, l.Width, l.Height)).SequenceEqual(bare.Where(IsLong).Select(l => (l.X, l.Y, l.Width, l.Height))),
+            $"without the drawing's pieces, the other lines as they were: {Boxes(bare)}");
+        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { Regions = [place with { Width = 0 }] }), "a place of no width", ["Regions"]);
 
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { SmallLetters = -1 }), "letters under no height", ["SmallLetters"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { EnlargedLetters = 0 }), "letters of no height", ["EnlargedLetters"]);

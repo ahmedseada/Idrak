@@ -53,6 +53,12 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
         ArgumentNullException.ThrowIfNull(options);
         Validate(options);
         var grey = Foreground.Grey(page);                                                 // grey once: the lines are cut from it
+        var found = FindAll(page, grey, options);
+        return options.Regions.Count == 0 ? found : LineRegions.Look(page.Width, page.Height, grey, found, options, (place, own) => FindAll(place, place.Pixels, own));
+    }
+
+    private static PageLines FindAll(ImageData page, float[] grey, LineSegmentationOptions options)
+    {
         var lines = Find(grey, page.Width, page.Height, options, options.SmallLetters, 1, out double letter);
         if (lines is not null)
         {
@@ -124,7 +130,7 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
                 found = [.. found.Where(f => !IsBetween(f, found))];
             }
 
-            return new PageLines(Cut(grey, width, height, InOrder(found, options.RightToLeft), options), skew) { LetterHeight = letter };
+            return new PageLines(Cut(grey, width, height, InOrder(found, f => (f.Line.Left, f.Line.Top, f.Line.End, f.Line.Bottom), options.RightToLeft), options), skew) { LetterHeight = letter };
         }
         finally
         {
@@ -200,28 +206,31 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
         }
     }
 
-    // Rows from the top, the lines of one row in the direction the page is read.
-    private static List<(LinePiece Line, bool Light)> InOrder(List<(LinePiece Line, bool Light)> lines, bool rightToLeft)
+    /// <summary>Lines in reading order: rows from the top, the lines of one row in the direction the page is read.</summary>
+    internal static List<T> InOrder<T>(IEnumerable<T> lines, Func<T, (int Left, int Top, int End, int Bottom)> box, bool rightToLeft)
     {
-        lines.Sort((a, b) => a.Line.Middle != b.Line.Middle ? a.Line.Middle.CompareTo(b.Line.Middle) : a.Line.Left.CompareTo(b.Line.Left));
-        var ordered = new List<(LinePiece Line, bool Light)>(lines.Count);
-        for (int i = 0; i < lines.Count;)
+        var all = lines.Select(l => (Line: l, Box: box(l))).ToList();
+        all.Sort((a, b) => Middle(a.Box) != Middle(b.Box) ? Middle(a.Box).CompareTo(Middle(b.Box)) : a.Box.Left.CompareTo(b.Box.Left));
+        var ordered = new List<T>(all.Count);
+        for (int i = 0; i < all.Count;)
         {
-            var first = lines[i].Line;
+            var first = all[i].Box;
             int end = i + 1;
-            while (end < lines.Count && lines[end].Line.Middle - first.Middle < 0.6 * Math.Min(first.Height, lines[end].Line.Height) && lines[end].Line.Middle < first.Bottom)
+            while (end < all.Count && Middle(all[end].Box) - Middle(first) < 0.6 * Math.Min(first.Bottom - first.Top, all[end].Box.Bottom - all[end].Box.Top) && Middle(all[end].Box) < first.Bottom)
             {
                 end++;
             }
 
-            var row = lines.GetRange(i, end - i);
-            row.Sort((a, b) => rightToLeft ? b.Line.End != a.Line.End ? b.Line.End.CompareTo(a.Line.End) : a.Line.Top.CompareTo(b.Line.Top)
-                : a.Line.Left != b.Line.Left ? a.Line.Left.CompareTo(b.Line.Left) : a.Line.Top.CompareTo(b.Line.Top));
-            ordered.AddRange(row);
+            var row = all.GetRange(i, end - i);
+            row.Sort((a, b) => rightToLeft ? b.Box.End != a.Box.End ? b.Box.End.CompareTo(a.Box.End) : a.Box.Top.CompareTo(b.Box.Top)
+                : a.Box.Left != b.Box.Left ? a.Box.Left.CompareTo(b.Box.Left) : a.Box.Top.CompareTo(b.Box.Top));
+            ordered.AddRange(row.Select(l => l.Line));
             i = end;
         }
 
         return ordered;
+
+        static float Middle((int Left, int Top, int End, int Bottom) b) => (b.Top + b.Bottom) / 2f;
     }
 
     // Each line cut out with its padding; light words turned into dark ones, words up the side laid level.
@@ -284,6 +293,7 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
             : !(options.TintedGround is >= 0 and < 1) ? $"TintedGround {options.TintedGround} (0 to under 1)"
             : !(options.SmallLetters >= 0) ? $"SmallLetters {options.SmallLetters} (at least 0)"
             : !(options.EnlargedLetters > 0) ? $"EnlargedLetters {options.EnlargedLetters} (above 0)"
+            : options.Regions.FirstOrDefault(r => !(r.Width > 0 && r.Height > 0 && r.InkContrast is > 0 and < 1 && r.LeastLength >= 0 && r.ShortestKept >= 0)) is { } wrong ? $"Regions: {wrong} (a width and a height above 0, InkContrast between 0 and 1, LeastLength and ShortestKept at least 0)"
             : !(options.WordGap > 0) ? $"WordGap {options.WordGap} (above 0)"
             : !(options.SpaceGap >= 0) ? $"SpaceGap {options.SpaceGap} (at least 0)"
             : !(options.ColumnGap >= 0) ? $"ColumnGap {options.ColumnGap} (at least 0)"

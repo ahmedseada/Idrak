@@ -41,6 +41,32 @@ public sealed record PageLines(IReadOnlyList<PageLine> Lines, double Skew)
 }
 
 /// <summary>
+/// A place on a page where the caller expects words that are hard to find: pale, small, beside or inside a drawing. It is looked
+/// at a second time by itself (<see cref="LineSegmentationOptions.Regions"/>); give it a little room around the words.
+/// </summary>
+/// <param name="X">The place's left edge, in the page's pixels as the page is given.</param>
+/// <param name="Y">Its top edge.</param>
+/// <param name="Width">Its width.</param>
+/// <param name="Height">Its height.</param>
+public sealed record LineRegion(int X, int Y, int Width, int Height)
+{
+    /// <summary>The contrast of ink there (<see cref="LineSegmentationOptions.InkContrast"/>): lower, as the words are known to be there. Default 0.2.</summary>
+    public double InkContrast { get; init; } = 0.2;
+
+    /// <summary>
+    /// The least length, in its heights, of a line that only the second look finds: parts of a drawing are mostly as wide as
+    /// high, words longer. 0: any. Default 2.6.
+    /// </summary>
+    public double LeastLength { get; init; } = 2.6;
+
+    /// <summary>
+    /// The least length of the lines the first look found there; shorter ones are left out, as parts of a drawing. For a place
+    /// that is mostly a drawing (1.6 is a fair value there). Default 0: none is left out.
+    /// </summary>
+    public double ShortestKept { get; init; }
+}
+
+/// <summary>
 /// How lines are found (<see cref="TextLineSegmenters"/>). Every size is relative to the page or the line except
 /// <see cref="MinPadding"/>; each segmenter reads those it has (each option names the library's segmenters that read it; none
 /// named: both), and one of its own reads <see cref="Parameters"/>.
@@ -134,6 +160,13 @@ public sealed record LineSegmentationOptions
 
     /// <summary>"linked": whether lines side by side are given from the right (a page read from right to left). Default false.</summary>
     public bool RightToLeft { get; init; }
+
+    /// <summary>
+    /// "linked": places to look at a second time, each by itself: its own ink, its own size of letters, its own tilt. Words that
+    /// were missed there are added, pieces of a row become one line, and rows taken as one become two; lines that go on outside
+    /// the place stay as they are. Default none.
+    /// </summary>
+    public IReadOnlyList<LineRegion> Regions { get; init; } = [];
 
     /// <summary>Settings of a segmenter of one's own, by name (empty for the library's).</summary>
     public IReadOnlyDictionary<string, double> Parameters { get; init; } = new Dictionary<string, double>();

@@ -218,9 +218,20 @@ public sealed record Idrak.Vision.Abstractions.LineRecognitionSettings : System.
   public string? Problem(int classes)
   public string? ReadingOrder { get; init; }
 
+public sealed record Idrak.Vision.Abstractions.LineRegion : System.IEquatable<Idrak.Vision.Abstractions.LineRegion>
+  public LineRegion(int X, int Y, int Width, int Height)
+  public double InkContrast { get; init; }
+  public double LeastLength { get; init; }
+  public double ShortestKept { get; init; }
+  public int Height { get; init; }
+  public int Width { get; init; }
+  public int X { get; init; }
+  public int Y { get; init; }
+
 public sealed record Idrak.Vision.Abstractions.LineSegmentationOptions : System.IEquatable<Idrak.Vision.Abstractions.LineSegmentationOptions>
   public LineSegmentationOptions()
   public System.Collections.Generic.IReadOnlyDictionary<string, double> Parameters { get; init; }
+  public System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.LineRegion> Regions { get; init; }
   public bool LightAsDark { get; init; }
   public bool RightToLeft { get; init; }
   public bool SideText { get; init; }
