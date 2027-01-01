@@ -423,7 +423,7 @@ public static class TextLayout
                 }
 
                 width += widths[i];
-                if (space || IsBreakAfter(p, i))
+                if (space ? !IsInNumber(p, i + 1) : IsBreakAfter(p, i))
                 {
                     lastBreak = i + 1;
                 }
@@ -447,6 +447,30 @@ public static class TextLayout
 
         return lines;
     }
+
+    /// <summary>
+    /// Whether a text parted before <paramref name="at"/> would be parted inside a date or a number written with strokes and
+    /// spaces ("17 /3 /2026"): a digit or a stroke on both sides of the spaces there, a stroke on one at least.
+    /// </summary>
+    public static bool IsInNumber(string p, int at)
+    {
+        ArgumentNullException.ThrowIfNull(p);
+        int before = at - 1, after = at;
+        while (before >= 0 && char.IsWhiteSpace(p[before]))
+        {
+            before--;
+        }
+
+        while (after < p.Length && char.IsWhiteSpace(p[after]))
+        {
+            after++;
+        }
+
+        return before >= 0 && after < p.Length && (char.IsDigit(p[before]) || p[before] == '/') && (char.IsDigit(p[after]) || p[after] == '/') && (p[before] == '/' || p[after] == '/');
+    }
+
+    // Whether a text may be parted before `at`, its halves set apart: at its ends, beside a space, or in a script written without them.
+    internal static bool IsBetweenWords(string p, int at) => at <= 0 || at >= p.Length || char.IsWhiteSpace(p[at]) || char.IsWhiteSpace(p[at - 1]) || (p[at - 1] is not ('-' or '/') && IsBreakAfter(p, at - 1));
 
     // A line may end after a CJK character, or after a hyphen or slash between letters.
     private static bool IsBreakAfter(string p, int i)

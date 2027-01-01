@@ -17,6 +17,7 @@ internal abstract partial class Tests
         ("page paragraphs: the places in the order they are read, in both directions: parts side by side, a table row by row, a line parted at an emblem and a box; none on a stamp, a scan's specks and strokes left out; beside a code and under it, line by line, and no line on another's", ParagraphPlaces),
         ("page paragraphs: text that runs on stands in those places: every page's paragraphs where the measured one's are, as many lines, none over another or over a mark, every word once and in order", ParagraphsDrawn),
         ("page paragraphs: a page's letters are as tall as measured in every font, whatever short lines its text begins with; where nothing says how tall, as large as on a page of its width", ParagraphLetters),
+        ("page paragraphs: no word and no date is parted between two places, however narrow, a hyphenated one neither; no line stands on another where the measured ones are too near; a scan's bold lines are told by their strokes", ParagraphsSound),
         ("page paragraphs: the measure passes the suite; the head line of a page that flows stands beside its emblem, and no cell has text much smaller than the page's", ParagraphFlow),
     ];
 
@@ -78,7 +79,7 @@ internal abstract partial class Tests
             var (drawn, seen) = (PageMeasurer.Measure(PageMeasurer.Page(document, 0), "paragraphs"), PageMeasurer.Measure(PageMeasurer.Page(page.Image), "paragraphs"));
             Check(drawn.Count is 3 or 4 && seen.Count == drawn.Count && Enumerable.Range(0, drawn.Count).All(r => new[] { ("x", 0.01), ("base", 0.008), ("width", 0.015), ("end", 0.008), ("lines", 0) }.All(c => Math.Abs(drawn.Value(r, c.Item1).Number - seen.Value(r, c.Item1).Number) <= c.Item2)),
                 $"{(arabic ? "right to left" : "left to right")}: {drawn}\n{seen}");
-            Check(seen.Value(0, "weight").IsNone && seen.Value(0, "colour").IsNone && !drawn.Value(0, "weight").IsNone, "an image says nothing of a font");
+            Check(seen.Value(0, "colour").IsNone && !drawn.Value(0, "weight").IsNone && Enumerable.Range(0, seen.Count).All(r => seen.Value(r, "weight") == 400), $"an image says nothing of a font but how thick its strokes are, and these are all alike: {seen}");
         }
 
         Check(PageMeasurer.Measure(PageMeasurer.Page(new ImageData([.. Enumerable.Repeat(1f, 620 * 877)], 1, 877, 620)), "paragraphs").Count == 0, "a blank page has none");
@@ -220,6 +221,59 @@ internal abstract partial class Tests
         Check(said.Contains(" 60.0px", StringComparison.Ordinal), said);
         string given = SyntheticPages.Make("Some words of a page", new SyntheticPageOptions { Style = new PageStyle { Fonts = [SubsetFace()], BodySize = (30, 30) }, Scans = ["none"], Like = new SyntheticLikeness(bare) { Given = new HashSet<string> { "size" } } }).Description;
         Check(given.Contains(" 30.0px", StringComparison.Ordinal), $"a size given by hand: {given}");
+    }
+
+    private static void ParagraphsSound(Device device)
+    {
+        CpuOnly(device);
+
+        // Places too narrow for most words, three on one row at the foot and one as good as on them, and a wide one.
+        var page = RowsBy("page", [("source", "drawn"), ("way", "portrait"), ("width", 595), ("height", 842), ("aspect", 0.7067)]);
+        var layout = RowsBy("layout", [("left", 0.1), ("right", 0.1), ("top", 0.05), ("bottom", 0.05), ("columns", 1), ("in-columns", 0), ("lines", 12), ("pitch-share", 0.02), ("paragraph-lines", 2), ("align", "left"), ("centred", 0), ("runs", "left-to-right")]);
+        var places = RowsBy("paragraphs", ParagraphRow(0.1, 0.1, 0.03), ParagraphRow(0.3, 0.1, 0.06, scale: 1.8), ParagraphRow(0.1, 0.2, 0.25, 3, 0.24), ParagraphRow(0.1, 0.4, 0.8, 4, 0.47), ParagraphRow(0.5, 0.2, 0.1, 2, 0.22),
+            ParagraphRow(0.1, 0.94, 0.25), ParagraphRow(0.4, 0.94, 0.2, 2, 0.943), ParagraphRow(0.65, 0.941, 0.25), ParagraphRow(0.1, 0.946, 0.8));
+        var builder = new PageStatisticsBuilder([.. new[] { "page", "layout", "paragraphs" }.Select(n => PageMeasures.Get(n))]);
+        builder.Add(0, [page, layout, places]);
+        string text = string.Join("\n", Enumerable.Range(1, 60).Select(i => $"Incomprehensibilities of week {i} came on {i % 28 + 1} /{i % 12 + 1} /2026 to the long-standing MDS-F-V{i} administration"));
+        var (_, texts, pages) = Written(text, builder.Build(), [MeasuredBodyFont()]);
+        Check(WordsOf(texts).SequenceEqual(WordsOf([text])), $"every word whole, once, in order: {string.Join(' ', WordsOf(texts).Except(WordsOf([text])).Take(5))}");
+        foreach (string said in texts.SelectMany(t => t.Split('\n')))
+        {
+            Check(said.Trim() is not (['/', ..] or [.., '/']) && !(char.IsDigit(said.Trim()[^1]) && said.Contains(" came on ", StringComparison.Ordinal) && !said.Contains('/')), $"a date parted: '{said}'");
+        }
+
+        foreach (var drawn in pages)
+        {
+            var runs = drawn.Content!.Runs.Where(r => r.Text.Trim().Length > 0).ToList();
+            for (int i = 0; i < runs.Count; i++)
+            {
+                for (int k = 0; k < i; k++)
+                {
+                    var (a, b) = (runs[i], runs[k]);
+                    double down = Math.Abs((a.Baseline ?? a.Box.Bottom) - (b.Baseline ?? b.Box.Bottom));
+                    Check(down < 0.5 || down >= 0.7 * Math.Min(a.FontSize, b.FontSize) || a.Box.X >= b.Box.Right || b.Box.X >= a.Box.Right, $"'{a.Text}' on '{b.Text}'");
+                }
+            }
+        }
+
+        // A scan whose second paragraph has thicker strokes.
+        var image = ColourPage("text,at=0.1:0.05,size=0.3:0.05,lines=1,valign=top,text,at=0.1:0.2,size=0.8:0.2,lines=1,valign=top,text,at=0.1:0.45,size=0.8:0.2,lines=1,valign=top", false, 3).Image;
+        float[] light = [.. image.Pixels], bold = [.. light];
+        int width = image.Width, height = image.Height, plane = width * height;
+        for (int c = 0; c < image.Channels; c++)
+        {
+            for (int y = (int)(0.44 * height); y < (int)(0.66 * height); y++)
+            {
+                for (int x = 1; x < width - 1; x++)
+                {
+                    int at = c * plane + y * width + x;
+                    bold[at] = Math.Min(light[at], Math.Min(light[at - 1], light[at + 1]));
+                }
+            }
+        }
+
+        var rows = PageMeasurer.Measure(PageMeasurer.Page(new ImageData(bold, image.Channels, height, width)), "paragraphs");
+        Check(rows.Count >= 3 && Enumerable.Range(0, rows.Count).All(r => rows.Value(r, "weight").Number == (rows.Value(r, "base").Number > 0.44 ? 700 : 400)), $"the bold paragraph: {rows}");
     }
 
     private static void ParagraphFlow(Device device)

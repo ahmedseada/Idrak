@@ -438,6 +438,7 @@ public sealed class Idrak.Imaging.TextBlock
   public string Text { get; init; }
 
 public sealed class Idrak.Imaging.TextColumn
+  public (int, int)? Broken { get; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Imaging.ColumnParagraph> Blocks { get; }
   public float Height { get; }
   public int Characters { get; }
@@ -448,6 +449,7 @@ public sealed class Idrak.Imaging.TextColumn
 
 public static class Idrak.Imaging.TextLayout
   public static Idrak.Imaging.TextBlock Layout(string text, Idrak.Imaging.TextStyle style, float maxWidth = Infinityf, Idrak.Imaging.TextAlignment alignment = (Idrak.Imaging.TextAlignment)0, bool? rightToLeft = null)
+  public static bool IsInNumber(string p, int at)
   public static bool IsRightToLeft(string text)
   public static float Measure(string text, Idrak.Imaging.TextStyle style)
 

@@ -333,11 +333,17 @@ internal sealed class SyntheticComposer
 
         string text = words.ToString();
         TextColumn Set(string of, int lines) => TextColumn.Set([of], [style], _style, (float)width, rightToLeft: _like.RightToLeft, lines: lines);
-        int Held(int lines) => lines == 0 ? 0 : Set(text, lines) is { Paragraphs: 0 } column ? column.Characters : text.Length;
+        // (A word wider than the place is not parted: the text goes on with it in the next one. A little smaller, it may fit.)
+        for (float least = style.Size!.Value * LeastShrunk; Set(text, place.Lines).Broken is not null && style.Size > least;)
+        {
+            style = style with { Size = style.Size * 0.95f };
+        }
+
+        int Held(int lines) => lines == 0 ? 0 : Set(text, lines) switch { { Broken: { } wide } => wide.Characters, { Paragraphs: 0 } column => column.Characters, _ => text.Length };
         int from = Held(place.Lines - 1), to = Held(place.Lines), end = from + (int)Math.Round((to - from) * (place.Lines == 1 ? 1 : place.Last));
         if (end < text.Length)
         {
-            int cut = end <= from ? from : text.LastIndexOf(' ', Math.Min(end, text.Length - 1)) is > 0 and var space && space > from ? space : to;
+            int cut = Parted(text, end <= from ? from : text.LastIndexOf(' ', Math.Min(end, text.Length - 1)) is > 0 and var space && space > from ? space : to);
             if (cut <= 0)
             {
                 _text.Return(piece with { Text = text });                      // not one word has room here
@@ -351,6 +357,18 @@ internal sealed class SyntheticComposer
         // The place is a little wider than its lines, at the side they end at, so that none breaks into one more there.
         var set = Set(text, int.MaxValue);
         double top = on - 0.7 * size, more = Math.Max(2, Wider * _width);
+        if (Sound(set, x, top, place.Lines) is var sound && sound < place.Lines)
+        {
+            // Something stands there already: as many lines as have room, or none.
+            _text.Return(piece with { Text = text });
+            if (sound > 0)
+            {
+                FillPlace(place with { Lines = sound, Last = 1, End = place.Base + (place.End - place.Base) * (sound - 1) / (place.Lines - 1) });
+            }
+
+            return;
+        }
+
         x -= style.Alignment == PageAlignment.Center ? more / 2 : _like.RightToLeft != (style.Alignment == PageAlignment.End) ? more : 0;
         width += more;
         Say(text, kind, style with { Kind = place.Kind ?? KindOf(kind, place, text) }, piece.From);
@@ -362,7 +380,45 @@ internal sealed class SyntheticComposer
             }
         }
 
+        _lines.AddRange(LinesOf(set, x, top));
         _places.Add((x, top, width, Math.Max(set.Height, size), 1));
+    }
+
+    // The lines set so far where the measured page's paragraphs stand, as boxes of their letters.
+    private readonly List<(double Left, double Top, double Right, double Bottom)> _lines = [];
+
+    // How far a line's letters reach over its baseline and under it, in sizes.
+    private const double Over = 0.8, Below = 0.3;
+
+    private static IEnumerable<(double Left, double Top, double Right, double Bottom)> LinesOf(TextColumn set, double x, double top) =>
+        set.Blocks.SelectMany(b => b.Block.Lines.Select(l => (x + b.X + l.Left, top + b.Y + l.Baseline - Over * b.Block.Style.Size, x + b.X + l.Left + l.Width, top + b.Y + l.Baseline + Below * b.Block.Style.Size)));
+
+    // How many of a place's lines, from the first, stand on the page and on no line set before.
+    private int Sound(TextColumn set, double x, double top, int lines)
+    {
+        int count = 0;
+        foreach (var (left, over, right, under) in LinesOf(set, x, top))
+        {
+            if (under > _height || over < 0 || _lines.Exists(l => l.Left < right && l.Right > left && l.Top < under && l.Bottom > over))
+            {
+                return count;
+            }
+
+            count++;
+        }
+
+        return lines;
+    }
+
+    // Where a text is parted near `at`, never in the middle of a date or a number written with strokes and spaces.
+    private static int Parted(string text, int at)
+    {
+        while (at > 0 && at < text.Length && TextLayout.IsInNumber(text, at))
+        {
+            at = text.LastIndexOf(' ', at - 1);
+        }
+
+        return Math.Max(0, at);
     }
 
     // What a paragraph in a place of running text is: a heading by its kind of text, where it is larger than the page's or stands
@@ -444,7 +500,7 @@ internal sealed class SyntheticComposer
         double Apart(ComposedKind kind)
         {
             double apart = 4 * Math.Abs(Math.Log((kind.Style.Size ?? _style.Size) / _style.Size / place.Scale)) - 0.2 * (kind.Measured?.Share ?? 0);
-            apart += place.Weight is { } weight && kind.Measured?.Weight is { } heavy ? Math.Abs(weight - heavy) / 600.0 : 0;
+            apart += place.Weight is { } weight ? Math.Abs(weight - (kind.Measured?.Weight ?? 400)) / 600.0 : 0;
             return apart + (place.Colour is { } colour && kind.Style.Colour is { } own ? Math.Max(Math.Abs(colour.Red - own.Red), Math.Max(Math.Abs(colour.Green - own.Green), Math.Abs(colour.Blue - own.Blue))) : 0);
         }
 
@@ -743,17 +799,23 @@ internal sealed class SyntheticComposer
         TextColumn Set(double height) => TextColumn.Set([text], [style], _style, (float)width, rightToLeft: _like.RightToLeft, height: (float)height);
         double room = cell.Height - 0.25 * size;
         var column = Set(room);
-        if (column.Paragraphs == 0)
+        for (float least = (float)size * LeastShrunk; column.Broken is not null && style.Size > least; column = Set(room))
         {
-            // More than its room: what stands on its lines, the rest for the next place.
-            if (piece.Closed || column.Characters == 0)
+            style = style with { Size = style.Size * 0.95f };
+        }
+
+        if (column.Paragraphs == 0 || column.Broken is not null)
+        {
+            // More than its room: what stands on its lines, the rest for the next place, and no word in two.
+            int held = Parted(text, column.Broken?.Characters ?? column.Characters);
+            if (piece.Closed || held == 0)
             {
                 _text.Return(piece with { Text = text });
                 return;
             }
 
-            _text.Return(piece with { Text = text[column.Characters..].Trim() });
-            text = text[..column.Characters].Trim();
+            _text.Return(piece with { Text = text[held..].Trim() });
+            text = text[..held].Trim();
             column = Set(double.PositiveInfinity);
         }
 
@@ -914,7 +976,8 @@ internal sealed class SyntheticComposer
         TextColumn Set(double high, double count) => TextColumn.Set([.. taken.Select(p => p.Text)], [.. taken.Select(p => p.Kind.Style with { Alignment = Lies(p), Before = (float)Scale(p) })],
             _style, (float)width, PageAlignment.Start, _like.RightToLeft, (float)Math.Min(high, 1e9), (int)Math.Min(count, 1e9));
         var column = Set(limit, most);
-        int kept = column.Paragraphs;
+        var (kept, held) = column.Broken ?? (column.Paragraphs, column.Characters);
+        held = kept < taken.Count ? Parted(taken[kept].Text, held) : 0;
         if (kept < taken.Count)
         {
             // What does not fit goes back, a paragraph of the body cut at the end of a line; a heading does not stand last.
@@ -924,10 +987,10 @@ internal sealed class SyntheticComposer
             }
 
             var cut = taken[kept];
-            if (flows && !cut.Heading && column.Characters > 0)
+            if (flows && !cut.Heading && held > 0)
             {
-                _text.Return(cut.Pieces[^1] with { Text = cut.Text[column.Characters..].Trim() });
-                taken[kept] = cut with { Text = cut.Text[..column.Characters].Trim() };
+                _text.Return(cut.Pieces[^1] with { Text = cut.Text[held..].Trim() });
+                taken[kept] = cut with { Text = cut.Text[..held].Trim() };
                 kept++;
             }
             else if (kept == 0 && _said.Count == 0)
@@ -1093,11 +1156,14 @@ internal sealed class SyntheticComposer
         return Math.Clamp(last * (0.5 + _like.Random.NextDouble()), 0.14, 0.95);
     }
 
+    // How small a text may be set, over the size its place had, for its longest word to fit.
+    private const float LeastShrunk = 0.75f;
+
     // The characters a piece of running text has at least, for one to be cut from it.
     private const int LeastLeft = 12;
 
     // Where a text is cut that is to be about as long as `want`: after the last word before that; 0 where there is none.
-    private static int Cut(string text, double want) => want >= text.Length ? 0 : text.LastIndexOf(' ', (int)Math.Max(0, want)) is > 0 and var at ? at : text.IndexOf(' ') is > 0 and var first ? first : 0;
+    private static int Cut(string text, double want) => want >= text.Length ? 0 : Parted(text, text.LastIndexOf(' ', (int)Math.Max(0, want)) is > 0 and var at ? at : text.IndexOf(' ') is > 0 and var first ? first : 0);
 
     // A piece short enough for a line of its own: as it is, or, where the text runs on, the first of its words, as many as such
     // a line of the measured page has (small text is all in its lines at the head and the foot).

@@ -1024,6 +1024,7 @@ public static class SyntheticPages
         // One pass through the whole text.
         void Pass(int variant, BlockingCollection<(Job, long, int)> made, CancellationToken stopped)
         {
+            const int SilentPages = 200;                                   // so many pages without a word, one after another, are no chance
             try
             {
                 int read = 0;
@@ -1032,10 +1033,18 @@ public static class SyntheticPages
                     read++;
                     return new FlowRecord(r, SyntheticAnswer.Parse(r.Answer, options.FullTextKey, r.Where));
                 }), options.Flow != SyntheticFlow.Lines);
-                for (int page = 0; text.Peek() is not null; page++)
+                for (int page = 0, silent = 0; text.Peek() is { } ahead; page++)
                 {
                     var settled = options.Like!.For(options, text, PageSeed(options.Seed, page, variant), page + 1, out var likeness);
-                    var from = likeness.Page!.From!;
+                    if (likeness.Page?.From is not { } from)
+                    {
+                        // No place of this page has room for the next word, and no word is parted: another page is laid out.
+                        silent = silent < SilentPages ? silent + 1 : throw new InvalidDataException(
+                            $"{SilentPages} pages in a row had no place wide enough for the next word of {ahead.From?.Record.Where ?? input}: \"{(ahead.Text.Split(' ') is [var word, ..] ? word : ahead.Text)}\"");
+                        continue;
+                    }
+
+                    silent = 0;
                     made.Add((new Job(from.Record, from.Answer, settled, likeness, page, variant), text.Taken, read), stopped);
                 }
             }

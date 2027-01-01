@@ -22,8 +22,8 @@ public sealed class TextColumn
     // The top of a line's letters over its baseline, in sizes.
     private const float LetterTop = 0.7f;
 
-    private TextColumn(IReadOnlyList<ColumnParagraph> blocks, int paragraphs, int characters, int lines, float height) =>
-        (Blocks, Paragraphs, Characters, Lines, Height) = (blocks, paragraphs, characters, lines, height);
+    private TextColumn(IReadOnlyList<ColumnParagraph> blocks, int paragraphs, int characters, int lines, float height, (int, int)? broken) =>
+        (Blocks, Paragraphs, Characters, Lines, Height, Broken) = (blocks, paragraphs, characters, lines, height, broken);
 
     /// <summary>The paragraphs set, down the column.</summary>
     public IReadOnlyList<ColumnParagraph> Blocks { get; }
@@ -31,8 +31,14 @@ public sealed class TextColumn
     /// <summary>The paragraphs that stand in it whole.</summary>
     public int Paragraphs { get; }
 
-    /// <summary>The characters of the next paragraph that still have room, up to the end of one of its lines; 0 when none has. They are not among <see cref="Blocks"/>.</summary>
+    /// <summary>The characters of the next paragraph that still have room, up to the end of one of its lines and never to the middle of a word; 0 when none has. They are not among <see cref="Blocks"/>.</summary>
     public int Characters { get; }
+
+    /// <summary>
+    /// The first word wider than the column, which a line parts: its paragraph, and how many of that paragraph's characters
+    /// stand before it. Null where every line ends between words.
+    /// </summary>
+    public (int Paragraph, int Characters)? Broken { get; }
 
     /// <summary>The lines set.</summary>
     public int Lines { get; }
@@ -70,6 +76,7 @@ public sealed class TextColumn
         float distance = LineDistance(body), at = 0;
         var blocks = new List<ColumnParagraph>(paragraphs.Count);
         int whole = 0, characters = 0, count = 0;
+        (int, int)? broken = null;
         for (int k = 0; k < paragraphs.Count; k++)
         {
             var own = styles.Count > 0 ? styles[k] : new PageParagraph();
@@ -92,9 +99,17 @@ public sealed class TextColumn
                 hold++;
             }
 
+            for (int line = 1; line < block.Lines.Count && line <= hold && broken is null; line++)
+            {
+                if (!TextLayout.IsBetweenWords(paragraphs[k], block.Lines[line].Start))
+                {
+                    broken = (k, WordStart(paragraphs[k], block.Lines[line].Start));
+                }
+            }
+
             if (hold < block.Lines.Count)
             {
-                characters = hold > 0 ? block.Lines[hold].Start : 0;
+                characters = hold > 0 ? WordStart(paragraphs[k], block.Lines[hold].Start) : 0;
                 break;
             }
 
@@ -102,7 +117,18 @@ public sealed class TextColumn
             (at, count, whole) = (top + block.Lines[^1].Baseline, count + hold, whole + 1);
         }
 
-        return new TextColumn(blocks, whole, characters, count, at);
+        return new TextColumn(blocks, whole, characters, count, at, broken);
+    }
+
+    // Where the word that `at` stands in starts; `at` itself between words.
+    private static int WordStart(string text, int at)
+    {
+        while (!TextLayout.IsBetweenWords(text, at))
+        {
+            at--;
+        }
+
+        return at;
     }
 
     // A paragraph's text style: its lines as far apart as it says, else as the page's, or as much further as its size is larger.

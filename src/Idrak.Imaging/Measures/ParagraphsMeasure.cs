@@ -43,7 +43,7 @@ internal sealed class ParagraphsMeasure : IPageMeasure
         MeasuredColumn.Number(Last, "share", 0.05, "how far its last line runs, a share of its longest (1 for a line alone)") with { Tolerance = 0.15 },
         MeasuredColumn.Word(Lies, "how it lies: justified, left, right or centred, a line alone by the edge it keeps"),
         MeasuredColumn.Number(Scale, "", 0.05, "how large it is set, over the size most of the page is; on an image, how tall its letters are over most of them") with { Tolerance = 0.1 },
-        MeasuredColumn.Number(Weight, "", 100, "how heavy its letters are (400 regular, 700 bold), as the document's font says") with { Tolerance = 0 },
+        MeasuredColumn.Number(Weight, "", 100, "how heavy its letters are (400 regular, 700 bold), as the document's font says; on an image, bold where its strokes are clearly thicker than the page's") with { Tolerance = 0 },
         MeasuredColumn.Number(Ink, "", 0.02, "how dark it is (0 white, 1 black), as the document says") with { Tolerance = 0.05 },
         MeasuredColumn.Word(Colour, "its colour's hue by name, none for black, grey and white, as the document says"),
         MeasuredColumn.Number(Saturation, "", 0.05, "how strong that colour is (0 grey, 1 pure)") with { Tolerance = 0.1 },
@@ -67,6 +67,7 @@ internal sealed class ParagraphsMeasure : IPageMeasure
         }
 
         float near = Edge * found.LetterHeight;
+        bool[]? heavy = found.Runs.Count == 0 && page.HasPixels ? Heavy(page, found) : null;
         for (int p = 0; p < found.Paragraphs.Count; p++)
         {
             var (first, count) = found.Paragraphs[p];
@@ -86,10 +87,77 @@ internal sealed class ParagraphsMeasure : IPageMeasure
                 var (named, saturation) = FontsMeasure.ColourOf(colour, Grey);
                 (weight, ink, hue, strong) = (FontsMeasure.WeightOf(run), Math.Round(1 - colour.Luma, 2), named, saturation);
             }
+            else if (heavy is not null)
+            {
+                weight = heavy[p] ? Bold : Regular;
+            }
 
             string cut = found.Cuts[one.Column];
             rows.Add(1, Share(left / found.Width), Share(one.Base / found.Height), Share((right - left) / found.Width), Share(last.Base / found.Height), count, count == 1 || longest <= 0 ? 1 : Math.Round(last.Width / longest, 2),
                 found.Lies(p, near) is { } lies ? lies : MeasuredValue.Unknown("its lines keep no edge"), Math.Round(one.Size / found.Size, 2), weight, ink, hue, strong, cut.Length > 0 ? cut : MeasuredValue.None);
+        }
+    }
+
+    // The weights an image tells apart, and how much thicker than the page's the strokes of bold letters are at least.
+    private const int Regular = 400, Bold = 700;
+    private const double Thicker = 1.2;
+
+    // Ink paler than this share of black is a mark printed behind the text, not a letter's stroke.
+    private const float Pale = 0.35f;
+
+    // Which paragraphs of an image are bold: by how thick their strokes are, twice the ink over the length of its edges, over
+    // the thickness most of the page's text has.
+    private static bool[] Heavy(MeasuredPage page, PageLines found)
+    {
+        var ink = PageInk.Of(page);
+        var grey = page.Grey.Span;
+        var thick = new double[found.Paragraphs.Count];
+        var usual = new List<(double Thick, double Width)>();
+        for (int p = 0; p < thick.Length; p++)
+        {
+            var (first, count) = found.Paragraphs[p];
+            double area = 0, edges = 0, width = 0;
+            for (int k = first; k < first + count; k++)
+            {
+                var line = found.Lines[k];
+                int x0 = Math.Clamp((int)line.Left, 0, ink.Width - 1), x1 = Math.Clamp((int)line.Right + 1, x0 + 1, ink.Width);
+                int y0 = Math.Clamp((int)(line.Base - 1.2f * line.Size), 0, ink.Height - 1), y1 = Math.Clamp((int)(line.Base + 0.5f * line.Size), y0 + 1, ink.Height);
+                width += line.Width;
+                for (int y = y0; y < y1; y++)
+                {
+                    float before = 0;
+                    for (int x = x0; x < x1; x++)
+                    {
+                        float here = Dark(grey[y * ink.Width + x]);
+                        area += here;
+                        edges += Math.Abs(here - before) + (y > y0 ? Math.Abs(here - Dark(grey[(y - 1) * ink.Width + x])) : here);
+                        before = here;
+                    }
+                }
+            }
+
+            thick[p] = edges > 0 ? 2 * area / edges : 0;
+            usual.Add((thick[p], width));
+        }
+
+        // (Letters of another size have strokes as much thicker or thinner.)
+        usual.Sort((a, b) => a.Thick.CompareTo(b.Thick));
+        double half = usual.Sum(u => u.Width) / 2, most = 0;
+        foreach (var (one, width) in usual)
+        {
+            most = one;
+            if ((half -= width) <= 0)
+            {
+                break;
+            }
+        }
+
+        return [.. thick.Select((t, p) => most > 0 && t / most >= Thicker * Math.Max(1, found.Lines[found.Paragraphs[p].First].Size / found.Size is var scale && scale is > 1.25f ? scale : 1))];
+
+        float Dark(byte level)
+        {
+            float dark = 1 - level / (float)Math.Max((byte)1, ink.Paper);
+            return dark < Pale ? 0 : dark;
         }
     }
 
@@ -144,8 +212,15 @@ internal sealed class ParagraphsMeasure : IPageMeasure
                 scale = 1;
             }
 
+            // Lines nearer to each other than letters are tall stand side by side, not one under the other.
+            int count = Math.Max(1, (int)rows.Value(r, Lines).Or(1));
+            if (count > 1 && (end - at) / (count - 1) < Under * tall * scale)
+            {
+                (count, end) = (1, at);
+            }
+
             string part = rows.Value(r, Part).Or("");
-            places.Add(new Place(rtl ? part.Replace('l', '.').Replace('r', 'l').Replace('.', 'r') : part, new PageLikenessParagraph(x, at, width, end, Math.Max(1, (int)rows.Value(r, Lines).Or(1)), Math.Clamp(rows.Value(r, Last).Or(1), 0.05, 1))
+            places.Add(new Place(rtl ? part.Replace('l', '.').Replace('r', 'l').Replace('.', 'r') : part, new PageLikenessParagraph(x, at, width, end, count, Math.Clamp(rows.Value(r, Last).Or(1), 0.05, 1))
             {
                 Alignment = rows.Value(r, Lies).Or("justified") switch { "centred" => PageAlignment.Center, "left" => rtl ? PageAlignment.End : PageAlignment.Start, "right" => rtl ? PageAlignment.Start : PageAlignment.End, _ => PageAlignment.Justify },
                 Scale = Math.Clamp(scale, 0.3, 6), Weight = rows.Value(r, Weight) is { IsNumber: true } heavy ? (int)heavy.Number : null,

@@ -153,6 +153,16 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
                 kinds.Insert(0, new ComposedKind(null, main, false, new PageParagraph { Font = main, Size = (float)size }));
             }
 
+            // An image names no fonts, and tells its bold lines by their strokes: they come in the page's own font, bold.
+            if (like.Paragraphs.Any(p => p.Weight >= Bold) && !kinds.Exists(k => k.Measured?.Weight >= Bold))
+            {
+                var wanted = new PageLikenessFont(kinds[0].Measured?.Family ?? kinds[0].Face.Family, 700, null, 0);
+                if (Choice(wanted) is { } choice && choice.Face.Style.Contains("bold", StringComparison.OrdinalIgnoreCase))
+                {
+                    kinds.Add(new ComposedKind(wanted, choice.Face, false, kinds[0].Style with { Font = choice.Face }));
+                }
+            }
+
             // On a ground nothing of its text is readable on, the text takes the other end of the scale.
             if (kinds[0].Style.Colour is null && ground < 0.5f)
             {
@@ -294,6 +304,9 @@ public sealed record SyntheticLikeness(PageStatistics Statistics)
 
     // A page has none where its lines, or its fonts, are known and there are none.
     private static bool HasText(PageSample sample) => (sample.Of(PageMeasures.Layout) ?? sample.Of(PageMeasures.Fonts)) is not { Why: null, Count: 0 };
+
+    // Letters of this weight and more are bold.
+    private const int Bold = 600;
 
     // Text this near its ground in lightness (0 to 1) stands on something else.
     private const float LeastContrast = 0.22f;
