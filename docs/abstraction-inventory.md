@@ -622,12 +622,12 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 | `Idrak.Vision.Abstractions.IRegionProposer` | interface | public | — | ComponentProposer |  | Vision | Vision |
 | `Idrak.Vision.Abstractions.ISegmentationMetric` | interface | public | — | SegmentationMetrics, VisionMetrics.GuardedSegmentation |  | Vision | Vision |
 | `Idrak.Vision.Abstractions.ISegmenter` | interface | public | — | ModelSegmenter |  | Vision | Vision |
-| `Idrak.Vision.Abstractions.ITextLineSegmenter` | interface | public | — | ProjectionLineSegmenter, TextLineSegmenters.GuardedSegmenter |  | Vision | Vision |
+| `Idrak.Vision.Abstractions.ITextLineSegmenter` | interface | public | — | LinkedLineSegmenter, ProjectionLineSegmenter, TextLineSegmenters.GuardedSegmenter |  | Vision | Vision |
 | `Idrak.Vision.Abstractions.IVisionLoss` | interface | public | Tensor | VisionLosses.Loss |  | Vision | Vision |
 | `Idrak.Vision.Abstractions.IVisionMetric` | interface | public | — | CocoAveragePrecision, SegmentationMetrics, VisionMetrics.GuardedDetection, VisionMetrics.GuardedSegmentation, VocAveragePrecision |  | Vision | Vision |
 | `Idrak.Vision.Abstractions.IVisionMetricKind` | interface | public | — | VisionMetrics.Kind |  | Vision | Vision |
 | `Idrak.Vision.Abstractions.ImageModelFamilies` | registry | public | — |  | — | Vision, Vision.Plugins | Vision |
-| `Idrak.Vision.Abstractions.TextLineSegmenters` | registry | public | — |  | projection | Vision | Vision |
+| `Idrak.Vision.Abstractions.TextLineSegmenters` | registry | public | — |  | linked, projection | Vision | Vision |
 | `Idrak.Vision.Abstractions.VisionLosses` | registry | public | Tensor |  | ciou, dice, diou, focal, giou, iou, l1, smooth-l1 | Vision | Vision |
 | `Idrak.Vision.Abstractions.VisionMetrics` | registry | public | — |  | coco, miou, voc, voc07 | — | Vision |
 

@@ -87,6 +87,24 @@ by name, and an image model family names its own. The library registers only the
 already outputs boxes and class scores); a family's decoder (anchors, grids, box encodings) is registered by the plug-in
 or app that brings the family.
 
+## Lines of text on a page
+
+`TextLineSegmenters` cuts a page into its lines, each with its place and its pixels, the page's tilt undone. Two are
+registered, and a segmenter of your own goes beside them or in their place:
+
+- `projection` (the one used unless another is named): rows with ink across the whole width. For pages of one column.
+- `linked`: parts of ink linked beside each other, so every line is found by itself: the cells of a table, columns, the
+  parts of a page's head and foot, light words on a dark bar (given as dark on light), smaller print, words up the side.
+  What is tinted or pale behind the text does not matter, and a table's lines part its cells.
+
+```csharp
+var found = TextLineSegmenters.Segment(page, new LineSegmentationOptions { RightToLeft = true }, TextLineSegmenters.Linked);
+foreach (var line in found.Lines) { Console.WriteLine($"{line.Index}: ({line.X}, {line.Y}) {line.Width} x {line.Height}{(line.Light ? ", light on dark" : "")}"); }
+```
+
+Every length in `LineSegmentationOptions` is relative to the letters or the page, so one setting holds for any resolution.
+Words along a curve (the ring of a stamp) make no line.
+
 ## Image models from their families
 
 Image model families (classifiers, detectors, segmenters, backbones) are plug-ins: the `ImageModelFamilies` registry,

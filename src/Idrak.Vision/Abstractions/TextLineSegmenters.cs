@@ -6,23 +6,34 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Vision.Abstractions;
 
 /// <summary>A text line found on a page: its place (in the deskewed page's pixels) and its pixels (grey, as on the page).</summary>
-/// <param name="Index">1 for the top line, then down the page.</param>
+/// <param name="Index">1 for the first line, then on in reading order (down the page; lines side by side in the page's direction).</param>
 /// <param name="X">The line's left edge (padding included).</param>
 /// <param name="Y">The line's top edge (padding included).</param>
 /// <param name="Width">Its width in pixels.</param>
 /// <param name="Height">Its height in pixels.</param>
 /// <param name="Image">Its pixels: one grey channel, cut from the deskewed page.</param>
-public sealed record PageLine(int Index, int X, int Y, int Width, int Height, ImageData Image);
+public sealed record PageLine(int Index, int X, int Y, int Width, int Height, ImageData Image)
+{
+    /// <summary>Whether its words are light on a darker ground (a segmenter that tells them apart says so; its <see cref="Image"/> may be given as dark on light, <see cref="LineSegmentationOptions.LightAsDark"/>).</summary>
+    public bool Light { get; init; }
+
+    /// <summary>
+    /// Whether its words run up the side of the page. Its box is the one on the page and its <see cref="Image"/> is laid level
+    /// by a quarter turn clockwise (so as wide as the box is high); words that run down the page then stand on their heads, which
+    /// the ink alone does not tell.
+    /// </summary>
+    public bool Turned { get; init; }
+}
 
 /// <summary>The lines of a page, top to bottom, and the skew undone before they were cut.</summary>
-/// <param name="Lines">The lines, top to bottom.</param>
+/// <param name="Lines">The lines, top to bottom; lines side by side in the page's reading direction.</param>
 /// <param name="Skew">The skew undone, in degrees (0 when none was).</param>
 public sealed record PageLines(IReadOnlyList<PageLine> Lines, double Skew);
 
 /// <summary>
 /// How lines are found (<see cref="TextLineSegmenters"/>). Every size is relative to the page or the line except
-/// <see cref="MinPadding"/>; each segmenter reads those it has (the library's "projection" reads them all), and one of
-/// its own reads <see cref="Parameters"/>.
+/// <see cref="MinPadding"/>; each segmenter reads those it has (each option names the library's segmenters that read it; none
+/// named: both), and one of its own reads <see cref="Parameters"/>.
 /// </summary>
 public sealed record LineSegmentationOptions
 {
@@ -38,7 +49,7 @@ public sealed record LineSegmentationOptions
     /// </summary>
     public double MinSkewGain { get; init; } = 1.02;
 
-    /// <summary>The most ink pixels the skew is measured on (every n-th ink pixel when the page has more). Default 200,000.</summary>
+    /// <summary>"projection": the most ink pixels the skew is measured on (every n-th ink pixel when the page has more). Default 200,000.</summary>
     public int MaxSkewSamples { get; init; } = 200_000;
 
     /// <summary>Padding around a line, as a share of its height. Default 0.2.</summary>
@@ -47,17 +58,62 @@ public sealed record LineSegmentationOptions
     /// <summary>The least padding around a line, in pixels. Default 2.</summary>
     public int MinPadding { get; init; } = 2;
 
-    /// <summary>A row has ink when at least this share of the page's width is ink (and at least one pixel). Default 0.001.</summary>
+    /// <summary>"projection": a row has ink when at least this share of the page's width is ink (and at least one pixel). Default 0.001.</summary>
     public double RowInk { get; init; } = 0.001;
 
-    /// <summary>A band with less ink than this share of a typical line's is a speck and left out. Default 0.05.</summary>
+    /// <summary>"projection": a band with less ink than this share of a typical line's is a speck and left out. Default 0.05.</summary>
     public double SpeckShare { get; init; } = 0.05;
 
     /// <summary>
-    /// A band shorter than this share of a typical line's height (dots, marks, a broken stroke) joins its nearer neighbour
+    /// "projection": a band shorter than this share of a typical line's height (dots, marks, a broken stroke) joins its nearer neighbour
     /// when the gap is under a typical line's height. Default 0.5.
     /// </summary>
     public double MarkShare { get; init; } = 0.5;
+
+    /// <summary>
+    /// "linked": how much darker than the ground around it ink is, as a share of the ground's brightness. Higher leaves out more
+    /// of a pale picture behind the text; lower finds paler print. Default 0.36.
+    /// </summary>
+    public double InkContrast { get; init; } = 0.36;
+
+    /// <summary>"linked": the contrast down to which the strokes of ink are followed, so that thin and blurred ones stay whole. Default 0.29.</summary>
+    public double StrokeContrast { get; init; } = 0.29;
+
+    /// <summary>"linked": a place darker than this share of the page's paper is tinted or dark: light words are looked for there too. Default 0.72.</summary>
+    public double TintedGround { get; init; } = 0.72;
+
+    /// <summary>"linked": how much lighter than a tinted or dark ground light words are (of the whole range from black to white). Default 0.25.</summary>
+    public double LightContrast { get; init; } = 0.25;
+
+    /// <summary>"linked": whether the lines of light words are given as dark words on light ground, as readers are mostly trained on. Default true.</summary>
+    public bool LightAsDark { get; init; } = true;
+
+    /// <summary>"linked": parts of ink beside each other belong to one line up to this gap, in letters' heights. Default 1.3.</summary>
+    public double WordGap { get; init; } = 1.3;
+
+    /// <summary>"linked": two pieces of a row up to this far apart (in line heights) are one line, whatever stands over and under the gap. Default 1.1.</summary>
+    public double SpaceGap { get; init; } = 1.1;
+
+    /// <summary>
+    /// "linked": pieces of a row up to this far apart (in line heights) are one line when words of the row over or under it run
+    /// across the gap (a wide space in a text set to both margins); farther apart they are columns. Default 3.4.
+    /// </summary>
+    public double ColumnGap { get; init; } = 3.4;
+
+    /// <summary>"linked": a thin upright line of ink at least this many letters' heights long is a rule, and no line of text goes through it. Default 2.6.</summary>
+    public double RuleHeight { get; init; } = 2.6;
+
+    /// <summary>"linked": a thin level line of ink at least this many letters' heights long is a rule (an underline, a table's line), not a stroke. Default 5.</summary>
+    public double RuleWidth { get; init; } = 5;
+
+    /// <summary>"linked": how many times smaller print is looked for after the page's main size, each time among the smaller parts (0: one size). Default 3.</summary>
+    public int SmallPrintPasses { get; init; } = 3;
+
+    /// <summary>"linked": whether words up the side of the page are looked for. Default true.</summary>
+    public bool SideText { get; init; } = true;
+
+    /// <summary>"linked": whether lines side by side are given from the right (a page read from right to left). Default false.</summary>
+    public bool RightToLeft { get; init; }
 
     /// <summary>Settings of a segmenter of one's own, by name (empty for the library's).</summary>
     public IReadOnlyDictionary<string, double> Parameters { get; init; } = new Dictionary<string, double>();
@@ -65,7 +121,7 @@ public sealed record LineSegmentationOptions
 
 /// <summary>
 /// Cuts a page image into its text lines: each line's place and pixels, top to bottom, with the page's skew undone. The
-/// library's is "projection" (<see cref="ProjectionLineSegmenter"/>); register another with
+/// library's are "projection" (<see cref="ProjectionLineSegmenter"/>) and "linked" (<see cref="LinkedLineSegmenter"/>); register another with
 /// <see cref="TextLineSegmenters.Register"/> (a learned layout model, a column-aware one), and readers and apps use it by
 /// name.
 /// </summary>
@@ -81,7 +137,8 @@ public interface ITextLineSegmenter
 /// <summary>
 /// The text line segmenters, by name (ignoring case). The library's: <see cref="Projection"/> (the page binarized, its skew
 /// measured by the sharpest row profile and undone, rows with ink grouped into bands, marks joined to their line, each band
-/// cut out with padding). Register another with <see cref="Register"/>; one under the library's name takes its place, which
+/// cut out with padding), for pages of one column; and <see cref="Linked"/> (the parts of the ink linked beside each other, so
+/// that cells, columns and the parts of a head stay apart). Register another with <see cref="Register"/>; one under the library's name takes its place, which
 /// stays behind it (see <see cref="SetPolicy"/>: an app's segmenter may fall back on the library's per page, or run beside
 /// it and be compared).
 /// </summary>
@@ -90,9 +147,16 @@ public static class TextLineSegmenters
     /// <summary>"projection": lines by horizontal projection of the binarized, deskewed page.</summary>
     public const string Projection = "projection";
 
+    /// <summary>"linked": lines by linking the parts of the ink beside each other, for pages with tables, columns, heads and feet.</summary>
+    public const string Linked = "linked";
+
     private static readonly SlotTable<string, ITextLineSegmenter> Table = new(nameof(TextLineSegmenters), Guard, StringComparer.OrdinalIgnoreCase);
 
-    static TextLineSegmenters() => Overrides.AsLibraryDefaults(() => Register(new ProjectionLineSegmenter()));
+    static TextLineSegmenters() => Overrides.AsLibraryDefaults(() =>
+    {
+        Register(new ProjectionLineSegmenter());
+        Register(new LinkedLineSegmenter());
+    });
 
     /// <summary>Registers <paramref name="segmenter"/> under its <see cref="ITextLineSegmenter.Name"/>; under the library's name it takes its place.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]   // the caller is the registering assembly (its Origin)

@@ -221,19 +221,34 @@ public sealed record Idrak.Vision.Abstractions.LineRecognitionSettings : System.
 public sealed record Idrak.Vision.Abstractions.LineSegmentationOptions : System.IEquatable<Idrak.Vision.Abstractions.LineSegmentationOptions>
   public LineSegmentationOptions()
   public System.Collections.Generic.IReadOnlyDictionary<string, double> Parameters { get; init; }
+  public bool LightAsDark { get; init; }
+  public bool RightToLeft { get; init; }
+  public bool SideText { get; init; }
+  public double ColumnGap { get; init; }
+  public double InkContrast { get; init; }
+  public double LightContrast { get; init; }
   public double MarkShare { get; init; }
   public double MaxSkew { get; init; }
   public double MinSkewGain { get; init; }
   public double Padding { get; init; }
   public double RowInk { get; init; }
+  public double RuleHeight { get; init; }
+  public double RuleWidth { get; init; }
   public double SkewStep { get; init; }
+  public double SpaceGap { get; init; }
   public double SpeckShare { get; init; }
+  public double StrokeContrast { get; init; }
+  public double TintedGround { get; init; }
+  public double WordGap { get; init; }
   public int MaxSkewSamples { get; init; }
   public int MinPadding { get; init; }
+  public int SmallPrintPasses { get; init; }
 
 public sealed record Idrak.Vision.Abstractions.PageLine : System.IEquatable<Idrak.Vision.Abstractions.PageLine>
   public Idrak.Abstraction.Data.ImageData Image { get; init; }
   public PageLine(int Index, int X, int Y, int Width, int Height, Idrak.Abstraction.Data.ImageData Image)
+  public bool Light { get; init; }
+  public bool Turned { get; init; }
   public int Height { get; init; }
   public int Index { get; init; }
   public int Width { get; init; }
@@ -258,6 +273,7 @@ public sealed class Idrak.Vision.Abstractions.SegmentationMask
   public static Idrak.Vision.Abstractions.SegmentationMask[] FromLogits(Idrak.Abstraction.Tensor logits)
 
 public static class Idrak.Vision.Abstractions.TextLineSegmenters
+  public const string Linked = "linked"
   public const string Projection = "projection"
   public static Idrak.Vision.Abstractions.ITextLineSegmenter Get(string name)
   public static Idrak.Vision.Abstractions.ITextLineSegmenter? Default(string name)
@@ -458,6 +474,12 @@ public static class Idrak.Vision.ImageModelPredictors
 
 public static class Idrak.Vision.ImageModels
   public static Idrak.Vision.Abstractions.ImageModel Load(string path, Idrak.Vision.Abstractions.ImageModelOptions? options = null)
+
+public sealed class Idrak.Vision.LinkedLineSegmenter : Idrak.Vision.Abstractions.ITextLineSegmenter
+  public Idrak.Vision.Abstractions.PageLines Find(Idrak.Abstraction.Data.ImageData page, Idrak.Vision.Abstractions.LineSegmentationOptions options)
+  public LinkedLineSegmenter()
+  public override string ToString()
+  public string Name { get; }
 
 public sealed class Idrak.Vision.MixUp : Idrak.Abstraction.Data.IAugmentation
   public Idrak.Abstraction.Data.AnnotatedImage Apply(Idrak.Abstraction.Data.AnnotatedImage sample, Idrak.Abstraction.Data.AugmentationContext context)

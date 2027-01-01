@@ -287,7 +287,7 @@ public sealed class ProjectionLineSegmenter : ITextLineSegmenter
 
     // dest(y, x) = src(y + (x - width / 2) · tan(angle), x), linearly between rows; outside the page: fill. Row by row (the
     // arrays' order): each column's shift is worked out once.
-    private static float[] Shear(ReadOnlySpan<float> source, int width, int height, double degrees, float fill)
+    internal static float[] Shear(ReadOnlySpan<float> source, int width, int height, double degrees, float fill)
     {
         double slope = PortableMath.Tan(degrees * Math.PI / 180);
         var shifts = new double[width];

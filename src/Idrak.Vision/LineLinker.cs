@@ -1,0 +1,921 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Runtime.InteropServices;
+using Idrak.Vision.Abstractions;
+
+namespace Idrak.Vision;
+
+/// <summary>A piece of a line of text: its box (columns [Left, End), rows [Top, Bottom)), its ink and how many letters' parts it holds (marks are not counted).</summary>
+internal sealed class LinePiece
+{
+    public int Left, Top, End, Bottom, Ink, Count;
+
+    /// <summary>Whether the words run up (or down) the page instead of across it.</summary>
+    public bool Turned;
+
+    public int Width => End - Left;
+
+    public int Height => Bottom - Top;
+
+    public float Middle => (Top + Bottom) / 2f;
+
+    public void Take(int left, int top, int end, int bottom, int ink, int count)
+    {
+        (Left, Top, End, Bottom) = (Math.Min(Left, left), Math.Min(Top, top), Math.Max(End, end), Math.Max(Bottom, bottom));
+        Ink += ink;
+        Count += count;
+    }
+
+    public void Take(LinePiece p) => Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, p.Count);
+}
+
+/// <summary>
+/// Makes lines of text out of a page's parts of ink (<see cref="LineInk"/>): parts of one size that stand beside each other
+/// on one row are linked; the pieces of a row are joined unless the gap between them is a column's (a wall stands in it, or
+/// the rows over and under it leave the same gap free); what is smaller makes lines of its own where it stands in rows (small
+/// print beside large), or is a mark of the line it stands at (dots, vowel marks, points). Every length is relative to the
+/// letters' height, so a page of any resolution reads alike.
+/// </summary>
+internal sealed class LineLinker
+{
+    // A part this much taller than the letters is no letter (a frame, a picture); one that is also wide or hardly filled,
+    // from fewer letters on.
+    private const double TallestLetter = 4.2, TallWide = 2.6, TallEmpty = 3;
+
+    // Parts at least this share of the letters' height are letters, lower ones marks.
+    private const double LetterShare = 0.45;
+
+    // A mark belongs to a line when it is no further over or under it than this share of the line's height.
+    private const double MarkReach = 0.42;
+
+    // The middles of two rows are at least this share of the letters' height apart.
+    private const double RowShare = 0.72;
+
+    // A chain whose parts climb more than this is written along a curve (the ring of a stamp): no line.
+    private const double CurveSlope = 0.16;
+
+    private readonly List<InkPart> _parts;
+    private readonly InkWall[] _walls;
+    private readonly int[] _firstWall;
+    private readonly int _width, _height;
+    private readonly LineSegmentationOptions _options;
+
+    public LineLinker(List<InkPart> parts, InkWall[] walls, int width, int height, float letter, LineSegmentationOptions options)
+    {
+        (_parts, _walls, _width, _height, _options, Letter) = (parts, walls, width, height, options, letter);
+        _firstWall = new int[width + 2];
+        int at = 0;
+        for (int x = 0; x < _firstWall.Length; x++)
+        {
+            while (at < walls.Length && walls[at].Column < x)
+            {
+                at++;
+            }
+
+            _firstWall[x] = at;
+        }
+    }
+
+    /// <summary>The letters' height the lines were made with.</summary>
+    public float Letter { get; }
+
+    /// <summary>
+    /// The height most of the ink has: the middle of the parts' heights, each weighing as much as its ink, so that neither
+    /// many dots nor a scanner's noise moves it (12 when there is nothing to tell it from).
+    /// </summary>
+    public static float TypicalHeight(ReadOnlySpan<InkPart> parts, int pageHeight)
+    {
+        var heights = new List<(int Height, int Ink)>(parts.Length);
+        long ink = 0;
+        foreach (ref readonly var p in parts)
+        {
+            int h = p.Height, w = p.Width;
+            if (h >= 6 && w >= 0.25 * h && w < 12 * h)
+            {
+                heights.Add((h, p.Ink));
+                ink += p.Ink;
+            }
+        }
+
+        if (heights.Count == 0)
+        {
+            return 12;
+        }
+
+        // Letters are low for a page, so a picture's parts do not count; on a small picture (a cut of a page, one line) they
+        // are not: the limit grows until it holds a fair share of the ink.
+        heights.Sort((a, b) => a.Height.CompareTo(b.Height));
+        int count = 0;
+        long within = 0;
+        for (double limit = 0.06 * pageHeight; ; limit *= 2)
+        {
+            while (count < heights.Count && heights[count].Height < limit)
+            {
+                within += heights[count++].Ink;
+            }
+
+            if (count == heights.Count || count >= 20 || within >= 0.05 * ink)
+            {
+                break;
+            }
+        }
+
+        long seen = 0;
+        foreach (var (height, own) in heights)
+        {
+            seen += own;
+            if (seen >= 0.4 * within)
+            {
+                return height;
+            }
+        }
+
+        return heights[count - 1].Height;
+    }
+
+    /// <summary>
+    /// The slope of the page's rows (rows down a column to the right), from the feet of its parts: the one of the slopes up to
+    /// <paramref name="most"/>, in steps of <paramref name="step"/> and finer around the best, that gathers them into the
+    /// fewest rows; 0 unless it is <paramref name="gain"/> times sharper than none.
+    /// </summary>
+    public static double Slope(ReadOnlySpan<InkPart> parts, int width, int pageHeight, double most, double step, double gain)
+    {
+        float letter = TypicalHeight(parts, pageHeight);
+        var feet = new List<(float X, float Y, float Weight)>(parts.Length);
+        foreach (ref readonly var p in parts)
+        {
+            if (p.Height > LetterShare * letter && p.Height < 2.5 * letter)
+            {
+                feet.Add((p.MiddleX - width / 2f, p.Bottom, MathF.Sqrt(p.Width)));
+            }
+        }
+
+        if (feet.Count < 30 || most <= 0)
+        {
+            return 0;
+        }
+
+        int reach = (int)Math.Ceiling(most * width) + 2;
+        var rows = new float[(pageHeight + 2 * reach) / 2 + 2];
+        double Sharpness(double slope)
+        {
+            rows.AsSpan().Clear();
+            foreach (var (x, y, weight) in CollectionsMarshal.AsSpan(feet))
+            {
+                rows[(int)(y - slope * x + reach) / 2] += weight;
+            }
+
+            double sum = 0, before = 0;
+            foreach (float r in rows)
+            {
+                sum += (double)r * r + 2 * before * r;                                  // a row whose feet fall on two neighbours counts as one
+                before = r;
+            }
+
+            return sum;
+        }
+
+        double flat = Sharpness(0), best = flat, at = 0;
+        int steps = (int)Math.Round(most / step);
+        for (int k = -steps; k <= steps; k++)
+        {
+            Try(k * step);
+        }
+
+        double rough = at;
+        for (int k = -6; k <= 6; k++)
+        {
+            Try(rough + k * step / 6);
+        }
+
+        return best > gain * flat ? at : 0;
+
+        void Try(double slope)
+        {
+            double s = Sharpness(slope);
+            if (s > best)
+            {
+                (best, at) = (s, slope);
+            }
+        }
+    }
+
+    /// <summary>The lines, in no order.</summary>
+    public List<LinePiece> Lines()
+    {
+        var parts = new List<InkPart>(_parts.Count);
+        foreach (var p in _parts)
+        {
+            if (!IsUpright(p) || (p.Height < 2.2 * Letter && StandsInWord(p)))            // otherwise it is what is left of a rule
+            {
+                parts.Add(p);
+            }
+        }
+
+        int n = parts.Count;
+        var all = CollectionsMarshal.AsSpan(parts);
+        bool[] body = new bool[n], free = new bool[n];
+        for (int i = 0; i < n; i++)
+        {
+            ref readonly var p = ref all[i];
+            double h = p.Height, w = p.Width, fill = p.Ink / Math.Max(1, h * w);
+            bool big = h > TallestLetter * Letter || (h > TallWide * Letter && w > 5 * Letter && fill < 0.25) || (h > TallEmpty * Letter && fill < 0.12);
+            if (h > TallestLetter * Letter && fill > 0.15 && h < Math.Max(0.09 * _height, 8 * Letter) && w < 12 * h && HasCompany(all, i))
+            {
+                big = false;                                                               // a letter of a larger print: others of its size stand beside it
+            }
+
+            if (p.Left <= 1 || p.Top <= 1 || p.End >= _width - 1 || p.Bottom >= _height - 1)
+            {
+                big = true;                                                                // the page's edge (a scanner's shadow), or cut off there
+            }
+
+            body[i] = !big && (h >= Math.Max(5, LetterShare * Letter) || (w >= 0.8 * Letter && h >= Math.Max(2, 0.1 * Letter) && w < 3 * Letter));   // a dash too
+            free[i] = !big && !body[i];
+        }
+
+        var lines = Chain(Select(parts, body), Letter, _walls.Length > 0);
+        SmallPrint(parts, free, lines);
+        if (_options.SideText)
+        {
+            SideText(parts, body, free, lines);
+        }
+
+        if (lines.Count == 0)
+        {
+            return lines;
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            if (free[i])
+            {
+                GiveMark(all[i], lines);
+            }
+        }
+
+        JoinRows(lines, Letter, _walls.Length > 0);                                       // again: points and round zeros between figures are marks, and close the gaps
+        Hang(lines);
+        lines = Inside(lines);
+        lines.RemoveAll(l => l.Ink < 14 || l.Height < 6 || l.Width < 3 || IsOutline(l) || IsEdge(l) || IsBarCode(l, CollectionsMarshal.AsSpan(parts)));
+        return lines;
+    }
+
+    // Tall and hardly inked: the remains of a frame or of a stamp's outline.
+    private bool IsOutline(LinePiece l) => !l.Turned && l.Height > 2.6 * Letter && l.Ink < 0.06 * l.Width * l.Height;
+
+    // A speck at the page's left or right edge, where nothing is printed: a scanner's shadow in pieces.
+    private bool IsEdge(LinePiece l) => !l.Turned && l.Width < 1.5 * Letter && (l.Left + l.End < 0.04 * _width || l.Left + l.End > 1.96 * _width);
+
+    // Much taller than the letters and as thin as a stroke: what is left of a rule, or a letter of one tall stroke.
+    private bool IsUpright(in InkPart p) => p.Height > 1.5 * Letter && p.Width <= Math.Max(3, 0.14 * p.Height);
+
+    // Whether a letter stands close beside an upright stroke, as in a word.
+    private bool StandsInWord(in InkPart p)
+    {
+        double near = 0.45 * Letter;
+        foreach (ref readonly var q in CollectionsMarshal.AsSpan(_parts))
+        {
+            if (q.Height >= LetterShare * Letter && q.Height < 2.2 * Letter && !IsUpright(q) && q.Left < p.End + near && q.End > p.Left - near
+                && Math.Min(p.Bottom, q.Bottom) - Math.Max(p.Top, q.Top) > 0.5 * q.Height)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Whether a part of about the same height stands beside part i, on its row.
+    private static bool HasCompany(ReadOnlySpan<InkPart> parts, int i)
+    {
+        var p = parts[i];
+        double h = p.Height;
+        for (int k = 0; k < parts.Length; k++)
+        {
+            ref readonly var q = ref parts[k];
+            if (k != i && q.Height > 0.45 * h && q.Height < 2.2 * h && (Math.Abs(q.Left - p.End) < 1.2 * h || Math.Abs(q.End - p.Left) < 1.2 * h)
+                && Math.Min(p.Bottom, q.Bottom) - Math.Max(p.Top, q.Top) > 0.3 * h)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<InkPart> Select(List<InkPart> parts, bool[] which)
+    {
+        var some = new List<InkPart>();
+        for (int i = 0; i < which.Length; i++)
+        {
+            if (which[i])
+            {
+                some.Add(parts[i]);
+            }
+        }
+
+        return some;
+    }
+
+    // Lines of smaller print, size after size: the small parts outside the lines found so far that stand in rows of their
+    // own are no marks of a larger line.
+    private void SmallPrint(List<InkPart> parts, bool[] free, List<LinePiece> lines)
+    {
+        float letter = Letter;
+        var outside = new bool[free.Length];
+        for (int pass = 0; pass < _options.SmallPrintPasses; pass++)
+        {
+            int count = 0;
+            for (int i = 0; i < free.Length; i++)
+            {
+                var p = parts[i];
+                outside[i] = free[i] && p.Height >= 5;
+                for (int k = 0; outside[i] && k < lines.Count; k++)
+                {
+                    var l = lines[k];
+                    double slack = 0.05 * l.Height;
+                    outside[i] = !(p.MiddleX > l.Left - 2 && p.MiddleX < l.End + 2 && p.MiddleY > l.Top - slack && p.MiddleY < l.Bottom + slack);
+                }
+
+                count += outside[i] ? 1 : 0;
+            }
+
+            if (count < 4)
+            {
+                return;
+            }
+
+            letter = Math.Min(0.62f * letter, TypicalHeight(CollectionsMarshal.AsSpan(Select(parts, outside)), _height));
+            if (letter < 5)
+            {
+                return;
+            }
+
+            for (int i = 0; i < outside.Length; i++)
+            {
+                outside[i] &= parts[i].Height >= Math.Max(5, LetterShare * letter) && parts[i].Height < 2.6 * letter;
+            }
+
+            var found = Chain(Select(parts, outside), letter, _walls.Length > 0);
+            found.RemoveAll(l => l.Count < 4 || l.Width < 3.2 * l.Height || l.Ink <= 0.06 * l.Width * l.Height);
+            if (found.Count == 0)
+            {
+                continue;
+            }
+
+            // Letters of this print that were tall enough for the larger one (capitals) go over to it.
+            lines.RemoveAll(l =>
+            {
+                foreach (var f in found)
+                {
+                    if (Math.Min(l.Bottom, f.Bottom) - Math.Max(l.Top, f.Top) > 0.6 * Math.Min(l.Height, f.Height) && l.Left > f.Left - 1.6 * f.Height
+                        && l.End < f.End + 1.6 * f.Height && l.Height < 2.2 * f.Height)
+                    {
+                        if (l.Width >= 0.7 * f.Width)
+                        {
+                            return false;
+                        }
+
+                        f.Take(l);
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+            lines.AddRange(found);
+            for (int i = 0; i < free.Length; i++)
+            {
+                var p = parts[i];
+                foreach (var f in found)
+                {
+                    free[i] &= !(p.MiddleX > f.Left - 1 && p.MiddleX < f.End + 1 && p.MiddleY > f.Top && p.MiddleY < f.Bottom);
+                }
+            }
+        }
+    }
+
+    // Words up the side of the page: what made no line across it, seen with rows and columns changed over.
+    private void SideText(List<InkPart> parts, bool[] body, bool[] free, List<LinePiece> lines)
+    {
+        var rest = new List<InkPart>();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var p = parts[i];
+            if (!body[i] && !free[i])
+            {
+                continue;
+            }
+
+            bool alone = true;
+            foreach (var l in lines)
+            {
+                if (l.Count > 3 && p.MiddleX > l.Left - 1 && p.MiddleX < l.End + 1 && p.MiddleY > l.Top - 1 && p.MiddleY < l.Bottom + 1)
+                {
+                    alone = false;
+                    break;
+                }
+            }
+
+            if (alone)
+            {
+                rest.Add(new InkPart(p.Top, p.Left, p.Bottom, p.End, p.Ink, p.Strong));
+            }
+        }
+
+        if (rest.Count < 6)
+        {
+            return;
+        }
+
+        float letter = Math.Min(Letter * 1.5f, TypicalHeight(CollectionsMarshal.AsSpan(rest), _width));
+        rest.RemoveAll(p => p.Height < Math.Max(5, LetterShare * letter) || p.Height > 2.6 * letter);
+        var found = Chain(rest, letter, walls: false);
+        foreach (var f in found)
+        {
+            // A row of its own: many parts close together and a length of several letters; a column of short numbers is none.
+            if (f.Count < 6 || f.Width < 5 * f.Height || f.Ink <= 0.08 * f.Width * f.Height)
+            {
+                continue;
+            }
+
+            var side = new LinePiece { Left = f.Top, Top = f.Left, End = f.Bottom, Bottom = f.End, Ink = f.Ink, Count = f.Count, Turned = true };
+            // Letters of a word stand close: a column of numbers has the gap of a row between each and the next.
+            int close = 0, gaps = 0, end = int.MinValue;
+            foreach (var p in rest)                                                        // from the top of the page: Chain sorted them
+            {
+                if (p.MiddleX > f.Left && p.MiddleX < f.End && p.MiddleY > f.Top && p.MiddleY < f.Bottom)
+                {
+                    if (end != int.MinValue)
+                    {
+                        gaps++;
+                        close += p.Left - end <= 0.4 * f.Height ? 1 : 0;
+                    }
+
+                    end = Math.Max(end, p.End);
+                }
+            }
+
+            if (close < 0.6 * gaps)
+            {
+                continue;
+            }
+
+            lines.RemoveAll(l => Math.Min(l.End, side.End) - Math.Max(l.Left, side.Left) > 0.5 * l.Width && Math.Min(l.Bottom, side.Bottom) - Math.Max(l.Top, side.Top) > 0.5 * l.Height);
+            lines.Add(side);
+        }
+    }
+
+    // Parts of one size linked beside each other into chains, a chain that climbed to another row cut in two, one along a
+    // curve left out, and the pieces of a row joined.
+    private List<LinePiece> Chain(List<InkPart> parts, float letter, bool walls)
+    {
+        int n = parts.Count;
+        if (n == 0)
+        {
+            return [];
+        }
+
+        parts.Sort((a, b) => a.Left != b.Left ? a.Left.CompareTo(b.Left) : a.Top.CompareTo(b.Top));
+        var p = CollectionsMarshal.AsSpan(parts);
+        var parent = new int[n];
+        double tallest = letter;
+        for (int i = 0; i < n; i++)
+        {
+            parent[i] = i;
+            tallest = Math.Max(tallest, p[i].Height);
+        }
+
+        double far = tallest * _options.WordGap;
+        for (int a = 0; a < n; a++)
+        {
+            var q = p[a];
+            double h = q.Height;
+            for (int b = a + 1; b < n && p[b].Left <= q.End + far; b++)
+            {
+                ref readonly var r = ref p[b];
+                double low = Math.Min(h, r.Height), high = Math.Max(h, r.Height), gap = r.Left - q.End;
+                double over = Math.Min(q.Bottom, r.Bottom) - Math.Max(q.Top, r.Top);
+                if (over <= (low < LetterShare * letter ? 0.9 : 0.5) * low || high >= 2.8 * Math.Max(low, 0.55 * letter)
+                    || gap > _options.WordGap * Math.Min(Math.Max(high, 0.6 * letter), 2.2 * Math.Max(low, 0.6 * letter)))
+                {
+                    continue;
+                }
+
+                int ra = Root(a), rb = Root(b);
+                if (ra == rb || (walls && gap > 2 && Walled(q.End, r.Left, Math.Max(q.Top, r.Top), Math.Min(q.Bottom, r.Bottom))))
+                {
+                    continue;
+                }
+
+                parent[Math.Max(ra, rb)] = Math.Min(ra, rb);
+            }
+        }
+
+        var chains = new Dictionary<int, List<InkPart>>();
+        var order = new List<int>();
+        for (int i = 0; i < n; i++)
+        {
+            int root = Root(i);
+            if (!chains.TryGetValue(root, out var chain))
+            {
+                chains.Add(root, chain = []);
+                order.Add(root);
+            }
+
+            chain.Add(p[i]);
+        }
+
+        var pieces = new List<LinePiece>();
+        foreach (int root in order)
+        {
+            CutRows(chains[root], letter, pieces);
+        }
+
+        JoinRows(pieces, letter, walls);
+        return pieces;
+
+        int Root(int i)
+        {
+            while (parent[i] != i)
+            {
+                i = parent[i] = parent[parent[i]];
+            }
+
+            return i;
+        }
+    }
+
+    // Whether a wall stands between the columns [from, to) over most of the rows [top, bottom).
+    private bool Walled(int from, int to, int top, int bottom)
+    {
+        if (to <= from || bottom <= top)
+        {
+            return false;
+        }
+
+        double need = 0.75 * (bottom - top);
+        int last = Math.Min(_width - 1, to);
+        for (int x = Math.Max(0, from - 1); x <= last; x++)
+        {
+            int covered = 0;
+            for (int k = _firstWall[x]; k < _firstWall[x + 1]; k++)
+            {
+                covered += Math.Max(0, Math.Min(bottom, _walls[k].Bottom) - Math.Max(top, _walls[k].Top));
+            }
+
+            if (covered >= need)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // A chain as pieces: in one, or, when the middles of its parts stand in two heaps a row apart, each heap by itself.
+    private static void CutRows(List<InkPart> chain, float letter, List<LinePiece> pieces)
+    {
+        int n = chain.Count, top = int.MaxValue, bottom = 0;
+        var heights = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            (top, bottom, heights[i]) = (Math.Min(top, chain[i].Top), Math.Max(bottom, chain[i].Bottom), chain[i].Height);
+        }
+
+        Array.Sort(heights);
+        double middle = n % 2 == 1 ? heights[n / 2] : (heights[n / 2 - 1] + heights[n / 2]) / 2.0, tall = bottom - top;
+        if (n >= 4 && tall >= 1.9 * Math.Max(middle, 0.8 * letter))
+        {
+            var rows = new List<InkPart>(chain);
+            if (Cut(rows))
+            {
+                return;
+            }
+
+            // A tall part beside two rows (a mark next to an address, a frame's side) holds them together: without it they part.
+            rows = chain.FindAll(p => p.Height <= 1.6 * middle);
+            if (rows.Count >= 4 && rows.Count < n && Cut(rows))
+            {
+                foreach (var p in chain)
+                {
+                    if (p.Height > 1.6 * middle)
+                    {
+                        pieces.Add(new LinePiece { Left = p.Left, Top = p.Top, End = p.End, Bottom = p.Bottom, Ink = p.Ink, Count = 1 });
+                    }
+                }
+
+                return;
+            }
+        }
+
+        if (n >= 4)
+        {
+            // Drawings beside a row of words: parts that stand out of its low letters by over half their height (a tall letter
+            // does by a third at most).
+            int over = int.MaxValue, under = 0, low = 0;
+            foreach (var p in chain)
+            {
+                if (p.Height <= 1.6 * middle)
+                {
+                    (over, under) = (Math.Min(over, p.Top), Math.Max(under, p.Bottom));
+                    low++;
+                }
+            }
+
+            double most = Math.Max(0.55 * (under - over), 0.55 * letter);
+            var words = low >= 0.6 * n ? chain.FindAll(p => Math.Max(0, over - p.Top) + Math.Max(0, p.Bottom - under) <= most) : chain;
+            if (words.Count < n)
+            {
+                foreach (var p in chain)
+                {
+                    if (Math.Max(0, over - p.Top) + Math.Max(0, p.Bottom - under) > most)
+                    {
+                        pieces.Add(new LinePiece { Left = p.Left, Top = p.Top, End = p.End, Bottom = p.Bottom, Ink = p.Ink, Count = 1 });
+                    }
+                }
+
+                CutRows(words, letter, pieces);
+                return;
+            }
+        }
+
+        var piece = new LinePiece { Left = int.MaxValue, Top = int.MaxValue };
+        double x = 0, y = 0;
+        foreach (var p in chain)
+        {
+            piece.Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 1);
+            x += p.MiddleX / n;
+            y += p.MiddleY / n;
+        }
+
+        if (n >= 4 && piece.Height > 1.9 * middle && piece.Width > 1.5 * letter)
+        {
+            double across = 0, climb = 0;
+            foreach (var p in chain)
+            {
+                across += (p.MiddleX - x) * (p.MiddleX - x);
+                climb += (p.MiddleX - x) * (p.MiddleY - y);
+            }
+
+            if (Math.Abs(climb) > CurveSlope * Math.Max(1e-6, across))
+            {
+                return;
+            }
+        }
+
+        pieces.Add(piece);
+
+        // Cuts the parts at the widest gap between their middles, when the two heaps are a row apart.
+        bool Cut(List<InkPart> rows)
+        {
+            rows.Sort((a, b) => a.MiddleY != b.MiddleY ? a.MiddleY.CompareTo(b.MiddleY) : a.Left.CompareTo(b.Left));
+            int count = rows.Count, at = 0;
+            double widest = -1;
+            for (int i = 0; i + 1 < count; i++)
+            {
+                double gap = rows[i + 1].MiddleY - rows[i].MiddleY;
+                if (gap > widest)
+                {
+                    (widest, at) = (gap, i);
+                }
+            }
+
+            if (!(widest > 0.28 * middle && at >= 1 && count - at - 1 >= 2 && Mean(rows, at + 1, count) - Mean(rows, 0, at + 1) > RowShare * Math.Max(middle, 0.7 * letter)))
+            {
+                return false;
+            }
+
+            CutRows(rows.GetRange(0, at + 1), letter, pieces);
+            CutRows(rows.GetRange(at + 1, count - at - 1), letter, pieces);
+            return true;
+        }
+
+        // The mean of the parts' middles, each weighing as much as it is wide.
+        static double Mean(List<InkPart> rows, int from, int to)
+        {
+            double sum = 0, weight = 0;
+            for (int i = from; i < to; i++)
+            {
+                sum += rows[i].MiddleY * (double)rows[i].Width;
+                weight += rows[i].Width;
+            }
+
+            return sum / Math.Max(1, weight);
+        }
+    }
+
+    // Joins the pieces of a row. A gap wider than a word's stays open when it is a column's: a wall in it, or no row over or
+    // under it with words across its middle.
+    private void JoinRows(List<LinePiece> pieces, float letter, bool walls)
+    {
+        bool again = true;
+        while (again)
+        {
+            again = false;
+            pieces.Sort((a, b) => a.Left != b.Left ? a.Left.CompareTo(b.Left) : a.Top.CompareTo(b.Top));
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                while (Next(pieces, i, letter, walls) is int next and >= 0)
+                {
+                    pieces[i].Take(pieces[next]);
+                    pieces.RemoveAt(next);
+                    i -= next < i ? 1 : 0;
+                    again = true;
+                }
+            }
+        }
+    }
+
+    // The piece that goes on the row of pieces[i] to its right, or -1.
+    private int Next(List<LinePiece> pieces, int i, float letter, bool walls)
+    {
+        var a = pieces[i];
+        double h = a.Height, nearest = double.MaxValue;
+        int next = -1;
+        for (int k = 0; k < pieces.Count; k++)
+        {
+            var b = pieces[k];
+            if (k == i || b.Left < a.Left || a.Turned || b.Turned)
+            {
+                continue;
+            }
+
+            double low = Math.Min(h, b.Height), high = Math.Max(h, b.Height), gap = b.Left - a.End, hull = Math.Max(a.Bottom, b.Bottom) - Math.Min(a.Top, b.Top);
+            if (gap < nearest && gap < _options.ColumnGap * high && Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) > 0.5 * low && (gap > -0.7 * high || hull < 1.45 * high)
+                && high < 2.3 * Math.Max(low, 0.5 * letter) && !IsMarkBeside(a, b))
+            {
+                (next, nearest) = (k, gap);
+            }
+        }
+
+        if (next < 0)
+        {
+            return -1;
+        }
+
+        var c = pieces[next];
+        double tall = Math.Max(h, c.Height);
+        if (nearest > 2 && walls && Walled(a.End, c.Left, Math.Max(a.Top, c.Top), Math.Min(a.Bottom, c.Bottom)))
+        {
+            return -1;
+        }
+
+        if (nearest > _options.SpaceGap * Math.Min(tall, 1.6 * Math.Min(h, c.Height)))
+        {
+            double x = (a.End + c.Left) / 2.0, y = (a.Middle + c.Middle) / 2;
+            foreach (var r in pieces)
+            {
+                double away = Math.Abs(r.Middle - y);
+                if (away > 0.6 * tall && away < 2.7 * tall && r.Left < x - 0.4 * tall && r.End > x + 0.4 * tall && r.Height > 0.5 * tall && r.Height < 2 * tall && r.Width > 6 * tall)
+                {
+                    return next;                                                           // words run across this gap in the next row: it is a wide space
+                }
+            }
+
+            return -1;
+        }
+
+        return next;
+    }
+
+    // A drawing of a few parts, much taller than the row of words beside it, is no part of that row.
+    private static bool IsMarkBeside(LinePiece a, LinePiece b)
+    {
+        var (tall, low) = a.Height >= b.Height ? (a, b) : (b, a);
+        return tall.Count <= 3 && low.Count >= 4 && tall.Height > 1.6 * low.Height;
+    }
+
+    // A mark goes to the line it stands nearest to, measured in that line's height.
+    private static void GiveMark(in InkPart p, List<LinePiece> lines)
+    {
+        LinePiece? best = null;
+        double least = double.MaxValue, aside = 0, away = 0;
+        foreach (var l in lines)
+        {
+            if (l.Turned)
+            {
+                continue;
+            }
+
+            double h = l.Height, dx = Math.Max(0, Math.Max(l.Left - p.MiddleX, p.MiddleX - l.End)), dy = Math.Max(0, Math.Max(l.Top - p.MiddleY, p.MiddleY - l.Bottom));
+            double far = dy / h + dx / h + 0.12 * Math.Abs(p.MiddleY - l.Middle) / h;
+            if (far < least)
+            {
+                (least, best, aside, away) = (far, l, dx, dy);
+            }
+        }
+
+        if (best is not null && aside < 0.9 * best.Height && away < MarkReach * best.Height)
+        {
+            best.Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 0);
+        }
+    }
+
+    // A small piece that hangs at a line (the bowl of a letter under it, a lone mark) joins it.
+    private void Hang(List<LinePiece> lines)
+    {
+        lines.Sort((a, b) => a.Width != b.Width ? a.Width.CompareTo(b.Width) : a.Top != b.Top ? a.Top.CompareTo(b.Top) : a.Left.CompareTo(b.Left));
+        var gone = new HashSet<LinePiece>();
+        foreach (var small in lines)
+        {
+            if (small.Count > 3 || small.Width > 2.2 * Letter || small.Height > 1.6 * Letter || small.Turned)
+            {
+                continue;
+            }
+
+            LinePiece? to = null;
+            int most = int.MinValue;
+            foreach (var l in lines)
+            {
+                int across = Math.Min(l.End, small.End) - Math.Max(l.Left, small.Left), down = Math.Min(l.Bottom, small.Bottom) - Math.Max(l.Top, small.Top);
+                if (l != small && !l.Turned && down > most && l.Width > 2 * small.Width && across > 0.6 * small.Width && down > 0.18 * small.Height
+                    && l.Height < 2.4 * Letter && l.Height > 0.8 * small.Height && !gone.Contains(l))
+                {
+                    (to, most) = (l, down);
+                }
+            }
+
+            if (to is not null && Math.Max(to.Bottom, small.Bottom) - Math.Min(to.Top, small.Top) <= 1.5 * to.Height)
+            {
+                to.Take(small);
+                gone.Add(small);
+            }
+        }
+
+        lines.RemoveAll(gone.Contains);
+    }
+
+    // A piece that lies inside a line of about its height is part of it.
+    private static List<LinePiece> Inside(List<LinePiece> lines)
+    {
+        lines.Sort((a, b) => a.Width != b.Width ? b.Width.CompareTo(a.Width) : a.Top != b.Top ? a.Top.CompareTo(b.Top) : a.Left.CompareTo(b.Left));
+        var keep = new List<LinePiece>(lines.Count);
+        foreach (var l in lines)
+        {
+            LinePiece? holds = null;
+            foreach (var m in keep)
+            {
+                if (m.Turned == l.Turned && Math.Min(l.End, m.End) - Math.Max(l.Left, m.Left) > 0.7 * l.Width && Math.Min(l.Bottom, m.Bottom) - Math.Max(l.Top, m.Top) > 0.6 * l.Height && m.Height < 2.1 * l.Height)
+                {
+                    holds = m;
+                    break;
+                }
+            }
+
+            if (holds is null)
+            {
+                keep.Add(l);
+            }
+            else if (Math.Max(l.Bottom, holds.Bottom) - Math.Min(l.Top, holds.Top) < 1.35 * holds.Height)
+            {
+                holds.Take(l);
+            }
+        }
+
+        return keep;
+    }
+
+    // Bars of one height side by side without the space of a word between them.
+    private static bool IsBarCode(LinePiece line, ReadOnlySpan<InkPart> parts)
+    {
+        int count = 0, bars = 0, end = int.MinValue, widest = 0;
+        double sum = 0, squares = 0, h = line.Height;
+        foreach (ref readonly var p in parts)
+        {
+            if (p.Left >= line.Left && p.End <= line.End && p.Top >= line.Top - 1 && p.Bottom <= line.Bottom + 1)
+            {
+                count++;
+            }
+        }
+
+        if (count < 10 || line.Turned)
+        {
+            return false;
+        }
+
+        var inside = new List<InkPart>(count);
+        foreach (ref readonly var p in parts)
+        {
+            if (p.Left >= line.Left && p.End <= line.End && p.Top >= line.Top - 1 && p.Bottom <= line.Bottom + 1 && p.Height > 0.75 * h && p.Width < 0.3 * p.Height)
+            {
+                inside.Add(p);
+            }
+        }
+
+        inside.Sort((a, b) => a.Left.CompareTo(b.Left));
+        foreach (var p in inside)
+        {
+            bars++;
+            sum += p.Height;
+            squares += (double)p.Height * p.Height;
+            widest = end == int.MinValue ? 0 : Math.Max(widest, p.Left - end);
+            end = Math.Max(end, p.End);
+        }
+
+        double mean = sum / Math.Max(1, bars);
+        return bars > 0.6 * count && Math.Sqrt(Math.Max(0, squares / Math.Max(1, bars) - mean * mean)) < 0.08 * h && widest < 0.3 * h;
+    }
+}

@@ -24,6 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: image blocks: the library's image-blocks rule beside causal sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 use it and register no rule of their own; an app's rule over it falls back under FallBack", GenericImageBlocks),
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
+        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light), small print under a title, a tilted page, words up the side; rows a pale picture touches stay apart; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs (its own inverse) and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -202,6 +203,184 @@ internal abstract partial class DesktopTests : Tests
             TextLineSegmenters.Unregister(TextLineSegmenters.Projection);
             TextLineSegmenters.SetPolicy(TextLineSegmenters.Projection, SlotPolicy.Throw);
         }
+    }
+
+    // A page to draw on, its words strokes of mixed heights standing on one row, as letters do.
+    private sealed class DrawnPage
+    {
+        public const float Paper = 0.95f, Ink = 0.1f;
+
+        private readonly float[] _pixels;
+        private readonly int _width, _height;
+        private readonly Random _random = new(7);
+
+        public DrawnPage(int width, int height)
+        {
+            (_width, _height) = (width, height);
+            _pixels = new float[width * height];
+            Array.Fill(_pixels, Paper);
+        }
+
+        public ImageData Image => new([.. _pixels], 1, _height, _width);
+
+        public void Fill(int x, int y, int width, int height, float value)
+        {
+            for (int row = Math.Max(0, y); row < Math.Min(_height, y + height); row++)
+            {
+                _pixels.AsSpan(row * _width + x, width).Fill(value);
+            }
+        }
+
+        // Words from x to end, their letters up to `tall` high, standing on top + tall; a slope lowers the row to the right.
+        public void Words(int x, int end, int top, int tall, float ink = Ink, double slope = 0)
+        {
+            while (x < end - tall)
+            {
+                for (int letter = _random.Next(3, 6); letter > 0 && x < end - tall / 3; letter--)
+                {
+                    int wide = Math.Max(2, tall / 4), high = _random.Next(3) == 0 ? tall : tall * 2 / 3;
+                    Fill(x, top + tall - high + (int)Math.Round(slope * (x - _width / 2.0)), wide, high, ink);
+                    x += wide + Math.Max(2, tall / 6);
+                }
+
+                x += tall / 2;
+            }
+        }
+
+        // The same words up the side of the page: each column of the row a row of the side.
+        public void WordsUp(int left, int bottom, int length, int tall)
+        {
+            var row = new DrawnPage(length, tall + 2);
+            row.Words(0, length, 1, tall);
+            for (int y = 0; y < length; y++)
+            {
+                for (int x = 0; x < tall + 2; x++)
+                {
+                    _pixels[(bottom - 1 - y) * _width + left + x] = row._pixels[x * length + y];
+                }
+            }
+        }
+    }
+
+    private static void GenericLinkedLines(Device device)
+    {
+        _ = device;
+        Check(TextLineSegmenters.Names.Contains(TextLineSegmenters.Linked) && TextLineSegmenters.Origin(TextLineSegmenters.Linked) == Overrides.Library
+              && TextLineSegmenters.Default(TextLineSegmenters.Linked) is LinkedLineSegmenter, "the library registers linked");
+        var linked = TextLineSegmenters.Get(TextLineSegmenters.Linked);
+        Conformance.CheckTextLineSegmenter(p => Segmented(linked.Find(p, new LineSegmentationOptions()))).ThrowIfFailed();
+        static IReadOnlyList<PageLine> Find(DrawnPage page, LineSegmentationOptions? options = null) => TextLineSegmenters.Segment(page.Image, options, TextLineSegmenters.Linked).Lines;
+        static string Boxes(IReadOnlyList<PageLine> lines) => string.Join("; ", lines.Select(l => $"({l.X}, {l.Y}) {l.Width} x {l.Height}{(l.Light ? " light" : "")}{(l.Turned ? " turned" : "")}"));
+
+        // Two columns whose rows do not stand level: ten lines, not five bands; read from either side.
+        var page = new DrawnPage(900, 400);
+        for (int row = 0; row < 5; row++)
+        {
+            page.Words(40, 410, 40 + row * 50, 16);
+            page.Words(490, 860, 40 + row * 50, 16);
+        }
+
+        var lines = Find(page);
+        Check(lines.Count == 10 && lines.All(l => l.X + l.Width < 430 || l.X > 470) && lines[0].X < 100 && lines[1].X > 470, $"two columns of five rows, the left one first: {lines.Count}: {Boxes(lines)}");
+        lines = Find(page, new LineSegmentationOptions { RightToLeft = true });
+        Check(lines.Count == 10 && lines[0].X > 470 && lines[1].X < 100 && lines.Select(l => l.Index).SequenceEqual(Enumerable.Range(1, 10)), $"from the right: {Boxes(lines)}");
+        Check(TextLineSegmenters.Segment(page.Image).Lines.Count == 5, "projection takes both columns as five lines");
+
+        // A table: a cell's words stay in their cell, however near the next one's words stand to the rule between them.
+        page = new DrawnPage(900, 400);
+        for (int k = 0; k <= 3; k++)
+        {
+            page.Fill(40 + k * 270, 60, 2, 242, DrawnPage.Ink);
+            page.Fill(40, 60 + k * 80, 812, 2, DrawnPage.Ink);
+        }
+
+        for (int row = 0; row < 3; row++)
+        {
+            for (int column = 0; column < 3; column++)
+            {
+                page.Words(48 + column * 270, 304 + column * 270, 84 + row * 80 + column * 6, 16);
+            }
+        }
+
+        lines = Find(page);
+        Check(lines.Count == 9 && lines.All(l => l.Width < 280), $"nine cells of a table: {lines.Count}: {Boxes(lines)}");
+
+        // A head: three rows on one side, two larger ones on the other, a mark between them.
+        page = new DrawnPage(900, 400);
+        for (int row = 0; row < 3; row++)
+        {
+            page.Words(640, 860, 30 + row * 28, 14);
+        }
+
+        page.Words(40, 300, 34, 20);
+        page.Words(40, 300, 76, 20);
+        page.Fill(420, 30, 70, 70, 0.3f);
+        page.Words(100, 800, 220, 16);
+        lines = Find(page);
+        Check(lines.Count(l => l.Y < 130 && l.X > 600) == 3 && lines.Count(l => l.Y < 130 && l.X + l.Width < 330) == 2 && lines.Count(l => l.Y > 180) == 1, $"the parts of a head: {Boxes(lines)}");
+
+        // Light words on a dark bar, dark words under it.
+        page = new DrawnPage(900, 300);
+        page.Fill(0, 40, 900, 60, 0.25f);
+        page.Words(300, 620, 60, 18, 0.95f);
+        page.Words(100, 800, 180, 16);
+        lines = Find(page);
+        Check(lines.Count == 2 && lines[0].Light && !lines[1].Light && lines[0].Image.Pixels.Average() > 0.5, $"light words found and given dark on light: {Boxes(lines)}");
+        Check(Find(page, new LineSegmentationOptions { LightAsDark = false })[0].Image.Pixels.Average() < 0.6, "LightAsDark off: as on the page");
+
+        // Small print under a large title.
+        page = new DrawnPage(900, 300);
+        page.Words(100, 800, 40, 60);
+        page.Words(200, 700, 122, 14);
+        page.Words(200, 700, 150, 14);
+        lines = Find(page);
+        Check(lines.Count == 3 && lines[0].Height > 55 && lines[1].Height < 35 && lines[2].Height < 35, $"a title and two rows of small print: {Boxes(lines)}");
+
+        // A tilt of two pixels in a hundred, undone.
+        page = new DrawnPage(900, 500);
+        for (int row = 0; row < 8; row++)
+        {
+            page.Words(40, 860, 50 + row * 50, 16, slope: 0.02);
+        }
+
+        var tilted = TextLineSegmenters.Segment(page.Image, null, TextLineSegmenters.Linked);
+        Check(tilted.Lines.Count == 8 && Math.Abs(tilted.Skew - 1.146) < 0.2 && tilted.Lines.All(l => l.Height < 32), $"tilt {tilted.Skew:0.000}: {Boxes(tilted.Lines)}");
+        Check(TextLineSegmenters.Segment(page.Image, new LineSegmentationOptions { MaxSkew = 0 }, TextLineSegmenters.Linked) is { Skew: 0, Lines.Count: 8 }, "the rows of a tilted page are followed without undoing it too");
+
+        // Words up the side.
+        page = new DrawnPage(900, 700);
+        for (int row = 0; row < 6; row++)
+        {
+            page.Words(120, 860, 60 + row * 60, 16);
+        }
+
+        page.WordsUp(30, 640, 360, 14);
+        lines = Find(page);
+        var side = lines.Where(l => l.Turned).ToList();
+        Check(lines.Count == 7 && side.Count == 1 && side[0].X < 60 && side[0].Height > 300 && side[0].Image.Width == side[0].Height && side[0].Image.Height == side[0].Width, $"words up the side: {Boxes(lines)}");
+        Check(Find(page, new LineSegmentationOptions { SideText = false }).All(l => !l.Turned), "SideText off");
+
+        // A pale picture through three rows joins them for projection, not here; a bar code is no line.
+        page = new DrawnPage(900, 400);
+        page.Fill(300, 30, 40, 200, 0.74f);
+        for (int row = 0; row < 3; row++)
+        {
+            page.Words(100, 800, 50 + row * 50, 16);
+        }
+
+        for (int bar = 0, x = 100; bar < 40; bar++)
+        {
+            int wide = 1 + bar * 7 % 3;
+            page.Fill(x, 300, wide, 50, DrawnPage.Ink);
+            x += wide + 2 + bar * 5 % 3;
+        }
+
+        lines = Find(page);
+        Check(lines.Count == 3 && lines.All(l => l.Height < 32), $"three rows over a pale picture, no bar code: {Boxes(lines)}");
+
+        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { InkContrast = 0 }), "no contrast", ["InkContrast"]);
+        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { WordGap = 0 }), "no word gap", ["WordGap"]);
+        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { SmallPrintPasses = -1 }), "fewer than no passes", ["SmallPrintPasses"]);
     }
 
     // ------------------------------------------------------------------ G12: text matching
