@@ -124,6 +124,26 @@ var timings = new List<string>();
         (code, _, error) = App("train", "--data", data, "--from", data, "-o", more);
         Check(code != 0 && error.Contains("no trained line recognizer", StringComparison.Ordinal), $"a folder without a recognizer: {error}");
     }),
+    ("ocr train: a list of lines trains as its folder does, and lines held as files as lines held as pixels: the same weights; a row without an image is named", () =>
+    {
+        string model = TrainedModel(), data = Path.Combine(root, "data", "train"), folder = Fresh("list"), list = Path.Combine(folder, "lines.jsonl");
+        var images = Directory.GetFiles(data, "*.png").Order(StringComparer.Ordinal).ToArray();
+        var rows = images.Select((image, i) => new JsonObject { ["text"] = File.ReadAllText(Path.ChangeExtension(image, ".txt")), ["image"] = i % 2 == 0 ? image : Path.GetRelativePath(folder, image), ["page"] = i }.ToJsonString()).ToList();
+        File.WriteAllLines(list, rows);
+        string[] Common(string from, string to) => ["train", "--data", from, "--from", model, "-o", Path.Combine(folder, to), "--epochs", "1", "--batch", "8", "--lr", "0.0003"];
+        byte[] Weights(string name) => File.ReadAllBytes(Path.Combine(folder, name, CrnnRecognizer.WeightsFile));
+        var (code, _, error) = App(Common(data, "folder"));
+        Check(code == 0, error);
+        (code, _, error) = App(Common(list, "list"));
+        Check(code == 0 && Weights("list").AsSpan().SequenceEqual(Weights("folder")), $"a list and its folder train to other weights: {error}");
+        (code, _, error) = App([.. Common(list, "files"), "--hold", "files"]);
+        Check(code == 0 && Weights("files").AsSpan().SequenceEqual(Weights("folder")), $"lines held as files train to other weights: {error}");
+        File.WriteAllLines(list, [rows[0], "", "{\"image\": \"" + Path.GetFileName(images[1]) + "\", \"text\": \"\"}", "{\"text\": \"a\"}"]);
+        (code, _, error) = App(Common(list, "wrong"));
+        Check(code != 0 && error.Contains("row 4", StringComparison.Ordinal), $"a row without an image: {error}");
+        (code, _, error) = App([.. Common(data, "wrong"), "--hold", "disk"]);
+        Check(code != 0 && error.Contains("--hold", StringComparison.Ordinal), $"an unknown way to hold lines: {error}");
+    }),
     ("ocr read: lines reader on a synthetic page returns its text in logical order", () =>
     {
         string model = TrainedModel();

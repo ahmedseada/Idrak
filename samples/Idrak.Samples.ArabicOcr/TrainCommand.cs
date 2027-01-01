@@ -33,6 +33,11 @@ internal static class TrainCommand
           Trains the line recognizer on line images (PNG, JPEG, BMP, PGM) with UTF-8 transcriptions beside them
           (NAME.png + NAME.txt; cut writes this layout). Only corrected .txt files are used unless --include-drafts
           (then a line without one uses its .aligned.txt, else its .draft.txt).
+          DIR (--data and --eval) may also be a list of lines, NAME.jsonl: a row {"image": PATH, "text": "..."} each, paths
+          from the list's folder; lines of many folders, and a line more than once, without copies.
+          --hold WHAT          how the prepared training lines are kept: pixels (the default: in memory, height x width
+                               bytes a line) or files (each picture read again when its batch comes: a large set in
+                               little memory, more work for the processor)
           --eval DIR           held-out lines: CER and WER every epoch; the best epoch is kept (else the lowest loss)
           -o, --out MODEL      the model folder (default: recognizer): config.json + model.safetensors
           --from MODEL         starts from a trained recognizer instead of random weights and trains it on: its alphabet,
@@ -60,14 +65,14 @@ internal static class TrainCommand
     {
         if (OcrApp.Context(args, output, error,
                 ["--data", "--eval", "--out", "--epochs", "--batch", "--lr", "--seed", "--height", "--channels", "--hidden", "--layers", "--direction", "--augment", "--log", "--profile", "--profile-after",
-                    "--schedule", "--warmup", "--min-lr", "--from"],
+                    "--schedule", "--warmup", "--min-lr", "--from", "--hold"],
                 ["--include-drafts"], Help) is not { } context)
         {
             return 0;
         }
 
         var a = context.Args;
-        string data = a.Required("--data", "a folder of line images with .txt transcriptions");
+        string data = a.Required("--data", "a folder of line images with .txt transcriptions, or a list of them (.jsonl)");
         string folder = a.Option("--out") ?? "recognizer";
         int epochs = a.Integer("--epochs", 30, 1), batchSize = a.Integer("--batch", 16, 1), seed = a.Integer("--seed", 1);
         float learningRate = (float)a.Number("--lr", 0.001, 1e-7);
@@ -79,6 +84,12 @@ internal static class TrainCommand
                                      + $"{string.Join(", ", LearningRateSchedules.Names)} and a warm-up share under 1.");
         }
         bool drafts = a.Flag("--include-drafts");
+        string hold = a.Option("--hold") ?? "pixels";
+        if (hold is not ("pixels" or "files"))
+        {
+            throw new UsageException($"--hold is pixels or files, not '{hold}'.");
+        }
+
         string? from = a.Option("--from");
         if (from is not null && new[] { "--height", "--channels", "--hidden", "--layers", "--direction" }.FirstOrDefault(o => a.Option(o) is not null) is { } fixedOption)
         {
@@ -151,7 +162,7 @@ internal static class TrainCommand
         using var made = trained is null ? CrnnRecognizer.Create(settings, context.Device, seed, OcrText.Normalize) : null;
         var recognizer = made ?? trained!;
         var clock = Stopwatch.StartNew();
-        var trainLines = Prepare(recognizer, train, Phase("decoding and preparing the training lines", "lines"));
+        var trainLines = Prepare(recognizer, train, hold == "files", Phase("decoding and preparing the training lines", "lines"));
         var evalLines = new ImageData[evaluation.Count];
         var evalProgress = Phase("decoding the held-out lines", "lines");
         int decoded = 0;
@@ -280,7 +291,7 @@ internal static class TrainCommand
                 }
 
                 long started = Stopwatch.GetTimestamp();
-                var lines = Augment(trainLines, batch, augment, settings.Height, seed, epoch);
+                var lines = Augment(recognizer, trainLines, batch, augment, settings.Height, seed, epoch);
                 long prepared = Stopwatch.GetTimestamp();
                 while (true)
                 {
@@ -402,6 +413,7 @@ internal static class TrainCommand
             ["wer"] = double.IsNaN(bestWer) ? null : Round(bestWer),
             ["seconds_per_epoch"] = epochSeconds.Count == 0 ? null : Round(epochSeconds.Average()),
             ["micro_batch"] = micro,
+            ["hold"] = hold,
             ["learning_rate"] = learningRate,
             ["schedule"] = scheduleName,
             ["warmup"] = warmup,
@@ -437,24 +449,31 @@ internal static class TrainCommand
         return channels.Count >= 3 ? channels : throw new UsageException("--channels needs at least three blocks, such as 32,64,128.");
     }
 
-    // The lines decoded and prepared once (in parallel), kept as bytes (a quarter of the floats).
-    private static StoredLine[] Prepare(CrnnRecognizer recognizer, IReadOnlyList<LineSample> samples, Action<int, int> progress)
+    // The lines decoded and prepared once (in parallel), kept as bytes (a quarter of the floats), or as their files: then
+    // only the widths stay, which the batches are made by, and a line is prepared again when its batch comes.
+    private static StoredLine[] Prepare(CrnnRecognizer recognizer, IReadOnlyList<LineSample> samples, bool files, Action<int, int> progress)
     {
         var lines = new StoredLine[samples.Count];
         int done = 0;
         Parallel.For(0, samples.Count, ComputeResources.ParallelOptions, i =>
         {
-            var prepared = recognizer.Prepare(ImageCodecs.Decode(samples[i].Image));
-            var bytes = new byte[prepared.Pixels.Length];
-            for (int k = 0; k < bytes.Length; k++)
-            {
-                bytes[k] = (byte)Math.Round(Math.Clamp(prepared.Pixels[k], 0f, 1f) * 255);
-            }
-
-            lines[i] = new StoredLine(bytes, prepared.Width);
+            var (pixels, width) = Load(recognizer, samples[i].Image);
+            lines[i] = new StoredLine(files ? null : pixels, width, samples[i].Image);
             progress(Interlocked.Increment(ref done), samples.Count);
         });
         return lines;
+    }
+
+    private static (byte[] Pixels, int Width) Load(CrnnRecognizer recognizer, string image)
+    {
+        var prepared = recognizer.Prepare(ImageCodecs.Decode(image));
+        var bytes = new byte[prepared.Pixels.Length];
+        for (int k = 0; k < bytes.Length; k++)
+        {
+            bytes[k] = (byte)Math.Round(Math.Clamp(prepared.Pixels[k], 0f, 1f) * 255);
+        }
+
+        return (bytes, prepared.Width);
     }
 
     // An epoch's batches: shuffled, then lines of similar width put together (sorted within windows of 20 batches) so a
@@ -477,16 +496,17 @@ internal static class TrainCommand
 
     // Each line of the batch through the augmentations (in parallel; each line's random numbers from the seed, the epoch
     // and its index, so a run repeats whatever the threads), back at the network's height.
-    private static PreparedLine[] Augment(StoredLine[] lines, int[] batch, IReadOnlyList<IAugmentation> augment, int height, int seed, int epoch)
+    private static PreparedLine[] Augment(CrnnRecognizer recognizer, StoredLine[] lines, int[] batch, IReadOnlyList<IAugmentation> augment, int height, int seed, int epoch)
     {
         var result = new PreparedLine[batch.Length];
         Parallel.For(0, batch.Length, ComputeResources.ParallelOptions, k =>
         {
             var line = lines[batch[k]];
-            var pixels = new float[line.Pixels.Length];
+            byte[] stored = line.Pixels ?? Load(recognizer, line.Image).Pixels;
+            var pixels = new float[stored.Length];
             for (int i = 0; i < pixels.Length; i++)
             {
-                pixels[i] = line.Pixels[i] / 255f;
+                pixels[i] = stored[i] / 255f;
             }
 
             if (augment.Count == 0)
@@ -513,7 +533,7 @@ internal static class TrainCommand
     private static string Describe(string character) =>
         string.Join(" ", character.EnumerateRunes().Select(r => $"U+{r.Value:X4}")) + (character.EnumerateRunes().All(r => !Rune.IsControl(r)) ? $" '{character}'" : "");
 
-    private sealed record StoredLine(byte[] Pixels, int Width)
+    private sealed record StoredLine(byte[]? Pixels, int Width, string Image)
     {
         public int Steps => (Width + CrnnSettings.Stride - 1) / CrnnSettings.Stride;
     }

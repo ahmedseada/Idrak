@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Text.Json;
+
 namespace Idrak.Samples.ArabicOcr;
 
 /// <summary>A line image with its transcription and where the transcription came from.</summary>
@@ -30,10 +32,16 @@ internal static class LineFiles
     /// The lines of <paramref name="folder"/> (and its subfolders) with a transcription: the corrected one, or with
     /// <paramref name="drafts"/> the aligned draft, else the draft, for lines not corrected yet. Lines without any are left
     /// out. The transcriptions are read in parallel (tens of thousands of small files); <paramref name="progress"/> gets
-    /// (read, total) as they come in. The order is the folder's.
+    /// (read, total) as they come in. The order is the folder's. <paramref name="folder"/> may also be a list of lines
+    /// (<see cref="ReadList"/>).
     /// </summary>
     public static IReadOnlyList<LineSample> Read(string folder, bool drafts, Action<int, int>? progress = null)
     {
+        if (IsList(folder))
+        {
+            return ReadList(folder, progress);
+        }
+
         if (!Directory.Exists(folder))
         {
             throw new UsageException($"No folder {folder}: give a folder of line images with their .txt transcriptions (cut writes one).");
@@ -74,6 +82,59 @@ internal static class LineFiles
         }
 
         return samples;
+    }
+
+    /// <summary>Whether <paramref name="path"/> names a list of lines (<see cref="ReadList"/>) and not a folder.</summary>
+    public static bool IsList(string path) => Path.GetExtension(path).Equals(".jsonl", StringComparison.OrdinalIgnoreCase) && !Directory.Exists(path);
+
+    /// <summary>
+    /// The lines a JSON Lines file names, one a row: <c>{"image": PATH, "text": "..."}</c>, a path relative to the file's own
+    /// folder, other members ignored. So one training takes lines from many folders and drives, and a line more than once,
+    /// without a copy. A row without text is left out; one without an image, or that is no JSON object, is an error that
+    /// names its row. The order is the file's.
+    /// </summary>
+    public static IReadOnlyList<LineSample> ReadList(string file, Action<int, int>? progress = null)
+    {
+        if (!File.Exists(file))
+        {
+            throw new UsageException($"No file {file}: give a list of lines (JSON Lines, a row {{\"image\": PATH, \"text\": \"...\"}} each) or a folder of line images.");
+        }
+
+        string[] rows = File.ReadAllLines(file);
+        string home = Path.GetDirectoryName(Path.GetFullPath(file))!;
+        var found = new LineSample?[rows.Length];
+        int read = 0;
+        string? wrong = null;
+        progress?.Invoke(0, rows.Length);
+        Parallel.For(0, rows.Length, ComputeResources.ParallelOptions, (i, state) =>
+        {
+            if (!string.IsNullOrWhiteSpace(rows[i]))
+            {
+                try
+                {
+                    using var row = JsonDocument.Parse(rows[i]);
+                    string? image = row.RootElement.TryGetProperty("image", out var path) ? path.GetString() : null;
+                    string text = OcrText.Normalize(row.RootElement.TryGetProperty("text", out var value) ? value.GetString() : null);
+                    if (string.IsNullOrEmpty(image))
+                    {
+                        throw new InvalidOperationException("no \"image\"");
+                    }
+
+                    found[i] = text.Length > 0 ? new LineSample(Path.GetFullPath(image, home), text, Kinds[0].Name) : null;
+                }
+                catch (Exception e) when (e is JsonException or InvalidOperationException)
+                {
+                    Interlocked.CompareExchange(ref wrong, $"{file}, row {i + 1}: {e.Message} (a row is {{\"image\": PATH, \"text\": \"...\"}}).", null);
+                    state.Stop();
+                    return;
+                }
+            }
+
+            int done = Interlocked.Increment(ref read);
+            progress?.Invoke(done, rows.Length);
+        });
+
+        return wrong is null ? [.. found.OfType<LineSample>()] : throw new UsageException(wrong);
     }
 
     private static readonly (string Kind, string Name)[] Kinds = [(Corrected, "corrected"), (Aligned, "aligned"), (Draft, "draft")];

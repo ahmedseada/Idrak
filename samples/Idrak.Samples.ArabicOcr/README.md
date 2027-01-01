@@ -117,6 +117,15 @@ $heldOut = "D:\Data\arabic-legal-ocr\lines-val"
 & $ocr train --data $newLines --eval $heldOut --from D:\Models\arabic-lines -o D:\Models\arabic-lines-2 --lr 0.0003 --epochs 4   # goes on from a trained one
 ```
 
+`--data` and `--eval` also take a list of lines in place of a folder: JSON Lines, a row `{"image": PATH, "text": "..."}` each,
+paths from the list's own folder. So one training takes lines from many folders and drives, and a line more than once,
+without copies. A set too large to keep in memory (height x width bytes a line) trains with `--hold files`: each picture is
+read again when its batch comes.
+
+```powershell
+& $ocr train --data D:\Data\all-lines.jsonl --eval $heldOut --from D:\Models\arabic-lines -o D:\Models\arabic-lines-2 --hold files --device cuda
+```
+
 **7. Compare both readers** on the held-out lines and on the validation pages:
 
 ```powershell
