@@ -397,9 +397,11 @@ internal abstract partial class DesktopTests
             var face = MappedFace(name);
             ShapedGlyph[] Shape(IFontFace font, string text) => TextShapers.Shape(font, text, new TextRun(0, text.Length, "Arab", true));
 
-            // The Allah ligature (liga) where the font has it.
+            // The Allah ligature (liga) where the font has it: these fonts draw it without the word's alef, which is set before it.
+            int sign = raw.Glyph(0xF201), alef = face.Glyph(0x0627);
             var allah = Shape(face, "الله");
-            Check(allah.Length == 1 && allah[0].Glyph == raw.Glyph(0xF201), $"{name}: الله is {string.Join(" ", allah.Select(g => g.Glyph))}, the ligature {raw.Glyph(0xF201)}");
+            Check(allah.Length == 2 && allah.Any(g => g.Glyph == sign) && allah.Any(g => g.Glyph == alef), $"{name}: الله is {string.Join(" ", allah.Select(g => g.Glyph))}, the ligature {sign} and the alef {alef}");
+            Check(Shape(face, "لله") is [{ } lillah] && lillah.Glyph == sign, $"{name}: لله is its ligature alone");
 
             // Letters the font lacks are composed from its own forms: پ from ب with three dots, ی from ى and dotless ي, in every form.
             foreach (int letter in (int[])[0x067E, 0x0686, 0x0698, 0x06A4, 0x06A9, 0x06AF, 0x06CC, 0x0671])

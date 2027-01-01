@@ -11,7 +11,41 @@ internal abstract partial class Tests
     [
         ("font variants: a bold has thicker strokes, an italic leans and its marks with it; the same characters, widths and joining; the font itself where it is that already; written as a file and read back the same", FontVariantsMade),
         ("font variants: a line under a text and one through it: where the font says, on the image and in the PDF, and told apart by the page measure; none where none is asked", TextDecorated),
+        ("fonts: a word's own sign is used where it shows every group of the word's joined letters; one drawn without the word's first letter stands for the rest, that letter set before it; one that shows neither is not used", WordSigns),
     ];
+
+    // A font of blocks for letters, with a sign for a word of two groups of joined letters, drawn whole, without the first, or as something else.
+    private static void WordSigns(Device device)
+    {
+        CpuOnly(device);
+        static GlyphOutline Blocks(params (float X, float Y, float Width, float Height)[] blocks) => new(
+            [.. blocks.SelectMany(_ => new[] { OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close })],
+            [.. blocks.SelectMany(b => new[] { b.X, b.Y, b.X, b.Y + b.Height, b.X + b.Width, b.Y + b.Height, b.X + b.Width, b.Y })]);
+        const string Map = """
+            {"name": "blocks", "scripts": ["arab"],
+             "letters": {"U+0627": {"isol": "#1", "fina": "#1"}, "U+0644": {"isol": "#2", "init": "#3", "medi": "#4", "fina": "#2"}, "U+0647": {"isol": "#5", "fina": "#6"}},
+             "ligatures": [{"feature": "liga", "components": ["U+0627", "U+0644.init", "U+0644.medi", "U+0647.fina"], "glyph": "#7"}]}
+            """;
+        foreach (var (sign, expected) in new (GlyphOutline, int[])[]
+        {
+            (Blocks((0, 0, 200, 150), (200, 0, 90, 650), (320, 0, 90, 650), (560, 0, 90, 700), (200, 750, 120, 90)), [7]), (Blocks((0, 0, 200, 150), (200, 0, 90, 650), (320, 0, 90, 650), (200, 750, 120, 90)), [7, 1]),
+            (Blocks((0, 0, 500, 150)), [6, 4, 3, 1]),
+        })
+        {
+            var font = new MadeFontFaceBuilder("Blocks", new FontMetrics(1000, 900, -300, 0));
+            font.Missing(Blocks((50, 0, 400, 700)), 500);
+            for (int k = 0; k < 6; k++)
+            {
+                font.Add(Blocks((0, 0, 200 + 20 * k, 700 - 60 * k)), 260 + 20 * k);
+            }
+
+            // (The mark over the sign is no letter.)
+            font.Add(sign, 700);
+            var face = FontMappers.Get("opentype").Map(font.Build(), FontMap.Parse(System.Text.Encoding.UTF8.GetBytes(Map), "blocks.map.json"), false, new FontMapDrawing { Digits = false, Marks = false, Letters = false })!;
+            int[] glyphs = [.. TextLayout.Layout("\u0627\u0644\u0644\u0647", new TextStyle(face, 50), 2000).Lines[0].Glyphs.Select(g => g.Glyph)];
+            Check(glyphs.SequenceEqual(expected), $"glyphs {string.Join(' ', glyphs)}, not {string.Join(' ', expected)}");
+        }
+    }
 
     private static void FontVariantsMade(Device device)
     {

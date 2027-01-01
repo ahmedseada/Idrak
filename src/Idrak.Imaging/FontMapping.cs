@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Text;
+using Idrak.Imaging.Completion;
 
 namespace Idrak.Imaging;
 
@@ -479,7 +480,20 @@ internal sealed class MappedFontFace : IFontFace
                 continue;
             }
 
+            // A word's sign stands for the letters it shows: fonts of one layout draw it with the word's first letter or
+            // without, and where it is without, that letter is set before it.
             bool mark = lig.Place is not null;
+            if (!mark && lig.Components.Any(c => c.Form is not null))
+            {
+                int from = Shown(glyph, components, [.. lig.Components.Select(c => c.Form)]);
+                if (from < 0)
+                {
+                    continue;
+                }
+
+                components = components[from..];
+            }
+
             _ligatures.Add((lig.Feature, components, glyph, mark));
             if (mark && lig.Place != FontMarkPlace.None)
             {
@@ -605,6 +619,58 @@ internal sealed class MappedFontFace : IFontFace
             _shortBases.Value is { } shortBases ? (_short, shortBases.Glyphs, [.. Enumerable.Range(1, _classes.Length - 1).Where(g => _classes[g] == 3)]) : null, _alternates));
         _gdef = new(() => FontMapTables.Definitions(_classes));
         _gpos = new(Positions);
+    }
+
+    // Which of a ligature's letters its glyph shows, from which one on: all of them, or those after a place where the letters do
+    // not join; -1 where it shows neither. Told by the tall strokes, at a height most of the tallest letter's.
+    private int Shown(int glyph, int[] letters, string?[] forms)
+    {
+        const double Tall = 0.6;
+        bool Starts(int k) => k == 0 || forms[k - 1] is not ("init" or "medi");
+        if (!Enumerable.Range(1, letters.Length - 1).Any(Starts))
+        {
+            return 0;                                                            // one group of joined letters: its glyph is theirs
+        }
+
+        double at = Tall * letters.Max(l => GlyphShape.Of(_inner.Outline(l)).Bounds.MaxY);
+        int sign = StrokesAt(glyph, at), all = letters.Sum(l => StrokesAt(l, at));
+        for (int from = 0; from < letters.Length; from++)
+        {
+            if (Starts(from) && all == sign && letters.Length - from > 1)
+            {
+                return from;
+            }
+
+            all -= StrokesAt(letters[from], at);
+        }
+
+        return -1;
+    }
+
+    // How many strokes of a glyph cross a height.
+    private int StrokesAt(int glyph, double at)
+    {
+        var crossings = new List<(double X, int Way)>();
+        foreach (var polygon in GlyphShape.Of(_inner.Outline(glyph)).Polygons)
+        {
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                var (from, to) = (polygon[i], polygon[(i + 1) % polygon.Length]);
+                if (from.Y <= at != to.Y <= at)
+                {
+                    crossings.Add((from.X + (at - from.Y) / (to.Y - from.Y) * (to.X - from.X), from.Y <= at ? 1 : -1));
+                }
+            }
+        }
+
+        int strokes = 0, inside = 0;
+        foreach (var (_, way) in crossings.OrderBy(c => c.X))
+        {
+            strokes += inside == 0 ? 1 : 0;
+            inside += way;
+        }
+
+        return strokes;
     }
 
     public string Family => _inner.Family;
