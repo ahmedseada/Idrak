@@ -225,6 +225,7 @@ public sealed record Idrak.Vision.Abstractions.LineSegmentationOptions : System.
   public bool RightToLeft { get; init; }
   public bool SideText { get; init; }
   public double ColumnGap { get; init; }
+  public double EnlargedLetters { get; init; }
   public double InkContrast { get; init; }
   public double LightContrast { get; init; }
   public double MarkShare { get; init; }
@@ -235,6 +236,7 @@ public sealed record Idrak.Vision.Abstractions.LineSegmentationOptions : System.
   public double RuleHeight { get; init; }
   public double RuleWidth { get; init; }
   public double SkewStep { get; init; }
+  public double SmallLetters { get; init; }
   public double SpaceGap { get; init; }
   public double SpeckShare { get; init; }
   public double StrokeContrast { get; init; }
@@ -258,6 +260,8 @@ public sealed record Idrak.Vision.Abstractions.PageLine : System.IEquatable<Idra
 public sealed record Idrak.Vision.Abstractions.PageLines : System.IEquatable<Idrak.Vision.Abstractions.PageLines>
   public PageLines(System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.PageLine> Lines, double Skew)
   public System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.PageLine> Lines { get; init; }
+  public double Enlarged { get; init; }
+  public double LetterHeight { get; init; }
   public double Skew { get; init; }
 
 public sealed class Idrak.Vision.Abstractions.SegmentationMask

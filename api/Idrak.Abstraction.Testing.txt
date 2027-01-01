@@ -673,6 +673,7 @@ public sealed record Idrak.Abstraction.Testing.SegmentedLine : System.IEquatable
 public sealed record Idrak.Abstraction.Testing.SegmentedPage : System.IEquatable<Idrak.Abstraction.Testing.SegmentedPage>
   public SegmentedPage(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Testing.SegmentedLine> Lines, double Skew)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Testing.SegmentedLine> Lines { get; init; }
+  public double Enlarged { get; init; }
   public double Skew { get; init; }
 
 public sealed class Idrak.Abstraction.Testing.Seq2SeqModelSuite : Idrak.Abstraction.Testing.ContractSuite<Idrak.Abstraction.Generation.ISeq2SeqModel>

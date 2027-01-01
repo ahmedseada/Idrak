@@ -90,16 +90,17 @@ internal sealed class LineLinker
 
     /// <summary>
     /// The height most of the ink has: the middle of the parts' heights, each weighing as much as its ink, so that neither
-    /// many dots nor a scanner's noise moves it (12 when there is nothing to tell it from).
+    /// many dots nor a scanner's noise moves it (12 when there is nothing to tell it from). Parts lower than
+    /// <paramref name="least"/> pixels do not count.
     /// </summary>
-    public static float TypicalHeight(ReadOnlySpan<InkPart> parts, int pageHeight)
+    public static float TypicalHeight(ReadOnlySpan<InkPart> parts, int pageHeight, int least = 6)
     {
         var heights = new List<(int Height, int Ink)>(parts.Length);
         long ink = 0;
         foreach (ref readonly var p in parts)
         {
             int h = p.Height, w = p.Width;
-            if (h >= 6 && w >= 0.25 * h && w < 12 * h)
+            if (h >= least && w >= 0.25 * h && w < 12 * h)
             {
                 heights.Add((h, p.Ink));
                 ink += p.Ink;
@@ -867,7 +868,7 @@ internal sealed class LineLinker
             {
                 int across = Math.Min(l.End, small.End) - Math.Max(l.Left, small.Left), down = Math.Min(l.Bottom, small.Bottom) - Math.Max(l.Top, small.Top);
                 if (l != small && !l.Turned && down > most && l.Width > 2 * small.Width && across > 0.6 * small.Width && down > 0.18 * small.Height
-                    && l.Height < 2.4 * Letter && l.Height > 0.8 * small.Height && !gone.Contains(l))
+                    && l.Height < 3.2 * Letter && l.Height > 0.8 * small.Height && !gone.Contains(l))
                 {
                     (to, most) = (l, down);
                 }

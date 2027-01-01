@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: image blocks: the library's image-blocks rule beside causal sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 use it and register no rule of their own; an app's rule over it falls back under FallBack", GenericImageBlocks),
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
-        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture touches stay apart; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
+        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture touches stay apart; a page of small letters is enlarged, its boxes its own; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -169,7 +169,7 @@ internal abstract partial class DesktopTests : Tests
     }
 
     private static SegmentedPage Segmented(PageLines lines) =>
-        new([.. lines.Lines.Select(l => new SegmentedLine(l.X, l.Y, l.Width, l.Height, l.Image))], lines.Skew);
+        new([.. lines.Lines.Select(l => new SegmentedLine(l.X, l.Y, l.Width, l.Height, l.Image))], lines.Skew) { Enlarged = lines.Enlarged };
 
     private static void GenericLineSegmentation(Device device)
     {
@@ -413,7 +413,7 @@ internal abstract partial class DesktopTests : Tests
         page.WordsUp(30, 640, 360, 14);
         lines = Find(page);
         var side = lines.Where(l => l.Turned).ToList();
-        Check(lines.Count == 7 && side.Count == 1 && side[0].X < 60 && side[0].Height > 300 && side[0].Image.Width == side[0].Height && side[0].Image.Height == side[0].Width, $"words up the side: {Boxes(lines)}");
+        Check(lines.Count == 7 && side.Count == 1 && side[0].X < 60 && side[0].Height > 300 && side[0].Image.Width > side[0].Image.Height * 10, $"words up the side: {Boxes(lines)}");
         Check(Find(page, new LineSegmentationOptions { SideText = false }).All(l => !l.Turned), "SideText off");
 
         // A pale picture through three rows joins them for projection, not here; a bar code is no line.
@@ -434,6 +434,39 @@ internal abstract partial class DesktopTests : Tests
         lines = Find(page);
         Check(lines.Count == 3 && lines.All(l => l.Height < 32), $"three rows over a pale picture, no bar code: {Boxes(lines)}");
 
+        // Small letters: the page is enlarged, the lines are cut from the larger picture, their boxes stay the page's; the point of
+        // two pixels at the end of each row is found with its row. Not at 0, and not where the letters are high enough.
+        page = new DrawnPage(300, 200);
+        for (int row = 0; row < 6; row++)
+        {
+            page.Words(40, 270, 30 + row * 24, 9);
+            page.Fill(35, 38 + row * 24, 2, 1, DrawnPage.Ink);
+        }
+
+        var enlarged = TextLineSegmenters.Segment(page.Image, null, TextLineSegmenters.Linked);
+        var plain = TextLineSegmenters.Segment(page.Image, new LineSegmentationOptions { SmallLetters = 0 }, TextLineSegmenters.Linked);
+        Check(enlarged.Enlarged > 1.5 && enlarged.LetterHeight is > 4 and < 10 && enlarged.Lines.Count == 6 && plain.Enlarged == 1 && plain.Lines.Count == 6,
+            $"small letters of {enlarged.LetterHeight}: enlarged {enlarged.Enlarged:0.00} times, {enlarged.Lines.Count} lines; as it is {plain.Enlarged}, {plain.Lines.Count}");
+        Check(enlarged.Lines.All(l => l.X <= 35 && l.X > 25 && l.X + l.Width is > 250 and < 280 && l.Height < 18 && Math.Abs(l.Image.Width - l.Width * enlarged.Enlarged) < 2 * enlarged.Enlarged + 1
+            && Math.Abs(l.Image.Height - l.Height * enlarged.Enlarged) < 2 * enlarged.Enlarged + 1) && enlarged.Lines.Select((l, k) => Math.Abs(l.Y + l.Height / 2.0 - (34.5 + k * 24))).Max() < 2,
+            $"boxes in the page's own pixels, the last points with them: {Boxes(enlarged.Lines)}; pictures {string.Join(", ", enlarged.Lines.Select(l => $"{l.Image.Width} x {l.Image.Height}"))}");
+        Check(plain.Lines.All(l => l.X > 35 && l.Image.Width == l.Width), $"as it is, the points are lost: {Boxes(plain.Lines)}");
+        page = new DrawnPage(900, 300);
+        page.Words(40, 860, 40, 21);
+        page.Words(40, 860, 100, 21);
+        Check(TextLineSegmenters.Segment(page.Image, null, TextLineSegmenters.Linked) is { Enlarged: 1, LetterHeight: > 12 }, "letters that are high enough: the page as it is");
+        for (int row = 0; row < 5; row++)
+        {
+            for (int x = 40; x < 860; x += 6)
+            {
+                page.Fill(x, 160 + row * 25, 3, 3, DrawnPage.Ink);
+            }
+        }
+
+        Check(TextLineSegmenters.Segment(page.Image, null, TextLineSegmenters.Linked) is { Enlarged: 1, LetterHeight: > 12 }, "rows of points do not make the letters low");
+
+        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { SmallLetters = -1 }), "letters under no height", ["SmallLetters"]);
+        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { EnlargedLetters = 0 }), "letters of no height", ["EnlargedLetters"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { InkContrast = 0 }), "no contrast", ["InkContrast"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { WordGap = 0 }), "no word gap", ["WordGap"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { SmallPrintPasses = -1 }), "fewer than no passes", ["SmallPrintPasses"]);

@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Runtime.InteropServices;
+using Idrak.Imaging;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
@@ -15,6 +16,8 @@ namespace Idrak.Vision;
 /// <item>Ink is what is darker than the ground around it (<see cref="LineSegmentationOptions.InkContrast"/>), so print on a
 /// tint or in a pale colour is found and a pale picture behind the text is not; on tinted and dark ground light words are
 /// found too, and given as dark on light (<see cref="LineSegmentationOptions.LightAsDark"/>).</item>
+/// <item>A page of small letters (<see cref="LineSegmentationOptions.SmallLetters"/>) is enlarged first, and its lines are cut
+/// from the enlarged one; their boxes stay in the page's own pixels.</item>
 /// <item>The page's tilt is measured by the feet of its letters and undone.</item>
 /// <item>Long thin lines (rules, frames, the lines of a table) are taken out, and no line of text goes through an upright one.</item>
 /// <item>Parts of one size beside each other on a row make a line; the gap between two pieces of a row is a wide space when
@@ -34,6 +37,12 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
     // A tilt under this many pixels across the page moves no row.
     private const double LeastTilt = 1.5;
 
+    // A page is enlarged by no more than this, to no more pixels than that; by less than LeastEnlarged it is not worth it.
+    private const double MostEnlarged = 4, MostPixels = 1 << 26, LeastEnlarged = 1.1;
+
+    // The letters' height is told from at least this many parts of this many pixels' height.
+    private const int FewestParts = 8, LowestLetter = 3, LargestPoint = 5;
+
     /// <inheritdoc />
     public string Name => TextLineSegmenters.Linked;
 
@@ -43,20 +52,60 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
         ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(options);
         Validate(options);
-        int width = page.Width, height = page.Height, pixels = width * height;
         var grey = Foreground.Grey(page);                                                 // grey once: the lines are cut from it
+        var lines = Find(grey, page.Width, page.Height, options, options.SmallLetters, 1, out double letter);
+        if (lines is not null)
+        {
+            return lines;
+        }
+
+        double scale = Math.Min(Math.Min(MostEnlarged, options.EnlargedLetters / letter), Math.Sqrt(MostPixels / ((double)page.Width * page.Height)));
+        if (scale < LeastEnlarged)
+        {
+            return Find(grey, page.Width, page.Height, options, 0, 1, out _)! with { LetterHeight = letter };
+        }
+
+        var larger = PillowImageOps.Resize(new ImageData(grey, 1, page.Height, page.Width), (int)Math.Round(page.Width * scale), (int)Math.Round(page.Height * scale));
+        lines = Find(larger.Pixels, larger.Width, larger.Height, options, 0, scale, out _)!;
+        double across = larger.Width / (double)page.Width, down = larger.Height / (double)page.Height;
+        return new PageLines([.. lines.Lines.Select(Back)], lines.Skew) { Enlarged = scale, LetterHeight = letter };
+
+        // The line's box in the page's own pixels.
+        PageLine Back(PageLine l)
+        {
+            int x = (int)(l.X / across), y = (int)(l.Y / down);
+            return l with
+            {
+                X = x, Y = y, Width = Math.Min(page.Width, (int)Math.Ceiling((l.X + l.Width) / across)) - x, Height = Math.Min(page.Height, (int)Math.Ceiling((l.Y + l.Height) / down)) - y,
+            };
+        }
+    }
+
+    // The lines of a grey page (enlarged: how many times larger than the page this picture of it is); null when its letters are
+    // lower than small pixels (their height is letter).
+    private static PageLines? Find(float[] grey, int width, int height, LineSegmentationOptions options, double small, double enlarged, out double letter)
+    {
+        int pixels = width * height;
         byte[] levels = ArrayPool<byte>.Shared.Rent(pixels), dark = ArrayPool<byte>.Shared.Rent(pixels), light = ArrayPool<byte>.Shared.Rent(pixels);
         try
         {
             Levels(grey, levels);
-            bool tinted = LineInk.Fill(levels.AsSpan(0, pixels), width, height, options, dark.AsSpan(0, pixels), light.AsSpan(0, pixels), out float paper);
-            double slope = options.MaxSkew > 0 ? Slope(tinted ? [.. Parts(dark), .. Parts(light)] : Parts(dark)) : 0, skew = 0;
+            bool tinted = LineInk.Fill(levels.AsSpan(0, pixels), width, height, options, dark.AsSpan(0, pixels), light.AsSpan(0, pixels), out float paper, enlarged);
+            List<InkPart> ink = tinted ? [.. Parts(dark), .. Parts(light)] : Parts(dark);
+            var letters = ink.FindAll(p => p.Height >= LowestLetter && !IsPoint(p));
+            letter = letters.Count < FewestParts ? 0 : LineLinker.TypicalHeight(CollectionsMarshal.AsSpan(letters), height, LowestLetter);
+            if (letter > 0 && letter < small)
+            {
+                return null;
+            }
+
+            double slope = options.MaxSkew > 0 ? Slope(ink) : 0, skew = 0;
             if (Math.Abs(slope) * width > LeastTilt)
             {
                 skew = Math.Atan(slope) * 180 / Math.PI;
                 grey = ProjectionLineSegmenter.Shear(grey, width, height, skew, paper);
                 Levels(grey, levels);
-                tinted = LineInk.Fill(levels.AsSpan(0, pixels), width, height, options, dark.AsSpan(0, pixels), light.AsSpan(0, pixels), out _);
+                tinted = LineInk.Fill(levels.AsSpan(0, pixels), width, height, options, dark.AsSpan(0, pixels), light.AsSpan(0, pixels), out _, enlarged);
             }
 
             var found = new List<(LinePiece Line, bool Light)>();
@@ -71,9 +120,11 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
                 {
                     found.Add((l, true));
                 }
+
+                found = [.. found.Where(f => !IsBetween(f, found))];
             }
 
-            return new PageLines(Cut(grey, width, height, InOrder(found, options.RightToLeft), options), skew);
+            return new PageLines(Cut(grey, width, height, InOrder(found, options.RightToLeft), options), skew) { LetterHeight = letter };
         }
         finally
         {
@@ -101,6 +152,26 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
             lines.RemoveAll(l => IsGround(mask, width, height, l));
             return lines;
         }
+    }
+
+    // A point of a few pixels, as wide as high and solid: rows of them (contents, fields to fill in) say nothing of the letters' height.
+    private static bool IsPoint(InkPart p) => p.Height <= LargestPoint && p.Width >= 0.6 * p.Height && p.Width <= 1.6 * p.Height && p.Ink > 0.6 * p.Width * p.Height;
+
+    // Whether a line is what shows between the strokes of words of the other kind (the ground of a dark bar between light letters,
+    // sharper still once the page is enlarged): it lies on them and takes up less room than they do, or as much with more ink.
+    private static bool IsBetween((LinePiece Line, bool Light) one, List<(LinePiece Line, bool Light)> found)
+    {
+        var l = one.Line;
+        foreach (var (o, light) in found)
+        {
+            long room = (long)o.Width * o.Height - (long)l.Width * l.Height;
+            if (light != one.Light && (room > 0 || (room == 0 && o.Ink < l.Ink)) && Math.Max(0L, Math.Min(l.End, o.End) - Math.Max(l.Left, o.Left)) * Math.Max(0, Math.Min(l.Bottom, o.Bottom) - Math.Max(l.Top, o.Top)) > 0.7 * l.Width * l.Height)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Whether what stands around a line is mostly its own ink: then it is the ground between light strokes (or the inside of
@@ -211,6 +282,8 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
             : !(options.StrokeContrast is > 0 and < 1) ? $"StrokeContrast {options.StrokeContrast} (between 0 and 1)"
             : !(options.LightContrast is > 0 and < 1) ? $"LightContrast {options.LightContrast} (between 0 and 1)"
             : !(options.TintedGround is >= 0 and < 1) ? $"TintedGround {options.TintedGround} (0 to under 1)"
+            : !(options.SmallLetters >= 0) ? $"SmallLetters {options.SmallLetters} (at least 0)"
+            : !(options.EnlargedLetters > 0) ? $"EnlargedLetters {options.EnlargedLetters} (above 0)"
             : !(options.WordGap > 0) ? $"WordGap {options.WordGap} (above 0)"
             : !(options.SpaceGap >= 0) ? $"SpaceGap {options.SpaceGap} (at least 0)"
             : !(options.ColumnGap >= 0) ? $"ColumnGap {options.ColumnGap} (at least 0)"

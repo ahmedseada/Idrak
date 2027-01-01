@@ -45,17 +45,22 @@ internal static class LineInk
     // A dark ground never counts as darker than this, so the noise of a black area is no ink.
     private const float DarkestGround = 0.3f;
 
+    // Strokes thinner than a pixel of a small page are paler than the same strokes on a large one: once it is enlarged, this share
+    // of the contrast is asked for, or letters fall to pieces.
+    private const double PaleStrokes = 0.87;
+
     // A ground darker than this is dark on any page, also on one without any lighter paper.
     private const float DarkGround = 0.42f;
 
     /// <summary>
     /// Fills <paramref name="dark"/> (and <paramref name="light"/>, when the page has a tinted or dark place) with the ink of
     /// <paramref name="grey"/>; false when nothing on the page is tinted or dark, and <paramref name="light"/> is left as it was.
-    /// <paramref name="paper"/> is the page's own brightness.
+    /// <paramref name="paper"/> is the page's own brightness; <paramref name="enlarged"/> how many times larger than the page this
+    /// picture of it is, and as much larger the surroundings a pixel is held against are.
     /// </summary>
-    public static bool Fill(ReadOnlySpan<byte> grey, int width, int height, LineSegmentationOptions options, Span<byte> dark, Span<byte> light, out float paper)
+    public static bool Fill(ReadOnlySpan<byte> grey, int width, int height, LineSegmentationOptions options, Span<byte> dark, Span<byte> light, out float paper, double enlarged = 1)
     {
-        int block = Math.Max(16, (int)Math.Round(Math.Min(width, height) / (double)BlocksAcross)), small = Math.Max(8, block / 2);
+        int block = Math.Max((int)Math.Round(16 * enlarged), (int)Math.Round(Math.Min(width, height) / (double)BlocksAcross)), small = Math.Max(8, block / 2);
         var ground = Smooth(Levels(grey, width, height, block, PaperShare, out int across, out int down), across, down);
         var middle = Levels(grey, width, height, small, 0.5, out int wide, out int tall);
         var lower = Levels(grey, width, height, small, 0.25, out _, out _);
@@ -78,7 +83,8 @@ internal static class LineInk
             }
         }
 
-        float strong = (float)options.InkContrast, weak = (float)Math.Min(options.StrokeContrast, options.InkContrast), lighter = (float)options.LightContrast;
+        double pale = enlarged > 1 ? PaleStrokes : 1;
+        float strong = (float)(pale * options.InkContrast), weak = (float)(pale * Math.Min(options.StrokeContrast, options.InkContrast)), lighter = (float)options.LightContrast;
         var rowGround = ArrayPool<float>.Shared.Rent(across);
         var left = ArrayPool<int>.Shared.Rent(width);
         var share = ArrayPool<float>.Shared.Rent(width);

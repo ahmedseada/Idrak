@@ -17,7 +17,11 @@ public sealed record SegmentedLine(int X, int Y, int Width, int Height, ImageDat
 /// <summary>A page as a segmenter under test cut it: its lines top to bottom and the skew it undid (degrees).</summary>
 /// <param name="Lines">The lines, top to bottom.</param>
 /// <param name="Skew">The skew undone.</param>
-public sealed record SegmentedPage(IReadOnlyList<SegmentedLine> Lines, double Skew);
+public sealed record SegmentedPage(IReadOnlyList<SegmentedLine> Lines, double Skew)
+{
+    /// <summary>How many times larger than the page the picture is that the lines were cut from (1: the page itself): their images are as much larger than their boxes.</summary>
+    public double Enlarged { get; init; } = 1;
+}
 
 /// <summary>
 /// The checks of a text line segmenter (Idrak.Vision's <c>ITextLineSegmenter</c>, given as a delegate, a page in and its
@@ -25,8 +29,8 @@ public sealed record SegmentedPage(IReadOnlyList<SegmentedLine> Lines, double Sk
 /// heights and lengths, some with dots above them, dark ink on light paper or light on dark, grey or colour, and blank pages.
 /// <list type="bullet">
 /// <item>a blank page has no lines;</item>
-/// <item>every box lies on the page, its image is its box's size (one grey channel), boxes run top to bottom without
-/// overlapping;</item>
+/// <item>every box lies on the page, its image is its box's size (one grey channel), times <see cref="SegmentedPage.Enlarged"/>
+/// when the page was enlarged, boxes run top to bottom without overlapping;</item>
 /// <item>one line per drawn line, each drawn line's middle row inside its own box (dots joined to their line);</item>
 /// <item>no skew found on a straight page;</item>
 /// <item>the same lines again and from several threads at once;</item>
@@ -72,9 +76,11 @@ public sealed class TextLineSegmenterSuite(Func<ImageData, SegmentedPage>? refer
         var (page, rows) = Draw(@case.Data);
         var found = implementation(page);
         var lines = found.Lines;
+        double near = found.Enlarged == 1 ? 0 : 2 * found.Enlarged;                       // a box in whole pixels of the page holds a little more than the image cut from a larger one
         checks.Check("boxes on the page, images their boxes' size", lines.All(l => l.X >= 0 && l.Y >= 0 && l.Width > 0 && l.Height > 0 && l.X + l.Width <= page.Width
-                && l.Y + l.Height <= page.Height && l.Image.Width == l.Width && l.Image.Height == l.Height && l.Image.Channels == 1),
-            string.Join("; ", lines.Select(l => $"({l.X}, {l.Y}) {l.Width} x {l.Height}, image {l.Image.Channels} x {l.Image.Height} x {l.Image.Width}")));
+                && l.Y + l.Height <= page.Height && Math.Abs(l.Image.Width - l.Width * found.Enlarged) <= near
+                && Math.Abs(l.Image.Height - l.Height * found.Enlarged) <= near && l.Image.Channels == 1),
+            string.Join("; ", lines.Select(l => $"({l.X}, {l.Y}) {l.Width} x {l.Height}, image {l.Image.Channels} x {l.Image.Height} x {l.Image.Width}")) + $"; enlarged {found.Enlarged}");
         checks.Check("top to bottom, not overlapping", lines.Zip(lines.Skip(1)).All(p => p.First.Y + p.First.Height <= p.Second.Y + p.Second.Height / 2 && p.First.Y < p.Second.Y),
             string.Join("; ", lines.Select(l => $"{l.Y}..{l.Y + l.Height}")));
         if (rows.Count == 0)

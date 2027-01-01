@@ -11,7 +11,7 @@ namespace Idrak.Vision.Abstractions;
 /// <param name="Y">The line's top edge (padding included).</param>
 /// <param name="Width">Its width in pixels.</param>
 /// <param name="Height">Its height in pixels.</param>
-/// <param name="Image">Its pixels: one grey channel, cut from the deskewed page.</param>
+/// <param name="Image">Its pixels: one grey channel, cut from the deskewed page; <see cref="PageLines.Enlarged"/> times as many across and down as its box when the page was enlarged first.</param>
 public sealed record PageLine(int Index, int X, int Y, int Width, int Height, ImageData Image)
 {
     /// <summary>Whether its words are light on a darker ground (a segmenter that tells them apart says so; its <see cref="Image"/> may be given as dark on light, <see cref="LineSegmentationOptions.LightAsDark"/>).</summary>
@@ -28,7 +28,17 @@ public sealed record PageLine(int Index, int X, int Y, int Width, int Height, Im
 /// <summary>The lines of a page, top to bottom, and the skew undone before they were cut.</summary>
 /// <param name="Lines">The lines, top to bottom; lines side by side in the page's reading direction.</param>
 /// <param name="Skew">The skew undone, in degrees (0 when none was).</param>
-public sealed record PageLines(IReadOnlyList<PageLine> Lines, double Skew);
+public sealed record PageLines(IReadOnlyList<PageLine> Lines, double Skew)
+{
+    /// <summary>
+    /// How many times larger than the page the picture is that the lines were found on and cut from (1: the page itself). Their
+    /// boxes are in the page's own pixels all the same.
+    /// </summary>
+    public double Enlarged { get; init; } = 1;
+
+    /// <summary>The height of the page's letters in its own pixels, as the segmenter measured it (0: it does not say).</summary>
+    public double LetterHeight { get; init; }
+}
 
 /// <summary>
 /// How lines are found (<see cref="TextLineSegmenters"/>). Every size is relative to the page or the line except
@@ -87,6 +97,16 @@ public sealed record LineSegmentationOptions
 
     /// <summary>"linked": whether the lines of light words are given as dark words on light ground, as readers are mostly trained on. Default true.</summary>
     public bool LightAsDark { get; init; } = true;
+
+    /// <summary>
+    /// "linked": a page whose letters are lower than this many pixels is enlarged before its lines are found and cut
+    /// (<see cref="EnlargedLetters"/>): points and dots of a pixel or two are told from noise there, and a reader gets lines
+    /// drawn smoothly. 0: never. Default 13.
+    /// </summary>
+    public double SmallLetters { get; init; } = 13;
+
+    /// <summary>"linked": the height in pixels the letters of such a page are brought to, by four times at most. Default 17.</summary>
+    public double EnlargedLetters { get; init; } = 17;
 
     /// <summary>"linked": parts of ink beside each other belong to one line up to this gap, in letters' heights. Default 1.3.</summary>
     public double WordGap { get; init; } = 1.3;
