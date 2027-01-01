@@ -79,7 +79,7 @@ public sealed record LineSegmentationOptions
     /// <summary>"linked": the contrast down to which the strokes of ink are followed, so that thin and blurred ones stay whole. Default 0.29.</summary>
     public double StrokeContrast { get; init; } = 0.29;
 
-    /// <summary>"linked": a place darker than this share of the page's paper is tinted or dark: light words are looked for there too. Default 0.72.</summary>
+    /// <summary>"linked": a place darker than this share of the page's paper is tinted or dark: light words are looked for there too, and all over a page whose own paper is darker than this. Default 0.72.</summary>
     public double TintedGround { get; init; } = 0.72;
 
     /// <summary>"linked": how much lighter than a tinted or dark ground light words are (of the whole range from black to white). Default 0.25.</summary>

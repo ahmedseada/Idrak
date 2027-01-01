@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: image blocks: the library's image-blocks rule beside causal sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 use it and register no rule of their own; an app's rule over it falls back under FallBack", GenericImageBlocks),
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
-        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light), small print under a title, a tilted page, words up the side; rows a pale picture touches stay apart; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
+        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page, words up the side; rows a pale picture touches stay apart; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -327,6 +327,29 @@ internal abstract partial class DesktopTests : Tests
         lines = Find(page);
         Check(lines.Count == 2 && lines[0].Light && !lines[1].Light && lines[0].Image.Pixels.Average() > 0.5, $"light words found and given dark on light: {Boxes(lines)}");
         Check(Find(page, new LineSegmentationOptions { LightAsDark = false })[0].Image.Pixels.Average() < 0.6, "LightAsDark off: as on the page");
+
+        // A page of a middle tone all over, no lighter paper to tell it by: light words and dark words on it.
+        foreach (float ground in new[] { 0.45f, 0.55f, 0.65f })
+        {
+            page = new DrawnPage(900, 400);
+            page.Fill(0, 0, 900, 400, ground);
+            page.Words(60, 700, 80, 18, ground + 0.34f);
+            page.Words(60, 700, 180, 18, 0.05f);
+            page.Words(60, 500, 280, 18, ground + 0.34f);
+            lines = Find(page);
+            Check(lines.Count == 3 && lines.Select(l => l.Light).SequenceEqual([true, false, true]), $"light and dark words on a page of {ground}: {Boxes(lines)}");
+        }
+
+        // The same page with dark words only: nothing between them passes for light words.
+        page = new DrawnPage(900, 400);
+        page.Fill(0, 0, 900, 400, 0.55f);
+        for (int row = 0; row < 5; row++)
+        {
+            page.Words(60, 800, 40 + row * 50, 18, 0.05f);
+        }
+
+        lines = Find(page);
+        Check(lines.Count == 5 && lines.All(l => !l.Light), $"dark words on a middle tone: {Boxes(lines)}");
 
         // Small print under a large title.
         page = new DrawnPage(900, 300);

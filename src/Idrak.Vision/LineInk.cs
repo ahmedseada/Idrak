@@ -62,6 +62,21 @@ internal static class LineInk
         paper = Upper(ground);
         float tintBelow = Math.Max((float)options.TintedGround * paper, DarkGround);
         var tint = Tints(middle, Solid(grey, width, height, small, tintBelow), lower, wide, tall, tintBelow, out var tintLevel, out bool any);
+        if (paper < options.TintedGround)
+        {
+            // No paper at all: the page is coloured all over, and no place of it is darker than the page itself. Every place is
+            // then a tint, its level the page's own tone: a block's middle would be pulled down by heavy letters, and the
+            // ground between their strokes would pass for light words.
+            any = true;
+            for (int i = 0; i < tint.Length; i++)
+            {
+                if (!tint[i])
+                {
+                    int here = Math.Min(i / wide * small / block, down - 1) * across + Math.Min(i % wide * small / block, across - 1);
+                    (tint[i], tintLevel[i]) = (true, Math.Min(paper, ground[here]));
+                }
+            }
+        }
 
         float strong = (float)options.InkContrast, weak = (float)Math.Min(options.StrokeContrast, options.InkContrast), lighter = (float)options.LightContrast;
         var rowGround = ArrayPool<float>.Shared.Rent(across);
