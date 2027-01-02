@@ -26,6 +26,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
         ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a number keeps its round zeros; a page of small letters is enlarged, its boxes its own; pale words in a place the caller names; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: line segmentation: a page on its side or upside down is laid upright when a reader is surer of it so, its boxes on the page as given; a block on its side on an upright page is read in its own direction, up or down; without a reader, and with Turns off, as documented", GenericTurnedPages),
+        ("generic components: line segmentation: places the caller names, with a reader to ask: the words along an oval stamp's frame come straight, those under it the right way up, each with how sure the reader is; red words under black strokes; drawn words in pieces as one line; with nobody to ask, as before", GenericNamedPlaces),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -255,6 +256,46 @@ internal abstract partial class DesktopTests : Tests
                 }
 
                 x += tall / 2;
+            }
+        }
+
+        // An oval frame.
+        public void Oval(double x, double y, double a, double b, int thick)
+        {
+            for (int k = 0; k < 4000; k++)
+            {
+                Fill((int)(x + a * Math.Cos(k * Math.PI / 2000)), (int)(y + b * Math.Sin(k * Math.PI / 2000)), thick, thick, Ink);
+            }
+        }
+
+        // Words along an oval from one angle to another, clockwise with their heads outward or the other way with their feet outward.
+        public void Around(double x, double y, double a, double b, double from, double to, int tall, bool outward)
+        {
+            const int Fine = 4000;
+            double length = 0;
+            var at = new List<(double Cos, double Sin)>();
+            for (int k = 0; k < Fine; k++)
+            {
+                double angle = from + (to - from) * k / Fine, cos = Math.Cos(angle), sin = Math.Sin(angle);
+                length += Math.Sqrt(a * a * sin * sin + b * b * cos * cos) * Math.Abs(to - from) / Fine;
+                while (at.Count < 2 * length)
+                {
+                    at.Add((cos, sin));
+                }
+            }
+
+            var row = new DrawnPage(at.Count / 2 + 2, tall + 2);
+            row.Words(0, at.Count / 2, 1, tall);
+            for (int k = 0; k < at.Count; k++)
+            {
+                for (int r = 0; r < 2 * tall; r++)
+                {
+                    if (row._pixels[(1 + r / 2) * row._width + k / 2] < 0.5f)
+                    {
+                        double inside = outward ? r / 2.0 : tall - r / 2.0;
+                        _pixels[(int)(y + (b - inside) * at[k].Sin + 0.5) * _width + (int)(x + (a - inside) * at[k].Cos + 0.5)] = Ink;
+                    }
+                }
             }
         }
 
@@ -648,6 +689,90 @@ internal abstract partial class DesktopTests : Tests
             Check(found.QuarterTurns == 0 && found.Lines.Count == 12 && side.Count == 6 && side.All(l => l.QuarterTurns == (up ? 1 : 3) && l.X >= 296 && l.X + l.Width <= 604 && l.Y >= 150 && l.Y + l.Height <= 582 && l.Image.Width > 300)
                   && found.Lines.Skip(3).Take(6).SequenceEqual(side) && (up ? side[0].X < side[5].X : side[0].X > side[5].X), $"a block on its side, {(up ? "up" : "down")}: {Boxes(found)}");
         }
+    }
+
+    // How sure a made-up reader is of a line: words of a DrawnPage have all their letters in the lowest rows and only the tall ones in
+    // the highest, so it knows words that stand on their feet; what is no row of letters it is not sure of.
+    private static double Feet(ImageData line)
+    {
+        int ink = 0, starts = 0;
+        var rows = new int[line.Height];
+        float middle = (line.Pixels.Min() + line.Pixels.Max()) / 2;
+        for (int y = 0; y < line.Height; y++)
+        {
+            for (int x = 0; x < line.Width; x++)
+            {
+                bool dark = line.Pixels[y * line.Width + x] < middle;
+                rows[y] += dark ? 1 : 0;
+                ink += dark ? 1 : 0;
+                starts += dark && (x == 0 || line.Pixels[y * line.Width + x - 1] >= middle) ? 1 : 0;
+            }
+        }
+
+        int first = Array.FindIndex(rows, r => r > 0), last = Array.FindLastIndex(rows, r => r > 0), high = last - first + 1;
+        if (first < 0 || high < 6)
+        {
+            return 0;
+        }
+
+        // Strokes side by side, as many on each row as a line of letters this long has.
+        double strokes = starts / (double)high * high / line.Width, fill = ink / (double)(line.Width * high);
+        int top = rows.Skip(first + high / 8).Take(Math.Max(1, high / 5)).Sum(), feet = rows.Skip(last + 1 - high / 8 - Math.Max(1, high / 5)).Take(Math.Max(1, high / 5)).Sum();
+        return strokes is < 0.5 or > 3 || fill is < 0.15 or > 0.6 ? 0.4 : feet > 1.15 * top ? 0.97 : 0.5;
+    }
+
+    // Places the caller names, with a reader to ask: words along a stamp's frame, colour under black, drawn words in pieces.
+    private static void GenericNamedPlaces(Device device)
+    {
+        _ = device;
+        static IReadOnlyList<double> Sure(IReadOnlyList<ImageData> lines) => [.. lines.Select(Feet)];
+        static string Boxes(PageLines p) => string.Join("; ", p.Lines.Select(l => $"({l.X}, {l.Y}) {l.Width} x {l.Height} in {l.Region} sure {l.Sureness:0.00}{(l.Curved ? " curved" : "")}"));
+        var options = new LineSegmentationOptions { Sureness = Sure };
+
+        // An oval stamp: a double frame, words over the top with their heads outward and under it with their feet outward, a row in it.
+        var page = new DrawnPage(900, 700);
+        page.Words(60, 840, 30, 16);
+        page.Words(380, 540, 352, 16);
+        page.Oval(460, 360, 200, 130, 2);
+        page.Oval(460, 360, 192, 122, 2);
+        page.Around(460, 360, 180, 110, -2.5, -0.64, 18, outward: true);
+        page.Around(460, 360, 180, 110, 2.35, 0.79, 18, outward: false);
+        var place = new LineRegion(250, 220, 420, 280) { Kind = LineRegionKind.Stamp };
+        var found = TextLineSegmenters.Segment(page.Image, options with { Regions = [place] }, TextLineSegmenters.Linked);
+        var ring = found.Lines.Where(l => l.Curved && l.Sureness > 0.9).ToList();
+        Check(ring.Count == 2 && ring.All(l => l.Region == 0 && l.Image.Width > 8 * l.Image.Height) && ring.Exists(l => l.Y + l.Height < 380) && ring.Exists(l => l.Y > 340)
+              && found.Lines.Any(l => !l.Curved && l.Sureness > 0.9 && l.X is > 370 and < 385 && l.Y is > 340 and < 352) && found.Lines.Any(l => l is { Region: null, Sureness: null, Y: < 40 }),
+            $"words along a stamp's frame: {Boxes(found)}");
+        var plain = TextLineSegmenters.Segment(page.Image, new LineSegmentationOptions { Regions = [place] }, TextLineSegmenters.Linked);
+        Check(!plain.Lines.Any(l => l.Curved || l.Sureness is not null), $"nobody to ask: the place is looked at as before: {Boxes(plain)}");
+
+        // Red words under black strokes that cross them: the colour by itself shows them.
+        DrawnPage black = new(900, 300), red = new(900, 300);
+        black.Words(60, 840, 30, 16);
+        red.Words(300, 620, 150, 20);
+        for (int k = 0; k < 14; k++)
+        {
+            black.Stroke(290 + k * 26, 120, 330 + k * 26, 200, 3);
+        }
+
+        float[] dark = black.Image.Pixels, tone = red.Image.Pixels, colours = new float[3 * dark.Length];
+        for (int i = 0; i < dark.Length; i++)
+        {
+            colours[i] = Math.Min(dark[i], Math.Max(tone[i], 0.85f));
+            colours[dark.Length + i] = colours[2 * dark.Length + i] = Math.Min(dark[i], tone[i]);
+        }
+
+        var stamped = new ImageData(colours, 3, 300, 900);
+        found = TextLineSegmenters.Segment(stamped, options with { Regions = [new LineRegion(280, 110, 380, 100) { Kind = LineRegionKind.Stamp }] }, TextLineSegmenters.Linked);
+        Check(found.Lines.Count(l => l.Region == 0 && l.Sureness > 0.9 && l.X is > 290 and < 302 && l.Width > 280) == 1, $"red words under black strokes: {Boxes(found)}");
+
+        // One line of drawn words whose parts stand too far apart for a line: as a whole it is read.
+        page = new DrawnPage(900, 300);
+        page.Words(60, 840, 30, 16);
+        page.Words(200, 330, 140, 24);
+        page.Words(430, 560, 140, 24);
+        found = TextLineSegmenters.Segment(page.Image, options with { Regions = [new LineRegion(190, 130, 380, 44) { Kind = LineRegionKind.Drawn }] }, TextLineSegmenters.Linked);
+        Check(found.Lines.Count == 2 && found.Lines[1] is { Region: 0, Sureness: > 0.9, Width: > 320 }, $"drawn words as one line: {Boxes(found)}");
     }
 
     // ------------------------------------------------------------------ G12: text matching

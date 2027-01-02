@@ -221,6 +221,7 @@ public sealed record Idrak.Vision.Abstractions.LineRecognitionSettings : System.
   public string? ReadingOrder { get; init; }
 
 public sealed record Idrak.Vision.Abstractions.LineRegion : System.IEquatable<Idrak.Vision.Abstractions.LineRegion>
+  public Idrak.Vision.Abstractions.LineRegionKind Kind { get; init; }
   public LineRegion(int X, int Y, int Width, int Height)
   public double InkContrast { get; init; }
   public double LeastLength { get; init; }
@@ -229,6 +230,12 @@ public sealed record Idrak.Vision.Abstractions.LineRegion : System.IEquatable<Id
   public int Width { get; init; }
   public int X { get; init; }
   public int Y { get; init; }
+
+public enum Idrak.Vision.Abstractions.LineRegionKind : int
+  Drawn = 1
+  Mark = 2
+  Rows = 0
+  Stamp = 3
 
 public sealed record Idrak.Vision.Abstractions.LineSegmentationOptions : System.IEquatable<Idrak.Vision.Abstractions.LineSegmentationOptions>
   public LineSegmentationOptions()
@@ -264,14 +271,17 @@ public sealed record Idrak.Vision.Abstractions.LineSegmentationOptions : System.
 public sealed record Idrak.Vision.Abstractions.PageLine : System.IEquatable<Idrak.Vision.Abstractions.PageLine>
   public Idrak.Abstraction.Data.ImageData Image { get; init; }
   public PageLine(int Index, int X, int Y, int Width, int Height, Idrak.Abstraction.Data.ImageData Image)
+  public bool Curved { get; init; }
   public bool Light { get; init; }
   public bool Turned { get; init; }
+  public double? Sureness { get; init; }
   public int Height { get; init; }
   public int Index { get; init; }
   public int QuarterTurns { get; init; }
   public int Width { get; init; }
   public int X { get; init; }
   public int Y { get; init; }
+  public int? Region { get; init; }
 
 public sealed record Idrak.Vision.Abstractions.PageLines : System.IEquatable<Idrak.Vision.Abstractions.PageLines>
   public PageLines(System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.PageLine> Lines, double Skew)

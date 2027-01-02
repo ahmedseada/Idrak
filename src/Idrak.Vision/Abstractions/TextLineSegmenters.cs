@@ -30,6 +30,18 @@ public sealed record PageLine(int Index, int X, int Y, int Width, int Height, Im
     /// gives 1 for both.
     /// </summary>
     public int QuarterTurns { get; init; }
+
+    /// <summary>Which of <see cref="LineSegmentationOptions.Regions"/> the line stands in, counted from 0; null: in none, or none was named.</summary>
+    public int? Region { get; init; }
+
+    /// <summary>
+    /// How sure the reader is of this line (<see cref="LineSegmentationOptions.Sureness"/>); null where it was not asked. It is asked of
+    /// every line in a named place, where much looks like words that is none: a line it is not sure of is better given without text.
+    /// </summary>
+    public double? Sureness { get; init; }
+
+    /// <summary>Whether its words run along a curve (the frame of a stamp): its box is the one around them, its <see cref="Image"/> shows them straight.</summary>
+    public bool Curved { get; init; }
 }
 
 /// <summary>The lines of a page, top to bottom, and the skew undone before they were cut.</summary>
@@ -77,6 +89,25 @@ public sealed record LineRegion(int X, int Y, int Width, int Height)
     /// that is mostly a drawing (1.6 is a fair value there). Default 0: none is left out.
     /// </summary>
     public double ShortestKept { get; init; }
+
+    /// <summary>What stands there. With a reader to ask (<see cref="LineSegmentationOptions.Sureness"/>) the place is looked at in the ways that fit. Default <see cref="LineRegionKind.Rows"/>.</summary>
+    public LineRegionKind Kind { get; init; }
+}
+
+/// <summary>What the words of a <see cref="LineRegion"/> stand in.</summary>
+public enum LineRegionKind
+{
+    /// <summary>Rows of words: pale or small print, light words on a dark ground.</summary>
+    Rows,
+
+    /// <summary>One line of drawn words (an opening, a name in calligraphy), whose letters stand over one another.</summary>
+    Drawn,
+
+    /// <summary>A drawing with words in it or beside it (the mark of an office).</summary>
+    Mark,
+
+    /// <summary>A stamp: rows, and words along its round or oval frame.</summary>
+    Stamp,
 }
 
 /// <summary>
@@ -191,7 +222,9 @@ public sealed record LineSegmentationOptions
     /// <summary>
     /// "linked": places to look at a second time, each by itself: its own ink, its own size of letters, its own tilt. Words that
     /// were missed there are added, pieces of a row become one line, and rows taken as one become two; lines that go on outside
-    /// the place stay as they are. Default none.
+    /// the place stay as they are. With a reader to ask (<see cref="Sureness"/>) a place is looked at in several ways (paler, its colour
+    /// by itself, drawn words as one line, the words along a stamp's frame: <see cref="LineRegion.Kind"/>), and the lines the reader is
+    /// surest of are taken; each says how sure it is (<see cref="PageLine.Sureness"/>). Default none.
     /// </summary>
     public IReadOnlyList<LineRegion> Regions { get; init; } = [];
 

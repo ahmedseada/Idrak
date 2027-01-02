@@ -128,8 +128,18 @@ such words; over a whole head or foot it also reads what is no text.
 var options = new LineSegmentationOptions { Regions = [new LineRegion(80, 60, 300, 180) { ShortestKept = 1.6 }] };   // mostly a drawing: short pieces are left out
 ```
 
+With a reader to ask (`Sureness`) each place is looked at in the ways that fit what stands there (`LineRegion.Kind`): paler, its colour by
+itself (a blue stamp under black print), drawn words as one line (`Drawn`), the words along the round or oval frame of a stamp rolled out
+straight (`Stamp`). Of all the lines found so those are taken that the reader is surest of; what the page's first look reads surely stays.
+Every line in a place says which place it is (`Region`) and how sure the reader is of it (`Sureness`), and `Curved` marks the words of a
+ring. In drawings much looks like words that is none: give a line under about 0.8 without its text.
+
+```csharp
+var options = new LineSegmentationOptions { Sureness = reader.Sureness, Regions = [new LineRegion(700, 1200, 260, 170) { Kind = LineRegionKind.Stamp }] };
+```
+
 Every other length in `LineSegmentationOptions` is relative to the letters or the page, so one setting holds for any resolution.
-Words along a curve (the ring of a stamp) make no line.
+Words along a curve (the ring of a stamp) make no line, except in a place named as a stamp.
 
 ## Image models from their families
 

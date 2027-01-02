@@ -52,16 +52,18 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
         ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(options);
         Validate(options);
-        var grey = new ImageData(Foreground.Grey(page), 1, page.Height, page.Width);      // grey once: the lines are cut from it
-        return options.Turns ? PageTurns.Look(grey, options, Standing) : Standing(grey, options, null);
+        var sheet = Sheet.Of(page, options.Regions.Count > 0 && options.Sureness is not null);   // grey once: the lines are cut from it
+        return options.Turns ? PageTurns.Look(sheet, options, Standing) : Standing(sheet, options, null);
     }
 
-    // The lines of a grey page as it stands, those of the places the caller names with them; side: what of it lies on its side (then
-    // no lines, when all of it does).
-    private static PageLines Standing(ImageData grey, LineSegmentationOptions options, SideLook? side)
+    // The lines of a page as it stands, those of the places the caller names with them; side: what of it lies on its side (then no
+    // lines, when all of it does).
+    private static PageLines Standing(Sheet sheet, LineSegmentationOptions options, SideLook? side)
     {
+        var grey = sheet.Grey;
         var found = FindAll(grey, grey.Pixels, options, side);
         return options.Regions.Count == 0 || side is { Whole: true } ? found
+            : options.Sureness is not null ? LinePlaces.Look(sheet, found, options, (place, own) => FindAll(place, place.Pixels, own, null))
             : LineRegions.Look(grey.Width, grey.Height, grey.Pixels, found, options, (place, own) => FindAll(place, place.Pixels, own, null));
     }
 

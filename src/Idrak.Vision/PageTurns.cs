@@ -39,7 +39,7 @@ internal static class PageTurns
     private static readonly int[] Orientation = [1, 6, 3, 8];
 
     /// <summary>The page's lines; find gives the lines of a picture as it stands, and what of it lies on its side when it is asked.</summary>
-    public static PageLines Look(ImageData page, LineSegmentationOptions options, Func<ImageData, LineSegmentationOptions, SideLook?, PageLines> find)
+    public static PageLines Look(Sheet page, LineSegmentationOptions options, Func<Sheet, LineSegmentationOptions, SideLook?, PageLines> find)
     {
         var sureness = options.Sureness;
         var look = new SideLook();
@@ -92,7 +92,7 @@ internal static class PageTurns
         foreach (var b in look.Blocks)
         {
             int room = Math.Max(4, (int)(0.01 * Math.Min(page.Width, page.Height))), x = Math.Max(0, b.Left - room), y = Math.Max(0, b.Top - room);
-            var place = Cut(page, x, y, Math.Min(page.Width, b.End + room) - x, Math.Min(page.Height, b.Bottom + room) - y);
+            var place = page.Apply(i => LinePlaces.Cut(i, x, y, Math.Min(page.Width, b.End + room) - x, Math.Min(page.Height, b.Bottom + room) - y));
             var here = lines.Where(l => IsInside(l, b)).ToList();
             var side = Turned(place, 1, options with { Regions = [] }, find);
             double up = SureOf(side.Lines, 0), down = up > Sure ? 0 : SureOf(side.Lines, 2);
@@ -191,10 +191,10 @@ internal static class PageTurns
     }
 
     // The lines of a picture turned clockwise by some quarter turns, their boxes back on the picture as it was.
-    private static PageLines Turned(ImageData page, int turns, LineSegmentationOptions options, Func<ImageData, LineSegmentationOptions, SideLook?, PageLines> find)
+    private static PageLines Turned(Sheet page, int turns, LineSegmentationOptions options, Func<Sheet, LineSegmentationOptions, SideLook?, PageLines> find)
     {
         int width = page.Width, height = page.Height;
-        var level = ImageOrientation.Apply(page, Orientation[turns]);
+        var level = page.Apply(i => ImageOrientation.Apply(i, Orientation[turns]));
         var found = find(level, options.Regions.Count == 0 ? options : options with { Regions = [.. options.Regions.Select(There)] }, null);
         double slope = Math.Tan(found.Skew * Math.PI / 180);
         var lines = options.Sureness is { } sureness ? Standing(found.Lines, sureness) : found.Lines;
@@ -219,16 +219,5 @@ internal static class PageTurns
             2 => r with { X = width - r.X - r.Width, Y = height - r.Y - r.Height },
             _ => r with { X = r.Y, Y = width - r.X - r.Width, Width = r.Height, Height = r.Width },
         };
-    }
-
-    private static ImageData Cut(ImageData page, int x, int y, int width, int height)
-    {
-        var cut = new float[width * height];
-        for (int row = 0; row < height; row++)
-        {
-            Array.Copy(page.Pixels, (y + row) * page.Width + x, cut, row * width, width);
-        }
-
-        return new ImageData(cut, 1, height, width);
     }
 }
