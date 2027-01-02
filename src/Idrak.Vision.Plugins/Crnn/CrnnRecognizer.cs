@@ -347,6 +347,13 @@ public sealed class CrnnRecognizer : IDisposable
         return readings;
     }
 
+    /// <summary>How sure the network is of each of <paramref name="lines"/>, 0 to 1 (<see cref="ModelLineReader.Sureness"/>).</summary>
+    public IReadOnlyList<double> Sureness(IReadOnlyList<ImageData> lines)
+    {
+        Network.Eval();
+        return _lines.Sureness(lines);
+    }
+
     /// <summary>Disposes the network.</summary>
     public void Dispose() => Network.Dispose();
 

@@ -232,6 +232,11 @@ internal abstract partial class Tests
                 var alone = lines.Select(l => loaded.Read([l], CtcDecoders.Greedy, options, new MeasuredLineBatches(device))[0]).ToArray();
                 CheckSameReadings(alone, loaded.Read(lines, CtcDecoders.Greedy, options, new MeasuredLineBatches(device)), "through the recognizer, in measured batches");
                 CheckSameReadings([.. alone.Reverse()], loaded.Read([.. lines.Reverse()], CtcDecoders.Greedy, options, new MeasuredLineBatches(device, ceiling: 2)), "in other batches");
+
+                // How sure the network is of each line: the mean over its letters of their highest probability; as sure of it beside others.
+                double[] sure = [.. loaded.Sureness(lines)];
+                Check(sure.Length == lines.Length && sure.Zip(alone).All(p => p.Second.Labels.Length == 0 ? p.First == 0 : p.First is > 1.0 / 4 and <= 1)
+                      && sure.Zip(lines).All(p => Math.Abs(p.First - loaded.Sureness([p.Second])[0]) < 1e-5), $"sureness {string.Join(", ", sure)} of '{string.Join("', '", alone.Select(r => r.Text))}'");
             }
 
             // Without the room nothing changes: no key, and a batch as wide as its widest line.

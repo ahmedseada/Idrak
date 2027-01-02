@@ -265,6 +265,59 @@ public sealed class ModelLineReader
         return result;
     }
 
+    /// <summary>
+    /// How sure the network is of each of <paramref name="lines"/>, 0 to 1: the mean over the letters of its best path of the highest
+    /// probability each has; 0 for a line without any. Of words on their heads it is less sure than of the same words upright
+    /// (<see cref="LineSegmentationOptions.Sureness"/>).
+    /// </summary>
+    public IReadOnlyList<double> Sureness(IReadOnlyList<ImageData> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        var prepared = lines.Select(Prepare).ToArray();
+        var sure = new double[lines.Count];
+        foreach (var same in Enumerable.Range(0, lines.Count).GroupBy(i => Settings.Steps(prepared[i])))
+        {
+            int[] at = [.. same];
+            using var scope = new TensorScope();
+            var (images, steps) = Batch([.. at.Select(i => prepared[i])]);
+            var scores = LogProbabilities(_network.Predict(images));
+            int available = scores.Shape[1], classes = scores.Shape[2];
+            float[] values = scores.ToArray();
+            for (int n = 0; n < at.Length; n++)
+            {
+                double sum = 0, peak = 0;
+                int letters = 0, before = Settings.Blank;
+                for (int t = 0; t < Math.Min(steps[n], available); t++)
+                {
+                    var step = values.AsSpan((n * available + t) * classes, classes);
+                    int best = 0;
+                    for (int c = 1; c < classes; c++)
+                    {
+                        best = step[c] > step[best] ? c : best;
+                    }
+
+                    if (best != before || best == Settings.Blank)
+                    {
+                        sum += peak;
+                        peak = 0;
+                    }
+
+                    if (best != Settings.Blank)
+                    {
+                        letters += best != before ? 1 : 0;
+                        peak = Math.Max(peak, PortableMath.Exp(step[best]));
+                    }
+
+                    before = best;
+                }
+
+                sure[at[n]] = letters == 0 ? 0 : (sum + peak) / letters;
+            }
+        }
+
+        return sure;
+    }
+
     /// <summary>The text of class ids in column order, in logical order (the reading order applied); the blank and ids out of range add nothing.</summary>
     public string Text(IEnumerable<int> labels)
     {

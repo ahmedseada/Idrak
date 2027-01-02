@@ -52,14 +52,22 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
         ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(options);
         Validate(options);
-        var grey = Foreground.Grey(page);                                                 // grey once: the lines are cut from it
-        var found = FindAll(page, grey, options);
-        return options.Regions.Count == 0 ? found : LineRegions.Look(page.Width, page.Height, grey, found, options, (place, own) => FindAll(place, place.Pixels, own));
+        var grey = new ImageData(Foreground.Grey(page), 1, page.Height, page.Width);      // grey once: the lines are cut from it
+        return options.Turns ? PageTurns.Look(grey, options, Standing) : Standing(grey, options, null);
     }
 
-    private static PageLines FindAll(ImageData page, float[] grey, LineSegmentationOptions options)
+    // The lines of a grey page as it stands, those of the places the caller names with them; side: what of it lies on its side (then
+    // no lines, when all of it does).
+    private static PageLines Standing(ImageData grey, LineSegmentationOptions options, SideLook? side)
     {
-        var lines = Find(grey, page.Width, page.Height, options, options.SmallLetters, 1, out double letter);
+        var found = FindAll(grey, grey.Pixels, options, side);
+        return options.Regions.Count == 0 || side is { Whole: true } ? found
+            : LineRegions.Look(grey.Width, grey.Height, grey.Pixels, found, options, (place, own) => FindAll(place, place.Pixels, own, null));
+    }
+
+    private static PageLines FindAll(ImageData page, float[] grey, LineSegmentationOptions options, SideLook? side)
+    {
+        var lines = Find(grey, page.Width, page.Height, options, options.SmallLetters, 1, side, out double letter);
         if (lines is not null)
         {
             return lines;
@@ -68,11 +76,11 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
         double scale = Math.Min(Math.Min(MostEnlarged, options.EnlargedLetters / letter), Math.Sqrt(MostPixels / ((double)page.Width * page.Height)));
         if (scale < LeastEnlarged)
         {
-            return Find(grey, page.Width, page.Height, options, 0, 1, out _)! with { LetterHeight = letter };
+            return Find(grey, page.Width, page.Height, options, 0, 1, null, out _)! with { LetterHeight = letter };
         }
 
         var larger = PillowImageOps.Resize(new ImageData(grey, 1, page.Height, page.Width), (int)Math.Round(page.Width * scale), (int)Math.Round(page.Height * scale));
-        lines = Find(larger.Pixels, larger.Width, larger.Height, options, 0, scale, out _)!;
+        lines = Find(larger.Pixels, larger.Width, larger.Height, options, 0, scale, null, out _)!;
         double across = larger.Width / (double)page.Width, down = larger.Height / (double)page.Height;
         return new PageLines([.. lines.Lines.Select(Back)], lines.Skew) { Enlarged = scale, LetterHeight = letter };
 
@@ -89,7 +97,7 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
 
     // The lines of a grey page (enlarged: how many times larger than the page this picture of it is); null when its letters are
     // lower than small pixels (their height is letter).
-    private static PageLines? Find(float[] grey, int width, int height, LineSegmentationOptions options, double small, double enlarged, out double letter)
+    private static PageLines? Find(float[] grey, int width, int height, LineSegmentationOptions options, double small, double enlarged, SideLook? side, out double letter)
     {
         int pixels = width * height;
         byte[] levels = ArrayPool<byte>.Shared.Rent(pixels), dark = ArrayPool<byte>.Shared.Rent(pixels), light = ArrayPool<byte>.Shared.Rent(pixels);
@@ -100,6 +108,16 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
             List<InkPart> ink = tinted ? [.. Parts(dark), .. Parts(light)] : Parts(dark);
             var letters = ink.FindAll(p => p.Height >= LowestLetter && !IsPoint(p));
             letter = letters.Count < FewestParts ? 0 : LineLinker.TypicalHeight(CollectionsMarshal.AsSpan(letters), height, LowestLetter);
+            if (side is not null)
+            {
+                var look = SideBlocks.Find(ink, width, height, options.Sureness is not null);
+                (side.Whole, side.Sure, side.Blocks) = (look.Whole, look.Sure, look.Blocks);
+                if (side.Whole)
+                {
+                    return new PageLines([], 0);
+                }
+            }
+
             if (letter > 0 && letter < small)
             {
                 return null;
@@ -274,7 +292,7 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
                 image = new ImageData(crop, 1, h, w);
             }
 
-            lines.Add(new PageLine(lines.Count + 1, x0, y0, w, h, image) { Light = light, Turned = l.Turned });
+            lines.Add(new PageLine(lines.Count + 1, x0, y0, w, h, image) { Light = light, Turned = l.Turned, QuarterTurns = l.Turned ? 1 : 0 });
         }
 
         return lines;

@@ -234,9 +234,11 @@ public sealed record Idrak.Vision.Abstractions.LineSegmentationOptions : System.
   public LineSegmentationOptions()
   public System.Collections.Generic.IReadOnlyDictionary<string, double> Parameters { get; init; }
   public System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.LineRegion> Regions { get; init; }
+  public System.Func<System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageData>, System.Collections.Generic.IReadOnlyList<double>>? Sureness { get; init; }
   public bool LightAsDark { get; init; }
   public bool RightToLeft { get; init; }
   public bool SideText { get; init; }
+  public bool Turns { get; init; }
   public double ColumnGap { get; init; }
   public double EnlargedLetters { get; init; }
   public double InkContrast { get; init; }
@@ -266,6 +268,7 @@ public sealed record Idrak.Vision.Abstractions.PageLine : System.IEquatable<Idra
   public bool Turned { get; init; }
   public int Height { get; init; }
   public int Index { get; init; }
+  public int QuarterTurns { get; init; }
   public int Width { get; init; }
   public int X { get; init; }
   public int Y { get; init; }
@@ -276,6 +279,7 @@ public sealed record Idrak.Vision.Abstractions.PageLines : System.IEquatable<Idr
   public double Enlarged { get; init; }
   public double LetterHeight { get; init; }
   public double Skew { get; init; }
+  public int QuarterTurns { get; init; }
 
 public sealed class Idrak.Vision.Abstractions.SegmentationMask
   public Idrak.Vision.Abstractions.SegmentationMask Resize(int width, int height)
@@ -525,6 +529,7 @@ public sealed class Idrak.Vision.ModelLineReader
   public ModelLineReader(Idrak.Abstraction.Module network, System.Collections.Generic.IReadOnlyList<string> labels, Idrak.Vision.Abstractions.LineRecognitionSettings settings, int channels = 1, string decoder = "greedy", Idrak.Abstraction.Generation.CtcDecodeOptions? options = null, Idrak.Abstraction.Device? device = null)
   public System.Collections.Generic.IReadOnlyList<Idrak.Vision.RecognizedLine> Read(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageData> lines)
   public System.Collections.Generic.IReadOnlyList<Idrak.Vision.RecognizedLine> Read(System.Collections.Generic.IReadOnlyList<Idrak.Vision.PreparedLine> lines)
+  public System.Collections.Generic.IReadOnlyList<double> Sureness(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageData> lines)
   public System.Collections.Generic.IReadOnlyList<string> Labels { get; }
   public int Channels { get; }
   public static Idrak.Vision.PreparedLine Prepare(Idrak.Abstraction.Data.ImageData line, Idrak.Vision.Abstractions.LineRecognitionSettings settings)

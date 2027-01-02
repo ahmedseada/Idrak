@@ -25,6 +25,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
         ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a number keeps its round zeros; a page of small letters is enlarged, its boxes its own; pale words in a place the caller names; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
+        ("generic components: line segmentation: a page on its side or upside down is laid upright when a reader is surer of it so, its boxes on the page as given; a block on its side on an upright page is read in its own direction, up or down; without a reader, and with Turns off, as documented", GenericTurnedPages),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -254,6 +255,14 @@ internal abstract partial class DesktopTests : Tests
                 }
 
                 x += tall / 2;
+            }
+        }
+
+        public void Paste(ImageData other, int x, int y)
+        {
+            for (int row = 0; row < other.Height; row++)
+            {
+                other.Pixels.AsSpan(row * other.Width, other.Width).CopyTo(_pixels.AsSpan((y + row) * _width + x));
             }
         }
 
@@ -559,6 +568,86 @@ internal abstract partial class DesktopTests : Tests
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { InkContrast = 0 }), "no contrast", ["InkContrast"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { WordGap = 0 }), "no word gap", ["WordGap"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { SmallPrintPasses = -1 }), "fewer than no passes", ["SmallPrintPasses"]);
+    }
+
+    // Pages on their side and upside down, and a block on its side on an upright page. The words of a DrawnPage stand on a level
+    // line and rise to two heights, so their feet tell up from down: the reader here counts them.
+    private static void GenericTurnedPages(Device device)
+    {
+        _ = device;
+        int[] orientation = [1, 6, 3, 8];
+        var page = new DrawnPage(900, 620);
+        page.Words(60, 700, 40, 24);
+        for (int row = 0; row < 8; row++)
+        {
+            page.Words(60, 840 - row % 3 * 90, 110 + row * 44, 16);
+        }
+
+        int asked = 0;
+        IReadOnlyList<double> Feet(IReadOnlyList<ImageData> lines)
+        {
+            asked += lines.Count;
+            return [.. lines.Select(l =>
+            {
+                // The lowest rows of the ink hold all letters, the highest only the tall ones.
+                var rows = Enumerable.Range(0, l.Height).Select(y => l.Pixels.AsSpan(y * l.Width, l.Width).ToArray().Count(v => v < 0.5f)).ToArray();
+                int first = Array.FindIndex(rows, r => r > 0), last = Array.FindLastIndex(rows, r => r > 0);
+                return first < 0 ? 0 : rows[last - 1] > rows[first + 1] ? 0.9 : 0.3;
+            })];
+        }
+
+        var options = new LineSegmentationOptions { Sureness = Feet };
+        var upright = TextLineSegmenters.Segment(page.Image, options, TextLineSegmenters.Linked);
+        var plain = TextLineSegmenters.Segment(page.Image, options with { Turns = false }, TextLineSegmenters.Linked);
+        static string Box(PageLine l) => $"({l.X}, {l.Y}) {l.Width} x {l.Height} turned {l.QuarterTurns}";
+        static string Boxes(PageLines p) => $"page {p.QuarterTurns}: " + string.Join("; ", p.Lines.Select(Box));
+        Check(upright.QuarterTurns == 0 && upright.Lines.Count == 9 && upright.Lines.Select(Box).SequenceEqual(plain.Lines.Select(Box)), $"an upright page stays as it is: {Boxes(upright)}");
+        for (int turn = 1; turn < 4; turn++)
+        {
+            // Turned clockwise by `turn`, it is laid upright by the turns that are left; its lines are the same pictures, and their boxes
+            // are those of the upright page, turned with it.
+            var there = ImageOrientation.Apply(page.Image, orientation[turn]);
+            var found = TextLineSegmenters.Segment(there, options, TextLineSegmenters.Linked);
+            Check(found.QuarterTurns == 4 - turn && found.Lines.Count == upright.Lines.Count && found.Lines.All(l => l.QuarterTurns == 4 - turn && l.Turned == (turn != 2)), $"turned by {turn}: {Boxes(found)}");
+            for (int i = 0; i < found.Lines.Count; i++)
+            {
+                var (u, l) = (upright.Lines[i], found.Lines[i]);
+                var box = ImageOrientation.Apply(new BoundingBox(u.X, u.Y, u.Width, u.Height), 900, 620, orientation[turn]);
+                Check(Math.Abs(box.X - l.X) <= 1 && Math.Abs(box.Y - l.Y) <= 1 && l.Width == box.Width && l.Height == box.Height && l.Image.Width == u.Image.Width && l.Image.Pixels.SequenceEqual(u.Image.Pixels),
+                    $"turned by {turn}, line {i + 1}: {Box(l)}, upright {Box(u)}");
+            }
+        }
+
+        // Nobody to ask: a page on its side is turned clockwise, whichever way it lies; one upside down stays; asked for nothing, all stay.
+        asked = 0;
+        var alone = new LineSegmentationOptions();
+        Check(Find(1).QuarterTurns == 1 && Find(3).QuarterTurns == 1 && Find(3).Lines.Count == 9 && Find(2).QuarterTurns == 0 && asked == 0, $"without a reader: {Boxes(Find(1))}");
+        Check(TextLineSegmenters.Segment(ImageOrientation.Apply(page.Image, 6), options with { Turns = false }, TextLineSegmenters.Linked).QuarterTurns == 0 && asked == 0, "Turns off: as the page lies");
+        PageLines Find(int turn) => TextLineSegmenters.Segment(ImageOrientation.Apply(page.Image, orientation[turn]), alone, TextLineSegmenters.Linked);
+
+        // A table's worth of words on their side between level rows, running up the page, then down it.
+        foreach (bool up in new[] { true, false })
+        {
+            var inner = new DrawnPage(420, 300);
+            for (int row = 0; row < 6; row++)
+            {
+                inner.Words(10, 410, 20 + row * 44, 16);
+            }
+
+            var aside = ImageOrientation.Apply(inner.Image, up ? 8 : 6);                       // 300 wide, 420 high
+            var mixed = new DrawnPage(900, 700);
+            for (int row = 0; row < 3; row++)
+            {
+                mixed.Words(60, 840, 30 + row * 40, 16);
+                mixed.Words(60, 840, 590 + row * 36, 16);
+            }
+
+            mixed.Paste(aside, 300, 156);
+            var found = TextLineSegmenters.Segment(mixed.Image, options, TextLineSegmenters.Linked);
+            var side = found.Lines.Where(l => l.Turned).ToList();
+            Check(found.QuarterTurns == 0 && found.Lines.Count == 12 && side.Count == 6 && side.All(l => l.QuarterTurns == (up ? 1 : 3) && l.X >= 296 && l.X + l.Width <= 604 && l.Y >= 150 && l.Y + l.Height <= 582 && l.Image.Width > 300)
+                  && found.Lines.Skip(3).Take(6).SequenceEqual(side) && (up ? side[0].X < side[5].X : side[0].X > side[5].X), $"a block on its side, {(up ? "up" : "down")}: {Boxes(found)}");
+        }
     }
 
     // ------------------------------------------------------------------ G12: text matching

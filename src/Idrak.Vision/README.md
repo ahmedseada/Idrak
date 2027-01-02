@@ -107,6 +107,19 @@ they are `EnlargedLetters` high (17): points of a pixel or two are then told fro
 picture, `PageLines.Enlarged` times as large; their boxes stay in the page's own pixels. A pen's stroke through two rows
 leaves them two lines.
 
+A page that lies on its side is laid upright by `linked` first (`Turns`, on unless it is switched off). The ink tells that it does;
+which way up it stands, a reader tells that is asked how sure it is of a few lines upright and turned over. With a reader a page
+upside down is laid upright too, and a block on its side on an upright page (a wide table, the head of a narrow column) is read in its
+own direction. Without one a page on its side is turned clockwise and blocks stay. The boxes stay on the page as it is given;
+`PageLines.QuarterTurns` says how the page was turned, `PageLine.QuarterTurns` how each line was laid level.
+
+```csharp
+var reader = model.LineReader();
+var options = new LineSegmentationOptions { Sureness = reader.Sureness };
+var found = TextLineSegmenters.Segment(page, options, TextLineSegmenters.Linked);
+var texts = reader.Read([.. found.Lines.Select(l => l.Image)]);          // every picture is level, whichever way its words run
+```
+
 Words that are pale, small or beside a drawing are found better when the caller says where: `linked` looks at each of
 `Regions` a second time by itself, for paler ink, and joins what it finds to the page's lines. Name only places known to hold
 such words; over a whole head or foot it also reads what is no text.

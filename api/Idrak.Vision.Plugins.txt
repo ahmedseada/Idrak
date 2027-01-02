@@ -23,6 +23,7 @@ public sealed class Idrak.Vision.Plugins.Crnn.CrnnRecognizer : System.IDisposabl
   public Idrak.Vision.Plugins.Crnn.CrnnSettings Settings { get; }
   public Idrak.Vision.PreparedLine Prepare(Idrak.Abstraction.Data.ImageData line)
   public System.Collections.Generic.IReadOnlyList<Idrak.Vision.RecognizedLine> Read(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageData> lines, string decoder, Idrak.Abstraction.Generation.CtcDecodeOptions options, Idrak.Vision.Plugins.Crnn.MeasuredLineBatches batches)
+  public System.Collections.Generic.IReadOnlyList<double> Sureness(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageData> lines)
   public const string ConfigFile = "config.json"
   public const string LegacyPackageFile = "recognizer.ikm"
   public const string LegacySettingsFile = "recognizer.json"

@@ -23,6 +23,13 @@ public sealed record PageLine(int Index, int X, int Y, int Width, int Height, Im
     /// the ink alone does not tell.
     /// </summary>
     public bool Turned { get; init; }
+
+    /// <summary>
+    /// The quarter turns clockwise, 0 to 3, by which its <see cref="Image"/> was laid level: 1 for words that run up the page, 3 for
+    /// words that run down it, 2 for words upside down. A segmenter that cannot tell up from down (<see cref="LineSegmentationOptions.Sureness"/>)
+    /// gives 1 for both.
+    /// </summary>
+    public int QuarterTurns { get; init; }
 }
 
 /// <summary>The lines of a page, top to bottom, and the skew undone before they were cut.</summary>
@@ -38,6 +45,12 @@ public sealed record PageLines(IReadOnlyList<PageLine> Lines, double Skew)
 
     /// <summary>The height of the page's letters in its own pixels, as the segmenter measured it (0: it does not say).</summary>
     public double LetterHeight { get; init; }
+
+    /// <summary>
+    /// The quarter turns clockwise, 0 to 3, by which the page was laid upright before its lines were found
+    /// (<see cref="LineSegmentationOptions.Turns"/>). The lines' boxes are on the page as it was given all the same.
+    /// </summary>
+    public int QuarterTurns { get; init; }
 }
 
 /// <summary>
@@ -157,6 +170,20 @@ public sealed record LineSegmentationOptions
 
     /// <summary>"linked": whether words up the side of the page are looked for. Default true.</summary>
     public bool SideText { get; init; } = true;
+
+    /// <summary>
+    /// "linked": whether a page that lies on its side is laid upright first, by quarter turns, and the lines of a block that does on
+    /// an upright page (a wide table) are found in it. With a reader to ask (<see cref="Sureness"/>) also a page upside down; without
+    /// one, blocks stay as they are and a page on its side is turned clockwise. Boxes stay on the page as it is given;
+    /// <see cref="PageLines.QuarterTurns"/> and <see cref="PageLine.QuarterTurns"/> say the turn. Default true.
+    /// </summary>
+    public bool Turns { get; init; } = true;
+
+    /// <summary>
+    /// How sure a reader is of each of some pictures of lines, 0 to 1 (<see cref="ModelLineReader.Sureness"/>): asked about a few lines of a page,
+    /// upright and turned, where its ink does not tell which way up they stand (<see cref="Turns"/>). Default null: nobody is asked.
+    /// </summary>
+    public Func<IReadOnlyList<ImageData>, IReadOnlyList<double>>? Sureness { get; init; }
 
     /// <summary>"linked": whether lines side by side are given from the right (a page read from right to left). Default false.</summary>
     public bool RightToLeft { get; init; }
