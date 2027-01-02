@@ -6,6 +6,78 @@ using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
 
+/// <summary>
+/// Which of many boxes stand on a row of the page: each is kept, by its number, in every band of the page's height that it touches, so that a
+/// look for what stands beside something asks the boxes of its rows and not those of the whole page.
+/// </summary>
+internal sealed class RowBands
+{
+    private readonly List<int>[] _bands;
+    private readonly double _high;
+    private readonly List<int> _some = [];
+
+    public RowBands(int pageHeight, double high)
+    {
+        _high = Math.Max(4, high);
+        _bands = new List<int>[(int)(pageHeight / _high) + 1];
+        for (int b = 0; b < _bands.Length; b++)
+        {
+            _bands[b] = [];
+        }
+    }
+
+    /// <summary>Keeps a box from one row to another; one that grew is kept again.</summary>
+    public void Add(int number, double top, double bottom)
+    {
+        for (int b = Band(top), last = Band(bottom); b <= last; b++)
+        {
+            var band = _bands[b];
+            if (band.Count == 0 || band[^1] < number)
+            {
+                band.Add(number);
+            }
+            else if (band.BinarySearch(number) is int at and < 0)
+            {
+                band.Insert(~at, number);
+            }
+        }
+    }
+
+    /// <summary>The boxes that may stand on a row, the smallest number first.</summary>
+    public ReadOnlySpan<int> At(double row) => CollectionsMarshal.AsSpan(_bands[Band(row)]);
+
+    /// <summary>The boxes that may stand on any row from one to another, the smallest number first; good until the next call (with the same list).</summary>
+    public ReadOnlySpan<int> Between(double top, double bottom, List<int>? list = null)
+    {
+        int first = Band(top), last = Band(bottom);
+        var some = list ?? _some;
+        if (first >= last)
+        {
+            return CollectionsMarshal.AsSpan(_bands[first]);
+        }
+
+        some.Clear();
+        for (int b = first; b <= last; b++)
+        {
+            some.AddRange(_bands[b]);
+        }
+
+        some.Sort();
+        int count = 0, before = -1;
+        foreach (int number in some)
+        {
+            if (number != before)
+            {
+                CollectionsMarshal.AsSpan(some)[count++] = before = number;
+            }
+        }
+
+        return CollectionsMarshal.AsSpan(some)[..count];
+    }
+
+    private int Band(double row) => (int)Math.Clamp(row / _high, 0, _bands.Length - 1);
+}
+
 /// <summary>A piece of a line of text: its box (columns [Left, End), rows [Top, Bottom)), its ink and how many letters' parts it holds (marks are not counted).</summary>
 internal sealed class LinePiece
 {
@@ -58,7 +130,7 @@ internal sealed class LineLinker
     private const double LeastRise = 0.5;
 
     // A mark belongs to a line when it is no further over or under it than this share of the line's height.
-    private const double MarkReach = 0.42;
+    private const double MarkReach = 0.42, MarkAside = 0.9, MarkMiddle = 0.12, MostFar = MarkAside + MarkReach + MarkMiddle * (0.5 + MarkReach);
 
     // A point is about as wide as high, one side at least LongestPoint of the other, filled by more than PointFill and no lower
     // than LeastPoint of its line; it belongs to a line on whose row it stands no further off than PointReach of the line's height.
@@ -80,11 +152,17 @@ internal sealed class LineLinker
     // A chain whose parts climb more than this is written along a curve (the ring of a stamp): no line.
     private const double CurveSlope = 0.16;
 
+    // Two pieces of one row are less than this many times as high as each other.
+    private const double Unequal = 2.3;
+
     private readonly List<InkPart> _parts;
     private readonly InkWall[] _walls;
     private readonly int[] _firstWall;
     private readonly int _width, _height;
     private readonly LineSegmentationOptions _options;
+
+    private readonly List<int> _beside = [];
+    private RowBands? _partRows;                                                           // the parts by the rows they stand on, when first asked for
 
     public LineLinker(List<InkPart> parts, InkWall[] walls, int width, int height, float letter, LineSegmentationOptions options)
     {
@@ -275,12 +353,13 @@ internal sealed class LineLinker
         int n = parts.Count;
         var all = CollectionsMarshal.AsSpan(parts);
         bool[] body = new bool[n], free = new bool[n];
+        RowBands? partRows = null;
         for (int i = 0; i < n; i++)
         {
             ref readonly var p = ref all[i];
             double h = p.Height, w = p.Width, fill = p.Ink / Math.Max(1, h * w);
             bool big = h > TallestLetter * Letter || (h > TallWide * Letter && w > 5 * Letter && fill < 0.25) || (h > TallEmpty * Letter && fill < 0.12);
-            if (h > TallestLetter * Letter && fill > 0.15 && h < Math.Max(0.09 * _height, 8 * Letter) && w < 12 * h && HasCompany(all, i))
+            if (h > TallestLetter * Letter && fill > 0.15 && h < Math.Max(0.09 * _height, 8 * Letter) && w < 12 * h && HasCompany(all, i, partRows ??= Rows(parts)))
             {
                 big = false;                                                               // a letter of a larger print: others of its size stand beside it
             }
@@ -314,19 +393,37 @@ internal sealed class LineLinker
             rows[k] = (lines[k].Top, lines[k].Bottom);
         }
 
+        // A mark that goes to a line is less than MostFar of its row's height away from it, as GiveMark measures it.
+        RowBands near = new(_height, 2 * Letter), on = new(_height, 2 * Letter);
+        for (int k = 0; k < rows.Length; k++)
+        {
+            if (!lines[k].Turned)
+            {
+                double reach = MostFar * (rows[k].Bottom - rows[k].Top);
+                near.Add(k, rows[k].Top - reach, rows[k].Bottom + reach);
+                on.Add(k, rows[k].Top, rows[k].Bottom);
+            }
+        }
+
         for (int i = 0; i < n; i++)
         {
             if (free[i])
             {
-                free[i] = !GiveMark(all[i], lines, rows);
+                free[i] = !GiveMark(all[i], lines, rows, near);
             }
         }
 
-        GivePoints(all, free, lines, rows);
+        GivePoints(all, free, lines, rows, on);
         JoinRows(lines, Letter, _walls.Length > 0);                                       // again: points and round zeros between figures are marks, and close the gaps
         Hang(lines);
         lines = Inside(lines);
-        lines.RemoveAll(l => l.Ink < 14 || l.Height < 6 || l.Width < 3 || IsOutline(l) || IsEdge(l) || IsBarCode(l, CollectionsMarshal.AsSpan(parts)));
+        var tops = new RowBands(_height, 2 * Letter);                                      // the parts by their upper edges
+        for (int i = 0; i < n; i++)
+        {
+            tops.Add(i, parts[i].Top, parts[i].Top);
+        }
+
+        lines.RemoveAll(l => l.Ink < 14 || l.Height < 6 || l.Width < 3 || IsOutline(l) || IsEdge(l) || IsBarCode(l, CollectionsMarshal.AsSpan(parts), tops));
         return lines;
     }
 
@@ -339,12 +436,25 @@ internal sealed class LineLinker
     // Much taller than the letters and as thin as a stroke: what is left of a rule, or a letter of one tall stroke.
     private bool IsUpright(in InkPart p) => p.Height > 1.5 * Letter && p.Width <= Math.Max(3, 0.14 * p.Height);
 
+    private RowBands Rows(List<InkPart> parts)
+    {
+        var rows = new RowBands(_height, 2 * Letter);
+        for (int i = 0; i < parts.Count; i++)
+        {
+            rows.Add(i, parts[i].Top, parts[i].Bottom);
+        }
+
+        return rows;
+    }
+
     // Whether a letter stands close beside an upright stroke, as in a word.
     private bool StandsInWord(in InkPart p)
     {
         double near = 0.45 * Letter;
-        foreach (ref readonly var q in CollectionsMarshal.AsSpan(_parts))
+        var all = CollectionsMarshal.AsSpan(_parts);
+        foreach (int k in (_partRows ??= Rows(_parts)).Between(p.Top, p.Bottom))
         {
+            ref readonly var q = ref all[k];
             if (q.Height >= LetterShare * Letter && q.Height < 2.2 * Letter && !IsUpright(q) && q.Left < p.End + near && q.End > p.Left - near
                 && Math.Min(p.Bottom, q.Bottom) - Math.Max(p.Top, q.Top) > 0.5 * q.Height)
             {
@@ -356,11 +466,11 @@ internal sealed class LineLinker
     }
 
     // Whether a part of about the same height stands beside part i, on its row.
-    private static bool HasCompany(ReadOnlySpan<InkPart> parts, int i)
+    private static bool HasCompany(ReadOnlySpan<InkPart> parts, int i, RowBands rows)
     {
         var p = parts[i];
         double h = p.Height;
-        for (int k = 0; k < parts.Length; k++)
+        foreach (int k in rows.Between(p.Top, p.Bottom))
         {
             ref readonly var q = ref parts[k];
             if (k != i && q.Height > 0.45 * h && q.Height < 2.2 * h && (Math.Abs(q.Left - p.End) < 1.2 * h || Math.Abs(q.End - p.Left) < 1.2 * h)
@@ -396,13 +506,21 @@ internal sealed class LineLinker
         for (int pass = 0; pass < _options.SmallPrintPasses; pass++)
         {
             int count = 0;
+            var bands = new RowBands(_height, 2 * Letter);
+            for (int k = 0; k < lines.Count; k++)
+            {
+                double slack = 0.05 * lines[k].Height;
+                bands.Add(k, lines[k].Top - slack, lines[k].Bottom + slack);
+            }
+
             for (int i = 0; i < free.Length; i++)
             {
                 var p = parts[i];
                 outside[i] = free[i] && p.Height >= 5;
-                for (int k = 0; outside[i] && k < lines.Count; k++)
+                var here = outside[i] ? bands.At(p.MiddleY) : [];
+                for (int k = 0; outside[i] && k < here.Length; k++)
                 {
-                    var l = lines[k];
+                    var l = lines[here[k]];
                     double slack = 0.05 * l.Height;
                     outside[i] = !(p.MiddleX > l.Left - 2 && p.MiddleX < l.End + 2 && p.MiddleY > l.Top - slack && p.MiddleY < l.Bottom + slack);
                 }
@@ -428,9 +546,12 @@ internal sealed class LineLinker
 
             var found = Chain(Select(parts, outside), letter, _walls.Length > 0);
             var rowsOfPrint = found.FindAll(l => l.Count >= 4 && l.Width >= 3.2 * l.Height && l.Ink > 0.06 * l.Width * l.Height);
+            var taken = new HashSet<LinePiece>(rowsOfPrint);
             for (int k = 0; k < rowsOfPrint.Count; k++)
             {
-                rowsOfPrint.AddRange(found.FindAll(l => !rowsOfPrint.Contains(l) && GoesOn(rowsOfPrint[k], l)));
+                var more = found.FindAll(l => !taken.Contains(l) && GoesOn(rowsOfPrint[k], l));
+                rowsOfPrint.AddRange(more);
+                taken.UnionWith(more);
             }
 
             found = rowsOfPrint;
@@ -440,10 +561,17 @@ internal sealed class LineLinker
             }
 
             // Letters of this print that were tall enough for the larger one (capitals) go over to it.
+            var print = new RowBands(_height, 2 * Letter);
+            for (int k = 0; k < found.Count; k++)
+            {
+                print.Add(k, found[k].Top, found[k].Bottom);
+            }
+
             lines.RemoveAll(l =>
             {
-                foreach (var f in found)
+                foreach (int k in print.Between(l.Top, l.Bottom))
                 {
+                    var f = found[k];
                     if (Math.Min(l.Bottom, f.Bottom) - Math.Max(l.Top, f.Top) > 0.6 * Math.Min(l.Height, f.Height) && l.Left > f.Left - 1.6 * f.Height
                         && l.End < f.End + 1.6 * f.Height && l.Height < 2.2 * f.Height)
                     {
@@ -453,6 +581,7 @@ internal sealed class LineLinker
                         }
 
                         f.Take(l);
+                        print.Add(k, f.Top, f.Bottom);
                         return true;
                     }
                 }
@@ -463,8 +592,9 @@ internal sealed class LineLinker
             for (int i = 0; i < free.Length; i++)
             {
                 var p = parts[i];
-                foreach (var f in found)
+                foreach (int k in free[i] ? print.At(p.MiddleY) : [])
                 {
+                    var f = found[k];
                     free[i] &= !(p.MiddleX > f.Left - 1 && p.MiddleX < f.End + 1 && p.MiddleY > f.Top && p.MiddleY < f.Bottom);
                 }
             }
@@ -484,6 +614,15 @@ internal sealed class LineLinker
     private void SideText(List<InkPart> parts, bool[] body, bool[] free, List<LinePiece> lines)
     {
         var rest = new List<InkPart>();
+        var bands = new RowBands(_height, 2 * Letter);
+        for (int k = 0; k < lines.Count; k++)
+        {
+            if (lines[k].Count > 3)
+            {
+                bands.Add(k, lines[k].Top - 1, lines[k].Bottom + 1);
+            }
+        }
+
         for (int i = 0; i < parts.Count; i++)
         {
             var p = parts[i];
@@ -493,9 +632,10 @@ internal sealed class LineLinker
             }
 
             bool alone = true;
-            foreach (var l in lines)
+            foreach (int k in bands.At(p.MiddleY))
             {
-                if (l.Count > 3 && p.MiddleX > l.Left - 1 && p.MiddleX < l.End + 1 && p.MiddleY > l.Top - 1 && p.MiddleY < l.Bottom + 1)
+                var l = lines[k];
+                if (p.MiddleX > l.Left - 1 && p.MiddleX < l.End + 1 && p.MiddleY > l.Top - 1 && p.MiddleY < l.Bottom + 1)
                 {
                     alone = false;
                     break;
@@ -879,36 +1019,65 @@ internal sealed class LineLinker
         {
             again = false;
             pieces.Sort((a, b) => a.Left != b.Left ? a.Left.CompareTo(b.Left) : a.Top.CompareTo(b.Top));
+            var bands = new RowBands(Math.Max(_width, _height), 2 * letter);               // of text up the side the rows are the page's columns
             for (int i = 0; i < pieces.Count; i++)
             {
-                while (Next(pieces, i, letter, walls) is int next and >= 0)
+                bands.Add(i, pieces[i].Top, pieces[i].Bottom);
+            }
+
+            var gone = new bool[pieces.Count];
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                while (!gone[i] && Next(pieces, gone, bands, i, letter, walls) is int next and >= 0)
                 {
                     pieces[i].Take(pieces[next]);
-                    pieces.RemoveAt(next);
-                    i -= next < i ? 1 : 0;
-                    again = true;
+                    bands.Add(i, pieces[i].Top, pieces[i].Bottom);
+                    gone[next] = again = true;
                 }
             }
+
+            int left = 0;
+            for (int i = 0; i < gone.Length; i++)
+            {
+                if (!gone[i])
+                {
+                    pieces[left++] = pieces[i];
+                }
+            }
+
+            pieces.RemoveRange(left, pieces.Count - left);
         }
     }
 
-    // The piece that goes on the row of pieces[i] to its right, or -1.
-    private int Next(List<LinePiece> pieces, int i, float letter, bool walls)
+    // The piece that goes on the row of pieces[i] to its right, or -1; the pieces stand sorted by their left edges, and some are gone.
+    private int Next(List<LinePiece> pieces, bool[] gone, RowBands bands, int i, float letter, bool walls)
     {
         var a = pieces[i];
         double h = a.Height, nearest = double.MaxValue;
         int next = -1;
-        for (int k = 0; k < pieces.Count; k++)
+        if (a.Turned)
+        {
+            return -1;
+        }
+
+        // The gap to one that fits is under ColumnGap times the height of the taller of the two.
+        double reach = a.End + _options.ColumnGap * Unequal * Math.Max(h, 0.5 * letter);
+        foreach (int k in bands.Between(a.Top, a.Bottom))
         {
             var b = pieces[k];
-            if (k == i || b.Left < a.Left || a.Turned || b.Turned)
+            if (b.Left > reach)
+            {
+                break;                                                                     // and so do all after it
+            }
+
+            if (k == i || gone[k] || b.Turned || b.Left < a.Left || b.Top >= a.Bottom || b.Bottom <= a.Top)
             {
                 continue;
             }
 
             double low = Math.Min(h, b.Height), high = Math.Max(h, b.Height), gap = b.Left - a.End, hull = Math.Max(a.Bottom, b.Bottom) - Math.Min(a.Top, b.Top);
             if (gap < nearest && gap < _options.ColumnGap * high && Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) > 0.5 * low && (gap > -0.7 * high || hull < 1.45 * high)
-                && high < 2.3 * Math.Max(low, 0.5 * letter) && !IsMarkBeside(a, b) && !IsBesideTwoRows(pieces, a, b))
+                && high < Unequal * Math.Max(low, 0.5 * letter) && !IsMarkBeside(a, b) && !IsBesideTwoRows(pieces, gone, bands, a, b))
             {
                 (next, nearest) = (k, gap);
             }
@@ -929,10 +1098,11 @@ internal sealed class LineLinker
         if (nearest > _options.SpaceGap * Math.Min(tall, 1.6 * Math.Min(h, c.Height)))
         {
             double x = (a.End + c.Left) / 2.0, y = (a.Middle + c.Middle) / 2;
-            foreach (var r in pieces)
+            foreach (int k in bands.Between(y - 2.7 * tall, y + 2.7 * tall))
             {
+                var r = pieces[k];
                 double away = Math.Abs(r.Middle - y);
-                if (away > 0.6 * tall && away < 2.7 * tall && r.Left < x - 0.4 * tall && r.End > x + 0.4 * tall && r.Height > 0.5 * tall && r.Height < 2 * tall && r.Width > 6 * tall)
+                if (!gone[k] && away > 0.6 * tall && away < 2.7 * tall && r.Left < x - 0.4 * tall && r.End > x + 0.4 * tall && r.Height > 0.5 * tall && r.Height < 2 * tall && r.Width > 6 * tall)
                 {
                     return next;                                                           // words run across this gap in the next row: it is a wide space
                 }
@@ -953,7 +1123,7 @@ internal sealed class LineLinker
 
     // What stands beside two rows at once (a drawing, a large sign, a stroke) is no part of either: another piece over or under
     // the lower one of the two is as much beside the taller one.
-    private static bool IsBesideTwoRows(List<LinePiece> pieces, LinePiece a, LinePiece b)
+    private bool IsBesideTwoRows(List<LinePiece> pieces, bool[] gone, RowBands bands, LinePiece a, LinePiece b)
     {
         var (tall, low) = a.Height >= b.Height ? (a, b) : (b, a);
         if (tall.Height < 1.3 * low.Height || low.Count < 2)
@@ -961,9 +1131,10 @@ internal sealed class LineLinker
             return false;
         }
 
-        foreach (var r in pieces)
+        foreach (int k in bands.Between(tall.Top, tall.Bottom, _beside))
         {
-            if (r != tall && r != low && r.Count >= 2 && !r.Turned && Math.Min(r.End, low.End) - Math.Max(r.Left, low.Left) > 0.5 * Math.Min(r.Width, low.Width)
+            var r = pieces[k];
+            if (!gone[k] && r != tall && r != low && r.Count >= 2 && !r.Turned && Math.Min(r.End, low.End) - Math.Max(r.Left, low.Left) > 0.5 * Math.Min(r.Width, low.Width)
                 && Math.Min(r.Bottom, low.Bottom) - Math.Max(r.Top, low.Top) < 0.2 * Math.Min(r.Height, low.Height)
                 && Math.Min(r.Bottom, tall.Bottom) - Math.Max(r.Top, tall.Top) > 0.5 * r.Height)
             {
@@ -1011,28 +1182,23 @@ internal sealed class LineLinker
     }
 
     // A mark goes to the line it stands nearest to, measured in the height of that line's letters (rows: their top and bottom).
-    private static bool GiveMark(in InkPart p, List<LinePiece> lines, (int Top, int Bottom)[] rows)
+    private static bool GiveMark(in InkPart p, List<LinePiece> lines, (int Top, int Bottom)[] rows, RowBands near)
     {
         int best = -1;
         double least = double.MaxValue, aside = 0, away = 0;
-        for (int k = 0; k < rows.Length; k++)
+        foreach (int k in near.At(p.MiddleY))
         {
             var l = lines[k];
-            if (l.Turned)
-            {
-                continue;
-            }
-
             var (top, bottom) = rows[k];
             double h = bottom - top, dx = Math.Max(0, Math.Max(l.Left - p.MiddleX, p.MiddleX - l.End)), dy = Math.Max(0, Math.Max(top - p.MiddleY, p.MiddleY - bottom));
-            double far = dy / h + dx / h + 0.12 * Math.Abs(p.MiddleY - (top + bottom) / 2f) / h;
+            double far = dy / h + dx / h + MarkMiddle * Math.Abs(p.MiddleY - (top + bottom) / 2f) / h;
             if (far < least)
             {
                 (least, best, aside, away) = (far, k, dx, dy);
             }
         }
 
-        if (best >= 0 && aside < 0.9 * (rows[best].Bottom - rows[best].Top) && away < MarkReach * (rows[best].Bottom - rows[best].Top))
+        if (best >= 0 && aside < MarkAside * (rows[best].Bottom - rows[best].Top) && away < MarkReach * (rows[best].Bottom - rows[best].Top))
         {
             lines[best].Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 0);
             return true;
@@ -1044,7 +1210,7 @@ internal sealed class LineLinker
     // The points on a line's row that no line took stand too far from its letters: the round zeros of a number past the first one.
     // Each goes to the nearest line, which then reaches to the next, until no more comes. Long rows of points (fields to fill in,
     // contents) are no numbers and stay out.
-    private void GivePoints(ReadOnlySpan<InkPart> parts, bool[] free, List<LinePiece> lines, (int Top, int Bottom)[] rows)
+    private void GivePoints(ReadOnlySpan<InkPart> parts, bool[] free, List<LinePiece> lines, (int Top, int Bottom)[] rows, RowBands on)
     {
         var points = new List<InkPart>();
         for (int i = 0; i < free.Length; i++)
@@ -1076,12 +1242,12 @@ internal sealed class LineLinker
         int Nearest(in InkPart p, double most)
         {
             int nearest = -1;
-            for (int k = 0; k < rows.Length; k++)
+            foreach (int k in on.At(p.MiddleY))
             {
                 var l = lines[k];
                 var (top, bottom) = rows[k];
                 double h = bottom - top, far = Math.Max(0, Math.Max(l.Left - p.End, p.Left - l.End)) / h;
-                if (far < most && !l.Turned && p.MiddleY > top && p.MiddleY < bottom && p.Height >= LeastPoint * h
+                if (far < most && p.MiddleY > top && p.MiddleY < bottom && p.Height >= LeastPoint * h
                     && !(_walls.Length > 0 && far > 0 && Walled(Math.Min(l.End, p.End), Math.Max(l.Left, p.Left), top, bottom)))
                 {
                     (most, nearest) = (far, k);
@@ -1130,6 +1296,12 @@ internal sealed class LineLinker
     {
         lines.Sort((a, b) => a.Width != b.Width ? a.Width.CompareTo(b.Width) : a.Top != b.Top ? a.Top.CompareTo(b.Top) : a.Left.CompareTo(b.Left));
         var gone = new HashSet<LinePiece>();
+        var bands = new RowBands(_height, 2 * Letter);
+        for (int k = 0; k < lines.Count; k++)
+        {
+            bands.Add(k, lines[k].Top, lines[k].Bottom);
+        }
+
         foreach (var small in lines)
         {
             if (small.Count > 3 || small.Width > 2.2 * Letter || small.Height > 1.6 * Letter || small.Turned)
@@ -1138,20 +1310,22 @@ internal sealed class LineLinker
             }
 
             LinePiece? to = null;
-            int most = int.MinValue;
-            foreach (var l in lines)
+            int most = int.MinValue, number = -1;
+            foreach (int k in bands.Between(small.Top, small.Bottom))
             {
+                var l = lines[k];
                 int across = Math.Min(l.End, small.End) - Math.Max(l.Left, small.Left), down = Math.Min(l.Bottom, small.Bottom) - Math.Max(l.Top, small.Top);
                 if (l != small && !l.Turned && down > most && l.Width > 2 * small.Width && across > 0.6 * small.Width && down > 0.18 * small.Height
                     && l.Height < 3.2 * Letter && l.Height > 0.8 * small.Height && !gone.Contains(l))
                 {
-                    (to, most) = (l, down);
+                    (to, most, number) = (l, down, k);
                 }
             }
 
             if (to is not null && Math.Max(to.Bottom, small.Bottom) - Math.Min(to.Top, small.Top) <= 1.5 * to.Height)
             {
                 to.Take(small);
+                bands.Add(number, to.Top, to.Bottom);
                 gone.Add(small);
             }
         }
@@ -1160,18 +1334,21 @@ internal sealed class LineLinker
     }
 
     // A piece that lies inside a line of about its height is part of it.
-    private static List<LinePiece> Inside(List<LinePiece> lines)
+    private List<LinePiece> Inside(List<LinePiece> lines)
     {
         lines.Sort((a, b) => a.Width != b.Width ? b.Width.CompareTo(a.Width) : a.Top != b.Top ? a.Top.CompareTo(b.Top) : a.Left.CompareTo(b.Left));
         var keep = new List<LinePiece>(lines.Count);
+        var bands = new RowBands(_height, 2 * Letter);
         foreach (var l in lines)
         {
             LinePiece? holds = null;
-            foreach (var m in keep)
+            int number = keep.Count;
+            foreach (int k in bands.Between(l.Top, l.Bottom))
             {
+                var m = keep[k];
                 if (m.Turned == l.Turned && Math.Min(l.End, m.End) - Math.Max(l.Left, m.Left) > 0.7 * l.Width && Math.Min(l.Bottom, m.Bottom) - Math.Max(l.Top, m.Top) > 0.6 * l.Height && m.Height < 2.1 * l.Height)
                 {
-                    holds = m;
+                    (holds, number) = (m, k);
                     break;
                 }
             }
@@ -1179,10 +1356,12 @@ internal sealed class LineLinker
             if (holds is null)
             {
                 keep.Add(l);
+                bands.Add(number, l.Top, l.Bottom);
             }
             else if (Math.Max(l.Bottom, holds.Bottom) - Math.Min(l.Top, holds.Top) < 1.35 * holds.Height)
             {
                 holds.Take(l);
+                bands.Add(number, holds.Top, holds.Bottom);
             }
         }
 
@@ -1215,12 +1394,14 @@ internal sealed class LineLinker
     }
 
     // Bars of one height side by side without the space of a word between them.
-    private static bool IsBarCode(LinePiece line, ReadOnlySpan<InkPart> parts)
+    private static bool IsBarCode(LinePiece line, ReadOnlySpan<InkPart> parts, RowBands tops)
     {
         int count = 0, bars = 0, end = int.MinValue, widest = 0;
         double sum = 0, squares = 0, h = line.Height;
-        foreach (ref readonly var p in parts)
+        var beside = tops.Between(line.Top - 1, line.Bottom + 1);
+        foreach (int k in beside)
         {
+            ref readonly var p = ref parts[k];
             if (p.Left >= line.Left && p.End <= line.End && p.Top >= line.Top - 1 && p.Bottom <= line.Bottom + 1)
             {
                 count++;
@@ -1233,8 +1414,9 @@ internal sealed class LineLinker
         }
 
         var inside = new List<InkPart>(count);
-        foreach (ref readonly var p in parts)
+        foreach (int k in beside)
         {
+            ref readonly var p = ref parts[k];
             if (p.Left >= line.Left && p.End <= line.End && p.Top >= line.Top - 1 && p.Bottom <= line.Bottom + 1 && p.Height > 0.75 * h && p.Width < 0.3 * p.Height)
             {
                 inside.Add(p);
