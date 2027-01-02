@@ -20,7 +20,7 @@ internal sealed class DataFontFromCommand : Command
 {
     public override string Name => "data font-from";
 
-    public override string Summary => "Make a font of handwriting: a filled sheet (data font-sheet), or scans with their text";
+    public override string Summary => "Make a font of handwriting or print: a filled sheet (data font-sheet), or scans with their text";
 
     public override string Usage => $$"""
         PAGES... --name FAMILY -o FONT.ttf|.woff [options]
@@ -29,6 +29,9 @@ internal sealed class DataFontFromCommand : Command
         a font of the glyphs: the characters' joining forms, ligatures and marks, and a character's further copies as
         alternates that drawn text picks from. The font is then one like any other: idrak data synth --fonts and
         idrak data fonts read it.
+
+        Pages of print or typing (--source words) give a font of their type: all copies of a letter are laid together, what
+        the scan did to them (its spread, its black) is measured and taken out, and letters stand as far apart as on the page.
 
         Options:
           -o, --out FILE        the font: its extension picks the writer ({{string.Join(", ", FontExtensions())}})
@@ -45,7 +48,8 @@ internal sealed class DataFontFromCommand : Command
               --reference FONT  cells, words: a font of the script written (again for a font of more characters): what the
                                 letters, their dots and marks should look like, to tell which ink is which letter; words
                                 need it, and are read best with each letter written once by itself too (a letter never
-                                written alone is shown by one of its joined forms)
+                                written alone is shown by one of its joined forms); letters the page sets as one piece
+                                are named with --source-options together=AB:CD
               --confidence N    keep only glyphs the source is at least this sure of, 0 to 1 (0: all it gives; cells and
                                 words themselves leave out those under their own setting confidence, 0.5 and 0.6)
               --leave-out CHARS characters not to make, though found (their glyphs came out badly)
@@ -54,7 +58,10 @@ internal sealed class DataFontFromCommand : Command
                                 only those) or alternates (its copies are kept beside the first) (replace)
               --maker NAME      how the font is made (traced)
               --maker-options S  the maker's settings, KEY=VALUE,... (units-per-em, side-bearing, join-length,
-                                join-overlap, line-gap, space, alternates, complete, ...)
+                                join-overlap, line-gap, space, alternates, complete, ...); of pages with text:
+                                copies=auto|together|typical|first (a letter's copies laid together, the most typical one,
+                                or the first found; auto: together where they are print) and most-alternates=N (how many
+                                further copies are kept)
               --tracer NAME     how ink becomes outlines (contour), and --tracer-options S its settings
               --dpi N           the resolution document pages without a scan are drawn at (300)
               --password PW     the password of encrypted documents

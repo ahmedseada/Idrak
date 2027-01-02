@@ -132,7 +132,7 @@ internal abstract partial class Tests
         CpuOnly(device);
         var library = FontMakers.Get(FontMakers.Traced);
         Check(FontMakers.Names.Contains(FontMakers.Traced) && FontMakers.Origin(FontMakers.Traced) == Overrides.Library && library is TracedFontMaker
-              && ReferenceEquals(FontMakers.Default("TRACED"), library) && library.Keys.Contains(TracedFontMaker.UnitsKey) && library.Keys.Count == 16
+              && ReferenceEquals(FontMakers.Default("TRACED"), library) && library.Keys.Contains(TracedFontMaker.UnitsKey) && library.Keys.Count == 18
               && FontMakers.Describe().Contains("traced: each glyph traced", StringComparison.Ordinal), $"the library's maker: {FontMakers.Describe()}");
 
         var mine = new BrokenMaker(library, "none", "test-hand");

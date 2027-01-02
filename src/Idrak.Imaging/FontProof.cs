@@ -220,12 +220,19 @@ public static class FontProof
         return outline.IsEmpty ? (0, 0, 0, 0) : outline.Bounds();
     }
 
-    // Each made glyph with the glyph found on the page it was made from: both lists run in the order they were found.
+    // Each made glyph with the glyph found on the page it was made from: the one its maker says, else both lists run in the
+    // order they were found.
     private static IEnumerable<(LabelledGlyph Ink, int Glyph)> Pairs(MadeFont font, IReadOnlyList<LabelledGlyph> glyphs)
     {
         int next = 0;
         foreach (var made in font.Glyphs)
         {
+            if (made.Source is { } source && (uint)source < (uint)glyphs.Count)
+            {
+                yield return (glyphs[source], made.Glyph);
+                continue;
+            }
+
             while (next < glyphs.Count && (glyphs[next].Text != made.Text || glyphs[next].Form != made.Form))
             {
                 next++;

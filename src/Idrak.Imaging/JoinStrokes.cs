@@ -71,8 +71,8 @@ internal static class JoinStrokes
         return runs == 0 ? 0 : 2 * sum / (Math.PI * runs);
     }
 
-    // The glyph's largest piece, apart from its dots and marks: true where a pixel is the piece's.
-    private static bool[] Body(GlyphCoverage ink)
+    /// <summary>The glyph's largest piece, apart from its dots and marks: true where a pixel is the piece's.</summary>
+    public static bool[] Body(GlyphCoverage ink)
     {
         var grey = new byte[ink.Width * ink.Height];
         for (int i = 0; i < grey.Length; i++)
@@ -256,8 +256,8 @@ internal static class JoinStrokes
         return thick[thick.Count / 2];
     }
 
-    // Whether a pixel is the soft edge of the body.
-    private static bool Near(bool[] body, int width, int height, int x, int y)
+    /// <summary>Whether a pixel is the soft edge of the body.</summary>
+    public static bool Near(bool[] body, int width, int height, int x, int y)
     {
         for (int b = Math.Max(0, y - 1); b <= Math.Min(height - 1, y + 1); b++)
         {

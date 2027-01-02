@@ -346,8 +346,8 @@ internal static partial class Messages
         ["Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz"] = "فحص الخطوط لرسم الصفحات: المحارف وميزات التخطيط والتشكيل مقارنة مع HarfBuzz",
         ["The blank sheet to write a font on by hand: a cell for each character, as a PDF or page images"] =
             "ورقة فارغة لكتابة خط باليد: خانة لكل محرف، ملف PDF أو صور صفحات",
-        ["Make a font of handwriting: a filled sheet (data font-sheet), or scans with their text"] =
-            "صنع خط من الكتابة باليد: ورقة مملوءة (data font-sheet) أو صفحات ممسوحة مع نصها",
+        ["Make a font of handwriting or print: a filled sheet (data font-sheet), or scans with their text"] =
+            "صنع خط من الكتابة باليد أو من الطباعة: ورقة مملوءة (data font-sheet) أو صفحات ممسوحة مع نصها",
         // idrak data font-complete, and data fonts by character set.
         ["Give fonts the characters they lack, in their own look, and report how each was made"] = "إكمال الخطوط بالمحارف التي تنقصها على هيئتها نفسها، مع تقرير يبين كيف صنع كل محرف",
         ["{0} is for completing fonts: give {1} too."] = "الخيار {0} لإكمال الخطوط: أضف {1} أيضا.",

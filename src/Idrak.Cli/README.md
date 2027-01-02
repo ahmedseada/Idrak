@@ -580,7 +580,7 @@ subcommands work on local files.
 | `idrak data text` | Random text in a language (pages, lines or words) to draw training pages from |
 | `idrak data fonts` | Check fonts for drawing pages: characters, layout features, and shaping against HarfBuzz |
 | `idrak data font-sheet` | The blank sheet to write a font on by hand: a cell for each character, as a PDF or page images |
-| `idrak data font-from` | Make a font of handwriting: a filled sheet, or scans with their text |
+| `idrak data font-from` | Make a font of handwriting or print: a filled sheet, or scans with their text |
 | `idrak data font-complete` | Give fonts the characters they lack, in their own look, and report how each was made |
 | `idrak data redact` | Remove text, drawings and image pixels under areas of a PDF for real, saved as a clean rewrite |
 | `idrak data font-extract` | List the fonts of a PDF, and write its embedded fonts as font files with the characters the document gives them |
@@ -755,6 +755,12 @@ character, traces it and writes the font, which `idrak data synth --fonts` and `
   Letters cut out of words are less even than a sheet's and some are left out: prefer the sheet where the writer can fill
   one, and on a page of words write each letter once by itself too: a letter never written alone is shown by one of its
   joined forms, and the command names them.
+- Pages of print or typing (`--source words`) give a font of their type: the copies of a letter
+  are laid together (those with a dot run into it or a hole full of ink left out), what the scan did is measured and taken
+  out, and letters stand as far apart as on the page. Several pages are better than one: a letter shown once or twice comes
+  out rough, and the report lists every copy found. `--source-options together=AB:CD` names letters the type sets
+  as one piece; `--maker-options copies=typical` takes one copy instead, `most-alternates=N` keeps N more of them, and
+  `alternates=off` none. A stroke drawn out between letters (U+0640) is made too.
 - Joined letters written one by one in their boxes have long joining strokes at uneven heights. They are shortened to
   what running writing has and made to meet at one height, the letters themselves untouched; `--maker-options
   join-length=0.12` sets how far a stroke reaches (a share of the em), `join-length=written` leaves them as they are.
