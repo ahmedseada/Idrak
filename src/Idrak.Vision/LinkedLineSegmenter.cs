@@ -52,6 +52,7 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
         ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(options);
         Validate(options);
+        options = options.Regions.Count == 0 ? options : options with { Regions = LineRegions.Near(options.Regions, page.Width, page.Height) };
         var sheet = Sheet.Of(page, options.Regions.Count > 0 && options.Sureness is not null);   // grey once: the lines are cut from it
         return options.Turns ? PageTurns.Look(sheet, options, Standing) : Standing(sheet, options, null);
     }
@@ -313,7 +314,7 @@ public sealed class LinkedLineSegmenter : ITextLineSegmenter
             : !(options.TintedGround is >= 0 and < 1) ? $"TintedGround {options.TintedGround} (0 to under 1)"
             : !(options.SmallLetters >= 0) ? $"SmallLetters {options.SmallLetters} (at least 0)"
             : !(options.EnlargedLetters > 0) ? $"EnlargedLetters {options.EnlargedLetters} (above 0)"
-            : options.Regions.FirstOrDefault(r => !(r.Width > 0 && r.Height > 0 && r.InkContrast is > 0 and < 1 && r.LeastLength >= 0 && r.ShortestKept >= 0)) is { } wrong ? $"Regions: {wrong} (a width and a height above 0, InkContrast between 0 and 1, LeastLength and ShortestKept at least 0)"
+            : options.Regions.FirstOrDefault(r => !(r.InkContrast is > 0 and < 1 && r.LeastLength >= 0 && r.ShortestKept >= 0)) is { } wrong ? $"Regions: {wrong} (InkContrast between 0 and 1, LeastLength and ShortestKept at least 0)"
             : !(options.WordGap > 0) ? $"WordGap {options.WordGap} (above 0)"
             : !(options.SpaceGap >= 0) ? $"SpaceGap {options.SpaceGap} (at least 0)"
             : !(options.ColumnGap >= 0) ? $"ColumnGap {options.ColumnGap} (at least 0)"

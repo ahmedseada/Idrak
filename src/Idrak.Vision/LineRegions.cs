@@ -21,19 +21,52 @@ internal static class LineRegions
     // A line the first look gave is two rows when two of the rows found on it are at least this share of its length.
     private const double RowShare = 0.45;
 
+    // A place less than this many pixels wide or high holds no words; and the places are looked at until they have covered the page this
+    // many times: places over one another again and again show nothing new, and each look takes its time.
+    private const int Smallest = 8;
+    private const double MostCover = 2;
+
+    /// <summary>The places as they are, but none reaching further from the page than the page is large: so far out nothing changes, and sums of their edges stay numbers.</summary>
+    public static IReadOnlyList<LineRegion> Near(IReadOnlyList<LineRegion> regions, int width, int height)
+    {
+        return [.. regions.Select(r =>
+        {
+            var (x, w) = Side(r.X, r.Width, width);
+            var (y, h) = Side(r.Y, r.Height, height);
+            return r with { X = x, Width = w, Y = y, Height = h };
+        })];
+
+        static (int From, int Length) Side(int from, int length, int page)
+        {
+            long least = -(long)page, most = 2L * page, start = Math.Clamp(from, least, most);
+            return ((int)start, (int)Math.Max(0, Math.Clamp((long)from + length, least, most) - start));
+        }
+    }
+
+    /// <summary>The places to look at, each with its number and what of it lies on the page; a drawn one with room to either side, as a share of its height.</summary>
+    public static IEnumerable<(int Number, LineRegion Region, int X, int Y, int Width, int Height)> OnPage(IReadOnlyList<LineRegion> regions, int width, int height, double drawnRoom = 0)
+    {
+        double left = MostCover * width * height;
+        for (int k = 0; k < regions.Count; k++)
+        {
+            var region = regions[k];
+            int wider = region.Kind == LineRegionKind.Drawn ? (int)(drawnRoom * region.Height) : 0;
+            int x = Math.Clamp(region.X - wider, 0, width), y = Math.Clamp(region.Y, 0, height), w = Math.Min(width, region.X + region.Width + wider) - x, h = Math.Min(height, region.Y + region.Height) - y;
+            if (region.Width > 0 && w >= Smallest && h >= Smallest && (double)w * h <= left)
+            {
+                left -= (double)w * h;
+                yield return (k, region, x, y, w, h);
+            }
+        }
+    }
+
     /// <summary>The page's lines with those of its places; find gives the lines of a cut-out place.</summary>
     public static PageLines Look(int width, int height, float[] grey, PageLines page, LineSegmentationOptions options, Func<ImageData, LineSegmentationOptions, PageLines> find)
     {
         double slope = Math.Tan(page.Skew * Math.PI / 180);
         var lines = page.Lines.ToList();
-        foreach (var region in options.Regions)
+        foreach (var (_, region, x, y, w, h) in OnPage(options.Regions, width, height))
         {
-            int x = Math.Clamp(region.X, 0, width), y = Math.Clamp(region.Y, 0, height), w = Math.Min(width, region.X + region.Width) - x, h = Math.Min(height, region.Y + region.Height) - y;
-            if (w < 8 || h < 8)
-            {
-                continue;
-            }
-
             var cut = new float[w * h];
             for (int row = 0; row < h; row++)
             {

@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: image blocks: the library's image-blocks rule beside causal sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 use it and register no rule of their own; an app's rule over it falls back under FallBack", GenericImageBlocks),
         ("generic components: noise: Augmentations' noise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0, refuses unknown options and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
-        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a number keeps its round zeros; a page of small letters is enlarged, its boxes its own; pale words in a place the caller names; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
+        ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a number keeps its round zeros; a page of small letters is enlarged, its boxes its own; pale words in a place the caller names, and places that are none or are named again and again; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: line segmentation: a page on its side or upside down is laid upright when a reader is surer of it so, its boxes on the page as given; a block on its side on an upright page is read in its own direction, up or down; without a reader, and with Turns off, as documented", GenericTurnedPages),
         ("generic components: line segmentation: places the caller names, with a reader to ask: the words along an oval stamp's frame come straight, those under it the right way up, each with how sure the reader is; red words under black strokes; drawn words in pieces as one line; a place with hardly any ink, where the search for a frame ends; with nobody to ask, as before", GenericNamedPlaces),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
@@ -602,7 +602,18 @@ internal abstract partial class DesktopTests : Tests
             $"two pale rows in a named place: {Boxes(lines)}; named: {Boxes(named)}");
         Check(bare.Count == 6 && bare.Count(IsPale) == 2 && lines.Where(IsLong).Select(l => (l.X, l.Y, l.Width, l.Height)).SequenceEqual(bare.Where(IsLong).Select(l => (l.X, l.Y, l.Width, l.Height))),
             $"without the drawing's pieces, the other lines as they were: {Boxes(bare)}");
-        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { Regions = [place with { Width = 0 }] }), "a place of no width", ["Regions"]);
+        ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { Regions = [place with { InkContrast = 0 }] }), "a place of no contrast", ["Regions"]);
+
+        // Boxes as a model may give them: empty, outside the page, over its edge, as large as numbers go; and the same place again and again,
+        // which is looked at until the page is covered twice.
+        LineRegion[] odd = [place with { Width = 0 }, place with { Height = -5 }, place with { X = 5000 }, place with { Y = -900 }, new(int.MinValue, 7, int.MaxValue, int.MaxValue), new(int.MaxValue, int.MaxValue, int.MaxValue, 9), new(5, 5, 1, 1)];
+        foreach (var sureness in new Func<IReadOnlyList<ImageData>, IReadOnlyList<double>>?[] { null, l => [.. l.Select(_ => 0.9)] })
+        {
+            Check(Boxes(Find(page, new LineSegmentationOptions { Regions = odd, Sureness = sureness })) == Boxes(Find(page, new LineSegmentationOptions { Sureness = sureness })), "places that are none");
+            long asked = 0;
+            var often = Find(page, new LineSegmentationOptions { Regions = [.. Enumerable.Repeat(new LineRegion(-50, -50, int.MaxValue, int.MaxValue), 300)], Sureness = sureness is null ? null : l => { asked += l.Count; return sureness(l); } });
+            Check(often.Count >= lines.Count && asked < 20 * lines.Count, $"the whole page named 300 times: {often.Count} lines, {asked} asked about");
+        }
 
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { SmallLetters = -1 }), "letters under no height", ["SmallLetters"]);
         ThrowsNaming<ArgumentOutOfRangeException>(() => Find(page, new LineSegmentationOptions { EnlargedLetters = 0 }), "letters of no height", ["EnlargedLetters"]);

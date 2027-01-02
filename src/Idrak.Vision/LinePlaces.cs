@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.InteropServices;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
@@ -78,7 +79,34 @@ internal static class LinePlaces
 
         public double Value => Math.Max(0, Sureness - Least) * Length;
 
-        public double On(Candidate other) => Points.Count(p => other.Covers(p.X, p.Y)) / (double)Points.Length;
+        // The box around its points, and so far over it on every side it covers at most.
+        private readonly (double Left, double Top, double Right, double Bottom) _box = (Points.Min(p => p.X), Points.Min(p => p.Y), Points.Max(p => p.X), Points.Max(p => p.Y));
+
+        public (double X, double Y) Reach { get; init; }
+
+        /// <summary>The share of it that lies on another: none where their boxes are apart, as those of nearly all are in a place of many.</summary>
+        public double On(Candidate other)
+        {
+            var (at, (x, y)) = (other._box, other.Reach);
+            return _box.Left > at.Right + x || _box.Right < at.Left - x || _box.Top > at.Bottom + y || _box.Bottom < at.Top - y
+                ? 0 : Points.Count(p => other.Covers(p.X, p.Y)) / (double)Points.Length;
+        }
+    }
+
+    // Pictures of one size with the same pixels.
+    private sealed class SamePicture : IEqualityComparer<ImageData>
+    {
+        public static readonly SamePicture Instance = new();
+
+        public bool Equals(ImageData? a, ImageData? b) => ReferenceEquals(a, b) || (a is not null && b is not null && a.Width == b.Width && a.Height == b.Height && a.Pixels.AsSpan().SequenceEqual(b.Pixels));
+
+        public int GetHashCode(ImageData picture)
+        {
+            var hash = new HashCode();
+            hash.Add(picture.Width);
+            hash.AddBytes(MemoryMarshal.AsBytes(picture.Pixels.AsSpan()));
+            return hash.ToHashCode();
+        }
     }
 
     /// <summary>The page's lines with those of its named places; find gives the lines of a cut-out picture.</summary>
@@ -87,17 +115,10 @@ internal static class LinePlaces
         var sureness = options.Sureness!;
         double slope = Math.Tan(page.Skew * Math.PI / 180);
         var lines = page.Lines.ToList();
+        var heard = new Dictionary<ImageData, double>(SamePicture.Instance);               // what the reader said of each picture
         var known = new Dictionary<PageLine, Candidate>();                                 // the lines taken in a place, as they lie on the page
-        for (int k = 0; k < options.Regions.Count; k++)
+        foreach (var (k, region, x, y, w, h) in LineRegions.OnPage(options.Regions, sheet.Width, sheet.Height, DrawnRoom))
         {
-            var region = options.Regions[k];
-            int wider = region.Kind == LineRegionKind.Drawn ? (int)(DrawnRoom * region.Height) : 0;
-            int x = Math.Clamp(region.X - wider, 0, sheet.Width), y = Math.Clamp(region.Y, 0, sheet.Height), w = Math.Min(sheet.Width, region.X + region.Width + wider) - x, h = Math.Min(sheet.Height, region.Y + region.Height) - y;
-            if (w < 8 || h < 8)
-            {
-                continue;
-            }
-
             var place = sheet.Apply(i => Cut(i, x, y, w, h));
             var first = lines.Where(l => IsInside(l, x, y, w, h)).ToList();
             var all = first.ConvertAll(l => known.GetValueOrDefault(l) ?? Box(l, l.X, Row(l), l.Width, l.Height));
@@ -133,19 +154,23 @@ internal static class LinePlaces
                 continue;
             }
 
-            var sure = sureness([.. all.Select(c => c.Line.Image)]);
-            for (int i = 0; i < all.Count; i++)
+            // What the page's first look reads surely stays, unless a longer line holds all of it as surely: the reader is asked about the
+            // first look's lines, unless it was for a place before this one, and then only about what can still count.
+            Ask([.. all.Take(first.Count).Where((c, i) => first[i].Sureness is null)]);
+            for (int i = 0; i < first.Count; i++)
             {
-                all[i].Sureness = sure[i];
+                all[i].Sureness = first[i].Sureness ?? all[i].Sureness;
             }
+
+            var sureFirst = all.Take(first.Count).Where(c => c.Sureness >= Certain && c.Length >= 1.5).ToList();
+            var others = all.Skip(first.Count).Select(c => (One: c, Over: sureFirst.FindAll(f => c.On(f) > Same || f.On(c) > Same)))
+                .Where(o => o.Over.TrueForAll(f => f.On(o.One) >= Holds && o.One.Length >= 1.15 * f.Length)).ToList();
+            Ask([.. others.Select(o => o.One)]);
 
             // The best first, each that lies on none taken before and is worth more than the shorter ones on it together; then what the
             // first look had beside them.
-            // What the page's first look reads surely stays, unless a longer line holds all of it as surely.
             var taken = new List<Candidate>();
-            var sureFirst = all.Take(first.Count).Where(c => c.Sureness >= Certain && c.Length >= 1.5).ToList();
-            var good = all.Where((c, i) => c.Value > 0 && (i < first.Count || !sureFirst.Exists(f => (c.On(f) > Same || f.On(c) > Same)
-                && !(f.On(c) >= Holds && c.Length >= 1.15 * f.Length && c.Sureness >= f.Sureness - Nearly)))).OrderBy(c => c.Length).ToList();
+            var good = all.Take(first.Count).Concat(others.Where(o => o.Over.TrueForAll(f => o.One.Sureness >= f.Sureness - Nearly)).Select(o => o.One)).Where(c => c.Value > 0).OrderBy(c => c.Length).ToList();
             var best = new Dictionary<Candidate, double>();
             foreach (var c in good)
             {
@@ -193,10 +218,27 @@ internal static class LinePlaces
             foreach (var c in taken)
             {
                 int at = all.IndexOf(c);
-                var l = at < first.Count ? first[at] : c.Line with { Y = (int)Math.Round(c.Line.Y - slope * (c.Line.X + c.Line.Width / 2.0 - sheet.Width / 2.0)) };
+                var l = at < first.Count ? first[at] : OnPage(c.Line);
+                l = at < first.Count ? l : l with { Y = (int)Math.Round(l.Y - slope * (l.X + l.Width / 2.0 - sheet.Width / 2.0)) };
                 l = l with { Region = k, Sureness = c.Sureness };
                 lines.Add(l);
                 known[l] = c;
+            }
+
+            // Two looks at a place, or at two that lie on each other, often cut the same picture: it is asked about once.
+            void Ask(List<Candidate> some)
+            {
+                var fresh = some.Select(c => c.Line.Image).Where(i => !heard.ContainsKey(i)).Distinct(SamePicture.Instance).ToList();
+                var sure = fresh.Count == 0 ? [] : sureness(fresh);
+                for (int i = 0; i < fresh.Count; i++)
+                {
+                    heard[fresh[i]] = sure[i];
+                }
+
+                foreach (var c in some)
+                {
+                    c.Sureness = heard[c.Line.Image];
+                }
             }
 
             // The lines of a picture of the place.
@@ -237,8 +279,8 @@ internal static class LinePlaces
                     var points = Enumerable.Range(0, 24).Select(i => strip.Point(l.X + pad + (l.Width - 2 * pad) * (i + 0.5) / 24, l.Y + l.Height / 2.0)).Select(p => (X: p.X + x, Y: p.Y + y)).ToArray();
                     double reach = Math.Max(0.6 * high, 0.55 * (l.Width - 2 * pad) * strip.Scale / 24);
                     bool Covers(double px, double py) => points.Any(p => (p.X - px) * (p.X - px) + (p.Y - py) * (p.Y - py) < reach * reach);
-                    all.Add(new Candidate(box, Covers, points));
-                    all.Add(new Candidate(box with { Image = ImageOrientation.Apply(l.Image, 3) }, Covers, points));
+                    all.Add(new Candidate(box, Covers, points) { Reach = (reach, reach) });
+                    all.Add(new Candidate(box with { Image = ImageOrientation.Apply(l.Image, 3) }, Covers, points) { Reach = (reach, reach) });
                 }
             }
         }
@@ -258,6 +300,13 @@ internal static class LinePlaces
             }
 
             return chosen;
+        }
+
+        // A line with what of its box lies on the page: that of a tilted line, or of words along a frame that runs out of the page, can stand over its edge.
+        PageLine OnPage(PageLine l)
+        {
+            int x = Math.Clamp(l.X, 0, sheet.Width - 1), y = Math.Clamp(l.Y, 0, sheet.Height - 1);
+            return l with { X = x, Y = y, Width = Math.Max(1, Math.Min(sheet.Width, l.X + l.Width) - x), Height = Math.Max(1, Math.Min(sheet.Height, l.Y + l.Height) - y) };
         }
 
         // A line's top on the page given: lines are where they stand once the page's tilt is undone.
@@ -281,7 +330,7 @@ internal static class LinePlaces
             points[i] = (left + (right - left) * (i % 12 + 0.5) / 12, top + (bottom - top) * (i < 12 ? 0.33 : 0.67));
         }
 
-        return new Candidate(line with { X = (int)Math.Round(x), Y = (int)Math.Round(y) }, (px, py) => px >= left && px <= right && py >= top && py <= bottom, points);
+        return new Candidate(line with { X = (int)Math.Round(x), Y = (int)Math.Round(y) }, (px, py) => px >= left && px <= right && py >= top && py <= bottom, points) { Reach = ((right - left) / 12, (bottom - top) / 2) };
     }
 
     // All the ink of a place as one line of drawn words.

@@ -209,8 +209,11 @@ internal static class PageTurns
                 2 => (width - l.X - l.Width, height - top - l.Height, l.Width, l.Height),
                 _ => (width - top - l.Height, (double)l.X, l.Height, l.Width),
             };
+            // What of it lies on the page: a tilted line's box can stand over its edge.
+            double left = Math.Clamp(x, 0, width - 1), high = Math.Clamp(y, 0, height - 1);
+            (w, h) = (Math.Max(1, (int)Math.Round(Math.Min(width, x + w) - left)), Math.Max(1, (int)Math.Round(Math.Min(height, y + h) - high)));
             int own = (turns + l.QuarterTurns) % 4;
-            return l with { X = (int)Math.Round(x), Y = (int)Math.Round(y - slope * (x + w / 2.0 - width / 2.0)), Width = w, Height = h, QuarterTurns = own, Turned = own % 2 == 1 };
+            return l with { X = (int)Math.Round(left), Y = (int)Math.Round(high - slope * (left + w / 2.0 - width / 2.0)), Width = w, Height = h, QuarterTurns = own, Turned = own % 2 == 1 };
         }
 
         LineRegion There(LineRegion r) => turns switch

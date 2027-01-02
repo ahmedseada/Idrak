@@ -67,7 +67,9 @@ public sealed record PageLines(IReadOnlyList<PageLine> Lines, double Skew)
 
 /// <summary>
 /// A place on a page where the caller expects words that are hard to find: pale, small, beside or inside a drawing. It is looked
-/// at a second time by itself (<see cref="LineSegmentationOptions.Regions"/>); give it a little room around the words.
+/// at a second time by itself (<see cref="LineSegmentationOptions.Regions"/>); give it a little room around the words. What of it lies
+/// outside the page does not count, and a place of under 8 pixels' width or height, or none, is passed over: boxes a model gives can
+/// be used as they come.
 /// </summary>
 /// <param name="X">The place's left edge, in the page's pixels as the page is given.</param>
 /// <param name="Y">Its top edge.</param>
@@ -224,7 +226,8 @@ public sealed record LineSegmentationOptions
     /// were missed there are added, pieces of a row become one line, and rows taken as one become two; lines that go on outside
     /// the place stay as they are. With a reader to ask (<see cref="Sureness"/>) a place is looked at in several ways (paler, its colour
     /// by itself, drawn words as one line, the words along a stamp's frame: <see cref="LineRegion.Kind"/>), and the lines the reader is
-    /// surest of are taken; each says how sure it is (<see cref="PageLine.Sureness"/>). Default none.
+    /// surest of are taken; each says how sure it is (<see cref="PageLine.Sureness"/>). They are looked at in the order given, until
+    /// together they have covered the page twice: then the page stays as it is in the rest. Default none.
     /// </summary>
     public IReadOnlyList<LineRegion> Regions { get; init; } = [];
 
