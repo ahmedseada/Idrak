@@ -53,17 +53,18 @@ internal sealed class MemoryCommand : Command
     public override int Run(CommandContext context)
     {
         string name = context.Argument(0, "MODEL");
+        int batch = context.IntOption("--batch", 1);
+        if (batch <= 0 || context.Option("--context") is not null && context.IntOption("--context", 0) <= 0)
+        {
+            throw new UsageException("--context and --batch need positive numbers.");
+        }
+
+        long? given = context.Option("--memory") is { } size ? ParseSize(size) : null;
         var local = ModelCache.Locate(context, name);
         var facts = ModelFacts.Read(local);
         var spec = facts.Spec ?? throw new InvalidOperationException($"{name}: {facts.Problem}");
         var alias = Shared.ModelChoices.Choose(context, name);
         int contextLength = context.Option("--context") is null ? spec.MaxPositions : context.IntOption("--context", 0);
-        int batch = context.IntOption("--batch", 1);
-        if (contextLength <= 0 || batch <= 0)
-        {
-            throw new UsageException("--context and --batch need positive numbers.");
-        }
-
         var weightFormats = List(context.Options("--weights"), alias.Weights, ["float32", .. PackedWeightFormats.Names.Order(StringComparer.Ordinal)]);
         var kvFormats = List(context.Options("--kv"), alias.Kv, [.. KeyValueLayouts.Names]);
 
@@ -85,7 +86,6 @@ internal sealed class MemoryCommand : Command
         }
 
         var devices = Devices(context);
-        long? given = context.Option("--memory") is { } size ? ParseSize(size) : null;
         var rows = new List<(string Weights, string Kv, long WeightBytes, long KvBytes)>();
         foreach (string w in weightFormats)
         {

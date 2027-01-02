@@ -192,9 +192,75 @@ internal static class ImageTraining
         }
     }
 
+    // What can be refused without the model and the data: names nothing is registered as, and options that do not go together.
+    private static void Check(RunSettings settings, ImageRunOptions options)
+    {
+        TrainSession.CheckOptimizer(settings.Optimizer);
+        var task = ImageRunOptions.ParseTask(options.Task);
+        if (task == ImageTask.LineRecognition)
+        {
+            LineTraining.Check(options);
+            return;
+        }
+
+        _ = Pipeline(options, task);
+        _ = CheckName(options.Loss, "--loss", task == ImageTask.Detection ? VisionLosses.Names : [CrossEntropy, .. VisionLosses.Names]);
+        _ = CheckName(options.Matcher, "--matcher", BoxMatchers.Names);
+        _ = CheckName(options.Metric, "--metric", task is null ? [Accuracy, TuningMetrics.CharacterErrorRate, .. VisionMetrics.Names] : task == ImageTask.Classification ? [Accuracy] : VisionMetrics.Names);
+        CheckDetectorOptions(options, task);
+        if (options.Best is { } best && !best.Equals("loss", StringComparison.OrdinalIgnoreCase) && options.Eval is null && !(settings.Validation > 0))
+        {
+            throw new UsageException($"--best {best} needs evaluation data (--eval, or a --validation above 0).");
+        }
+
+        foreach (var (option, path) in new[] { ("--data", settings.Data), ("--eval", options.Eval) })
+        {
+            if (path is not null && !File.Exists(path) && !Directory.Exists(path))
+            {
+                throw new UsageException($"{option} {path}: no such file or folder.");
+            }
+        }
+    }
+
+    // The options of a detector, given for another task (null: not known yet).
+    private static void CheckDetectorOptions(ImageRunOptions options, ImageTask? task)
+    {
+        if (task is null or ImageTask.Detection)
+        {
+            return;
+        }
+
+        if (options.Matcher is not null)
+        {
+            throw new UsageException("--matcher is for detectors (it assigns candidates to true boxes).");
+        }
+
+        if (options.Objective is not null || options.DecoderSettings is not null)
+        {
+            throw new UsageException("--objective and --decoder-settings are for detectors.");
+        }
+    }
+
+    private static IReadOnlyList<IAugmentation> Pipeline(ImageRunOptions options, ImageTask? task)
+    {
+        IReadOnlyList<IAugmentation> pipeline;
+        try
+        {
+            pipeline = Augmentations.Parse(options.Augment);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException)
+        {
+            throw new UsageException($"--augment: {e.Message} (registered: {string.Join(", ", Augmentations.Names)})");
+        }
+
+        return task == ImageTask.Classification && pipeline.FirstOrDefault(a => a.Name is "mosaic" or "mixup") is { } combining
+            ? throw new UsageException($"--augment {combining.Name} combines several images' objects; a classifier keeps one class per image.") : pipeline;
+    }
+
     private static int Train(CommandContext context, RunSettings settings, string folder, string? resume, int epochsDone, int? epochs)
     {
         var options = ImageRunOptions.FromJson(settings.Image ?? throw new InvalidOperationException("Not an image run."));
+        Check(settings, options);
         var device = context.Device;
         Directory.CreateDirectory(folder);
 
@@ -301,27 +367,10 @@ internal static class ImageTraining
         }
 
         // ---------------------------------------------------------------- what the steps use
-        IReadOnlyList<IAugmentation> pipeline;
-        try
-        {
-            pipeline = Augmentations.Parse(options.Augment);
-        }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException)
-        {
-            throw new UsageException($"--augment: {e.Message} (registered: {string.Join(", ", Augmentations.Names)})");
-        }
-
-        if (task == ImageTask.Classification && pipeline.FirstOrDefault(a => a.Name is "mosaic" or "mixup") is { } combining)
-        {
-            throw new UsageException($"--augment {combining.Name} combines several images' objects; a classifier keeps one class per image.");
-        }
-
+        var pipeline = Pipeline(options, task);
+        CheckDetectorOptions(options, task);
         var lossName = CheckName(options.Loss, "--loss", task == ImageTask.Detection ? VisionLosses.Names : [CrossEntropy, .. VisionLosses.Names]);
         var matcherName = CheckName(options.Matcher, "--matcher", BoxMatchers.Names);
-        if (matcherName is not null && task != ImageTask.Detection)
-        {
-            throw new UsageException("--matcher is for detectors (it assigns candidates to true boxes).");
-        }
 
         // The rule in use, recorded with the run. A resumed run without one was started when iou-threshold was the default, and goes on with it.
         string? matcherFrom = null;
@@ -338,11 +387,6 @@ internal static class ImageTraining
         var (scale, shift) = Normalization(family?.Preprocessor, channels);
         string? decoderName = task != ImageTask.Detection ? null
             : options.Decoder ?? family?.Decoder ?? throw new UsageException("Give --decoder NAME: the detector's decoder (registered in DetectionDecoders, with its head).");
-        if (task != ImageTask.Detection && (options.Objective is not null || options.DecoderSettings is not null))
-        {
-            throw new UsageException("--objective and --decoder-settings are for detectors.");
-        }
-
         var decoderSettings = (JsonObject)(family?.DecoderSettings?.DeepClone() ?? new JsonObject());
         foreach (var (key, value) in options.DecoderSettings ?? [])
         {

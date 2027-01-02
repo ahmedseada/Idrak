@@ -284,6 +284,11 @@ internal sealed class ReinforceCommand : Command
             throw new UsageException(e.Message);
         }
 
+        if (teacher is not null && !TeacherLogitsFile.IsTeacherLogits(teacher))
+        {
+            _ = ModelChoices.Resolve(context, teacher);                        // found before the model that learns from it is loaded
+        }
+
         PretrainedModel? teacherModel = null;
         IDistillationTeacher? source = null;
         ReinforcementResult? result = null;

@@ -80,6 +80,26 @@ internal sealed class RagIndexCommand : Command
             throw new UsageException("--max-tokens needs a number above 0.");
         }
 
+        string keywords = context.Option("--keywords") ?? KeywordIndexes.Bm25;
+        if (KeywordIndexes.Find(keywords) is null)
+        {
+            throw new UsageException($"--keywords: no keyword index '{keywords}' is registered ({string.Join(", ", KeywordIndexes.Names)}).");
+        }
+
+        var vectorType = VectorType(context.Option("--vectors"));
+        if (context.Option("--model") is null)
+        {
+            string? without = context.Option("--vectors") is not null ? "--vectors applies to the chunks' vectors" : context.Option("--weights") is not null ? "--weights applies to the embedding model" : null;
+            if (without is not null)
+            {
+                throw new UsageException($"{without}; add --model MODEL.");
+            }
+        }
+        else
+        {
+            _ = context.Device;                                                // one that is not there is refused before the documents are read
+        }
+
         var documents = ReadDocuments(source, context.Option("--extensions") ?? DefaultExtensions);
         if (documents.Count == 0)
         {
@@ -87,12 +107,6 @@ internal sealed class RagIndexCommand : Command
         }
 
         var watch = Stopwatch.StartNew();
-        string keywords = context.Option("--keywords") ?? KeywordIndexes.Bm25;
-        if (KeywordIndexes.Find(keywords) is null)
-        {
-            throw new UsageException($"--keywords: no keyword index '{keywords}' is registered ({string.Join(", ", KeywordIndexes.Names)}).");
-        }
-
         var builder = RetrievalIndex.Create().Documents(documents, sentences ? ChunkUnit.Sentences : ChunkUnit.Words, size, overlap).Keywords(keywords);
         Recorder? recorder = null;
         RagIndexFile.EmbeddingInfo? embedding = null;
@@ -101,7 +115,6 @@ internal sealed class RagIndexCommand : Command
         {
             if (context.Option("--model") is { } modelName)
             {
-                var vectorType = VectorType(context.Option("--vectors"));
                 var choice = ModelChoices.Choose(context, modelName);
                 model = ModelChoices.Load(context, choice);
                 recorder = new Recorder(new ModelEmbedder(model, maxTokens), context);
@@ -112,14 +125,6 @@ internal sealed class RagIndexCommand : Command
                 }
 
                 embedding = new RagIndexFile.EmbeddingInfo(choice.Model, choice.Weights, maxTokens, model.Spec.Dim, vectorType);
-            }
-            else if (context.Option("--vectors") is not null)
-            {
-                throw new UsageException("--vectors applies to the chunks' vectors; add --model MODEL.");
-            }
-            else if (context.Option("--weights") is not null)
-            {
-                throw new UsageException("--weights applies to the embedding model; add --model MODEL.");
             }
 
             var index = builder.Build();

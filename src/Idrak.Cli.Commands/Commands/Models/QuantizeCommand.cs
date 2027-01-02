@@ -61,6 +61,13 @@ internal sealed class QuantizeCommand : Command
             ModelWork.CheckOutput(context, output);
         }
 
+        int limit = context.IntOption("--tokens", 256);
+        if (limit < 2)
+        {
+            throw new UsageException("--tokens needs at least 2.");
+        }
+
+        string text = ModelWork.CheckText(context);
         var local = ModelCache.Locate(context, name);
         if (Terminal.DryRun(context))
         {
@@ -70,13 +77,12 @@ internal sealed class QuantizeCommand : Command
             return ExitCodes.Ok;
         }
 
-        int limit = context.IntOption("--tokens", 256);
         long floatBytes;
         double floatPerplexity;
         int[] tokens;
         using (var reference = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, null, null, null, null), autoWeights: false, keepPacked: false))
         {
-            tokens = ModelWork.CheckTokens(context, reference, limit);
+            tokens = ModelWork.CheckTokens(reference, text, limit);
             floatBytes = ModelWork.Bytes(reference.Network);
             floatPerplexity = ModelWork.Perplexity(reference, tokens);
         }

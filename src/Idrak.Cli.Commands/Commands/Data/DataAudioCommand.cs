@@ -187,6 +187,17 @@ internal sealed class DataAudioCommand : Command
             Rolloff = AudioFiles.Number(context, "--rolloff", new ResampleOptions().Rolloff, double.Epsilon, 1),
         };
         var transcripts = context.Option("--transcripts") is { } transcriptFile ? Transcripts(transcriptFile) : null;
+        if (context.Option("--align") is { } alignModel && output is not null)
+        {
+            int without = transcripts is null ? inputs.Count : inputs.Count(i => Text(transcripts, i.Relative) is null);
+            if (without > 0)
+            {
+                throw new UsageException($"--align aligns sounds with their text: {without} of {inputs.Count} have none (give --transcripts with every file's text).");
+            }
+
+            _ = ModelChoices.Resolve(context, alignModel);                        // found before the sounds are converted
+        }
+
         var choice = AudioFiles.Cleaning(context, [], new AudioCleaningOptions(), AudioPipeline.Empty);
         IAudioCleaner[] cleaners;
         try

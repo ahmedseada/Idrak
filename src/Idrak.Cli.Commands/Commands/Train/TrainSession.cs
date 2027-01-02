@@ -123,6 +123,8 @@ internal static class TrainSession
     /// <param name="stopped">A stopped cluster run's checkpoint-STEP to go on from (Trainer.ResumeFrom), or null.</param>
     public static int Run(CommandContext context, RunSettings settings, string folder, string? resume = null, int epochsDone = 0, int? epochs = null, string? stopped = null)
     {
+        CheckOptimizer(settings.Optimizer);
+
         // A rank of a cluster (cluster sim, or --cluster) trains on its device with its collectives; rank 0 writes the run.
         var rank = Cluster.ClusterSession.Current;
         bool writes = rank is not { Rank: > 0 };
@@ -352,6 +354,15 @@ internal static class TrainSession
             ["metrics"] = report.DeepClone(),
         });
         return ExitCodes.Ok;
+    }
+
+    /// <summary>Refuses an optimizer's name nothing is registered as, before the model and the data are read.</summary>
+    public static void CheckOptimizer(string optimizer)
+    {
+        if (optimizer.ToLowerInvariant() is not ("adamw" or "adam" or "sgd") && OptimizerKinds.Find(optimizer.ToLowerInvariant()) is null)
+        {
+            throw new UsageException($"--optimizer {optimizer}: use {string.Join(", ", OptimizerKinds.Names)}, or KIND/TYPE for the moments' element type (adamw/bfloat16).");
+        }
     }
 
     private static int ArgMax(ReadOnlySpan<float> values)

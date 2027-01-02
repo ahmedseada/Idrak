@@ -223,8 +223,9 @@ internal sealed class TuneTool(ToolConsole console)
         for (int i = 0; i < args.Count; i++)
         {
             string Next() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
-            int NextInt() => int.Parse(Next(), CultureInfo.InvariantCulture);
-            float NextFloat() => float.Parse(Next(), CultureInfo.InvariantCulture);
+            string option = args[i];
+            int NextInt() => Next() is var text && int.TryParse(text, CultureInfo.InvariantCulture, out int value) ? value : throw new ArgumentException($"{option} needs a whole number, not '{text}'.");
+            float NextFloat() => Next() is var text && float.TryParse(text, CultureInfo.InvariantCulture, out float value) ? value : throw new ArgumentException($"{option} needs a number, not '{text}'.");
             switch (args[i])
             {
                 case "--cuda": device = Device.Cuda(); break;
@@ -572,6 +573,14 @@ internal sealed class TuneTool(ToolConsole console)
     // train with a session's work of its own (Session): the model loaded as train loads it, the work, then the manifest.
     private int RunSession(Func<PretrainedModel, FineTuningOptions, int> work)
     {
+        CheckFamily();
+        var specs = positional.Skip(2).ToList();
+        if (specs.Count > 0 && !HasData(specs, row => row.ContainsKey("messages")))
+        {
+            _error.WriteLine("error: the data has no conversation.");
+            return 1;
+        }
+
         using var model = Load(merge: false);
         FitLength(model);
         _out.WriteLine($"training on {device}…");
@@ -611,23 +620,81 @@ internal sealed class TuneTool(ToolConsole console)
         return chats;
     }
 
+    // Looked at before the model is loaded, so that data that is not there or has other fields ends the run at once: whether a
+    // row of the data is one the work can use, each source opened and read as far as its first. Files of conversations a
+    // registered format reads (with images or sounds) count: whether they are read so is known with the model.
+    private bool HasData(IReadOnlyList<string> specs, Func<JsonObject, bool> usable)
+    {
+        var recipe = Recipe(specs, forTraining: true) with { EvaluationFraction = 0, Deduplicate = false, Shuffle = false, MaxRows = 0 };
+        bool any = false;
+        foreach (var source in recipe.Sources)
+        {
+            any |= (recipe with { Sources = [source] }).Build(downloads).Train.Any(usable);
+        }
+
+        return any || LocalFiles(specs) && specs.Any(Detected);
+    }
+
+    // A local model whose images no registered family reads is refused before the data is looked at: its config says so.
+    private void CheckFamily()
+    {
+        string config = Path.Combine(baseModel, "config.json");
+        if (File.Exists(config) && JsonNode.Parse(File.ReadAllText(config)) is JsonObject model && Idrak.Models.Abstractions.VisionFamilies.HasVision(model) && (string?)model["architectures"]?[0] is { } architecture)
+        {
+            _ = Idrak.Models.Abstractions.VisionFamilies.Get(architecture);
+        }
+    }
+
+    private static bool Detected(string file)
+    {
+        try
+        {
+            _ = TuningDataFormats.Detect(file);
+            return true;
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException or ArgumentException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string NothingToTrainOn(bool preference) => preference ? "error: nothing to train on (no row with a prompt, a chosen and a rejected answer)."
+        : "error: nothing to train on (no conversation with an assistant turn and no text).";
+
     private int Train()
     {
+        CheckFamily();
+        var specs = positional.Skip(2).ToList();
+        bool preference = rowKind == RowKind.Preference;
+        if (TranscriptsAsked(specs))
+        {
+            _ = DataFormat is { } format ? TuningDataFormats.Get(format) : null;
+        }
+        else if (!HasData(specs, row => preference || row.ContainsKey("text") || row["messages"] is JsonArray turns && turns.Any(t => (string?)t?["role"] == "assistant")))
+        {
+            _error.WriteLine(NothingToTrainOn(preference));
+            return 1;
+        }
+
+        if (evalFile is not null)
+        {
+            _ = HasData([evalFile], _ => true);
+        }
+
         // Training keeps the adapter separate (to continue training it); a new adapter is added otherwise.
         using var model = Load(merge: false);
         FitLength(model);
 
-        if (ReadsTranscripts(model, positional.Skip(2).ToList()))
+        if (ReadsTranscripts(model, specs))
         {
-            return TrainOnTranscripts(model, positional.Skip(2).ToList());
+            return TrainOnTranscripts(model, specs);
         }
 
         var encoder = new ChatTranscriptEncoder(model.JinjaTemplate ?? throw new InvalidOperationException("The model has no chat template."),
             model.Tokenizer ?? throw new InvalidOperationException("The model has no tokenizer."));
-        var recipe = Recipe(positional.Skip(2).ToList(), forTraining: true);
+        var recipe = Recipe(specs, forTraining: true);
         var counts = new RecipeCounts();
         var (trainRows, heldOut) = recipe.Build(downloads, counts);
-        bool preference = rowKind == RowKind.Preference;
         var pairs = preference ? ReadPairs(encoder, trainRows, "training") : null;
         var train = preference ? [] : ReadSequences(encoder, trainRows, "training");
         _out.WriteLine($"data: {counts.Rows:N0} rows"
@@ -636,8 +703,7 @@ internal sealed class TuneTool(ToolConsole console)
                        + (heldOut is not null ? $"; prompts held out for evaluation: {recipe.EvaluationFraction:P1}" : ""));
         if ((pairs?.Count ?? train.Count) == 0)
         {
-            _error.WriteLine(preference ? "error: nothing to train on (no row with a prompt, a chosen and a rejected answer)."
-                : "error: nothing to train on (no conversation with an assistant turn and no text).");
+            _error.WriteLine(NothingToTrainOn(preference));
             return 1;
         }
 
@@ -839,18 +905,24 @@ internal sealed class TuneTool(ToolConsole console)
     // Whether the data is read as conversation files (TuningDataFormats: messages, ShareGPT or transcripts, with images or
     // sounds) rather than as dataset rows: when an image or audio option, --data-format or a generated-text metric asks for
     // it, or when the model reads images or sounds and the data is local .json / .jsonl files (not a recipe).
-    private bool ReadsTranscripts(PretrainedModel model, IReadOnlyList<string> specs)
+    private bool ReadsTranscripts(PretrainedModel model, IReadOnlyList<string> specs) =>
+        TranscriptsAsked(specs) || (model.Vision is not null || model.Parts.Count > 0) && LocalFiles(specs);   // a model that reads images or sounds
+
+    private static bool LocalFiles(IReadOnlyList<string> specs) =>
+        specs.Count > 0 && specs.All(s => File.Exists(s) && Path.GetExtension(s).ToLowerInvariant() is ".json" or ".jsonl" && !IsRecipe(s));
+
+    // Whether the options ask for conversation files, which must be local then.
+    private bool TranscriptsAsked(IReadOnlyList<string> specs)
     {
-        bool files = specs.Count > 0 && specs.All(s => File.Exists(s) && Path.GetExtension(s).ToLowerInvariant() is ".json" or ".jsonl" && !IsRecipe(s));
         if (ImageOptionsGiven || dataFormat is not null || tuningMetric is not null || audiosRoot is not null || audioPrompt is not null || OtherPartsGiven.Count > 0)
         {
-            return files ? true : throw new ArgumentException(
+            return LocalFiles(specs) ? true : throw new ArgumentException(
                 "Conversations with images or sounds (--images, --image-transform, --vision, --train-projector, --audio, --audio-prompt, --parts, --data-format, --metric "
                 + $"{string.Join("|", TuningMetrics.Names.Except(AnswerMetrics))}) are read from local .json or .jsonl files ({TuningDataFormats.Describe().Replace("\n", "; ", StringComparison.Ordinal)}); "
                 + $"not {string.Join(", ", specs.Where(s => !File.Exists(s)).DefaultIfEmpty(string.Join(", ", specs)))}.");
         }
 
-        return (model.Vision is not null || model.Parts.Count > 0) && files;   // a model that reads images or sounds
+        return false;
     }
 
     // A recipe file (.json with "sources"), told from its first character before it is read whole.

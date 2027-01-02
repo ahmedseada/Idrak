@@ -40,12 +40,13 @@ internal static class ModelWork
     public static double Perplexity(PretrainedModel model, int[] tokens) =>
         Math.Exp(FineTuner.Evaluate(model, [new TrainingSequence(tokens, [.. tokens.Select(_ => true)])]));
 
-    /// <summary>The tokens of the check text (<c>--text FILE</c> or <see cref="SampleText"/>), at most <paramref name="limit"/>.</summary>
-    public static int[] CheckTokens(CommandContext context, PretrainedModel model, int limit)
+    /// <summary>The check text (<c>--text FILE</c> or <see cref="SampleText"/>), read before a model is.</summary>
+    public static string CheckText(CommandContext context) => context.Option("--text") is not { } file ? SampleText
+        : File.Exists(file) ? PackedFiles.ReadAllText(file) : throw new UsageException($"--text: {file} does not exist.");
+
+    /// <summary>The tokens of the check text, at most <paramref name="limit"/>.</summary>
+    public static int[] CheckTokens(PretrainedModel model, string text, int limit)
     {
-        string text = context.Option("--text") is { } file
-            ? File.Exists(file) ? PackedFiles.ReadAllText(file) : throw new UsageException($"--text: {file} does not exist.")
-            : SampleText;
         var tokenizer = model.Tokenizer ?? throw new InvalidOperationException($"{model.Folder} has no tokenizer.json, so no text can be scored.");
         int[] tokens = [.. tokenizer.Encode(text).Take(Math.Min(limit, model.MaxPositions))];
         return tokens.Length >= 2 ? tokens : throw new UsageException("The check text has fewer than two tokens; give a longer --text FILE.");

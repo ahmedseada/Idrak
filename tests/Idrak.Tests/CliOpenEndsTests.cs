@@ -12,6 +12,7 @@ using Idrak.Cli;
 using Idrak.Cli.Commands.Run;
 using Idrak.Cli.Shared;
 using Idrak.Data;
+using Idrak.Layers;
 using Idrak.PluginTests;
 using Idrak.Vision.Abstractions;
 
@@ -26,6 +27,8 @@ internal abstract partial class DesktopTests : Tests
         ("cli eval -o: each answer is in the file before the next is asked for, and a run that is cut off keeps them", CliEvalCut),
         ("cli embed -o: the file is whole after every batch, .npy and .json, and its bytes are those of all vectors written at once", CliEmbedBatches),
         ("cli predict --skip-damaged: damaged images are left out and named, the rest keep their rows and order, and the exit code is 4", CliPredictSkipDamaged),
+        ("cli: what the command line and the data's first rows can settle is refused before a model is looked for", CliRefusedEarly),
+        ("cli data dedupe and stats: a column no row has is refused and the file left as it was", CliUnknownColumns),
     ];
 
     private static void PackedFilesRead(Device device)
@@ -334,6 +337,97 @@ internal abstract partial class DesktopTests : Tests
         {
             ImageFamilyPlugin.Unregister();
             ImageModelFamilies.Unregister(LineFamily);
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private static void CliRefusedEarly(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        string folder = TempFolder("cli-refused-early");
+        try
+        {
+            string In(string name) => Path.Combine(folder, name);
+            string nowhere = In("no-such-model"), text = In("text.txt"), chats = In("chats.jsonl"), other = In("other.jsonl");
+            File.WriteAllText(text, "A few words to read.\n");
+            File.WriteAllText(chats, """{"messages": [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hello."}]}""" + "\n");
+            File.WriteAllLines(other, ["{\"a\": 1}", "{\"a\": 2}"]);
+
+            // The model is not there either, and is not what is complained of: it was not looked for yet.
+            void Refused(string says, params string[] line)
+            {
+                var run = Cli([.. line, "--offline"]);
+                string all = run.Err + run.Out;
+                Check(run.Exit is 1 or 2 && all.Contains(says, StringComparison.Ordinal) && !all.Contains("no-such-model", StringComparison.Ordinal), $"{string.Join(' ', line[..2])}: exit {run.Exit}: {all}");
+            }
+
+            Refused("--max-tokens needs", "perplexity", nowhere, text, "--max-tokens", "1");
+            Refused("--window needs", "perplexity", nowhere, text, "--window", "1");
+            Refused("--max-length and --batch-size need", "embed", nowhere, "text", "--max-length", "0");
+            Refused("--tokens needs", "quantize", nowhere, "-w", "int8", "--tokens", "1");
+            Refused("does not exist", "quantize", nowhere, "-w", "int8", "--text", In("none.txt"));
+            Refused("--context and --batch need", "memory", nowhere, "--batch", "0");
+            Refused("no keyword index", "rag", "index", folder, "--keywords", "none", "-o", In("x.idx"));
+            Refused("add --model MODEL", "rag", "index", folder, "--vectors", "int8", "-o", In("x.idx"));
+            Refused("nothing to train on", "tune", nowhere, "-d", "cpu", "--data", other, "-o", In("adapter"));
+            Refused("none.jsonl", "tune", nowhere, "-d", "cpu", "--data", In("none.jsonl"), "-o", In("adapter"));
+            Refused("none.jsonl", "tune", nowhere, "-d", "cpu", "--data", chats, "--eval", In("none.jsonl"), "-o", In("adapter"));
+
+            // The teacher's data that is not there, before the teacher is loaded: a model that is there, whose weights are not.
+            string hollow = Directory.CreateDirectory(In("hollow")).FullName;
+            File.Copy(Path.Combine(CliModel, "config.json"), Path.Combine(hollow, "config.json"));
+            Refused("none.jsonl", "distill", "--teacher", hollow, "--student", hollow, "--data", In("none.jsonl"), "--generate", "-o", In("gone"));
+
+            // A student's option that is none is told before its teacher is asked for answers.
+            Refused("--epochs needs a whole number, not 'many'", "distill", "--teacher", nowhere, "--student", nowhere, "--data", chats, "--generate", "--epochs", "many", "-o", In("student"));
+
+            // Training: names and options of a network that would be built, and data that would be read.
+            string network = In("net.json"), table = In("rows.csv");
+            File.WriteAllText(network, Network.Image(1, 8, 8).Flatten().Linear(2).ToJson().ToJsonString());
+            File.WriteAllText(table, "a,b\n1,2\n3,4\n");
+            Refused("--optimizer none", "train", network, "--data", In("no-data"), "--loss", "focal", "--optimizer", "none", "-o", In("m.ikm"));
+            Refused("--augment", "train", network, "--data", In("no-data"), "--augment", "spin-and-fly", "-o", In("m.ikm"));
+            Refused("--matcher is for detectors", "train", network, "--data", In("no-data"), "--task", "classify", "--matcher", "task-aligned", "-o", In("m.ikm"));
+            Refused("needs evaluation data", "train", network, "--data", In("no-data"), "--best", "accuracy", "--validation", "0", "-o", In("m.ikm"));
+            Refused("no such file or folder", "train", network, "--data", In("no-data"), "--augment", "flip", "-o", In("m.ikm"));
+            Check(!File.Exists(In("m.ikm")) && !Directory.Exists(In("adapter")) && !Directory.Exists(In("student")), "nothing is left behind");
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private static void CliUnknownColumns(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        string folder = TempFolder("cli-unknown-columns");
+        try
+        {
+            string file = Path.Combine(folder, "rows.jsonl");
+            File.WriteAllLines(file, ["{\"text\":\"one\"}", "{\"text\":\"two\"}", "{\"text\":\"two\",\"more\":1}"]);
+            byte[] before = File.ReadAllBytes(file);
+            foreach (string[] line in new string[][] { ["data", "dedupe", file, "--by", "txet", "-y"], ["data", "dedupe", file, "--by", "text,txet", "-y"], ["data", "stats", file, "--column", "txet"],
+                ["data", "split", file, "-t", "txet"], ["data", "sample", file, "-n", "1", "-t", "txet"] })
+            {
+                var run = Cli(line);
+                Check(run.Exit == ExitCodes.Usage && run.Err.Contains("has the column 'txet'", StringComparison.Ordinal) && File.ReadAllBytes(file).AsSpan().SequenceEqual(before), $"{string.Join(' ', line[1..])}: exit {run.Exit}: {run.Err}");
+            }
+
+            // A column only some rows have is one.
+            Check(Cli("data", "dedupe", file, "--by", "text,more", "-y").Exit == 0 && File.ReadAllLines(file).Length == 3, "rows told apart by a column some have");
+            Check(Cli("data", "dedupe", file, "--by", "text", "-y").Exit == 0 && File.ReadAllLines(file).Length == 2, "one row of each text");
+        }
+        finally
+        {
             Directory.Delete(folder, true);
         }
     }

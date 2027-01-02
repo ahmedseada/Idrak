@@ -36,6 +36,27 @@ internal static class RowFiles
         return DatasetRows.FromFile(path, CodeFolders.Read);
     }
 
+    /// <summary>Refuses a column given with <paramref name="option"/> that no row of the file has, before any work on them; reads only as far as the row that has the last one.</summary>
+    public static void CheckColumns(string path, string option, params IReadOnlyCollection<string> columns)
+    {
+        var missing = new HashSet<string>(columns, StringComparer.Ordinal);
+        string? names = null;
+        foreach (var row in Read(path))
+        {
+            names ??= string.Join(", ", row.Select(p => p.Key));
+            missing.RemoveWhere(row.ContainsKey);
+            if (missing.Count == 0)
+            {
+                return;
+            }
+        }
+
+        if (names is not null && missing.Count > 0)
+        {
+            throw new UsageException(Messages.T("{0}: no row of {1} has the column '{2}' (columns: {3}).", option, path, missing.First(), names));
+        }
+    }
+
     /// <summary>The format's name for messages: csv, tsv, jsonl, json, parquet or the extension.</summary>
     public static string FormatName(string path) => DataFiles.FormatOf(path) switch
     {

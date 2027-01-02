@@ -99,6 +99,12 @@ internal sealed class SuggestCommand : Command
         }
 
         string outDir = Path.GetFullPath(context.Option("--out") ?? ".");
+        _ = context.Device;                                                    // one that is not there is refused before the data is read, and so is a model that explains
+        if (context.Option("--assist") is { } explains)
+        {
+            _ = ModelChoices.Resolve(context, ModelChoices.Choose(context, explains).Model);
+        }
+
         var baseModel = context.Option("--base") is { } b ? BaseModelInfo.Inspect(context, ModelChoices.Choose(context, b).Model) : null;
         var profile = DataProfile.Read(data, context.Option("--target"), task);
         if (task == "image" && profile.Kind != DataKind.Images)

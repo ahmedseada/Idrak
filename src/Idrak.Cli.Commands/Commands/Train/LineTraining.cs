@@ -32,11 +32,9 @@ internal static class LineTraining
 
     private sealed record StoredLine(byte[] Pixels, int Width);
 
-    /// <summary>Trains <paramref name="network"/> (a family's, or a builder's) as a line recognizer.</summary>
-    public static int Train(CommandContext context, RunSettings settings, ImageRunOptions options, string folder, ImageModel? family, NetworkBuilder? builder,
-        Module network, string? resume, int epochsDone, int? epochs)
+    /// <summary>Refuses the options a line recognizer's training has no use for.</summary>
+    public static void Check(ImageRunOptions options)
     {
-        var device = context.Device;
         if (options.Loss is not null || options.Matcher is not null || options.Decoder is not null || options.DataFormat is not ("auto" or "lines")
             || options.Objective is not null || options.DecoderSettings is not null)
         {
@@ -52,6 +50,14 @@ internal static class LineTraining
         {
             throw new UsageException($"--metric {metricName}: a line recognizer is scored by {TuningMetrics.CharacterErrorRate} (with {TuningMetrics.WordErrorRate} beside it).");
         }
+    }
+
+    /// <summary>Trains <paramref name="network"/> (a family's, or a builder's) as a line recognizer.</summary>
+    public static int Train(CommandContext context, RunSettings settings, ImageRunOptions options, string folder, ImageModel? family, NetworkBuilder? builder,
+        Module network, string? resume, int epochsDone, int? epochs)
+    {
+        var device = context.Device;
+        Check(options);
 
         // ---------------------------------------------------------------- what the network reads
         LineRecognitionSettings lines;

@@ -80,6 +80,7 @@ internal static partial class Messages
         ["The vectors of the first {0} of {1} texts are in {2}."] = "متجهات أول {0} من {1} نص موجودة في {2}.",
         ["None of the {0} images can be read: {1}"] = "لا تمكن قراءة أي من الصور وعددها {0}: {1}",
         ["{0} images could not be read and were left out:"] = "لم تمكن قراءة {0} صورة وتركت جانبا:",
+        ["{0}: no row of {1} has the column '{2}' (columns: {3})."] = "{0}: لا يوجد في أي صف من {1} العمود '{2}' (الأعمدة: {3}).",
         ["The predictions of the first {0} of {1} images are in {2}."] = "تنبؤات أول {0} من {1} صورة موجودة في {2}.",
         ["'{0}' needs a subcommand: {1}."] = "الأمر '{0}' يحتاج إلى أمر فرعي: {1}.",
         ["Unknown command '{0}'. Run 'idrak help' for the commands."] = "أمر غير معروف '{0}'. اكتب 'idrak help' لعرض الأوامر.",

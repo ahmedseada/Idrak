@@ -291,6 +291,11 @@ internal sealed class DataStatsCommand : Command
         string path = context.Argument(0, "FILE");
         string? column = context.Option("--column");
         int? contextLength = context.Option("--context") is null ? null : context.IntOption("--context", 0);
+        if (column is not null)
+        {
+            RowFiles.CheckColumns(path, "--column", column);
+        }
+
         var rows = RowFiles.Read(path);                                  // streamed: each row is measured, then let go
         ITokenizer? tokenizer = null;
         JinjaChatTemplate? template = null;
@@ -473,7 +478,7 @@ internal sealed class DataConvertCommand : Command
         Arguments:
           IN   a CSV, TSV, JSON Lines, JSON or Parquet file
           OUT  the file to write; its extension picks the format: .jsonl, .json, .csv or .tsv (writing Parquet is
-               not in the library yet)
+               not in the library yet); with .gz after it (rows.jsonl.gz) the file is packed
 
         Options:
               --as chat        rows as conversations {"messages": [...]} (from messages, ShareGPT, Alpaca, question/answer, ...)
@@ -581,13 +586,18 @@ internal sealed class DataDedupeCommand : Command
         string path = context.Argument(0, "FILE");
         string output = context.Option("--out") ?? path;
         bool dryRun = Terminal.DryRun(context), near = context.Flag("--near");
+        string[]? columns = context.Option("--by")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (columns is not null)
+        {
+            RowFiles.CheckColumns(path, "--by", columns);                      // rows compared by a column none has would all be the same
+        }
+
         if (!dryRun && Path.GetFullPath(output) == Path.GetFullPath(path) && !Terminal.Confirm(context, $"Overwrite {path} with the rows kept (-o FILE writes elsewhere)?"))
         {
             context.Error($"{path} is left as it was.");
             return ExitCodes.Failed;
         }
 
-        var columns = context.Option("--by")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         // Streamed: only the rows kept are held (all of them are read before FILE is written over).
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var key = new StringBuilder();
@@ -705,6 +715,11 @@ internal sealed class DataSplitCommand : Command
 
         int seed = context.Seed ?? 1;
         string? target = context.Option("--target");
+        if (target is not null)
+        {
+            RowFiles.CheckColumns(path, "--target", target);
+        }
+
         var rows = RowFiles.Read(path).ToList();
         string format = RowFiles.FormatName(path);
         string extension = format is "csv" or "tsv" or "jsonl" or "json" ? format : "jsonl";
@@ -751,11 +766,6 @@ internal sealed class DataSplitCommand : Command
             return [rows];
         }
 
-        if (rows.Count > 0 && rows.All(r => !r.ContainsKey(target)))
-        {
-            throw new UsageException($"No row has the column '{target}' (columns: {string.Join(", ", rows[0].Select(p => p.Key))}).");
-        }
-
         return rows.GroupBy(r => RowFiles.Raw(r[target]), StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => g.ToList());
     }
 }
@@ -797,6 +807,11 @@ internal sealed class DataSampleCommand : Command
         }
 
         var random = new Random(context.Seed ?? 1);
+        if (context.Option("--target") is { } target)
+        {
+            RowFiles.CheckColumns(path, "--target", target);
+        }
+
         var rows = RowFiles.Read(path).ToList();
         var groups = DataSplitCommand.Groups(rows, context.Option("--target")).ToList();
         int wanted = Math.Min(count, rows.Count);

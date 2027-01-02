@@ -239,6 +239,19 @@ internal sealed class PretrainCommand : Command
             options = options with { Cluster = rank.Collectives, ClusterOptions = clusterOptions };
         }
 
+        // The teacher's options, before the model is read.
+        string? teacherPath = context.Option("--teacher");
+        if (teacherPath is not null && !Directory.Exists(teacherPath) && !File.Exists(teacherPath))
+        {
+            throw new UsageException($"--teacher {teacherPath}: no such model.");
+        }
+
+        var teacherDevice = context.Option("--teacher-device") is { } td ? Idrak.Abstraction.Device.Parse(td) : device;
+        int topK = context.IntOption("--top-k", 0);
+        float Real(string option, float otherwise) => context.Option(option) is not { } text ? otherwise
+            : float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : throw new UsageException($"{option} is a number, not '{text}'.");
+        float temperature = Real("--temperature", options.DistillationTemperature), alpha = Real("--alpha", options.DistillationAlpha);
+
         PretrainedModel model;
         try
         {
@@ -264,19 +277,17 @@ internal sealed class PretrainCommand : Command
             }
 
             // A teacher (not kept in checkpoints: given again on resume).
-            using var teacherModel = context.Option("--teacher") is { } teacherPath
-                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = context.Option("--teacher-device") is { } td ? Idrak.Abstraction.Device.Parse(td) : device })
+            using var teacherModel = teacherPath is not null
+                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = teacherDevice })
                 : null;
-            using var teacher = teacherModel is null ? null : DistillationTeachers.FromModel(teacherModel, context.IntOption("--top-k", 0), options.BatchTokens, options.Images);
+            using var teacher = teacherModel is null ? null : DistillationTeachers.FromModel(teacherModel, topK, options.BatchTokens, options.Images);
             if (teacher is not null)
             {
-                float Real(string option, float otherwise) => context.Option(option) is not { } text ? otherwise
-                    : float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : throw new UsageException($"{option} is a number, not '{text}'.");
                 options = options with
                 {
                     Teacher = teacher,
-                    DistillationTemperature = Real("--temperature", options.DistillationTemperature),
-                    DistillationAlpha = Real("--alpha", options.DistillationAlpha),
+                    DistillationTemperature = temperature,
+                    DistillationAlpha = alpha,
                 };
                 context.Write($"teacher {context.Option("--teacher")}: {teacherModel!.Spec.ParameterCount / 1e6:F1}M parameters, temperature {options.DistillationTemperature}, alpha {options.DistillationAlpha}");
             }

@@ -210,23 +210,8 @@ internal sealed class DistillCommand : Command
 
         var captured = context.Json ? new StringWriter() : null;
         var console = ToolHost.Console(context, captured ?? (context.Quiet ? TextWriter.Null : context.Output));
-        var trainingData = data.ToList();
-        int generated = 0;
-        if (generate)
-        {
-            // The teacher's answers first, then ordinary fine-tuning on them.
-            Directory.CreateDirectory(output!);
-            string rows = Path.Combine(output!, "teacher-data.jsonl");
-            generated = Generate(context, console, teacherChoice, teacherDevice ?? context.Device, data, rows);
-            if (generated == 0)
-            {
-                context.Error("idrak distill: the teacher wrote no answer (no row with a prompt, or every answer cut off: raise --max-new).");
-                return ExitCodes.Failed;
-            }
-
-            trainingData = [rows];
-        }
-
+        string rows = Path.Combine(output ?? ".", "teacher-data.jsonl");       // what the teacher writes with --generate
+        List<string> trainingData = generate ? [rows] : [.. data];
         var choice = ModelChoices.Choose(context, student);
         var args = TuneArguments.Train(context, choice, trainingData, output ?? Path.GetDirectoryName(Path.GetFullPath(precompute!))!, "the student");
         if (generate)
@@ -243,6 +228,31 @@ internal sealed class DistillCommand : Command
         catch (Exception e) when (e is ArgumentException or FormatException)
         {
             throw new UsageException(e.Message);
+        }
+
+        if (tool.Problem() is { } problem)
+        {
+            throw new UsageException(problem);
+        }
+
+        // Both models are found before either works.
+        if (!stored)
+        {
+            _ = ModelChoices.Resolve(context, teacher);
+        }
+
+        _ = ModelChoices.Resolve(context, choice.Model);
+        int generated = 0;
+        if (generate)
+        {
+            // The teacher's answers first, then ordinary fine-tuning on them.
+            Directory.CreateDirectory(output!);
+            generated = Generate(context, console, teacherChoice, teacherDevice ?? context.Device, data, rows);
+            if (generated == 0)
+            {
+                context.Error("idrak distill: the teacher wrote no answer (no row with a prompt, or every answer cut off: raise --max-new).");
+                return ExitCodes.Failed;
+            }
         }
 
         // The teacher joins once the student and the data are ready: its logits written (precompute), or its
@@ -305,11 +315,6 @@ internal sealed class DistillCommand : Command
         int code;
         try
         {
-            if (tool.Problem() is { } problem)
-            {
-                throw new UsageException(problem);
-            }
-
             context.Detail($"idrak-tune {string.Join(' ', args)}");
             code = tool.Execute();
         }
@@ -390,6 +395,12 @@ internal sealed class DistillCommand : Command
                     }
                 }
             }
+        }
+
+        // Each source is opened before the teacher is loaded: one that is not there ends the run at once.
+        foreach (string spec in data)
+        {
+            _ = DatasetSpec.Parse(spec).Open(downloader, CodeFolders.Skipped).Any();
         }
 
         using var teacher = ModelChoices.Load(context, choice, device);

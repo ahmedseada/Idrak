@@ -57,6 +57,17 @@ internal sealed class PerplexityCommand : Command
             throw new UsageException("--kv does not apply: perplexity reads whole windows without a key/value cache.");
         }
 
+        int maxTokens = context.IntOption("--max-tokens", int.MaxValue);
+        if (maxTokens < 2)
+        {
+            throw new UsageException("--max-tokens needs at least 2 tokens.");
+        }
+
+        if (context.Option("--window") is not null && context.IntOption("--window", 0) < 2)
+        {
+            throw new UsageException("--window needs at least 2 tokens.");
+        }
+
         var choice = ModelChoices.Choose(context, modelName);
         using var model = ModelChoices.Load(context, choice);
         var tokenizer = model.Tokenizer ?? throw new InvalidOperationException($"{choice.Model} has no tokenizer (tokenizer.json).");
@@ -67,12 +78,6 @@ internal sealed class PerplexityCommand : Command
         }
 
         var ids = tokenizer.Encode(PackedFiles.ReadAllText(file));
-        int maxTokens = context.IntOption("--max-tokens", int.MaxValue);
-        if (maxTokens < 2)
-        {
-            throw new UsageException("--max-tokens needs at least 2 tokens.");
-        }
-
         if (ids.Count > maxTokens)
         {
             ids = [.. ids.Take(maxTokens)];

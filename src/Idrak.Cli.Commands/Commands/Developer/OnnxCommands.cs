@@ -226,6 +226,7 @@ internal sealed class OnnxCheckCommand : Command
         float tolerance = context.Option("--tolerance") is not { } t ? 1e-4f
             : float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed) && parsed >= 0 ? parsed
             : throw new UsageException($"--tolerance needs a number such as 1e-4, not '{t}'.");
+        string? expectedPath = context.Option("--expected") is { } named ? OnnxShared.ExistingFile(named) : File.Exists(file + ".expected.json") ? file + ".expected.json" : null;
         var device = context.Device;
         byte[] bytes = File.ReadAllBytes(file);
         using var imported = OnnxImport.Load(bytes, device, OnnxShared.Shape(context));
@@ -272,10 +273,9 @@ internal sealed class OnnxCheckCommand : Command
             }
         }
 
-        string? expectedPath = context.Option("--expected") ?? (File.Exists(file + ".expected.json") ? file + ".expected.json" : null);
         if (expectedPath is not null)
         {
-            var expected = JsonNode.Parse(File.ReadAllText(OnnxShared.ExistingFile(expectedPath))) ?? throw new InvalidDataException($"{expectedPath} is empty.");
+            var expected = JsonNode.Parse(File.ReadAllText(expectedPath)) ?? throw new InvalidDataException($"{expectedPath} is empty.");
             var rows = expected["inputs"]?.AsArray().Select(r => r!.AsArray().Select(v => (float)v!).ToArray()).ToList()
                 ?? throw new InvalidDataException($"{expectedPath} has no \"inputs\" list.");
             var outputs = expected["outputs"]?.AsArray().SelectMany(r => r!.AsArray().Select(v => (float)v!)).ToArray()

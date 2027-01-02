@@ -87,16 +87,16 @@ internal sealed class EmbedCommand : Command
             throw new UsageException("--out needs a .npy or .json file name.");
         }
 
-        int batchSize = context.IntOption("--batch-size", 32);
-        var choice = ModelChoices.Choose(context, name);
-        using var model = ModelChoices.Load(context, choice);
-        var tokenizer = model.Tokenizer ?? throw new InvalidOperationException($"{name} has no tokenizer.json.");
-        int maxLength = Math.Min(context.IntOption("--max-length", 512), model.MaxPositions);
+        int batchSize = context.IntOption("--batch-size", 32), maxLength = context.IntOption("--max-length", 512);
         if (maxLength < 1 || batchSize < 1)
         {
             throw new UsageException("--max-length and --batch-size need positive whole numbers.");
         }
 
+        var choice = ModelChoices.Choose(context, name);
+        using var model = ModelChoices.Load(context, choice);
+        var tokenizer = model.Tokenizer ?? throw new InvalidOperationException($"{name} has no tokenizer.json.");
+        maxLength = Math.Min(maxLength, model.MaxPositions);
         model.Network.Eval();
         var encoder = new TextEncoder(new HiddenStates(model.Network), tokenizer, maxLength, padId: 0);
         int dimensions = 0;
