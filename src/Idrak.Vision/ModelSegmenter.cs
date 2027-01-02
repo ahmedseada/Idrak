@@ -57,60 +57,37 @@ public sealed class ModelSegmenter : ISegmenter
     public IReadOnlyList<SegmentationMask> Segment(IReadOnlyList<ImageData> images)
     {
         ArgumentNullException.ThrowIfNull(images);
-        if (images.Count == 0)
-        {
-            return [];
-        }
-
-        var results = new SegmentationMask[images.Count];
-        if (_preprocessor is null)
-        {
-            int input = _channels * _height * _width;
-            var batch = new float[images.Count * input];
-            for (int i = 0; i < images.Count; i++)
-            {
-                images[i].Resize(_channels, _height, _width, batch.AsSpan(i * input, input));
-            }
-
-            Run(images, 0, images.Count, batch, _channels, _height, _width, results);
-            return results;
-        }
-
-        for (int start = 0; start < images.Count;)
-        {
-            var size = _preprocessor.OutputSize(images[start].Height, images[start].Width);
-            int end = start + 1;
-            while (end < images.Count && _preprocessor.OutputSize(images[end].Height, images[end].Width) == size)
-            {
-                end++;
-            }
-
-            float[]? batch = null;
-            int channels = 0;
-            for (int i = start; i < end; i++)
-            {
-                var pixels = _preprocessor.Pixels(images[i]);
-                channels = pixels.Length / (size.Height * size.Width);
-                batch ??= new float[(end - start) * pixels.Length];
-                pixels.CopyTo(batch, (i - start) * pixels.Length);
-            }
-
-            Run(images, start, end, batch!, channels, size.Height, size.Width, results);
-            start = end;
-        }
-
-        return results;
+        return [.. SegmentEach(images)];
     }
 
-    private void Run(IReadOnlyList<ImageData> images, int start, int end, float[] batch, int channels, int height, int width, SegmentationMask[] results)
+    /// <summary>
+    /// The masks of several images in their order, run through the network in the same batches as
+    /// <see cref="Segment(IReadOnlyList{ImageData})"/>, for images too large to hold together: each is asked for when its turn
+    /// comes and let go as soon as it is the network's input, and each mask is made at its image's size when it is asked for.
+    /// </summary>
+    /// <param name="images">The images: as many as run at once.</param>
+    public IEnumerable<SegmentationMask> SegmentEach(IEnumerable<ImageData> images)
     {
-        using var x = Tensor.From(batch, [end - start, channels, height, width], _device);
-        using var logits = _model.Predict(x);
-        var masks = SegmentationMask.FromLogits(logits);
-        for (int i = 0; i < masks.Length; i++)
+        ArgumentNullException.ThrowIfNull(images);
+        return Each(images);
+    }
+
+    private IEnumerable<SegmentationMask> Each(IEnumerable<ImageData> images)
+    {
+        foreach (var batch in PreparedImages.Batches(images, _preprocessor, _channels, _height, _width))
         {
-            var image = images[start + i];
-            results[start + i] = masks[i].Width == image.Width && masks[i].Height == image.Height ? masks[i] : masks[i].Resize(image.Width, image.Height);
+            SegmentationMask[] masks;
+            using (var x = Tensor.From(batch.Pixels, [batch.Sizes.Count, batch.Channels, batch.Height, batch.Width], _device))
+            using (var logits = _model.Predict(x))
+            {
+                masks = [.. SegmentationMask.FromLogits(logits)];
+            }
+
+            for (int i = 0; i < masks.Length; i++)
+            {
+                var (height, width) = batch.Sizes[i];
+                yield return masks[i].Width == width && masks[i].Height == height ? masks[i] : masks[i].Resize(width, height);
+            }
         }
     }
 }

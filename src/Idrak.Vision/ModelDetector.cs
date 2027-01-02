@@ -99,58 +99,27 @@ public sealed class ModelDetector : IObjectDetector
     public IReadOnlyList<IReadOnlyList<Detection>> Detect(IReadOnlyList<ImageData> images)
     {
         ArgumentNullException.ThrowIfNull(images);
-        if (images.Count == 0)
-        {
-            return [];
-        }
-
-        var results = new IReadOnlyList<Detection>[images.Count];
-        if (_preprocessor is null)
-        {
-            int input = _channels * _height * _width;
-            var batch = new float[images.Count * input];
-            for (int i = 0; i < images.Count; i++)
-            {
-                images[i].Resize(_channels, _height, _width, batch.AsSpan(i * input, input));
-            }
-
-            Run(images, 0, images.Count, batch, _channels, _height, _width, results);
-            return results;
-        }
-
-        // Runs of images of the same network input size go through as one batch.
-        for (int start = 0; start < images.Count;)
-        {
-            var size = _preprocessor.OutputSize(images[start].Height, images[start].Width);
-            int end = start + 1;
-            while (end < images.Count && _preprocessor.OutputSize(images[end].Height, images[end].Width) == size)
-            {
-                end++;
-            }
-
-            float[]? batch = null;
-            int channels = 0;
-            for (int i = start; i < end; i++)
-            {
-                var pixels = _preprocessor.Pixels(images[i]);
-                channels = pixels.Length / (size.Height * size.Width);
-                batch ??= new float[(end - start) * pixels.Length];
-                pixels.CopyTo(batch, (i - start) * pixels.Length);
-            }
-
-            Run(images, start, end, batch!, channels, size.Height, size.Width, results);
-            start = end;
-        }
-
-        return results;
+        return [.. DetectEach(images)];
     }
 
-    private void Run(IReadOnlyList<ImageData> images, int start, int end, float[] batch, int channels, int height, int width, IReadOnlyList<Detection>[] results)
+    /// <summary>
+    /// What is in several images, in their order, run through the network in the same batches as
+    /// <see cref="Detect(IReadOnlyList{ImageData})"/>, for images too large to hold together: each is asked for when its turn
+    /// comes and let go as soon as it is the network's input.
+    /// </summary>
+    /// <param name="images">The images: as many as run at once.</param>
+    public IEnumerable<IReadOnlyList<Detection>> DetectEach(IEnumerable<ImageData> images)
     {
-        int count = end - start;
+        ArgumentNullException.ThrowIfNull(images);
+        return PreparedImages.Batches(images, _preprocessor, _channels, _height, _width).SelectMany(Found);
+    }
+
+    private IReadOnlyList<Detection>[] Found(PreparedImages batch)
+    {
+        int count = batch.Sizes.Count;
         float[] outputs;
         int[] shape;
-        using (var x = Tensor.From(batch, [count, channels, height, width], _device))
+        using (var x = Tensor.From(batch.Pixels, [count, batch.Channels, batch.Height, batch.Width], _device))
         using (var y = _model.Predict(x))
         {
             outputs = y.ToArray();
@@ -158,20 +127,23 @@ public sealed class ModelDetector : IObjectDetector
         }
 
         int per = outputs.Length / count;
+        var results = new IReadOnlyList<Detection>[count];
         for (int i = 0; i < count; i++)
         {
-            var image = images[start + i];
-            var toImage = ToImage(image.Height, image.Width, height, width);
+            var (height, width) = batch.Sizes[i];
+            var toImage = ToImage(height, width, batch.Height, batch.Width);
             var found = _decoder(outputs.AsSpan(i * per, per), shape)
                 .Select(d => d with
                 {
-                    Box = toImage(d.Box).Clip(image.Width, image.Height),
+                    Box = toImage(d.Box).Clip(width, height),
                     Label = d.Label ?? (_options.Classes is { } names && d.Class >= 0 && d.Class < names.Count ? names[d.Class] : null),
                 })
                 .Where(d => d.Box.Area > 0)
                 .ToList();
-            results[start + i] = NonMaxSuppression.Apply(found, _options.IouThreshold, _options.MinScore, _options.PerClass, _options.MaxDetections);
+            results[i] = NonMaxSuppression.Apply(found, _options.IouThreshold, _options.MinScore, _options.PerClass, _options.MaxDetections);
         }
+
+        return results;
     }
 
     // Maps a box in the network's input pixels back to the image's: undoes the center crop (an offset), then the resize.

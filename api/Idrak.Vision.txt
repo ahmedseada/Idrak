@@ -510,6 +510,7 @@ public sealed class Idrak.Vision.ModelDetector : Idrak.Vision.Abstractions.IObje
   public ModelDetector(Idrak.Abstraction.Module model, Idrak.Imaging.ImagePreprocessor preprocessor, string decoder, System.Text.Json.Nodes.JsonObject? settings = null, Idrak.Vision.DetectorOptions? options = null, Idrak.Abstraction.Device? device = null)
   public ModelDetector(Idrak.Abstraction.Module model, int channels, int height, int width, Idrak.Vision.Abstractions.DetectionDecoder decoder, Idrak.Vision.DetectorOptions? options = null, Idrak.Abstraction.Device? device = null)
   public ModelDetector(Idrak.Abstraction.Module model, int channels, int height, int width, string decoder, System.Text.Json.Nodes.JsonObject? settings = null, Idrak.Vision.DetectorOptions? options = null, Idrak.Abstraction.Device? device = null)
+  public System.Collections.Generic.IEnumerable<System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.Detection>> DetectEach(System.Collections.Generic.IEnumerable<Idrak.Abstraction.Data.ImageData> images)
   public System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.Detection> Detect(Idrak.Abstraction.Data.ImageData image)
   public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.Detection>> Detect(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageData> images)
 
@@ -534,6 +535,7 @@ public sealed class Idrak.Vision.ModelSegmenter : Idrak.Vision.Abstractions.ISeg
   public Idrak.Vision.Abstractions.SegmentationMask Segment(Idrak.Abstraction.Data.ImageData image)
   public ModelSegmenter(Idrak.Abstraction.Module model, Idrak.Imaging.ImagePreprocessor preprocessor, Idrak.Abstraction.Device? device = null)
   public ModelSegmenter(Idrak.Abstraction.Module model, int channels, int height, int width, Idrak.Abstraction.Device? device = null)
+  public System.Collections.Generic.IEnumerable<Idrak.Vision.Abstractions.SegmentationMask> SegmentEach(System.Collections.Generic.IEnumerable<Idrak.Abstraction.Data.ImageData> images)
   public System.Collections.Generic.IReadOnlyList<Idrak.Vision.Abstractions.SegmentationMask> Segment(System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Data.ImageData> images)
 
 public sealed class Idrak.Vision.Mosaic : Idrak.Abstraction.Data.IAugmentation
