@@ -6950,6 +6950,7 @@ public sealed class Idrak.Abstraction.Generation.DocumentInput : System.IDisposa
   public System.Collections.Generic.IEnumerable<Idrak.Abstraction.Generation.DocumentInputPage> Read(System.Threading.CancellationToken cancellationToken = default)
   public System.Collections.Generic.IReadOnlyList<Idrak.Abstraction.Generation.ChatPart> PartsOf(Idrak.Abstraction.Generation.DocumentInputPage page, bool alone)
   public int PageCount { get; }
+  public long PicturePixels(System.Threading.CancellationToken cancellationToken = default)
   public long SelectedCount { get; }
   public static Idrak.Abstraction.Generation.DocumentInput From(Idrak.Abstraction.Data.IDocument document, string name, Idrak.Abstraction.Generation.DocumentInputOptions? options = null)
   public static Idrak.Abstraction.Generation.DocumentInput Open(System.ReadOnlyMemory<byte> file, string name, Idrak.Abstraction.Generation.DocumentInputOptions? options = null)

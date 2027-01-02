@@ -221,83 +221,11 @@ internal static class DocumentInputs
         _ => "",
     };
 
-    // The library names its option for the password; here it is the command's.
-    private static string Worded(string message) => message.Replace("in DocumentOptions.Password", $"with {PasswordOption}", StringComparison.Ordinal);
+    /// <summary>A message of the library's, which names its own option for the password, with the command's.</summary>
+    public static string Worded(string message) => message.Replace("in DocumentOptions.Password", $"with {PasswordOption}", StringComparison.Ordinal);
 
-    /// <summary>The pages of the documents among <paramref name="inputs"/> drawn to image files, for a command that reads image files: the other inputs stay as they are, in order.</summary>
-    /// <returns>The inputs with each document's pages in its place (<c>report.pdf.page-3.png</c>, the number as wide as the last page's), what results call each, and the folder they were drawn to (deleted when disposed).</returns>
-    public static DrawnPages DrawPages(CommandContext context, IReadOnlyList<string> inputs)
-    {
-        inputs = Matched(inputs);
-        if (!inputs.Any(IsDocument))
-        {
-            return new DrawnPages(inputs, [], null);
-        }
-
-        var options = Options(context, DocumentInputModes.Images);
-        var encoder = ImageEncoders.Get(options.ImageFormat);
-        string extension = encoder.Extensions.FirstOrDefault() ?? ".png";
-        string folder = Directory.CreateTempSubdirectory("idrak-pages-").FullName;
-        var files = new List<string>();
-        var pages = new List<(string File, string Name)>();
-        var result = new DrawnPages(files, pages, folder);
-        try
-        {
-            foreach (string input in inputs)
-            {
-                if (!IsDocument(input))
-                {
-                    files.Add(input);
-                    continue;
-                }
-
-                using var document = Open(input, options);
-                string place = Directory.CreateDirectory(Path.Combine(folder, files.Count.ToString(CultureInfo.InvariantCulture))).FullName;   // two documents of one name do not meet
-                using var progress = new Progress(context, document.Name);
-                string digits = "D" + document.PageCount.ToString(CultureInfo.InvariantCulture).Length.ToString(CultureInfo.InvariantCulture);   // so the names sort as the pages do
-                int done = 0, drawn = 0;
-                try
-                {
-                    foreach (var page in document.Read(context.Cancellation))
-                    {
-                        if (page.Picture is { } picture)
-                        {
-                            string file = Path.Combine(place, $"{document.Name}.page-{page.Number.ToString(digits, CultureInfo.InvariantCulture)}{extension}");
-                            File.WriteAllBytes(file, encoder.Encode(picture));
-                            files.Add(file);
-                            pages.Add((file, $"{input}, page {page.Number.ToString(CultureInfo.InvariantCulture)}"));
-                            drawn++;
-                        }
-
-                        progress.Report(new DocumentInputProgress(document.Name, ++done, document.SelectedCount));
-                        foreach (var note in page.Notes)
-                        {
-                            context.Error(Worded($"{document.Name}: page {page.Number.ToString(CultureInfo.InvariantCulture)}: {note.Detail}"));
-                        }
-                    }
-                }
-                catch (DocumentInputException e)
-                {
-                    throw new UsageException(Remedied(e));
-                }
-
-                if (drawn == 0)
-                {
-                    throw new UsageException($"{input}: none of its pages could be drawn.");
-                }
-            }
-
-            return result;
-        }
-        catch
-        {
-            result.Dispose();
-            throw;
-        }
-    }
-
-    // A pattern that matches documents (scans/*.pdf) as the files it matches; any other stays as it is, for the command's own matching.
-    private static IReadOnlyList<string> Matched(IReadOnlyList<string> inputs)
+    /// <summary>A pattern that matches documents (scans/*.pdf) as the files it matches; any other stays as it is, for the command's own matching.</summary>
+    public static IReadOnlyList<string> Matched(IReadOnlyList<string> inputs)
     {
         var all = new List<string>();
         foreach (string input in inputs)
@@ -338,49 +266,6 @@ internal static class DocumentInputs
         {
             _line.Clear();
             _line.Dispose();
-        }
-    }
-}
-
-/// <summary>
-/// The inputs of a command that reads image files, each document's pages drawn to files in its place
-/// (<see cref="DocumentInputs.DrawPages"/>). The files are temporary, deleted when this is disposed, so nothing printed or
-/// written names them: a result calls a page by its document and its number (<see cref="NamesOf"/>).
-/// </summary>
-internal sealed class DrawnPages(IReadOnlyList<string> inputs, IReadOnlyList<(string File, string Name)> pages, string? folder) : IDisposable
-{
-    /// <summary>The files, folders and patterns to read, the drawn pages among them, in the order given.</summary>
-    public IReadOnlyList<string> Inputs => inputs;
-
-    /// <summary>
-    /// What the results call each of <paramref name="files"/> (<see cref="Inputs"/> expanded, in its order): a drawn page is
-    /// its document as it was given and its number (<c>scans/report.pdf, page 3</c>), any other file is its own path.
-    /// </summary>
-    public string[] NamesOf(IReadOnlyList<string> files)
-    {
-        var names = new string[files.Count];
-        for (int i = 0, next = 0; i < names.Length; i++)
-        {
-            names[i] = next < pages.Count && files[i] == pages[next].File ? pages[next++].Name : files[i];
-        }
-
-        return names;
-    }
-
-    public void Dispose()
-    {
-        if (folder is null)
-        {
-            return;
-        }
-
-        try
-        {
-            Directory.Delete(folder, recursive: true);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Still open somewhere: the system's own cleaning of its temporary folder takes it.
         }
     }
 }

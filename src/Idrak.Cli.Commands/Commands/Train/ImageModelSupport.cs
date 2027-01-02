@@ -132,10 +132,12 @@ internal static class ImageModelFiles
     /// The image files <paramref name="inputs"/> name: files as they are, folders searched (with their subfolders) for the
     /// extensions of the registered codecs, and file names with * or ? matched in their folder; in that order, each once.
     /// </summary>
-    public static IReadOnlyList<string> Expand(IEnumerable<string> inputs)
+    public static IReadOnlyList<string> Expand(IEnumerable<string> inputs) => Expand(inputs, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>The image files <paramref name="inputs"/> name (<see cref="Expand(IEnumerable{string})"/>) that <paramref name="seen"/> does not hold yet, added to it.</summary>
+    public static IReadOnlyList<string> Expand(IEnumerable<string> inputs, HashSet<string> seen)
     {
         var files = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (string input in inputs)
         {
             IEnumerable<string> found;
@@ -179,10 +181,14 @@ internal static class ImageModelFiles
 /// <summary>
 /// How many images go through the network at once, measured on the running device: the first batch is one image, whose
 /// peak memory sets the rest (as many as fit in half the memory the device reports free); a batch the device has no room
-/// for is halved and run again. <c>--batch N</c> sets a ceiling instead of the measurement.
+/// for is halved and run again. <c>--batch N</c> sets a ceiling instead of the measurement; without it a batch takes no more than
+/// <paramref name="most"/>, however much room there is: more gains nothing, and results would come only at the very end.
 /// </summary>
-internal sealed class MeasuredBatches(Device device, int? ceiling)
+internal sealed class MeasuredBatches(Device device, int? ceiling, int most = MeasuredBatches.Most)
 {
+    /// <summary>The most images at once without <c>--batch</c>.</summary>
+    public const int Most = 32;
+
     private int? _fits = ceiling;
     private bool _measured = ceiling is not null;
 
@@ -192,26 +198,42 @@ internal sealed class MeasuredBatches(Device device, int? ceiling)
     /// <summary>The batch size settled on (after the measurement), or null before it.</summary>
     public int? Size => _measured ? _fits : null;
 
+    /// <summary>The most items the next batch takes: one until a batch was measured, then as many as fit (null: any number).</summary>
+    public int? Next => _measured ? _fits : 1;
+
     /// <summary>Runs <paramref name="count"/> items through <paramref name="run"/> (start, length), in measured batches.</summary>
     public void Run(int count, Action<int, int> run)
     {
         for (int start = 0; start < count;)
         {
-            int n = Math.Min(count - start, _measured ? _fits ?? count : 1);
+            int from = start;
+            start += Step(count - from, n => run(from, n));
+        }
+    }
+
+    /// <summary>
+    /// Runs one batch of the first items waiting, at most <paramref name="waiting"/>, through <paramref name="run"/> (how many), and
+    /// gives how many it was: fewer than were tried where the device had no room for them.
+    /// </summary>
+    public int Step(int waiting, Action<int> run)
+    {
+        while (true)
+        {
+            int n = Math.Min(waiting, Next ?? waiting);
             try
             {
                 var backend = device.Backend;
                 long before = backend.GetMemoryUsage().InUse;
                 backend.ResetPeakMemoryUsage();
-                run(start, n);
+                run(n);
                 if (!_measured)
                 {
                     long perItem = Math.Max(1, (backend.GetMemoryUsage().Peak - before) / n);
-                    _fits = backend.AvailableMemory() is { } free ? (int)Math.Clamp((long)(free * ComputeResources.WorkspaceShare) / perItem, 1, int.MaxValue) : null;
+                    _fits = backend.AvailableMemory() is { } free ? (int)Math.Clamp((long)(free * ComputeResources.WorkspaceShare) / perItem, 1, most) : most;
                     _measured = true;
                 }
 
-                start += n;
+                return n;
             }
             catch (ResourceLimitExceededException) when (n > 1)
             {

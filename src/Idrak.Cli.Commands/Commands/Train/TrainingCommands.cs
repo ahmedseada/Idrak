@@ -135,6 +135,8 @@ internal sealed class TrainCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-t"] = "--target", ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         using var cluster = ClusterJoin.Join(context, ownsRank: false);   // --cluster FILE: one rank of a real cluster
@@ -255,6 +257,7 @@ internal sealed class TrainCommand : Command
             WeightDecay = Value("--weight-decay", "weight_decay", "weightDecay") is null ? null : (float)Real("--weight-decay", 0, "weight_decay", "weightDecay"),
             Scale = !context.Flag("--no-scale") && (bool?)file?["scale"] != false,
         };
+        CommandOutputs.Check(new CommandOutput("--out", settings.Output));     // the name made when none was given, too
         if (settings.Epochs <= 0 || settings.Batch <= 0)
         {
             throw new UsageException("--epochs and --batch need positive numbers.");
@@ -358,6 +361,8 @@ internal sealed class ResumeCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         using var cluster = ClusterJoin.Join(context, ownsRank: false);   // --cluster FILE: one rank of a real cluster
@@ -409,6 +414,7 @@ internal sealed class ResumeCommand : Command
             settings = settings with { Output = output };
         }
 
+        CommandOutputs.Check(new CommandOutput("--out", settings.Output));
         int done = run.Epochs.Count == 0 ? 0 : run.Epochs.Max(e => e.Epoch);
         int? more = context.Option("--epochs") is null ? null : context.IntOption("--epochs", 0);
         if (more is <= 0)
@@ -677,7 +683,8 @@ internal sealed class PredictCommand : Command
                              or a folder of images (repeatable for image models)
           -o, --out PATH     rows with the predictions added (.csv, .jsonl, .json; one row per box for a detector); for a
                              segmenter a folder of mask PNGs (one per image, its grey level the class), for a backbone a
-                             folder of .npy feature files
+                             folder of .npy feature files. Written in the images' order as they come: a run that is
+                             cut off keeps what it had
               --top N        classification: the N most likely classes (default 1 for a package, 5 for an image model)
               --decoder NAME detection: the decoder (a DetectionDecoders name) instead of the one the model names; a
                              line recognizer: the CTC decoder (greedy, the default, or beam)
@@ -685,8 +692,8 @@ internal sealed class PredictCommand : Command
               --iou F        detection: a box overlapping a better one of its class by more is dropped (default 0.5)
               --max N        detection: the most boxes per image (default 100)
               --weights FILE an image model: weights idrak train wrote (.ikw), read over the checkpoint's
-              --batch N      an image model: at most N images at once (default: measured on the device; images whose
-                             preprocessing gives the same size run together, as many as fit in half its free memory)
+              --batch N      an image model: at most N images at once (default: measured on the device, up to 32; images
+                             whose preprocessing gives the same size run together, as many as fit in half its free memory)
         """ + "\n" + DocumentInputs.PagesHelp + DocumentInputs.SettingHelp + """
 
         Image models run their family's preprocessing (resize, crop, normalization) on each image. A photo is read
@@ -712,30 +719,23 @@ internal sealed class PredictCommand : Command
 
     public override int Run(CommandContext context)
     {
+        // Everything that can be refused is, before the first picture or row is predicted: the options, what is to be read, the
+        // model, whether they go together, and the place the predictions go to.
         string modelPath = context.Argument(0, "MODEL (a model package written by idrak train or Predictor.Save, or an image model)");
+        var options = PredictOptions.Read(context);
+        List<string> inputs = [.. context.Positional.Skip(1), .. context.Options("--input")];
         if (ImageModelFiles.IsCheckpoint(modelPath))
         {
             // An image model read through its family (a plug-in's).
-            List<string> images = [.. context.Positional.Skip(1), .. context.Options("--input")];
-            if (images.Count == 0)
+            if (inputs.Count == 0)
             {
                 throw new UsageException("Give the images to predict: files, folders or patterns after the model (or -i).");
             }
 
-            try
-            {
-                using var pages = DocumentInputs.DrawPages(context, images);          // a document's pages, drawn, in its place
-                using var imageModel = ImageModelFiles.Load(context, modelPath, context.Option("--weights"), trainable: false);
-                return ImagePredict.Run(context, modelPath, imageModel, pages);
-            }
-            catch (NotRegisteredException e)
-            {
-                return ImageModelFiles.Refuse(context, e);
-            }
+            return Images(context, modelPath, inputs, options, () => ImageModelFiles.Load(context, modelPath, context.Option("--weights"), trainable: false));
         }
 
         string input = context.Option("--input") ?? (context.Positional.Count > 1 ? context.Positional[1] : throw new UsageException("Give -i, --input FILE with the rows to predict."));
-        int top = context.IntOption("--top", 1);
         if (!File.Exists(modelPath))
         {
             throw new UsageException($"{modelPath} not found.");
@@ -748,181 +748,24 @@ internal sealed class PredictCommand : Command
 
         using var package = ModelPackage.Open(modelPath);
         var meta = package.Contains(PackageEntryKind.Json, "training") ? package.Json("training") as JsonObject : null;
-        if ((string?)meta?["task"] is "detection" or "segmentation" or "features" or "line-recognition")
-        {
-            // A detector, segmenter, backbone or line recognizer idrak train wrote: the image path, with the package's resize.
-            try
-            {
-                using var pages = DocumentInputs.DrawPages(context, [.. context.Positional.Skip(1), .. context.Options("--input")]);
-                using var imageModel = ImageModelFiles.FromPackage(package, meta!, context.Device);
-                return ImagePredict.Run(context, modelPath, imageModel, pages);
-            }
-            catch (NotRegisteredException e)
-            {
-                return ImageModelFiles.Refuse(context, e);
-            }
-        }
-        // A package saved by Predictor.Save has no training entry; its predictor entry names the classes (and its
-        // softmax setting matches what the classification output below applies).
-        var predictor = meta is null && package.Contains(PackageEntryKind.Json, "predictor") ? package.Json("predictor") as JsonObject : null;
-        var builder = package.Network();
-        int[] shape = [.. builder.InputShape];
-        int size = shape.Aggregate(1, (a, b) => a * b);
-        string task = (string?)meta?["task"] ?? (predictor?["classes"] is JsonArray ? "classification" : "regression");
-        var classes = (meta?["classes"] ?? predictor?["classes"]) is JsonArray c ? c.Select(n => (string)n!).ToList() : null;
-        var targets = meta?["targets"] is JsonArray t ? t.Select(n => (string)n!).ToList() : ["prediction"];
-
-        // The inputs: rows by feature name, or images.
-        List<JsonObject> rows;
-        float[] features;
-        bool document = DocumentInputs.IsDocument(input);                      // its pages, drawn, are the images
-        using var drawn = document ? DocumentInputs.DrawPages(context, [input]) : null;
-        if ((string?)meta?["input"] == "images" || document || Directory.Exists(input) || ImageFiles.IsDecoded(input))
-        {
-            var files = drawn is not null ? drawn.Inputs : Directory.Exists(input) ? Directory.EnumerateFiles(input, "*", SearchOption.AllDirectories).Where(ImageFiles.IsDecoded).Order(StringComparer.Ordinal).ToList() : [input];
-            if (builder.InputKind != InputKind.Image)
-            {
-                throw new UsageException($"{modelPath} takes {builder.InputKind.ToString().ToLowerInvariant()} input, not images; give a CSV or JSON Lines file.");
-            }
-
-            rows = [.. (drawn?.NamesOf(files) ?? files).Select(f => new JsonObject { ["file"] = f })];
-            features = [.. Dataset.FromSource(new ImageFolderSource(files, shape[0], shape[1], shape[2])).Features];
-        }
-        else
-        {
-            rows = [.. RowFiles.Read(input)];
-            var names = meta?["features"] is JsonArray f ? f.Select(n => (string)n!).ToList() : null;
-            features = new float[rows.Count * size];
-            for (int r = 0; r < rows.Count; r++)
-            {
-                var values = names is not null
-                    ? names.Select(n => RowFiles.Number(rows[r][n] ?? rows[r].FirstOrDefault(p => p.Key.Equals(n, StringComparison.OrdinalIgnoreCase)).Value)
-                        ?? throw new InvalidDataException($"Row {r + 1} of {input} has no number in '{n}' (the model reads {string.Join(", ", names)}).")).ToList()
-                    : rows[r].Select(p => RowFiles.Number(p.Value) ?? 0).Take(size).ToList();
-                if (values.Count != size)
-                {
-                    throw new InvalidDataException($"Row {r + 1} of {input} has {values.Count} values; the model takes {size}.");
-                }
-
-                for (int i = 0; i < size; i++)
-                {
-                    features[r * size + i] = (float)values[i];
-                }
-            }
-
-            if (package.Contains(PackageEntryKind.StandardScaler, "features") || package.Contains(PackageEntryKind.MinMaxScaler, "features"))
-            {
-                package.Scaler("features").Transform(features, size);
-            }
-        }
-
-        if (rows.Count == 0)
-        {
-            context.Write($"{input} has no rows.");
-            context.WriteJson(new JsonObject { ["model"] = modelPath, ["rows"] = 0, ["predictions"] = new JsonArray() });
-            return ExitCodes.Ok;
-        }
-
-        // The network on the device, in batches.
-        using var model = package.BuildNetwork(device: context.Device);
-        int outputs = builder.CurrentShape.Aggregate(1, (a, b) => a * b);
-        var output = new float[rows.Count * outputs];
-        int batch = (int?)predictor?["batchSize"] ?? 512;
-        for (int start = 0; start < rows.Count; start += batch)
-        {
-            int n = Math.Min(batch, rows.Count - start);
-            using var x = Tensor.From(features.AsSpan(start * size, n * size).ToArray(), [n, .. shape], context.Device);
-            using var y = model.Predict(x);
-            y.ToArray().AsSpan(0, n * outputs).CopyTo(output.AsSpan(start * outputs));
-        }
-
-        if (task == "regression" && (package.Contains(PackageEntryKind.StandardScaler, "targets") || package.Contains(PackageEntryKind.MinMaxScaler, "targets")))
-        {
-            package.Scaler("targets").InverseTransform(output, outputs);
-        }
-
-        // The predictions added to each row.
-        var results = new List<JsonObject>();
-        for (int r = 0; r < rows.Count; r++)
-        {
-            var row = (JsonObject)rows[r].DeepClone();
-            var values = output.AsSpan(r * outputs, outputs);
-            if (task == "classification")
-            {
-                var probabilities = outputs == 1 ? [1 - Sigmoid(values[0]), Sigmoid(values[0])] : Softmax(values);
-                var ranked = probabilities.Select((p, i) => (p, i)).OrderByDescending(p => p.p).ToList();
-                string Label(int i) => classes is not null && i < classes.Count ? classes[i] : i.ToString(CultureInfo.InvariantCulture);
-                row["prediction"] = Label(ranked[0].i);
-                row["probability"] = Math.Round(ranked[0].p, 6);
-                if (top > 1)
-                {
-                    row["top"] = new JsonArray([.. ranked.Take(top).Select(p => (JsonNode)new JsonObject { ["class"] = Label(p.i), ["probability"] = Math.Round(p.p, 6) })]);
-                }
-            }
-            else
-            {
-                for (int k = 0; k < outputs; k++)
-                {
-                    row[outputs == 1 ? "prediction" : $"{(k < targets.Count ? targets[k] : $"output{k}")}_predicted"] = Math.Round(values[k], 6);
-                }
-            }
-
-            results.Add(row);
-        }
-
-        if (context.Option("--out") is { } outFile)
-        {
-            RowFiles.Write(results, outFile);
-            context.Write($"{results.Count:N0} predictions written to {outFile}");
-        }
-        else
-        {
-            var columns = results[0].Select(p => p.Key).Where(k => k != "top").ToList();
-            // Image files relative to the input folder, shortened from the front, so the table shows which file is which.
-            string Shown(JsonObject r, string k) => k == "file" && (string?)r[k] is { } file
-                ? RowFiles.CellEnd(Directory.Exists(input) ? Path.GetRelativePath(input, file) : Path.GetFileName(file))
-                : RowFiles.Cell(r[k], 16);
-            context.Table(columns, results.Take(context.Verbose ? int.MaxValue : 20).Select(r => (IReadOnlyList<string>)[.. columns.Select(k => Shown(r, k))]));
-            if (results.Count > 20 && !context.Verbose)
-            {
-                context.Write($"({results.Count - 20} more rows; -o FILE writes them all, -v shows them)");
-            }
-        }
-
-        context.WriteJson(new JsonObject
-        {
-            ["model"] = modelPath,
-            ["task"] = task,
-            ["rows"] = results.Count,
-            ["output"] = context.Option("--out"),
-            ["predictions"] = new JsonArray([.. results.Select(r => (JsonNode)r.DeepClone())]),
-        });
-        return ExitCodes.Ok;
+        return (string?)meta?["task"] is "detection" or "segmentation" or "features" or "line-recognition"
+            ? Images(context, modelPath, inputs, options, () => ImageModelFiles.FromPackage(package, meta!, context.Device))   // one idrak train wrote: the image path, with the package's resize
+            : new PackagePredict(context, modelPath, package, meta, options).Run(input);
     }
 
-    private static double Sigmoid(float x) => 1 / (1 + Math.Exp(-x));
-
-    private static double[] Softmax(ReadOnlySpan<float> values)
+    private static int Images(CommandContext context, string modelPath, IReadOnlyList<string> inputs, PredictOptions options, Func<ImageModel> load)
     {
-        float max = float.NegativeInfinity;
-        foreach (float v in values)
+        try
         {
-            max = Math.Max(max, v);
+            var pictures = PictureFiles.Open(context, inputs);                 // a document's pages, drawn, in its place
+            using var model = load();
+            ImagePredict.Check(modelPath, model, options);
+            return ImagePredict.Run(context, modelPath, model, pictures, options, inputs);
         }
-
-        var result = new double[values.Length];
-        double sum = 0;
-        for (int i = 0; i < values.Length; i++)
+        catch (NotRegisteredException e)
         {
-            sum += result[i] = Math.Exp(values[i] - max);
+            return ImageModelFiles.Refuse(context, e);
         }
-
-        for (int i = 0; i < result.Length; i++)
-        {
-            result[i] /= sum;
-        }
-
-        return result;
     }
 }
 
@@ -951,6 +794,8 @@ internal sealed class PackageCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--model", "--out", "--checkpoint"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-m"] = "--model", ["-o"] = "--out" };
+
+    protected override OutputKind Out => OutputKind.File;
 
     public override int Run(CommandContext context)
     {

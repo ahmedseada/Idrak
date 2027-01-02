@@ -423,6 +423,34 @@ public sealed class DocumentInput : IDisposable
         }
     }
 
+    /// <summary>
+    /// How many pixels the pictures of the pages chosen take together, each drawn as the options say: told from the pages' sizes,
+    /// nothing drawn, so a limit on them (<see cref="DocumentInputOptions.MaxTotalPixels"/>) can be checked before any page is read.
+    /// </summary>
+    public long PicturePixels(CancellationToken cancellationToken = default)
+    {
+        long pixels = 0;
+        foreach (int number in Options.MaxPages > 0 ? Selected().Take(Options.MaxPages) : Selected())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var page = Document.ReadPage(number - 1, DocumentParts.None);
+                if (page.Width > 0f && page.Height > 0f)
+                {
+                    var (width, height) = DocumentPageDrawers.PixelSize(page, Sized(page, out _));
+                    pixels += (long)width * height;
+                }
+            }
+            catch (Exception e) when (e is InvalidDataException || e is NotSupportedException and not NotRegisteredException)
+            {
+                // A page that cannot be read has no picture: reading the pages says so.
+            }
+        }
+
+        return pixels;
+    }
+
     /// <summary>The first <paramref name="count"/> of the pages chosen, as they are written: "pages 1-7", "page 3".</summary>
     public string FirstPages(int count)
     {

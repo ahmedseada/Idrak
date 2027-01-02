@@ -458,7 +458,11 @@ Image models (classifiers, detectors, segmenters, backbones) come from an image 
 (`-P`); the tool and the library register none, and a family, decoder or head no plug-in registered is refused with its
 registry's message. `idrak predict` reads a model folder, a .safetensors or .onnx file and prints classes (`--top`),
 boxes (`--decoder`, `--threshold`, `--iou`, `--max`), pixels per class (`-o DIR`: mask PNGs) or features (`-o DIR`:
-.npy files); how many images run at once is measured on the device (`--batch N` caps it). `idrak train` reads class
+.npy files); how many images run at once is measured on the device, up to 32 (`--batch N` sets another ceiling). Each
+image is read, predicted, written and let go, so any number of them, and of a document's pages, takes the memory of a
+few; rows are written in the images' order as they come, and a run that is cut off keeps what it had. What can be
+refused (an ending `-o` does not know, a place that cannot be written, options that do not go together, a file no codec
+reads) is refused before the first image, and so it is for every command's `-o`. `idrak train` reads class
 folders, `images/` and `masks/`, or COCO, YOLO and Pascal VOC annotations (`--data-format`), augments on worker
 threads (`--augment "flip, rotation(degrees=10)"`), and takes `--loss`, `--matcher`, `--metric` (accuracy, miou, coco,
 voc) and `--eval`; a fine-tuned model's weights go to an .ikw that `idrak predict --weights` reads. A photo a phone

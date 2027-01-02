@@ -455,10 +455,13 @@ internal sealed class CommandContext : IDisposable
         }
     }
 
+    /// <summary>Whether <see cref="WriteJson"/> writes anything (<c>--json</c>, or <c>--log</c>): a large result is not made for nothing.</summary>
+    public bool WantsJson => Json || _log is not null;
+
     /// <summary>The command's JSON result, printed only with <c>--json</c> (one document per command).</summary>
     public void WriteJson(JsonNode node)
     {
-        if (!Json && _log is null)
+        if (!WantsJson)
         {
             return;
         }
