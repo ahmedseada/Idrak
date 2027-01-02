@@ -26,7 +26,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: line segmentation: TextLineSegmenters' projection passes the line segmenter suite; its options (no deskew, padding) apply and are checked; an app's segmenter falls back on it; an unknown name is refused naming the registry", GenericLineSegmentation),
         ("generic components: line segmentation: TextLineSegmenters' linked passes the line segmenter suite and finds each line by itself: two columns, the cells of a table, a head of unequal parts, light words on a bar (given dark on light) and on a page of a middle tone, small print under a title, a tilted page and a list that only seems one, words up the side; rows a pale picture or a pen's tick touches stay apart; marks over marks; a number keeps its round zeros; a page of small letters is enlarged, its boxes its own; pale words in a place the caller names; a bar code is no line; order and options apply and are checked", GenericLinkedLines),
         ("generic components: line segmentation: a page on its side or upside down is laid upright when a reader is surer of it so, its boxes on the page as given; a block on its side on an upright page is read in its own direction, up or down; without a reader, and with Turns off, as documented", GenericTurnedPages),
-        ("generic components: line segmentation: places the caller names, with a reader to ask: the words along an oval stamp's frame come straight, those under it the right way up, each with how sure the reader is; red words under black strokes; drawn words in pieces as one line; with nobody to ask, as before", GenericNamedPlaces),
+        ("generic components: line segmentation: places the caller names, with a reader to ask: the words along an oval stamp's frame come straight, those under it the right way up, each with how sure the reader is; red words under black strokes; drawn words in pieces as one line; a place with hardly any ink, where the search for a frame ends; with nobody to ask, as before", GenericNamedPlaces),
         ("generic components: text matching: TextMatchers' semi-global passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies; an app's matcher falls back on it; an unknown name is refused", GenericTextMatching),
         ("generic components: reading order: ReadingOrders' runs and bidi (UAX #9) pass the reading order suite; both give the Arabic OCR app's columns for its line; bidi maps a number before or after a Latin word to the same columns and orders Arabic-Indic digits after Latin apart, so the app keeps runs; runs gives the Unicode order's columns with brackets mirrored on random lines of both directions, and reads back a text of the same columns with the word before its number and bracket; a line neither reorders comes back as the same string", GenericReadingOrder),
         ("generic components: line recognition task: a line-recognition family loads with its line settings and labels, reads lines through ModelLineReader (prepared as the OCR app did, alone as in a batch, text and labels round trip with a reading order), passes the image model family suite, and a description without line settings, labels or a blank in range is refused", GenericLineRecognitionTask),
@@ -773,6 +773,13 @@ internal abstract partial class DesktopTests : Tests
         page.Words(430, 560, 140, 24);
         found = TextLineSegmenters.Segment(page.Image, options with { Regions = [new LineRegion(190, 130, 380, 44) { Kind = LineRegionKind.Drawn }] }, TextLineSegmenters.Linked);
         Check(found.Lines.Count == 2 && found.Lines[1] is { Region: 0, Sureness: > 0.9, Width: > 320 }, $"drawn words as one line: {Boxes(found)}");
+
+        // A stamp's place with hardly any ink, one small word in its middle: no oval has ink on it, and the search for the largest one ends.
+        page = new DrawnPage(900, 700);
+        page.Words(60, 840, 30, 16);
+        page.Words(440, 480, 352, 16);
+        var open = Task.Run(() => TextLineSegmenters.Segment(page.Image, options with { Regions = [place] }, TextLineSegmenters.Linked));
+        Check(open.Wait(TimeSpan.FromSeconds(30)) && !open.Result.Lines.Any(l => l.Curved), "a stamp's place without a frame: the search does not end, or found a curve");
     }
 
     // ------------------------------------------------------------------ G12: text matching

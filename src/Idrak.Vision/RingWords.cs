@@ -167,7 +167,8 @@ internal static class RingWords
 
         void Try(Oval o, int step = 1)
         {
-            if (Math.Min(o.A, o.B) < 18)
+            // A frame stands in its place: without a bound an oval that no ink holds would grow without end, as the larger one counts more.
+            if (Math.Min(o.A, o.B) < 18 || o.A > 1.2 * a || o.B > 1.2 * b)
             {
                 return;
             }
