@@ -748,14 +748,16 @@ internal sealed class MappedFontFace : IFontFace
         var digits = Size(_map.Measure.Select(c => _cmap.TryGetValue(c, out int g) ? g : _inner.Glyph(c)).Where(g => g != 0 && g < _inner.GlyphCount))
             ?? Size(_letters) ?? new DrawnSize(upem * 0.33, upem * 0.6, upem * 0.07, upem * 0.03);
         var letters = Size(_letters) ?? digits;
-        var ownMarks = _ownMarks.Select(g => InkMeasure.Of(_inner.Outline(g), upem, _map.AnchorWindow)).OfType<InkStats>().ToList();
+
+        // A mark that is a dot and no more says nothing of how large one with strokes is.
+        var ownMarks = _ownMarks.Select(g => InkMeasure.Of(_inner.Outline(g), upem, _map.AnchorWindow)).OfType<InkStats>().Where(i => Math.Max(i.Width, i.Height) > 2 * i.Thickness).ToList();
         DrawnSize MarkSize(string measure)
         {
             var basis = measure == "letters" ? letters : digits;
             double side = ownMarks.Count > 0 ? InkMeasure.Median([.. ownMarks.Select(i => Math.Max(i.Width, i.Height))]) : _drawing.MarkShare * basis.Height;
             double pen = ownMarks.Count > 0 ? InkMeasure.Median([.. ownMarks.Select(i => i.Thickness)]) : _drawing.MarkPenShare * basis.Pen;
             side = _drawing.MarkSize ?? side;
-            pen = _drawing.MarkPen ?? pen;
+            pen = _drawing.MarkPen ?? Math.Min(pen, side / 4);                 // strokes as thick as a heavy font's letters would run together
             return new DrawnSize(Math.Max(1, side - pen), Math.Max(1, side - pen), pen, 0);
         }
 
@@ -1018,11 +1020,11 @@ internal static class FontMapTables
         List<(string Feature, int[] Components, int Glyph, bool Mark)> ligatures,
         (List<(int From, int To)> Pairs, List<int> Bases, List<int> Marks)? shortMarks = null, List<(int From, List<int> To)>? alternates = null)
     {
-        var lookups = new List<(string Feature, int Type, int Flags, Action<TableWriter, int> Write)>();
+        var lookups = new List<LayoutLookup>();
         foreach (var group in ligatures.Where(l => l.Mark).GroupBy(l => l.Feature, StringComparer.Ordinal))
         {
             var list = group.ToList();
-            lookups.Add((group.Key, 4, 0, (w, at) => Ligatures(w, at, list)));
+            lookups.Add(new LayoutLookup(group.Key, 4, 0, Ligatures(list)));
         }
 
         foreach (string form in FontMap.Forms)
@@ -1030,29 +1032,29 @@ internal static class FontMapTables
             var pairs = singles.Where(s => s.Feature == form).GroupBy(s => s.From).Select(g => (From: g.Key, To: g.First().To)).OrderBy(p => p.From).ToList();
             if (pairs.Count > 0)
             {
-                lookups.Add((form, 1, 0, (w, at) => Singles(w, at, pairs)));
+                lookups.Add(new LayoutLookup(form, 1, 0, Singles(pairs)));
             }
         }
 
         foreach (var group in ligatures.Where(l => !l.Mark).GroupBy(l => l.Feature, StringComparer.Ordinal))
         {
             var list = group.ToList();
-            lookups.Add((group.Key, 4, 8, (w, at) => Ligatures(w, at, list)));   // marks between the components are passed over
+            lookups.Add(new LayoutLookup(group.Key, 4, 8, Ligatures(list)));     // marks between the components are passed over
         }
 
         if (shortMarks is { } shortSet)
         {
             int single = lookups.Count + 1;
-            lookups.Add((ShortFeature, 6, 0, (w, at) => ShortContext(w, at, shortSet.Pairs, shortSet.Bases, shortSet.Marks, single)));
-            lookups.Add(("", 1, 0, (w, at) => Singles(w, at, shortSet.Pairs)));
+            lookups.Add(new LayoutLookup(ShortFeature, 6, 0, [w => ShortContext(w, shortSet.Pairs, shortSet.Bases, shortSet.Marks, single)]));
+            lookups.Add(new LayoutLookup("", 1, 0, Singles(shortSet.Pairs)));
         }
 
         if (alternates is { Count: > 0 })
         {
-            lookups.Add(($"aalt salt {FontMap.AlternatesFeature}", 3, 0, (w, at) => AlternateSets(w, at, alternates)));
+            lookups.Add(new LayoutLookup($"aalt salt {FontMap.AlternatesFeature}", 3, 0, AlternateSets(alternates)));
         }
 
-        return Layout(scripts, lookups);
+        return Layout(scripts, lookups, extension: 7);
     }
 
     /// <summary>GDEF 1.0 with the glyph classes only.</summary>
@@ -1099,21 +1101,19 @@ internal static class FontMapTables
     public static byte[] Positions(IReadOnlyList<string> scripts, int classCount, List<(int Glyph, int Class, (int X, int Y) Anchor)> marks,
         List<(int Glyph, (int X, int Y)?[] Anchors)> bases, List<(int Glyph, (int X, int Y)?[] Anchors)> stacks)
     {
-        var lookups = new List<(string Feature, int Type, int Flags, Action<TableWriter, int> Write)>
-        {
-            ("mark", 4, 0, (w, at) => MarkAttachment(w, at, classCount, marks, bases)),
-        };
+        var lookups = new List<LayoutLookup> { new("mark", 4, 0, MarkAttachment(classCount, marks, bases)) };
         if (stacks.Count > 0)
         {
-            lookups.Add(("mkmk", 6, 0, (w, at) => MarkAttachment(w, at, classCount, marks, stacks)));
+            lookups.Add(new LayoutLookup("mkmk", 6, 0, MarkAttachment(classCount, marks, stacks)));
         }
 
-        return Layout(scripts, lookups);
+        return Layout(scripts, lookups, extension: 9);
     }
 
     // The script, feature and lookup lists, every script's default language system listing every feature. A lookup lists
-    // under each tag of its Feature (tags between spaces; none for "").
-    private static byte[] Layout(IReadOnlyList<string> scripts, List<(string Feature, int Type, int Flags, Action<TableWriter, int> Write)> lookups)
+    // under each tag of its Feature (tags between spaces; none for ""). Offsets of 16 bits reach 65,535 bytes: where the
+    // subtables take more, each is reached through an extension subtable (lookup type `extension`), whose offset has 32.
+    private static byte[] Layout(IReadOnlyList<string> scripts, List<LayoutLookup> lookups, int extension)
     {
         var features = lookups.SelectMany((l, i) => l.Feature.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(tag => (Feature: tag, Index: i)))
             .GroupBy(l => l.Feature, StringComparer.Ordinal)
@@ -1177,20 +1177,80 @@ internal static class FontMapTables
             slots[i] = w.Reserve();
         }
 
+        // Each subtable by itself: its offsets are its own.
+        var tables = lookups.Select(l => l.Subtables.Select(write =>
+        {
+            var own = new TableWriter();
+            write(own);
+            return own.ToArray();
+        }).ToList()).ToList();
+        bool far = w.Position - ll + tables.Sum(t => 6 + 2 * t.Count + t.Sum(b => (long)b.Length)) > MostReach;
+        var reached = new List<(int Slot, int From, byte[] Table)>();
         for (int i = 0; i < lookups.Count; i++)
         {
             int lt = w.Position;
             w.Offset(slots[i], ll);
-            w.U16(lookups[i].Type);
+            w.U16(far ? extension : lookups[i].Type);
             w.U16(lookups[i].Flags);
-            w.U16(1);
-            int sub = w.Reserve();
-            int st = w.Position;
-            w.Offset(sub, lt);
-            lookups[i].Write(w, st);
+            w.U16(tables[i].Count);
+            var subtables = tables[i].Select(_ => w.Reserve()).ToArray();
+            for (int k = 0; k < subtables.Length; k++)
+            {
+                int st = w.Position;
+                w.Offset(subtables[k], lt);
+                if (!far)
+                {
+                    w.Raw(tables[i][k]);
+                    continue;
+                }
+
+                w.U16(1);
+                w.U16(lookups[i].Type);
+                reached.Add((w.Position, st, tables[i][k]));
+                w.U32(0);
+            }
+        }
+
+        foreach (var (slot, from, table) in reached)
+        {
+            w.Patch32(slot, (uint)(w.Position - from));
+            w.Raw(table);
         }
 
         return w.ToArray();
+    }
+
+    // A lookup: the features that list it, its type and flags, and its subtables, each written from its own start. One that
+    // would grow past what its 16-bit offsets reach is made in several, each with a part of the glyphs: a shaper takes the
+    // first that has the glyph.
+    private sealed record LayoutLookup(string Feature, int Type, int Flags, IReadOnlyList<Action<TableWriter>> Subtables);
+
+    // How far a 16-bit offset reaches, and what a subtable is kept under: its last piece, a coverage or a set, still starts
+    // within reach.
+    private const int MostReach = 0xFFFF, MostSubtable = 48 * 1024;
+
+    // The items in parts, in order, each part of at most MostSubtable bytes (one item more than that by itself).
+    private static IEnumerable<List<T>> Parts<T>(IEnumerable<T> items, Func<T, int> bytes)
+    {
+        var part = new List<T>();
+        int size = 0;
+        foreach (var item in items)
+        {
+            int own = bytes(item);
+            if (part.Count > 0 && size + own > MostSubtable)
+            {
+                yield return part;
+                (part, size) = ([], 0);
+            }
+
+            part.Add(item);
+            size += own;
+        }
+
+        if (part.Count > 0)
+        {
+            yield return part;
+        }
     }
 
     private static void Coverage(TableWriter w, IReadOnlyList<int> sortedGlyphs)
@@ -1203,7 +1263,9 @@ internal static class FontMapTables
         }
     }
 
-    private static void Singles(TableWriter w, int st, List<(int From, int To)> pairs)
+    private static List<Action<TableWriter>> Singles(List<(int From, int To)> pairs) => [.. Parts(pairs, _ => 4).Select(part => (Action<TableWriter>)(w => Singles(w, part)))];
+
+    private static void Singles(TableWriter w, List<(int From, int To)> pairs)
     {
         w.U16(2);
         int coverage = w.Reserve();
@@ -1213,14 +1275,20 @@ internal static class FontMapTables
             w.U16(to);
         }
 
-        w.Offset(coverage, st);
+        w.Offset(coverage, 0);
         Coverage(w, [.. pairs.Select(p => p.From)]);
     }
 
-    private static void Ligatures(TableWriter w, int st, List<(string Feature, int[] Components, int Glyph, bool Mark)> ligatures)
+    // The ligatures by the glyph they start with.
+    private static List<Action<TableWriter>> Ligatures(List<(string Feature, int[] Components, int Glyph, bool Mark)> ligatures)
     {
         var sets = ligatures.GroupBy(l => l.Components[0]).OrderBy(g => g.Key)
-            .Select(g => (First: g.Key, Ligatures: g.DistinctBy(l => string.Join(",", l.Components)).OrderByDescending(l => l.Components.Length).ToList())).ToList();
+            .Select(g => (First: g.Key, Ligatures: g.DistinctBy(l => string.Join(",", l.Components)).OrderByDescending(l => l.Components.Length).Select(l => (l.Glyph, l.Components)).ToList()));
+        return [.. Parts(sets, s => 6 + s.Ligatures.Sum(l => 4 + 2 * l.Components.Length)).Select(part => (Action<TableWriter>)(w => Ligatures(w, part)))];
+    }
+
+    private static void Ligatures(TableWriter w, List<(int First, List<(int Glyph, int[] Components)> Ligatures)> sets)
+    {
         w.U16(1);
         int coverage = w.Reserve();
         w.U16(sets.Count);
@@ -1228,7 +1296,7 @@ internal static class FontMapTables
         for (int s = 0; s < sets.Count; s++)
         {
             int set = w.Position;
-            w.Offset(slots[s], st);
+            w.Offset(slots[s], 0);
             w.U16(sets[s].Ligatures.Count);
             var ligatureSlots = sets[s].Ligatures.Select(_ => w.Reserve()).ToArray();
             for (int l = 0; l < ligatureSlots.Length; l++)
@@ -1244,12 +1312,15 @@ internal static class FontMapTables
             }
         }
 
-        w.Offset(coverage, st);
+        w.Offset(coverage, 0);
         Coverage(w, [.. sets.Select(s => s.First)]);
     }
 
     // AlternateSubst format 1: each glyph (in increasing order) and its alternates.
-    private static void AlternateSets(TableWriter w, int st, List<(int From, List<int> To)> alternates)
+    private static List<Action<TableWriter>> AlternateSets(List<(int From, List<int> To)> alternates) =>
+        [.. Parts(alternates, a => 6 + 2 * a.To.Count).Select(part => (Action<TableWriter>)(w => AlternateSets(w, part)))];
+
+    private static void AlternateSets(TableWriter w, List<(int From, List<int> To)> alternates)
     {
         w.U16(1);
         int coverage = w.Reserve();
@@ -1257,7 +1328,7 @@ internal static class FontMapTables
         var slots = alternates.Select(_ => w.Reserve()).ToArray();
         for (int s = 0; s < alternates.Count; s++)
         {
-            w.Offset(slots[s], st);
+            w.Offset(slots[s], 0);
             w.U16(alternates[s].To.Count);
             foreach (int glyph in alternates[s].To)
             {
@@ -1265,13 +1336,13 @@ internal static class FontMapTables
             }
         }
 
-        w.Offset(coverage, st);
+        w.Offset(coverage, 0);
         Coverage(w, [.. alternates.Select(a => a.From)]);
     }
 
     // ChainContextSubst format 2: a mark of `pairs` (input class 1) after a short base (backtrack class 1), right after it
     // or with one or two marks (backtrack class 2) between, takes the lookup `single` at its place.
-    private static void ShortContext(TableWriter w, int st, List<(int From, int To)> pairs, List<int> bases, List<int> marks, int single)
+    private static void ShortContext(TableWriter w, List<(int From, int To)> pairs, List<int> bases, List<int> marks, int single)
     {
         w.U16(2);
         int coverage = w.Reserve(), backtrack = w.Reserve(), input = w.Reserve();
@@ -1281,7 +1352,7 @@ internal static class FontMapTables
         int set = w.Reserve();
 
         int at = w.Position;
-        w.Offset(set, st);
+        w.Offset(set, 0);
         w.U16(3);
         var rules = new[] { w.Reserve(), w.Reserve(), w.Reserve() };
         for (int between = 0; between < rules.Length; between++)
@@ -1301,11 +1372,11 @@ internal static class FontMapTables
             w.U16(single);
         }
 
-        w.Offset(coverage, st);
+        w.Offset(coverage, 0);
         Coverage(w, [.. pairs.Select(p => p.From)]);
-        w.Offset(backtrack, st);
+        w.Offset(backtrack, 0);
         Classes(w, [.. bases.Select(g => (g, 1)), .. marks.Select(g => (g, 2))]);
-        w.Offset(input, st);
+        w.Offset(input, 0);
         Classes(w, [.. pairs.Select(p => (p.From, 1))]);
     }
 
@@ -1337,20 +1408,27 @@ internal static class FontMapTables
     }
 
     // MarkBasePos and MarkMarkPos share a layout: marks (with their class and anchor), then targets (an anchor per class).
-    private static void MarkAttachment(TableWriter w, int st, int classCount, List<(int Glyph, int Class, (int X, int Y) Anchor)> marks,
-        List<(int Glyph, (int X, int Y)?[] Anchors)> targets)
+    private static List<Action<TableWriter>> MarkAttachment(int classCount, List<(int Glyph, int Class, (int X, int Y) Anchor)> marks, List<(int Glyph, (int X, int Y)?[] Anchors)> targets)
+    {
+        // Every part of the marks with every part of the targets: a mark's subtable must hold its target too.
+        var ofMarks = Parts(marks, _ => 2 * 12).ToList();
+        var ofTargets = Parts(targets, _ => 2 * (2 + 8 * classCount)).ToList();
+        return [.. ofMarks.SelectMany(m => ofTargets.Select(t => (Action<TableWriter>)(w => MarkAttachment(w, classCount, m, t))))];
+    }
+
+    private static void MarkAttachment(TableWriter w, int classCount, List<(int Glyph, int Class, (int X, int Y) Anchor)> marks, List<(int Glyph, (int X, int Y)?[] Anchors)> targets)
     {
         w.U16(1);
         int markCoverage = w.Reserve(), targetCoverage = w.Reserve();
         w.U16(classCount);
         int markArray = w.Reserve(), targetArray = w.Reserve();
-        w.Offset(markCoverage, st);
+        w.Offset(markCoverage, 0);
         Coverage(w, [.. marks.Select(m => m.Glyph)]);
-        w.Offset(targetCoverage, st);
+        w.Offset(targetCoverage, 0);
         Coverage(w, [.. targets.Select(t => t.Glyph)]);
 
         int ma = w.Position;
-        w.Offset(markArray, st);
+        w.Offset(markArray, 0);
         w.U16(marks.Count);
         var slots = new int[marks.Count];
         for (int i = 0; i < marks.Count; i++)
@@ -1366,7 +1444,7 @@ internal static class FontMapTables
         }
 
         int ta = w.Position;
-        w.Offset(targetArray, st);
+        w.Offset(targetArray, 0);
         w.U16(targets.Count);
         var anchorSlots = new List<(int Slot, (int X, int Y) Anchor)>();
         foreach (var (_, anchors) in targets)
@@ -1466,6 +1544,9 @@ internal sealed class TableWriter
 
     /// <summary>Fills the 16-bit slot at <paramref name="slot"/>.</summary>
     public void Patch(int slot, ushort value) => BinaryPrimitives.WriteUInt16BigEndian(_bytes.AsSpan(slot), value);
+
+    /// <summary>Fills the 32-bit slot at <paramref name="slot"/>.</summary>
+    public void Patch32(int slot, uint value) => BinaryPrimitives.WriteUInt32BigEndian(_bytes.AsSpan(slot), value);
 
     public byte[] ToArray() => _bytes.AsSpan(0, Position).ToArray();
 
