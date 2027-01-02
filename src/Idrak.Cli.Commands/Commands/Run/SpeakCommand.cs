@@ -96,6 +96,8 @@ internal sealed class SpeakCommand : Command
     public override IReadOnlyDictionary<string, string> ShortForms { get; } =
         new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out", ["-l"] = "--language", ["-w"] = "--weights", ["-k"] = "--kv" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         string name = context.Argument(0, "MODEL (a text-to-speech model folder, a hub id in the cache or an alias)");

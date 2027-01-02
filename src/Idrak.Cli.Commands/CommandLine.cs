@@ -264,6 +264,7 @@ internal static class CommandLine
             RegisterPluginPackages();
             command.BeforePlugins(context);
             context.LoadPlugins();
+            using var outputs = Shared.CommandOutputs.Prepare(command.Outputs(context));   // what it will write can be written, before any work
             exit = command.Run(context);
             return exit = context.Stopped && exit == ExitCodes.Ok ? ExitCodes.Stopped : exit;   // a command that stops itself cleanly on the host's stop
         }

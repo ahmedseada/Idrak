@@ -100,6 +100,24 @@ internal sealed class DataFontCompleteCommand : Command
 
     private static string Extensions() => string.Join(", ", FontWriters.Extensions);
 
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context)
+    {
+        foreach (var font in base.Outputs(context))
+        {
+            yield return font;
+        }
+
+        if (context.Option("--proof") is { } proof)
+        {
+            yield return Path.HasExtension(proof) && !Directory.Exists(proof) ? CommandOutput.Picture("--proof", proof) : new CommandOutput("--proof", proof, OutputKind.Folder);
+        }
+
+        if (context.Option("--report") is { } report)
+        {
+            yield return new CommandOutput("--report", report);
+        }
+    }
+
     public override int Run(CommandContext context)
     {
         if (context.Flag("--list"))

@@ -73,6 +73,8 @@ internal sealed class CreateCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.Folder;
+
     public override int Run(CommandContext context)
     {
         string specPath = context.Argument(0, "SPEC.json (idrak create init writes one)");
@@ -383,6 +385,8 @@ internal sealed class CreateInitCommand : Command
     public override IReadOnlyCollection<string> Flags { get; } = ["--vision"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+
+    protected override OutputKind Out => OutputKind.File;
 
     public override int Run(CommandContext context)
     {

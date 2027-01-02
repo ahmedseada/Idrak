@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Idrak.Cli.Shared;
 using Idrak.Diagnostics;
 
 namespace Idrak.Cli.Commands.Developer;
@@ -68,6 +69,8 @@ internal sealed class TraceCommand : Command
     public override IReadOnlyCollection<string> Flags => ["--sync"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+
+    protected override OutputKind Out => OutputKind.File;
 
     public override int Run(CommandContext context)
     {

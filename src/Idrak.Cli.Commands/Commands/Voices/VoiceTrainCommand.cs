@@ -122,6 +122,8 @@ internal sealed class VoiceTrainCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-l"] = "--language", ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.Folder;
+
     public override int Run(CommandContext context)
     {
         if (context.Option("--resume") is { } resume)

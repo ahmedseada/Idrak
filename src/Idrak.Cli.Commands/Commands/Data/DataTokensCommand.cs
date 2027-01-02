@@ -52,6 +52,8 @@ internal sealed class DataTokensCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         string output = context.Option("--out") ?? throw new UsageException("Give -o, --out FILE for the token file to write.");

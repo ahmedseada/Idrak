@@ -99,6 +99,8 @@ internal sealed class DataMeasureCommand : Command
     // The words and the numbers a column's line names, at most.
     private const int MostWords = 6, MostNumbers = 3;
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         if (context.Flag("--list"))

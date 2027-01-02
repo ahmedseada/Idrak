@@ -180,6 +180,8 @@ internal sealed class ReinforceCommand : Command
         ["-b"] = "--base", ["-o"] = "--out", ["-w"] = "--weights",
     };
 
+    protected override OutputKind Out => OutputKind.Folder;
+
     public override int Run(CommandContext context)
     {
         using var cluster = ClusterJoin.Join(context, ownsRank: true);    // --cluster FILE: one rank of a real cluster; --rank is the adapter's

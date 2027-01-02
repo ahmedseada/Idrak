@@ -63,6 +63,8 @@ internal sealed class DataFontExtractCommand : Command
         public int Damaged { get; set; }
     }
 
+    protected override OutputKind Out => OutputKind.Folder;
+
     public override int Run(CommandContext context)
     {
         string input = context.Positional.Count > 0 ? context.Positional[0] : throw new UsageException(Messages.T("Give the PDF whose fonts are listed."));

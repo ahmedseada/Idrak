@@ -66,6 +66,8 @@ internal sealed class ClusterInitCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-y"] = "--yes" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         string output = context.Option("--out") ?? "topology.json";

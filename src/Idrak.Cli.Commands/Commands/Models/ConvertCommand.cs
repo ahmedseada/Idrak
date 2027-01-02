@@ -60,6 +60,9 @@ internal sealed class ConvertCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
 
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        (context.Option("--out") ?? context.Positional.ElementAtOrDefault(1)) is { } output ? [new CommandOutput("--out", output, OutputKind.Folder)] : [];
+
     public override int Run(CommandContext context)
     {
         string input = context.Argument(0, "IN (a .gguf file or a model folder)");

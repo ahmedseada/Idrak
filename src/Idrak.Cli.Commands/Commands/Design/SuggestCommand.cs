@@ -64,6 +64,8 @@ internal sealed class SuggestCommand : Command
         ["-t"] = "--target", ["-n"] = "--search", ["-e"] = "--explain", ["-b"] = "--base", ["-o"] = "--out", ["-w"] = "--weights", ["-k"] = "--kv",
     };
 
+    protected override OutputKind Out => OutputKind.Folder;
+
     public override int Run(CommandContext context)
     {
         string data = context.Argument(0, "DATA (a data file or folder)");

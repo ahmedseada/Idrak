@@ -105,6 +105,31 @@ internal sealed class DataFontFromCommand : Command
     // A box written again: the character, the file whose writing went and the one it was replaced from.
     private readonly record struct Replacement(string Text, string? Form, string Of, string By);
 
+    protected override OutputKind Out => OutputKind.File;
+
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context)
+    {
+        foreach (var font in base.Outputs(context))
+        {
+            yield return font;
+        }
+
+        if (context.Option("--proof") is { } proof)
+        {
+            yield return CommandOutput.Picture("--proof", proof);
+        }
+
+        if (context.Option("--report") is { } report)
+        {
+            yield return new CommandOutput("--report", report);
+        }
+
+        if (context.Option("--pages") is { } pages)
+        {
+            yield return new CommandOutput("--pages", pages, OutputKind.Folder);
+        }
+    }
+
     public override int Run(CommandContext context)
     {
         if (context.Positional.Count == 0)

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Cli.Shared;
+
 namespace Idrak.Cli;
 
 /// <summary>One subcommand of <c>idrak</c> (or of a group, such as <c>idrak cache info</c>).</summary>
@@ -46,6 +48,17 @@ internal abstract class Command
 
     /// <summary>What it needs with the options of <paramref name="context"/> (<see cref="Needs"/> unless an option changes it).</summary>
     public virtual CommandNeeds NeedsFor(CommandContext context) => Needs;
+
+    /// <summary>
+    /// What it will write with the options of <paramref name="context"/>, as far as the command line tells: all of it is checked
+    /// before the command runs (<see cref="CommandOutputs"/>), so nothing that takes long ends in a file that cannot be written.
+    /// An output that depends on more (a model's task) is checked by the command itself as soon as it is known, in the same way.
+    /// </summary>
+    public virtual IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        ValueOptions.Contains("--out") && context.Option("--out") is { } path ? [new CommandOutput("--out", path, Out)] : [];
+
+    /// <summary>What <c>--out</c> names, for a command that has it: a file, a folder, or either (unless it says).</summary>
+    protected virtual OutputKind Out => OutputKind.Either;
 
     /// <summary>Called before the <c>--plugin</c> assemblies load (e.g. to note what was registered before them).</summary>
     public virtual void BeforePlugins(CommandContext context)

@@ -145,6 +145,8 @@ internal sealed class PretrainCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.Folder;
+
     public override int Run(CommandContext context)
     {
         using var cluster = ClusterJoin.Join(context, ownsRank: false);    // --cluster FILE, or a rank process of idrak cluster start
@@ -635,6 +637,8 @@ internal sealed class PretrainInitCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--out"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+
+    protected override OutputKind Out => OutputKind.File;
 
     public override int Run(CommandContext context)
     {

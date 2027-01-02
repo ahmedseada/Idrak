@@ -66,6 +66,8 @@ internal sealed class DataFontSheetCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-c"] = "--chars" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         if (context.Flag("--list"))

@@ -46,6 +46,8 @@ internal sealed class EvalCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>(ModelChoices.ShortForms) { ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         string modelName = context.Argument(0, "MODEL");

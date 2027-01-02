@@ -55,6 +55,8 @@ internal sealed class ReportCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         bool zip = context.Flag("--zip") || context.Option("--out")?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true;

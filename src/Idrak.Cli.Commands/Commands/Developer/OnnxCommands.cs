@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Idrak.Cli.Shared;
 using Idrak.Inference;
 using Idrak.Layers;
 using Idrak.Onnx;
@@ -34,6 +35,9 @@ internal sealed class OnnxImportCommand : Command
     public override IReadOnlyCollection<string> Flags => ["--force"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
+
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        (context.Option("--out") ?? (context.Positional.Count > 0 ? Path.ChangeExtension(context.Positional[0], ".ikm") : null)) is { } output ? [new CommandOutput("--out", output)] : [];
 
     public override int Run(CommandContext context)
     {
@@ -105,6 +109,9 @@ internal sealed class OnnxExportCommand : Command
     public override IReadOnlyCollection<string> Flags => ["--force"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
+
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        (context.Option("--out") ?? (context.Positional.Count > 0 ? Path.ChangeExtension(context.Positional[0], ".onnx") : null)) is { } output ? [new CommandOutput("--out", output)] : [];
 
     public override int Run(CommandContext context)
     {

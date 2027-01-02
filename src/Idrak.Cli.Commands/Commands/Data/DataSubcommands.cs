@@ -492,6 +492,8 @@ internal sealed class DataConvertCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-s"] = "--system", ["-f"] = "--force" };
 
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) => context.Positional.Count > 1 ? [RowFiles.Output("OUT", context.Positional[1])] : [];
+
     public override int Run(CommandContext context)
     {
         string input = context.Argument(0, "IN (the file to convert)"), output = context.Argument(1, "OUT (the file to write)");
@@ -570,6 +572,9 @@ internal sealed class DataDedupeCommand : Command
     public override IReadOnlyCollection<string> Flags { get; } = ["--near", "--dry-run", "--yes"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-y"] = "--yes" };
+
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        !Terminal.DryRun(context) && (context.Option("--out") ?? context.Positional.FirstOrDefault()) is { } output ? [RowFiles.Output("--out", output)] : [];
 
     public override int Run(CommandContext context)
     {
@@ -686,6 +691,9 @@ internal sealed class DataSplitCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-t"] = "--target", ["-o"] = "--out" };
 
+    // --out is the start of three files' names, in the format of the rows read.
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) => context.Option("--out") is { } prefix ? [new CommandOutput("--out", prefix + ".train")] : [];
+
     public override int Run(CommandContext context)
     {
         string path = context.Argument(0, "FILE");
@@ -777,6 +785,8 @@ internal sealed class DataSampleCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-n"] = "--count", ["-t"] = "--target", ["-o"] = "--out" };
 
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) => context.Option("--out") is { } output ? [RowFiles.Output("--out", output)] : [];
+
     public override int Run(CommandContext context)
     {
         string path = context.Argument(0, "FILE");
@@ -852,6 +862,9 @@ internal sealed class DataMixCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--out", "--eval", "--eval-fraction"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        new[] { "--out", "--eval" }.Where(o => context.Option(o) is not null).Select(o => RowFiles.Output(o, context.Option(o)!));
 
     public override int Run(CommandContext context)
     {

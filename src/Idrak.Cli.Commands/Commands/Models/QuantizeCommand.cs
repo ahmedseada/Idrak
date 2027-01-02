@@ -46,6 +46,8 @@ internal sealed class QuantizeCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-w"] = "--weights", ["-o"] = "--out", ["-f"] = "--force" };
 
+    protected override OutputKind Out => OutputKind.Folder;
+
     public override int Run(CommandContext context)
     {
         string name = context.Argument(0, "MODEL");

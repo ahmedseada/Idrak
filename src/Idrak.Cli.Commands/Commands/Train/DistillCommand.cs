@@ -139,6 +139,11 @@ internal sealed class DistillCommand : Command
         ["-b"] = "--base", ["-o"] = "--out", ["-w"] = "--weights",
     };
 
+    protected override OutputKind Out => OutputKind.Folder;
+
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        context.Option("--precompute") is { } file ? base.Outputs(context).Append(new CommandOutput("--precompute", file)) : base.Outputs(context);
+
     public override int Run(CommandContext context)
     {
         using var cluster = ClusterJoin.Join(context, ownsRank: true);    // --cluster FILE: one rank of a real cluster; --rank is the adapter's

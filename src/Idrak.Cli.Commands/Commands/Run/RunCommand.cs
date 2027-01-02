@@ -83,6 +83,8 @@ internal sealed class RunCommand : Command
     public override IReadOnlyDictionary<string, string> ShortForms { get; } =
         new Dictionary<string, string>(ModelChoices.ShortForms.Concat(GenerationSettings.ShortForms).Append(KeyValuePair.Create("-i", "--input")).Append(KeyValuePair.Create("-o", "--out")));
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         string name = context.Argument(0, "MODEL (a Hugging Face id, a folder, a .gguf file or an alias)");

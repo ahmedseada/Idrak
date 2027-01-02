@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Idrak.Cli.Shared;
 
 namespace Idrak.Cli.Commands.Developer;
 
@@ -45,6 +46,8 @@ internal sealed partial class NewCommand : Command
     public override IReadOnlyCollection<string> Flags => ["--force"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
+
+    protected override OutputKind Out => OutputKind.Folder;
 
     public override int Run(CommandContext context)
     {

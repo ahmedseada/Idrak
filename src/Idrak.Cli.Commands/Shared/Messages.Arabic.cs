@@ -65,6 +65,14 @@ internal static partial class Messages
             "  -h, --help          هذه المساعدة؛ idrak -V, --version: الإصدارات؛ idrak help topics: صفحات المفاهيم\n",
 
         // Usage errors and questions.
+        // What a command will write, checked before it works (CommandOutputs).
+        ["{0} needs a path to write to."] = "يحتاج {0} إلى مسار يكتب فيه.",
+        ["{0} {1}: unknown output format; use {2}."] = "{0} {1}: صيغة إخراج غير معروفة؛ استخدم {2}.",
+        ["{0} {1}: that is a folder; give the name of the file to write."] = "{0} {1}: هذا مجلد؛ اكتب اسم الملف المراد كتابته.",
+        ["{0} {1}: that is a file; give a folder."] = "{0} {1}: هذا ملف؛ اكتب اسم مجلد.",
+        ["{0} {1}: it cannot be written ({2})."] = "{0} {1}: لا تمكن الكتابة هنا ({2}).",
+        ["{0} is a file, not a folder"] = "{0} ملف وليس مجلدا",
+        ["{0} is not there"] = "{0} غير موجود",
         ["'{0}' needs a subcommand: {1}."] = "الأمر '{0}' يحتاج إلى أمر فرعي: {1}.",
         ["Unknown command '{0}'. Run 'idrak help' for the commands."] = "أمر غير معروف '{0}'. اكتب 'idrak help' لعرض الأوامر.",
         ["idrak {0}: gave up after --timeout {1} ({2})"] = "توقف الأمر idrak {0} بعد انقضاء --timeout {1} ({2})",

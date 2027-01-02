@@ -302,6 +302,8 @@ internal sealed class TuneInitCommand : Command
         ["-b"] = "--base", ["-o"] = "--out", ["-w"] = "--weights", ["-f"] = "--force",
     };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         if (context.Positional.Count > 0)

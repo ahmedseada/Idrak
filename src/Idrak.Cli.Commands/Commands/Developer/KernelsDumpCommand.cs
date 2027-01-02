@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Idrak.Cli.Shared;
 using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Cuda;
 using Idrak.Gpu.Hip;
@@ -46,6 +47,8 @@ internal sealed class KernelsDumpCommand : Command
     public override IReadOnlyCollection<string> ValueOptions => ["--out", "--target"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+
+    protected override OutputKind Out => OutputKind.Folder;
 
     public override int Run(CommandContext context)
     {

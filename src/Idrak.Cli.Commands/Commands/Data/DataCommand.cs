@@ -47,6 +47,10 @@ internal sealed class DataCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-s"] = "--system" };
 
+    // Both are written as JSON Lines, whatever their names.
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        new[] { "--out", "--eval" }.Where(o => context.Option(o) is not null).Select(o => new CommandOutput(o, context.Option(o)!));
+
     public override int Run(CommandContext context)
     {
         var args = new List<string>(context.Positional);

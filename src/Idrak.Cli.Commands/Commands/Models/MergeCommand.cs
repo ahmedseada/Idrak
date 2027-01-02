@@ -48,6 +48,9 @@ internal sealed class MergeCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
 
+    public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
+        (context.Option("--out") ?? context.Positional.ElementAtOrDefault(2)) is { } output ? [new CommandOutput("--out", output, OutputKind.Folder)] : [];
+
     public override int Run(CommandContext context)
     {
         string name = context.Argument(0, "MODEL"), adapter = context.Argument(1, "ADAPTER (a folder with adapter_config.json)");

@@ -51,6 +51,8 @@ internal sealed class RagIndexCommand : Command
         ["-o"] = "--out", ["-f"] = "--force", ["-m"] = "--model", ["-w"] = "--weights",
     };
 
+    protected override OutputKind Out => OutputKind.File;
+
     public override int Run(CommandContext context)
     {
         string source = context.Argument(0, "DIR (the folder of documents to index)");
