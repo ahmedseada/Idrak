@@ -265,6 +265,9 @@ public sealed class ModelLineReader
         return result;
     }
 
+    // So many pixels of lines go through the network at once when it is asked how sure it is: a page of specks gives tens of thousands of lines.
+    private const int MostAtOnce = 1 << 21;
+
     /// <summary>
     /// How sure the network is of each of <paramref name="lines"/>, 0 to 1: the mean over the letters of its best path of the highest
     /// probability each has; 0 for a line without any. Of words on their heads it is less sure than of the same words upright
@@ -275,9 +278,8 @@ public sealed class ModelLineReader
         ArgumentNullException.ThrowIfNull(lines);
         var prepared = lines.Select(Prepare).ToArray();
         var sure = new double[lines.Count];
-        foreach (var same in Enumerable.Range(0, lines.Count).GroupBy(i => Settings.Steps(prepared[i])))
+        foreach (int[] at in Enumerable.Range(0, lines.Count).GroupBy(i => Settings.Steps(prepared[i])).SelectMany(same => same.Chunk(Math.Max(1, MostAtOnce / Math.Max(1, prepared[same.First()].Pixels.Length)))))
         {
-            int[] at = [.. same];
             using var scope = new TensorScope();
             var (images, steps) = Batch([.. at.Select(i => prepared[i])]);
             var scores = LogProbabilities(_network.Predict(images));

@@ -1019,6 +1019,11 @@ internal abstract partial class DesktopTests : Tests
                         $"line {i + 1} alone as in the batch");
                 }
 
+                // Tens of thousands of lines of one width, as a page of specks gives them: asked about in portions, each as sure as alone.
+                var sure = reader.Sureness([.. Enumerable.Range(0, 40_000).Select(i => lines[i % 1000 == 999 ? 1 : 0])]);
+                double[] own = [reader.Sureness([lines[0]])[0], reader.Sureness([lines[1]])[0]];
+                Check(sure.Count == 40_000 && sure.Select((v, i) => Math.Abs(v - own[i % 1000 == 999 ? 1 : 0])).Max() < 1e-5, $"how sure of many lines: {sure[0]} and {sure[999]}, alone {own[0]} and {own[1]}");
+
                 ExpectRefusal<InvalidOperationException>(() => model.Classifier(), "is a line-recognition model, not a classification one", "the wrong predictor");
                 ExpectRefusal<NotSupportedException>(() => model.LineReader("nobody"), "No CTC decoder 'nobody'", "an unknown decoder");
 

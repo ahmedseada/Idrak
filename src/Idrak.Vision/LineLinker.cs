@@ -46,36 +46,46 @@ internal sealed class RowBands
     /// <summary>The boxes that may stand on a row, the smallest number first.</summary>
     public ReadOnlySpan<int> At(double row) => CollectionsMarshal.AsSpan(_bands[Band(row)]);
 
-    /// <summary>The boxes that may stand on any row from one to another, the smallest number first; good until the next call (with the same list).</summary>
-    public ReadOnlySpan<int> Between(double top, double bottom, List<int>? list = null)
+    /// <summary>The boxes of some numbers that may stand on any row from one to another, the smallest number first; good until the next call.</summary>
+    public ReadOnlySpan<int> Between(double top, double bottom, int from = 0, int to = int.MaxValue)
     {
         int first = Band(top), last = Band(bottom);
-        var some = list ?? _some;
         if (first >= last)
         {
-            return CollectionsMarshal.AsSpan(_bands[first]);
+            return Of(first, from, to);
         }
 
-        some.Clear();
+        _some.Clear();
         for (int b = first; b <= last; b++)
         {
-            some.AddRange(_bands[b]);
+            _some.AddRange(Of(b, from, to));
         }
 
-        some.Sort();
+        _some.Sort();
         int count = 0, before = -1;
-        foreach (int number in some)
+        foreach (int number in _some)
         {
             if (number != before)
             {
-                CollectionsMarshal.AsSpan(some)[count++] = before = number;
+                CollectionsMarshal.AsSpan(_some)[count++] = before = number;
             }
         }
 
-        return CollectionsMarshal.AsSpan(some)[..count];
+        return CollectionsMarshal.AsSpan(_some)[..count];
     }
 
-    private int Band(double row) => (int)Math.Clamp(row / _high, 0, _bands.Length - 1);
+    /// <summary>The boxes of a band with numbers from one to another.</summary>
+    public ReadOnlySpan<int> Of(int band, int from, int to)
+    {
+        var all = CollectionsMarshal.AsSpan(_bands[band]);
+        int start = from <= 0 ? 0 : all.BinarySearch(from), end = to == int.MaxValue ? all.Length : all.BinarySearch(to);
+        start = start < 0 ? ~start : start;
+        end = end < 0 ? ~end : to == int.MaxValue ? end : end + 1;
+        return start < end ? all[start..end] : [];
+    }
+
+    /// <summary>The band a row of the page lies in.</summary>
+    public int Band(double row) => (int)Math.Clamp(row / _high, 0, _bands.Length - 1);
 }
 
 /// <summary>A piece of a line of text: its box (columns [Left, End), rows [Top, Bottom)), its ink and how many letters' parts it holds (marks are not counted).</summary>
@@ -161,7 +171,6 @@ internal sealed class LineLinker
     private readonly int _width, _height;
     private readonly LineSegmentationOptions _options;
 
-    private readonly List<int> _beside = [];
     private RowBands? _partRows;                                                           // the parts by the rows they stand on, when first asked for
 
     public LineLinker(List<InkPart> parts, InkWall[] walls, int width, int height, float letter, LineSegmentationOptions options)
@@ -1049,6 +1058,19 @@ internal sealed class LineLinker
         }
     }
 
+    // The last of the pieces, which stand sorted by their left edges, that begins at a column or before it; -1 when none does.
+    private static int UpTo(List<LinePiece> pieces, double column)
+    {
+        int from = 0, to = pieces.Count;
+        while (from < to)
+        {
+            int middle = (from + to) / 2;
+            (from, to) = pieces[middle].Left <= column ? (middle + 1, to) : (from, middle);
+        }
+
+        return from - 1;
+    }
+
     // The piece that goes on the row of pieces[i] to its right, or -1; the pieces stand sorted by their left edges, and some are gone.
     private int Next(List<LinePiece> pieces, bool[] gone, RowBands bands, int i, float letter, bool walls)
     {
@@ -1062,15 +1084,10 @@ internal sealed class LineLinker
 
         // The gap to one that fits is under ColumnGap times the height of the taller of the two.
         double reach = a.End + _options.ColumnGap * Unequal * Math.Max(h, 0.5 * letter);
-        foreach (int k in bands.Between(a.Top, a.Bottom))
+        foreach (int k in bands.Between(a.Top, a.Bottom, UpTo(pieces, a.Left - 1) + 1, UpTo(pieces, reach)))
         {
             var b = pieces[k];
-            if (b.Left > reach)
-            {
-                break;                                                                     // and so do all after it
-            }
-
-            if (k == i || gone[k] || b.Turned || b.Left < a.Left || b.Top >= a.Bottom || b.Bottom <= a.Top)
+            if (k == i || gone[k] || b.Turned || b.Top >= a.Bottom || b.Bottom <= a.Top)
             {
                 continue;
             }
@@ -1098,13 +1115,17 @@ internal sealed class LineLinker
         if (nearest > _options.SpaceGap * Math.Min(tall, 1.6 * Math.Min(h, c.Height)))
         {
             double x = (a.End + c.Left) / 2.0, y = (a.Middle + c.Middle) / 2;
-            foreach (int k in bands.Between(y - 2.7 * tall, y + 2.7 * tall))
+            int before = UpTo(pieces, x - 0.4 * tall);
+            for (int band = bands.Band(y - 2.7 * tall), last = bands.Band(y + 2.7 * tall); band <= last; band++)
             {
-                var r = pieces[k];
-                double away = Math.Abs(r.Middle - y);
-                if (!gone[k] && away > 0.6 * tall && away < 2.7 * tall && r.Left < x - 0.4 * tall && r.End > x + 0.4 * tall && r.Height > 0.5 * tall && r.Height < 2 * tall && r.Width > 6 * tall)
+                foreach (int k in bands.Of(band, 0, before))
                 {
-                    return next;                                                           // words run across this gap in the next row: it is a wide space
+                    var r = pieces[k];
+                    double away = Math.Abs(r.Middle - y);
+                    if (r.End > x + 0.4 * tall && !gone[k] && away > 0.6 * tall && away < 2.7 * tall && r.Left < x - 0.4 * tall && r.Height > 0.5 * tall && r.Height < 2 * tall && r.Width > 6 * tall)
+                    {
+                        return next;                                                       // words run across this gap in the next row: it is a wide space
+                    }
                 }
             }
 
@@ -1131,14 +1152,18 @@ internal sealed class LineLinker
             return false;
         }
 
-        foreach (int k in bands.Between(tall.Top, tall.Bottom, _beside))
+        int before = UpTo(pieces, low.End);
+        for (int band = bands.Band(tall.Top), last = bands.Band(tall.Bottom); band <= last; band++)
         {
-            var r = pieces[k];
-            if (!gone[k] && r != tall && r != low && r.Count >= 2 && !r.Turned && Math.Min(r.End, low.End) - Math.Max(r.Left, low.Left) > 0.5 * Math.Min(r.Width, low.Width)
-                && Math.Min(r.Bottom, low.Bottom) - Math.Max(r.Top, low.Top) < 0.2 * Math.Min(r.Height, low.Height)
-                && Math.Min(r.Bottom, tall.Bottom) - Math.Max(r.Top, tall.Top) > 0.5 * r.Height)
+            foreach (int k in bands.Of(band, 0, before))
             {
-                return true;
+                var r = pieces[k];
+                if (!gone[k] && r != tall && r != low && r.Count >= 2 && !r.Turned && Math.Min(r.End, low.End) - Math.Max(r.Left, low.Left) > 0.5 * Math.Min(r.Width, low.Width)
+                    && Math.Min(r.Bottom, low.Bottom) - Math.Max(r.Top, low.Top) < 0.2 * Math.Min(r.Height, low.Height)
+                    && Math.Min(r.Bottom, tall.Bottom) - Math.Max(r.Top, tall.Top) > 0.5 * r.Height)
+                {
+                    return true;
+                }
             }
         }
 
@@ -1375,11 +1400,22 @@ internal sealed class LineLinker
         var bars = _parts.FindAll(p => p.Height > 1.2 * Letter && p.Width < 1.2 * p.Height);
         bars.Sort((a, b) => a.Left != b.Left ? a.Left.CompareTo(b.Left) : a.Top.CompareTo(b.Top));
         var codes = new List<(LinePiece Box, InkPart Last, int Narrow)>();
+        var tops = new RowBands(_height, 2 * Letter);                                      // the codes by the upper edges of their last bars
         foreach (var p in bars)
         {
             double slack = 0.1 * p.Height;
-            int narrow = p.Width < 0.35 * p.Height ? 1 : 0;
-            int k = codes.FindIndex(c => Math.Abs(c.Last.Top - p.Top) <= slack && Math.Abs(c.Last.Bottom - p.Bottom) <= slack && p.Left - c.Box.End < 0.3 * p.Height);
+            int narrow = p.Width < 0.35 * p.Height ? 1 : 0, k = -1;
+            foreach (int i in tops.Between(p.Top - slack, p.Top + slack))
+            {
+                var c = codes[i];
+                if (Math.Abs(c.Last.Top - p.Top) <= slack && Math.Abs(c.Last.Bottom - p.Bottom) <= slack && p.Left - c.Box.End < 0.3 * p.Height)
+                {
+                    k = i;
+                    break;
+                }
+            }
+
+            tops.Add(k < 0 ? codes.Count : k, p.Top, p.Top);
             if (k < 0)
             {
                 codes.Add((new LinePiece { Left = p.Left, Top = p.Top, End = p.End, Bottom = p.Bottom, Ink = p.Ink, Count = 1 }, p, narrow));

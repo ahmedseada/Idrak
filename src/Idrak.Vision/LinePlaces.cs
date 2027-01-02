@@ -84,12 +84,14 @@ internal static class LinePlaces
 
         public (double X, double Y) Reach { get; init; }
 
-        /// <summary>The share of it that lies on another: none where their boxes are apart, as those of nearly all are in a place of many.</summary>
-        public double On(Candidate other)
+        /// <summary>The share of it that lies on another.</summary>
+        public double On(Candidate other) => IsNear(other) ? Points.Count(p => other.Covers(p.X, p.Y)) / (double)Points.Length : 0;
+
+        /// <summary>Whether a point of it may lie on another: nearly all of a place of many are apart, and their boxes tell it at once.</summary>
+        public bool IsNear(Candidate other)
         {
             var (at, (x, y)) = (other._box, other.Reach);
-            return _box.Left > at.Right + x || _box.Right < at.Left - x || _box.Top > at.Bottom + y || _box.Bottom < at.Top - y
-                ? 0 : Points.Count(p => other.Covers(p.X, p.Y)) / (double)Points.Length;
+            return _box.Left <= at.Right + x && _box.Right >= at.Left - x && _box.Top <= at.Bottom + y && _box.Bottom >= at.Top - y;
         }
     }
 
@@ -182,17 +184,21 @@ internal static class LinePlaces
             }
 
             taken.AddRange(Choose(best.Select(b => (b.Key, b.Value))).Select(p => p.One));
-            foreach (var c in all.Take(first.Count).Where(c => !taken.Contains(c)))
+            var chosen = new HashSet<Candidate>(taken, ReferenceEqualityComparer.Instance);
+            foreach (var c in all.Take(first.Count).Where(c => !chosen.Contains(c)))
             {
-                if (c.Points.Count(p => taken.Exists(t => t.Covers(p.X, p.Y))) <= Same * c.Points.Length)
+                var near = taken.FindAll(c.IsNear);
+                if (c.Points.Count(p => near.Exists(t => t.Covers(p.X, p.Y))) <= Same * c.Points.Length)
                 {
-                    taken.RemoveAll(t => t.On(c) > Same && t.Length < Same * c.Length);              // a point or a letter of it, read by itself
+                    double part = Same * c.Length;
+                    taken.RemoveAll(t => t.Length < part && t.On(c) > Same && chosen.Remove(t));     // a point or a letter of it, read by itself
                     taken.Add(c);
+                    chosen.Add(c);
                 }
             }
 
             // Where a line of the page that runs out of the place, or one of a place before it, holds the same words, the surer one stays.
-            lines.RemoveAll(first.Contains);
+            lines.RemoveAll(new HashSet<PageLine>(first, ReferenceEqualityComparer.Instance).Contains);
             foreach (var line in lines.Where(l => Row(l) < y + h && Row(l) + l.Height > y && l.X < x + w && l.X + l.Width > x).ToList())
             {
                 var beside = known.GetValueOrDefault(line) ?? Box(line, line.X, Row(line), line.Width, line.Height);
@@ -202,7 +208,12 @@ internal static class LinePlaces
                     continue;
                 }
 
-                beside.Sureness = line.Sureness ?? sureness([line.Image])[0];
+                if (line.Sureness is null)
+                {
+                    Ask([beside]);
+                }
+
+                beside.Sureness = line.Sureness ?? beside.Sureness;
                 double covered = beside.Points.Count(p => same.Exists(c => c.Covers(p.X, p.Y))) / (double)beside.Points.Length;
                 double surer = same.Average(c => c.Sureness);
                 if (beside.Sureness < Certain && ((covered >= Holds && surer > beside.Sureness + Nearly) || (beside.Sureness < Least && surer >= Certain)))
@@ -211,13 +222,19 @@ internal static class LinePlaces
                 }
                 else
                 {
-                    taken.RemoveAll(same.Contains);
+                    taken.RemoveAll(c => same.Exists(t => ReferenceEquals(t, c)));
                 }
+            }
+
+            var number = new Dictionary<Candidate, int>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < first.Count; i++)
+            {
+                number[all[i]] = i;
             }
 
             foreach (var c in taken)
             {
-                int at = all.IndexOf(c);
+                int at = number.GetValueOrDefault(c, first.Count);
                 var l = at < first.Count ? first[at] : OnPage(c.Line);
                 l = at < first.Count ? l : l with { Y = (int)Math.Round(l.Y - slope * (l.X + l.Width / 2.0 - sheet.Width / 2.0)) };
                 l = l with { Region = k, Sureness = c.Sureness };
