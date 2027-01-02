@@ -59,8 +59,15 @@ public sealed record FontMakerRequest(FoundGlyphs Glyphs, string Family, FontMak
 /// <param name="Glyph">Its glyph id in the made face.</param>
 /// <param name="Text">The character (or the letters of a ligature) it was labelled with.</param>
 /// <param name="Form">The joining form it was labelled with, or null for none.</param>
-/// <param name="Fill">Which fill of that text and form it is: 0 the first (the one shaping gives), 1 and on its alternates, in the order they were found.</param>
-public readonly record struct MadeGlyph(int Glyph, string Text, string? Form, int Fill);
+/// <param name="Fill">Which fill of that text and form it is: 0 the first (the one shaping gives), 1 and on its alternates, in the order the maker keeps them (the order they were found in, unless it chooses among them).</param>
+public readonly record struct MadeGlyph(int Glyph, string Text, string? Form, int Fill)
+{
+    /// <summary>
+    /// Which of the request's glyphs it was made from, by its place among them (from 0); of a glyph made from several copies
+    /// of a letter together, the copy most like it. Null when the maker does not say.
+    /// </summary>
+    public int? Source { get; init; }
+}
 
 /// <summary>
 /// The metrics a font maker measured from the glyphs' ink, in font units of <see cref="UnitsPerEm"/> (y up from the

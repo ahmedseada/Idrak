@@ -9,7 +9,8 @@ using Idrak.Imaging.Shaping;
 namespace Idrak.Vision;
 
 /// <summary>A letter of a page's known text, as it is written: a character, or the letters of a ligature.</summary>
-/// <param name="Text">Its characters, without their marks.</param>
+/// <param name="Text">Its characters, without their marks: those whose shape is on the page, so a bracket or another sign
+/// that right-to-left text shows turned round is the sign it looks like there.</param>
 /// <param name="Form">Its joining form, or null.</param>
 /// <param name="Marks">The marks written on it, in the text's order.</param>
 /// <param name="Start">Where it starts in its row's <see cref="WrittenRow.Base"/>.</param>
@@ -23,6 +24,12 @@ internal sealed record WrittenLetter(string Text, string? Form, IReadOnlyList<st
 
     /// <summary>Whether a space stands between it and the letter at its left.</summary>
     public bool SpaceLeft { get; init; }
+
+    /// <summary>Whether it is a word by itself: a letter that could join, with no letter beside it.</summary>
+    public bool Lone { get; init; }
+
+    /// <summary>Whether the page shows it in its beginning form with a stroke drawn out of it, though it is a word by itself (the text says only the letter).</summary>
+    public bool DrawnOut { get; init; }
 
     /// <summary>For each mark, how many of the letter's characters stand before it (a ligature's marks may follow its first).</summary>
     public IReadOnlyList<int> After { get; init; } = [];
@@ -84,6 +91,8 @@ internal sealed class WrittenRow
 
     private static WrittenRow Row(int number, string line)
     {
+        static bool Written(string text) => Rune.IsLetter(Rune.GetRuneAt(text, 0));
+
         // Each character with the marks after it; the text without the marks, which is what is ordered and shaped.
         line = UnicodeNormalization.Normalize(line, NormalizationForm.FormC);
         var text = new StringBuilder();
@@ -151,7 +160,9 @@ internal sealed class WrittenRow
 
             string? form = forms[start];
             bool next = form is "init" or "medi", before = form is "medi" or "fina", leftwards = (levels[start] & 1) == 1;
-            seen.Add(new WrittenLetter(own, form, marks, start) { After = [.. marks.Select(_ => own.Length)], JoinsLeft = leftwards ? next : before, JoinsRight = leftwards ? before : next, SpaceLeft = space });
+            string shown = leftwards && Bidi.Mirror(rune.Value) is var mirror && mirror != rune.Value ? char.ConvertFromUtf32(mirror) : own;
+            seen.Add(new WrittenLetter(shown, form, marks, start) { After = [.. marks.Select(_ => shown.Length)], JoinsLeft = leftwards ? next : before, JoinsRight = leftwards ? before : next, SpaceLeft = space,
+                Lone = form == "isol" && ArabicPresentationForms.JoiningTypeOf(rune.Value) == JoiningType.D && !(k > 0 && Written(letters[k - 1].Text)) && !(k + 1 < letters.Count && Written(letters[k + 1].Text)) });
             space = false;
         }
 
@@ -166,6 +177,49 @@ internal sealed class WrittenRow
         }
 
         return row;
+    }
+
+    /// <summary>
+    /// Letters that the page sets as one piece made one letter: each of <paramref name="together"/> where its letters stand one
+    /// after the other and join, the longest first.
+    /// </summary>
+    public void Join(IReadOnlyList<string> together)
+    {
+        var order = Letters.Select((l, i) => (Letter: l, Index: i)).OrderBy(l => l.Letter.Start).ToList();
+        var merged = new bool[order.Count];
+        for (int at = 0; at < order.Count;)
+        {
+            int taken = 1;
+            foreach (string piece in together.OrderByDescending(t => t.Length))
+            {
+                // One after the other in the text (a drawn-out stroke between two letters parts them), each joined to the next.
+                int n = 0, length = 0;
+                while (at + n < order.Count && length < piece.Length && order[at + n].Letter is var l && l.Start == order[at].Letter.Start + length && piece.AsSpan(length).StartsWith(l.Text, StringComparison.Ordinal)
+                       && (length + l.Text.Length == piece.Length || l.Form is "init" or "medi"))
+                {
+                    length += l.Text.Length;
+                    n++;
+                }
+
+                if (length == piece.Length && n > 1)
+                {
+                    taken = n;
+                    break;
+                }
+            }
+
+            for (int k = 1; k < taken; k++)
+            {
+                merged[order[at + k].Index] = true;
+            }
+
+            at += taken;
+        }
+
+        if (merged.Contains(true))
+        {
+            Join(merged);
+        }
     }
 
     /// <summary>

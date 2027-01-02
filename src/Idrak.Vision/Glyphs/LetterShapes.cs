@@ -30,10 +30,14 @@ internal static class LetterGrid
     public const double Top = 1.05, RowHeight = 0.055;
 
     /// <summary>Adds a run of ink to a grid of <paramref name="columns"/> across <paramref name="left"/> to <paramref name="right"/> pixels.</summary>
-    public static void Add(float[] grid, int columns, InkRun run, double left, double right, WritingLine line, double size)
+    public static void Add(float[] grid, int columns, InkRun run, double left, double right, WritingLine line, double size) =>
+        Add(grid, columns, run.Y, run.X0 - left, run.X1 - left, right - left, line.Row((run.X0 + run.X1) / 2.0), size);
+
+    /// <summary>Adds the ink of row <paramref name="y"/> from <paramref name="x0"/> to <paramref name="x1"/> pixels of a shape <paramref name="width"/> wide, its line at row <paramref name="foot"/> there.</summary>
+    public static void Add(float[] grid, int columns, int y, double x0, double x1, double width, double foot, double size)
     {
-        double from = (run.X0 - left) / (right - left) * columns, to = (run.X1 - left) / (right - left) * columns;
-        double foot = line.Row((run.X0 + run.X1) / 2.0), above = (Top - (foot - run.Y) / size) / RowHeight, below = above + 1 / (size * RowHeight);
+        double from = x0 / width * columns, to = x1 / width * columns;
+        double above = (Top - (foot - y) / size) / RowHeight, below = above + 1 / (size * RowHeight);
         int c0 = Math.Max(0, (int)Math.Floor(from)), c1 = Math.Min(columns - 1, (int)Math.Ceiling(to) - 1);
         int r0 = Math.Max(0, (int)Math.Floor(above)), r1 = Math.Min(Rows - 1, (int)Math.Ceiling(below) - 1);
         for (int r = r0; r <= r1; r++)
@@ -145,6 +149,9 @@ internal sealed class LetterShape
     /// <summary>The dots and strokes apart from the body.</summary>
     public IReadOnlyList<LetterPart> Parts { get; init; } = [];
 
+    /// <summary>How many pieces its body is: more than one where a stroke larger than a dot stands apart in it, or a sign is several.</summary>
+    public int Bodies { get; init; } = 1;
+
     /// <summary>How high the stroke is where it leaves the body at its left and right edges.</summary>
     public double LeftEdge { get; init; }
 
@@ -219,7 +226,7 @@ internal sealed class LetterShape
         {
             Left = (box.X - penX) / size, Right = (box.Right - penX) / size, Top = (line - box.Y) / size, Bottom = (line - box.Bottom) / size, Grid = grid,
             LeftEdge = Edge(true), RightEdge = Edge(false), Area = body.Sum(p => (double)pieces.Areas[p]) / (size * size),
-            Parts = Gathered([.. all.Except(body).Select(p => (pieces.Boxes[p], Cut(ink, width, pieces, [p])))], box, line, size),
+            Bodies = body.Count, Parts = Gathered([.. all.Except(body).Select(p => (pieces.Boxes[p], Cut(ink, width, pieces, [p])))], box, line, size),
         };
     }
 
@@ -310,7 +317,7 @@ internal sealed class ReferenceFont
     // Letters are drawn at this many pixels an em: enough for dots that nearly touch to stand apart.
     private const float Size = 128f;
 
-    private readonly TextStyle _style, _whole;
+    private readonly TextStyle _style, _whole, _joined;
     private readonly IReadOnlyList<IFontFace> _faces;
     private readonly ConcurrentDictionary<string, LetterShape?> _shapes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Letter, string? Form), IReadOnlyList<LetterPart?>> _marks = new();
@@ -323,6 +330,9 @@ internal sealed class ReferenceFont
         // make one shape are set by themselves, with it.
         _whole = new TextStyle(faces[0], Size) { Fallbacks = [.. faces.Skip(1)], Features = ["-liga", "-clig", "-dlig"], FontCompletion = FontCompletionOptions.Off };   // what the fonts are like, nothing made
         _style = _whole with { Features = ["-liga", "-clig", "-dlig", "-rlig"] };
+
+        // Letters set as one piece look like the font's own glyph for them, where it has one.
+        _joined = _whole with { Features = [] };
     }
 
     /// <summary>The fonts at <paramref name="paths"/> (files between '|'), the first with a character drawing it.</summary>
@@ -346,6 +356,25 @@ internal sealed class ReferenceFont
 
     /// <summary>Whether a font has the characters of <paramref name="text"/>.</summary>
     public bool Has(string text) => text.EnumerateRunes().All(r => _faces.Any(f => f.Glyph(r.Value) != 0));
+
+    /// <summary>A letter in its beginning form with a stroke drawn out of it, as one that stands by itself is often written; null where the font cannot.</summary>
+    public LetterShape? DrawnOut(WrittenLetter letter) => Placed(letter.Text + "\u0640", 0);
+
+    /// <summary>A letter within a word, after a letter that does not join it; null where the font cannot.</summary>
+    public LetterShape? After(string before, string letter) => Placed(before + letter, before.Length);
+
+    // The shape a font gives a text's characters from one on.
+    private LetterShape? Placed(string text, int from)
+    {
+        if (!Has(text))
+        {
+            return null;
+        }
+
+        var set = TextLayout.Layout(text, _whole).Lines[0];
+        List<PlacedGlyph> drawn = [.. set.Glyphs.Where(g => g.Cluster >= from && !g.Font.Outline(g.Glyph).IsEmpty)];
+        return drawn.Count > 0 ? Shape(drawn, drawn.Min(g => g.X), set.Baseline, joins: false) : null;
+    }
 
     /// <summary><paramref name="row"/> set in the font; letters the font draws as one glyph become one letter of the row.</summary>
     public ReferenceRow Set(WrittenRow row)
@@ -394,7 +423,7 @@ internal sealed class ReferenceFont
             at[i] = x / Size;
             if (letter.Text.EnumerateRunes().Skip(1).Any())
             {
-                var set = TextLayout.Layout(Between(letter, letter.Text), _whole).Lines[0];
+                var set = TextLayout.Layout(Between(letter, letter.Text), _joined).Lines[0];
                 (drawn, y) = ([.. set.Glyphs.Where(g => !g.Font.Outline(g.Glyph).IsEmpty)], set.Baseline);
                 x = drawn.Count > 0 ? drawn.Min(g => g.X) : 0;
             }

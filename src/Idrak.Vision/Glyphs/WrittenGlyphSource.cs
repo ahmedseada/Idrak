@@ -2,7 +2,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Text;
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Text;
+using Idrak.Imaging.Shaping;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
@@ -81,10 +84,16 @@ internal sealed class WrittenGlyphSource : IGlyphSource
     /// <summary>How often the page is read, each time with what its letters looked like the time before (1 to 5; 2).</summary>
     internal const string PassesKey = "passes";
 
+    /// <summary>
+    /// The letters the page sets as one piece, a list between ':' (none): type and some hands stand one letter over the next or
+    /// run two into a shape of their own, which no cut from top to bottom parts. They are found, and made into a font, as one.
+    /// </summary>
+    internal const string TogetherKey = "together";
+
     /// <summary>Whether the upright page is kept with the glyphs (off).</summary>
     internal const string StraightenedKey = "straightened";
 
-    private static readonly OptionKeys Own = new(ReferenceKey, LinesKey, InkKey, LevelKey, StrongKey, SpeckKey, RulingsKey, SizeKey, SlantKey, AgreementKey, LineAgreementKey, ConfidenceKey, PassesKey, StraightenedKey);
+    private static readonly OptionKeys Own = new(ReferenceKey, LinesKey, InkKey, LevelKey, StrongKey, SpeckKey, RulingsKey, SizeKey, SlantKey, AgreementKey, LineAgreementKey, ConfidenceKey, PassesKey, TogetherKey, StraightenedKey);
 
     // What a line without a match costs when a text and a page have different numbers of lines.
     private const double MissingRow = 0.9, ExtraInk = 0.35;
@@ -121,6 +130,7 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             return new FoundGlyphs([], []) { Notes = [$"the source {Name} reads a page with its text: give the text, line by line as it is written"] };
         }
 
+        rows.ForEach(r => r.Join(own.Together));
         if (_cutting && own.Reference is null)
         {
             return new FoundGlyphs([], LeftOut(rows, "no reference font was given")) { Notes = [$"the source {Name} needs a font of the script written ({ReferenceKey}=FONT.ttf): how wide its letters are and where they join"] };
@@ -180,6 +190,9 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                     case LineAgreementKey: LineAgreement = PageOptions.Number(what, value, 0, 1); break;
                     case ConfidenceKey: Confidence = PageOptions.Number(what, value, 0, 1); break;
                     case PassesKey: Passes = PageOptions.Integer(what, value, 1, 5); break;
+                    case TogetherKey:
+                        Together = [.. PageOptions.List($"{what} (letters set as one between ':')", value).Select(t => UnicodeNormalization.Normalize(t, NormalizationForm.FormC))];
+                        break;
                     case StraightenedKey: Straightened = PageOptions.Switch(what, value); break;
                     default: throw new ArgumentException($"The glyph source {source} has no option '{raw}' (its options: {Own}).", nameof(options));
                 }
@@ -212,6 +225,8 @@ internal sealed class WrittenGlyphSource : IGlyphSource
 
         public int Passes { get; } = 2;
 
+        public IReadOnlyList<string> Together { get; } = [];
+
         public bool Straightened { get; }
     }
 
@@ -230,6 +245,7 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             double size = settings.Size > 0 ? settings.Size : Size();
             var readers = Paired(size);
             bool known = settings.Reference is not null;
+            Settle(readers, r => (r.Size, r.Row.Letters.Length), Rough, 0);
 
             // The first reading by the font (or by order alone), the next ones by what the page's letters looked like.
             All(readers, r => r.Read());
@@ -249,6 +265,7 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             for (int pass = 1; pass < settings.Passes; pass++)
             {
                 Learn(readers.Where(r => r is not null && !lost.ContainsKey(r.Row.Number)), known ? 1 : 0, least: 0.5);
+                Settle(readers, r => r.OwnSize(), Near, Apart);
                 All(readers, r =>
                 {
                     r.Again();
@@ -257,7 +274,41 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                 Judge(readers, known);
             }
 
+            DrawOut(readers);
             return Given(readers, lost, straight);
+        }
+
+        // How far off the page's size a line's may be read where it is written at the page's: a share of it as a reference font
+        // tells it, and once the page's own letters do, with what one letter more or less says too.
+        private const double Rough = 0.2, Near = 0.05, Apart = 0.15;
+
+        // The lines written at one size are read at one: what a line's few letters say of it differs by which letters they are,
+        // and its letters would come out larger or smaller than the same ones in other lines. A line of another size keeps its own.
+        private static void Settle(RowReader?[] readers, Func<RowReader, (double Size, int Of)> own, double near, double apart)
+        {
+            var sizes = readers.Select(r => r is null ? default : own(r)).ToArray();
+            var said = sizes.Where(s => s.Of > 0).OrderBy(s => s.Size).ToList();
+            if (said.Count == 0)
+            {
+                return;
+            }
+
+            double half = said.Sum(s => s.Of) / 2.0, page = said[^1].Size;
+            foreach (var (size, of) in said)
+            {
+                half -= of;
+                if (half <= 0)
+                {
+                    page = size;
+                    break;
+                }
+            }
+
+            for (int i = 0; i < readers.Length; i++)
+            {
+                var (size, of) = sizes[i];
+                readers[i]?.Hold(of == 0 || Math.Abs(Math.Log(size / page)) < near + apart / Math.Sqrt(of) ? page : size);
+            }
         }
 
         private static void All(RowReader?[] readers, Action<RowReader> read) => HostParallel.For(readers.Length, 1, (first, last) =>
@@ -422,23 +473,80 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             return readers;
         }
 
+        // A letter that is a word by itself (a list's letter, a short form) is written as it is within a word or in its beginning
+        // form with a stroke drawn out of it, and the text says the same of both: the one it clearly looks like is the one it is.
+        // A font may itself draw the one alone and the other within a word, so the letter is set after one that does not join it.
+        private void DrawOut(IEnumerable<RowReader?> readers)
+        {
+            const double Clearly = 1.3;
+            if (!cutting || settings.Reference is not { } font || rows.SelectMany(r => r.Base.EnumerateRunes()).FirstOrDefault(r => ArabicPresentationForms.JoiningTypeOf(r.Value) == JoiningType.R) is not { Value: > 0 } before)
+            {
+                return;                                                        // letters written one by one are as they are meant
+            }
+
+            foreach (var reader in readers.OfType<RowReader>())
+            {
+                var (letters, shapes) = (reader.Row.Letters, _reference[reader.Row.Number - 1].Shapes);
+                foreach (var found in reader.Found.OfType<ReadLetter>().Where(f => letters[f.Index] is { Lone: true, DrawnOut: false }))
+                {
+                    if (font.After(before.ToString(), letters[found.Index].Text) is { } within && font.DrawnOut(letters[found.Index]) is { } drawn)
+                    {
+                        // How alike they are, and how near in width: the grid of a letter says nothing of how wide it is.
+                        var (own, box) = reader.Shape(found);
+                        float[] grid = LetterGrid.Spread(own, LetterGrid.Columns);
+                        double Near(LetterShape shape) => LetterGrid.Likeness(grid, shape.Spread) * Math.Exp(-Math.Abs(Math.Log(box.Width / reader.Size / Math.Max(0.05, shape.Width))));
+                        if (Near(drawn) > Clearly * Near(within))
+                        {
+                            (letters[found.Index], shapes[found.Index]) = (letters[found.Index] with { Text = letters[found.Index].Text + "\u0640", DrawnOut = true }, drawn);
+                        }
+                    }
+                }
+            }
+        }
+
         // What the page's letters look like, from those read surely, beside what the font says (weighed as `font` copies).
         private void Learn(IEnumerable<RowReader?> readers, int font, double least)
         {
+            readers = [.. readers];
+            DrawOut(readers);
             var copies = new Dictionary<(string, string?), List<(float[] Grid, double Width, double Top, double Bottom)>>();
+            var other = new Dictionary<(string, string?), List<(float[] Grid, double Width, double Top, double Bottom)>>();        // those not sure, between sure letters
             foreach (var reader in readers.OfType<RowReader>())
             {
-                foreach (var letter in reader.Found.OfType<ReadLetter>().Where(l => l.Quality >= 0.8 && Confidence(l) >= least))
+                foreach (var letter in reader.Found.OfType<ReadLetter>().Where(l => l.Quality >= 0.8))
                 {
+                    bool sure = Confidence(letter) >= least;
+                    if (!sure && letter.Around < 0.6)
+                    {
+                        continue;
+                    }
+
                     var (grid, box) = reader.Shape(letter);
                     var label = reader.Row.Letters[letter.Index];
-                    if (!copies.TryGetValue((label.Text, label.Form), out var list))
+                    var to = sure ? copies : other;
+                    if (!to.TryGetValue((label.Text, label.Form), out var list))
                     {
-                        copies[(label.Text, label.Form)] = list = [];
+                        to[(label.Text, label.Form)] = list = [];
                     }
 
                     double foot = reader.Line.Row(box.X + box.Width / 2.0);
                     list.Add((grid, box.Width / reader.Size, (foot - box.Y) / reader.Size, (foot - box.Bottom) / reader.Size));
+                }
+            }
+
+            // A letter or sign that none of its copies looks like the font's, between letters that are sure: where its copies look
+            // like each other it is the page's own shape of it (a full stop above the line, another shape of a letter), and the
+            // font's says nothing of it.
+            var own = new HashSet<(string, string?)>();
+            foreach (var (key, list) in other.Where(o => font > 0 && o.Value.Count >= 3 && !copies.ContainsKey(o.Key)))
+            {
+                var spread = list.Select(c => LetterGrid.Spread(c.Grid, LetterGrid.Columns)).ToList();
+                double[] alike = [.. spread.Select((a, i) => InkShapes.Median([.. spread.Where((_, k) => k != i).Select(b => LetterGrid.Likeness(a, b))]))];
+                if (InkShapes.Median(alike) >= 0.5)
+                {
+                    double most = 0.8 * InkShapes.Median(alike);
+                    copies[key] = [.. list.Where((_, i) => alike[i] >= most)];
+                    own.Add(key);
                 }
             }
 
@@ -450,9 +558,14 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                 for (int i = 0; i < shapes.Length; i++)
                 {
                     var key = (rows[r].Letters[i].Text, rows[r].Letters[i].Form);
+                    if (!copies.ContainsKey(key) && font > 0 && Plain(key.Text) is { } plain && copies.ContainsKey((plain, key.Form)))
+                    {
+                        key = (plain, key.Form);                               // a letter with a mark over or under it: the letter's own body
+                    }
+
                     if (copies.TryGetValue(key, out var list) && (font == 0 || shapes[i] is not null && list.Count >= 2))
                     {
-                        shapes[i] = _learned.TryGetValue((key, given.Shapes[i]), out var done) ? done : _learned[(key, given.Shapes[i])] = Mean(list, shapes[i], font);
+                        shapes[i] = _learned.TryGetValue((key, given.Shapes[i]), out var done) ? done : _learned[(key, given.Shapes[i])] = Mean(list, shapes[i], own.Contains(key) ? 0 : font);
                     }
                 }
 
@@ -473,6 +586,14 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                 var expected = _expected[reader.Row.Number - 1];
                 reader.Expect(expected.Shapes, expected.At, expected.Marks, settings.Reference is not null);
             }
+        }
+
+        // The letter a character with a mark of its own is written with (an alef with its hamza is an alef), by Unicode's
+        // decomposition; null for a character that is none.
+        private static string? Plain(string text)
+        {
+            string apart = UnicodeNormalization.Normalize(text, NormalizationForm.FormD);
+            return text.Length == 1 && apart.Length > 1 ? apart[..1] : null;
         }
 
         private readonly Dictionary<((string, string?), LetterShape?), LetterShape> _learned = [];
@@ -499,8 +620,27 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             return new LetterShape
             {
                 Left = left, Right = left + Of(c => c.Width, font?.Width ?? 0), Top = Of(c => c.Top, font?.Top ?? 0), Bottom = Of(c => c.Bottom, font?.Bottom ?? 0), Grid = grid,
-                Parts = font?.Parts ?? [], LeftEdge = font?.LeftEdge ?? 0, RightEdge = font?.RightEdge ?? 0, Area = font?.Area ?? 0,
+                Parts = font?.Parts ?? [], Bodies = font?.Bodies ?? 1, LeftEdge = font?.LeftEdge ?? 0, RightEdge = font?.RightEdge ?? 0, Area = font?.Area ?? 0,
             };
+        }
+
+        // Letters found without a dot or stroke that the font has apart from them. Where nearly all of a letter's copies are, the
+        // page is written so (a final yeh without its dots, an alef without its hamza); where others have it, something of these is missing.
+        private static void Bare(RowReader?[] readers)
+        {
+            const double Nearly = 0.8;
+            const int Few = 3;
+            foreach (var copies in readers.OfType<RowReader>().SelectMany(r => r.Found.OfType<ReadLetter>().Select(l => (Label: r.Row.Letters[l.Index], Letter: l))).GroupBy(c => (c.Label.Text, c.Label.Form)))
+            {
+                int bare = copies.Count(c => c.Letter.Bare), all = copies.Count();
+                if (bare < Few || bare < Nearly * all)
+                {
+                    foreach (var (_, letter) in copies.Where(c => c.Letter.Bare))
+                    {
+                        RowReader.MindBare(letter);
+                    }
+                }
+            }
         }
 
         // How much each letter found looks like what it is taken for, and like the page's other letters.
@@ -524,6 +664,8 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             {
                 _ = shape.Spread;                                              // made once, before several rows read it
             }
+
+            Bare(readers);
 
             // Without a font a letter is compared with its other copies, never with itself.
             var copies = new Dictionary<(string, string?), List<(ReadLetter Letter, float[] Grid)>>();
@@ -811,15 +953,15 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                     string where = $" (line {row.Number})";
                     var found = why is null ? reader!.Found[i] : null;
                     double sure = found is null ? 0 : Confidence(found);
-                    string? own = why ?? (found is null ? reader!.Why[i] : sure < settings.Confidence ? Unsure(found) : null);
+                    string? own = why ?? (letter.DrawnOut ? "on the page it is its beginning form with a stroke drawn out of it, not the letter alone" : found is null ? reader!.Why[i] : sure < settings.Confidence ? Unsure(found) : null);
                     if (own is not null)
                     {
-                        left.Add(new GlyphLeftOut(letter.Text, letter.Form, own + where));
+                        left.Add(new GlyphLeftOut(letter.DrawnOut ? letter.Text[..^1] : letter.Text, letter.Form, own + where));
                         left.AddRange(letter.Marks.Select(m => new GlyphLeftOut(m, null, (found is null ? own : "its letter is not sure") + where)));
                         continue;
                     }
 
-                    glyphs.Add(Glyph(reader!, letter.Text, letter.Form, found!.Body, found.Dots, found.Region, sure, found.Doubt));
+                    glyphs.Add(Beside(Glyph(reader!, letter.Text, letter.Form, found!.Body, found.Dots, found.Region, sure, found.Doubt, found.Cut ? (found.X0 > found.Region.X ? found.X0 : int.MinValue, found.X1 < found.Region.Right ? found.X1 : int.MaxValue) : null), reader!, i));
                     for (int m = 0; m < letter.Marks.Count; m++)
                     {
                         if (found.Marks[m].Count > 0 && sure * found.Sure[m] >= settings.Confidence)
@@ -838,9 +980,91 @@ internal sealed class WrittenGlyphSource : IGlyphSource
             return new FoundGlyphs(glyphs, left) { Notes = notes, Straightened = straight };
         }
 
+        // The glyph with its neighbours on its line, those found and not joined to it.
+        private LabelledGlyph Beside(LabelledGlyph glyph, RowReader reader, int index)
+        {
+            var letters = reader.Row.Letters;
+            GlyphNeighbour? At(int other, bool joined, bool space)
+            {
+                if (joined || (uint)other >= (uint)letters.Length || reader.Found[other] is not { } found)
+                {
+                    return null;
+                }
+
+                bool touches = found.Cut && reader.Found[index]!.Cut && found.Region == reader.Found[index]!.Region;
+                if (!touches && Confidence(found) < settings.Confidence)
+                {
+                    return null;
+                }
+
+                var (x0, x1) = Sides(found);
+                var (own0, own1) = Sides(reader.Found[index]!);
+                return new GlyphNeighbour(letters[other].Text, letters[other].Form, other < index ? own0 - x1 : x0 - own1, space) { Touches = touches };
+            }
+
+            // Where a letter's ink starts and ends across the page.
+            (int X0, int X1) Sides(ReadLetter letter)
+            {
+                int x0 = int.MaxValue, x1 = int.MinValue;
+                foreach (var run in letter.Body.Concat(letter.Dots.SelectMany(p => page.Pieces.Runs(p).ToArray())))
+                {
+                    int by = page.Shift(run.Y);
+                    (x0, x1) = (Math.Min(x0, run.X0 - by), Math.Max(x1, run.X1 - by));
+                }
+
+                return (x0, x1);
+            }
+
+            var own = letters[index];
+            return glyph with { Bare = reader.Found[index]!.Bare, Loose = reader.Found[index]!.Loose, Parts = reader.Found[index]!.Parts, Left = At(index - 1, own.JoinsLeft, own.SpaceLeft), Right = At(index + 1, own.JoinsRight, index + 1 < letters.Length && letters[index + 1].SpaceLeft) };
+        }
+
+        // How far a letter's soft edge is followed, a share of the em, and the ink that is the page's grain, 0 to 255.
+        private const double SoftEdge = 0.08;
+        private const byte Faintest = 6;
+
+        private static readonly (int X, int Y)[] Around = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
+
+        // Ink cut to the rows and columns that have any.
+        private static PixelBox Fitted(ref float[] ink, PixelBox box)
+        {
+            int x0 = box.Width, x1 = 0, y0 = box.Height, y1 = 0;
+            for (int i = 0; i < ink.Length; i++)
+            {
+                if (ink[i] > 0)
+                {
+                    (x0, x1, y0, y1) = (Math.Min(x0, i % box.Width), Math.Max(x1, i % box.Width + 1), Math.Min(y0, i / box.Width), Math.Max(y1, i / box.Width + 1));
+                }
+            }
+
+            var fitted = new PixelBox(box.X + x0, box.Y + y0, x1 - x0, y1 - y0);
+            var own = new float[fitted.Width * fitted.Height];
+            for (int y = 0; y < fitted.Height; y++)
+            {
+                ink.AsSpan((y0 + y) * box.Width + x0, fitted.Width).CopyTo(own.AsSpan(y * fitted.Width));
+            }
+
+            ink = own;
+            return fitted;
+        }
+
         private string Unsure(ReadLetter letter) => letter.Doubt ?? (double.IsNaN(letter.Likeness) ? (settings.Reference is null ? "it is written once: nothing tells whether its ink is it" : "the reference font lacks it") : letter.Likeness - letter.Others < 0.02 ? "its ink looks no more like it than like other letters" : "its ink looks too little like it");
 
-        private LabelledGlyph Glyph(RowReader reader, string text, string? form, List<InkRun> body, List<int> parts, PixelBox region, double sure, string? doubt)
+        // How dark each line's ink gets: a faint line's letters are as dark as the others'. A line of few letters goes by the page.
+        private readonly Dictionary<int, byte> _tones = [];
+
+        private byte Tone(RowReader reader)
+        {
+            if (!_tones.TryGetValue(reader.Row.Number, out byte tone))
+            {
+                _tones[reader.Row.Number] = tone = page.DarkestOf(reader.Found.Count(l => l is not null) < 6 ? page.Rows.SelectMany(r => r.Pieces) : reader.Ink.Pieces);
+            }
+
+            return tone;
+        }
+
+        // A found letter's or mark's ink as a glyph. `cut`: the columns its body was cut at, where it runs on into its neighbours.
+        private LabelledGlyph Glyph(RowReader reader, string text, string? form, List<InkRun> body, List<int> parts, PixelBox region, double sure, string? doubt, (int X0, int X1)? cut = null)
         {
             int x0 = int.MaxValue, y0 = int.MaxValue, x1 = 0, y1 = 0;
             void Reach(InkRun run)
@@ -849,31 +1073,59 @@ internal sealed class WrittenGlyphSource : IGlyphSource
                 (x0, y0, x1, y1) = (Math.Min(x0, run.X0 - by), Math.Min(y0, run.Y), Math.Max(x1, run.X1 - by), Math.Max(y1, run.Y + 1));
             }
 
-            void Each(Action<InkRun> with)
+            var runs = new List<(InkRun Run, bool Body)>([.. body.Select(r => (r, true)), .. parts.SelectMany(p => page.Pieces.Runs(p).ToArray()).Select(r => (r, false))]);
+            runs.ForEach(r => Reach(r.Run));
+
+            // With room for its soft edge: the ink under the level that counts, falling off around what does. Without it a
+            // letter looks sharper and lighter than it was scanned.
+            int soft = Math.Max(1, (int)Math.Ceiling(SoftEdge * reader.Size));
+            (x0, y0, x1, y1) = (x0 - soft, Math.Max(0, y0 - soft), x1 + soft, Math.Min(page.Height, y1 + soft));
+            var box = new PixelBox(x0, y0, x1 - x0, y1 - y0);
+            var ink = new float[box.Width * box.Height];
+            float scale = 1f / Tone(reader);
+            int At(int x, int y) => (y - box.Y) * box.Width + x - page.Shift(y) - box.X;
+            var edge = new List<(int X, int Y, bool Body)>();
+            foreach (var (run, own) in runs)
             {
-                body.ForEach(with);
-                foreach (int p in parts)
+                for (int x = run.X0; x < run.X1; x++)
                 {
-                    foreach (var run in page.Pieces.Runs(p))
-                    {
-                        with(run);
-                    }
+                    ink[At(x, run.Y)] = Math.Min(1f, page.Ink[run.Y * page.Width + x] * scale);
+                    edge.Add((x, run.Y, own));
                 }
             }
 
-            Each(Reach);
-            var box = new PixelBox(x0, y0, x1 - x0, y1 - y0);
-            var ink = new float[box.Width * box.Height];
-            float scale = 1f / page.Tone;
-            Each(run =>
+            for (int step = 0; step < soft && edge.Count > 0; step++)
             {
-                var from = page.Ink.AsSpan(run.Y * page.Width + run.X0, run.Length);
-                var to = ink.AsSpan((run.Y - box.Y) * box.Width + run.X0 - page.Shift(run.Y) - box.X, run.Length);
-                for (int i = 0; i < from.Length; i++)
+                var next = new List<(int X, int Y, bool Body)>();
+                foreach (var (x, y, own) in edge)
                 {
-                    to[i] = Math.Min(1f, from[i] * scale);
+                    byte here = page.Ink[y * page.Width + x];
+                    for (int k = 0; k < 8; k++)
+                    {
+                        int u = x + Around[k].X, v = y + Around[k].Y;
+                        if ((uint)u >= (uint)page.Width || v < box.Y || v >= box.Bottom || own && cut is { } sides && (u < sides.X0 || u >= sides.X1))
+                        {
+                            continue;
+                        }
+
+                        // Only downhill: where it rises again is a neighbour's edge.
+                        byte there = page.Ink[v * page.Width + u];
+                        int at = At(u, v);
+                        if (there >= page.Level || there > here || there < Faintest || (uint)(u - page.Shift(v) - box.X) >= (uint)box.Width || ink[at] > 0)
+                        {
+                            continue;
+                        }
+
+                        ink[at] = Math.Min(1f, there * scale);
+                        next.Add((u, v, own));
+                    }
                 }
-            });
+
+                edge = next;
+            }
+
+            // No more room than the ink takes.
+            box = Fitted(ref ink, box);
 
             // Its region leans with the hand: the corners' places.
             int upper = page.Shift(region.Y), lower = page.Shift(region.Bottom);

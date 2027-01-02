@@ -2669,6 +2669,14 @@ public readonly record struct Idrak.Abstraction.Data.GlyphLeftOut : System.IEqua
   public string Text { get; init; }
   public string? Form { get; init; }
 
+public readonly record struct Idrak.Abstraction.Data.GlyphNeighbour : System.IEquatable<Idrak.Abstraction.Data.GlyphNeighbour>
+  public GlyphNeighbour(string Text, string? Form, float Gap, bool Space)
+  public bool Space { get; init; }
+  public bool Touches { get; init; }
+  public float Gap { get; init; }
+  public string Text { get; init; }
+  public string? Form { get; init; }
+
 public sealed class Idrak.Abstraction.Data.GlyphOutline
   public (float, float, float, float) Bounds()
   public GlyphOutline(Idrak.Abstraction.Data.OutlineVerb[] verbs, float[] points)
@@ -3216,14 +3224,19 @@ public static class Idrak.Abstraction.Data.ImageTransforms
 
 public sealed record Idrak.Abstraction.Data.LabelledGlyph : System.IEquatable<Idrak.Abstraction.Data.LabelledGlyph>
   public Idrak.Abstraction.Data.GlyphCoverage Ink { get; }
+  public Idrak.Abstraction.Data.GlyphNeighbour? Left { get; init; }
+  public Idrak.Abstraction.Data.GlyphNeighbour? Right { get; init; }
   public Idrak.Abstraction.Data.OutlinePlacement Placement(int unitsPerEm)
   public Idrak.Abstraction.Data.PixelBox Box { get; }
   public Idrak.Abstraction.Data.PixelBox Region { get; }
   public LabelledGlyph(string text, string? form, Idrak.Abstraction.Data.GlyphCoverage ink, Idrak.Abstraction.Data.PixelBox box, Idrak.Abstraction.Data.PixelBox region, float baseline, float size)
+  public bool Bare { get; init; }
   public float Baseline { get; }
   public float Confidence { get; init; }
   public float Size { get; }
   public int? Cell { get; init; }
+  public int? Loose { get; init; }
+  public int? Parts { get; init; }
   public override string ToString()
   public string Text { get; }
   public string? Doubt { get; init; }
@@ -3257,6 +3270,7 @@ public readonly record struct Idrak.Abstraction.Data.MadeGlyph : System.IEquatab
   public MadeGlyph(int Glyph, string Text, string? Form, int Fill)
   public int Fill { get; init; }
   public int Glyph { get; init; }
+  public int? Source { get; init; }
   public string Text { get; init; }
   public string? Form { get; init; }
 

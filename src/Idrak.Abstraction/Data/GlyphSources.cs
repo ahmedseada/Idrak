@@ -6,6 +6,17 @@ using System.Runtime.CompilerServices;
 
 namespace Idrak.Abstraction.Data;
 
+/// <summary>A glyph's neighbour on its line: which glyph, how far its ink stands from the glyph's own, and whether a space of the text lies between them.</summary>
+/// <param name="Text">The character (or the letters of a ligature) the neighbour is.</param>
+/// <param name="Form">Its joining form, or null for none.</param>
+/// <param name="Gap">From the one's ink to the other's along the line (their soft edges not counted), in pixels: less than 0 where one reaches over the other.</param>
+/// <param name="Space">Whether the text has a space between the two.</param>
+public readonly record struct GlyphNeighbour(string Text, string? Form, float Gap, bool Space)
+{
+    /// <summary>Whether the ink of the two ran together though they do not join, so they were cut apart: where the one ends and the other starts is a guess.</summary>
+    public bool Touches { get; init; }
+}
+
 /// <summary>
 /// One glyph a glyph source found in an image: what it is (<see cref="Text"/>, in its joining <see cref="Form"/>), its ink
 /// (<see cref="Ink"/>, coverage of its <see cref="Box"/>) and where it sat: its box in the image, the cell or ink piece it
@@ -86,6 +97,30 @@ public sealed record LabelledGlyph
 
     /// <summary>Which place it was asked for in, by the source's own count (a sheet's cell, numbered through all its pages), so the same place read from another image can be told; null when the source has no such places.</summary>
     public int? Cell { get; init; }
+
+    /// <summary>
+    /// Whether it is written without a dot or mark its character has, as all of them are on its page (an alef without its
+    /// hamza, a yeh without its dots): what the page's hand does, and no shape of the character where other pages have it whole.
+    /// </summary>
+    public bool Bare { get; init; }
+
+    /// <summary>How many dots and strokes stand apart from its body in its character (three for three dots, one for a stroke inside it); null when the source does not know.</summary>
+    public int? Parts { get; init; }
+
+    /// <summary>
+    /// How many of <see cref="Parts"/> stand apart from its body in its ink; null when the source does not know. Copies of a letter
+    /// differ in it where ink ran together: those with the most show what it is.
+    /// </summary>
+    public int? Loose { get; init; }
+
+    /// <summary>
+    /// What stands next to its left on its line and does not join it, which tells a font how far apart its letters are set;
+    /// null where it is joined there, where nothing stands, and when the source knows no neighbours.
+    /// </summary>
+    public GlyphNeighbour? Left { get; init; }
+
+    /// <summary>What stands next to its right on its line and does not join it (<see cref="Left"/>).</summary>
+    public GlyphNeighbour? Right { get; init; }
 
     /// <summary>
     /// Where <see cref="Ink"/> sits against the font units of a face of <paramref name="unitsPerEm"/> units per em: a

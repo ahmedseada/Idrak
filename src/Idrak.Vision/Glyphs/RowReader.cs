@@ -46,6 +46,15 @@ internal sealed class ReadLetter
 
     public string? Doubt { get; set; }
 
+    /// <summary>Whether a dot or stroke of its own was not found: neither apart from its body nor run together with it.</summary>
+    public bool Bare { get; set; }
+
+    /// <summary>How many of its own dots and strokes stand apart from its body, of those it should have; null where that is not known.</summary>
+    public int? Loose { get; set; }
+
+    /// <summary>How many it should have; null where that is not known.</summary>
+    public int? Parts { get; set; }
+
     /// <summary>Whether it was cut from joined ink.</summary>
     public bool Cut { get; init; }
 
@@ -64,7 +73,9 @@ internal sealed class ReadLetter
 /// letters are matched with the pieces of ink in order (one to one, several pieces to a letter, or joined letters to a
 /// piece) at the least cost of what does not agree (width, height, shape, gaps), joined letters are cut where the stroke
 /// between them is thinnest and both sides look most like what they should be, and the dots and marks go to the letters
-/// whose place for them they are nearest to.
+/// whose place for them they are nearest to. A word may be stretched: the stroke that joins two letters drawn out, as typed
+/// and printed lines are filled with. What such a stroke is longer than a join needs is passed over where the text's letters
+/// do not reach that far, and belongs to neither letter.
 /// </summary>
 internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bool cutting)
 {
@@ -72,8 +83,16 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
     private const double SkipLetter = 1.3, SkipSmall = 0.35, Touching = 0.4, BrokenJoin = 0.3, AcrossSpace = 0.3;
     private const int MostItems = 4, MostTouching = 3;
 
-    // A piece of ink letters are matched with: one body, or dots that stand by themselves.
-    private sealed record Item(int[] Pieces, PixelBox Box, bool Small);
+    // A level stroke with nothing else over or under it is one that may have been drawn out from this length on, in ems: what
+    // it is longer than LeastJoin may be passed over.
+    private const double LeastLevel = 0.2, LeastJoin = 0.12;
+
+    // What passing over a drawn-out stroke costs, and for each em of it.
+    private const double PassedOver = 0.04, PassedEach = 0.03;
+
+    // A piece of ink letters are matched with: one body, or dots that stand by themselves. Level: its strokes that may have
+    // been drawn out, by columns of the page.
+    private sealed record Item(int[] Pieces, PixelBox Box, bool Small, IReadOnlyList<(int X0, int X1)> Level);
 
     private readonly record struct Match(int Letter, int Letters, int Item, int Items, double Cost);
 
@@ -84,7 +103,8 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
     private List<Item> _items = [];
     private List<int> _small = [];                                             // dots and marks over and under the bodies
     private List<Match> _matches = [];
-    private Dictionary<(int, int, int), float[]> _grids = [];
+    private Dictionary<(int, int, int, int), float[]> _grids = [];
+    private bool _held;                                                        // the size is the page's: the letters change the line alone
 
     /// <summary>The size it is written at, in pixels an em.</summary>
     public double Size { get; private set; }
@@ -133,6 +153,20 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         (_shapes, _at, _marks, _matches, Cost) = (shapes, at, marks, matches, cost);
         return theirs;
     }
+
+    /// <summary>Takes <paramref name="size"/> for the size the line is written at, whatever its own letters say of it.</summary>
+    public void Hold(double size)
+    {
+        bool other = Math.Abs(Math.Log(size / Size)) > 0.03;
+        (Size, _held) = (size, true);
+        if (other)
+        {
+            Fit(size);
+        }
+    }
+
+    /// <summary>The size the line's own letters and words say, and how many say it; the one fitted where none do.</summary>
+    public (double Size, int Of) OwnSize() => Ratios() is { Count: > 0 } ratios ? (InkShapes.Median([.. ratios]), ratios.Count) : (Size, 0);
 
     /// <summary>Matches the letters again, at the size and line already fitted.</summary>
     public void Again()
@@ -205,7 +239,7 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         double best = double.MinValue, foot = ink.Box.Bottom, chosen = size;
         Span<double> seen = stackalloc double[LetterGrid.Rows];
         double step = Math.Max(1, size / 50);
-        for (int k = -6; k <= 6; k++)
+        for (int k = _held ? 0 : -6; k <= (_held ? 0 : 6); k++)
         {
             double s = size * PortableMath.Pow(1.05, k);
             for (double line = ink.Box.Y; line <= ink.Box.Bottom + 0.1 * s; line += step)
@@ -250,21 +284,8 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
     // The size and the line again, from the letters matched: how tall they are, and where each says its line is.
     private void Refit(double size)
     {
-        var ratios = new List<double>();
         var at = new List<(double X, double Y)>();
-        foreach (var m in _matches)
-        {
-            var (top, bottom, _) = Expected(m.Letter, m.Letters);
-            if (m.Cost > 0.9 * m.Letters || !(top - bottom > 0.3))
-            {
-                continue;
-            }
-
-            var box = Box(m.Item, m.Items);
-            ratios.Add(box.Height / (top - bottom));
-        }
-
-        if (ratios.Count >= 3)
+        if (!_held && Ratios() is { Count: >= 3 } ratios)
         {
             // Between what the letters say and what the page does: a line of few letters says little.
             double own = InkShapes.Median([.. ratios]), weight = ratios.Count / (ratios.Count + 4.0);
@@ -311,6 +332,22 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         Line = less < 0.7 * off && off > 0.02 * Size ? new WritingLine(tilted, slope) : new WritingLine(level, 0);
     }
 
+    // What size each matched letter or word says the line is written at: how tall it is against how tall it should be.
+    private List<double> Ratios()
+    {
+        var ratios = new List<double>();
+        foreach (var m in _matches)
+        {
+            var (top, bottom, _) = Expected(m.Letter, m.Letters);
+            if (m.Cost <= 0.9 * m.Letters && top - bottom > 0.3)
+            {
+                ratios.Add(Box(m.Item, m.Items).Height / (top - bottom));
+            }
+        }
+
+        return ratios;
+    }
+
     // The middle of where the letters say the line is at a slope, and how far they are from it (their middle distance).
     private static (double At, double Off) Middle(List<(double X, double Y)> at, double slope)
     {
@@ -325,9 +362,15 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         var boxes = page.Pieces.Boxes;
         var large = new List<int>();
         var small = new List<int>();
+        var (highest, lowest) = Reach();
         foreach (int p in ink.Pieces)
         {
             double foot = Line.Row(boxes[p].X + boxes[p].Width / 2.0);
+            if ((foot - boxes[p].Bottom) / Size > highest || (foot - boxes[p].Y) / Size < lowest)
+            {
+                continue;                                                      // over or under all of the line: a bit of another's
+            }
+
             (LetterShape.IsSmall(boxes[p].Width / Size, (foot - boxes[p].Y) / Size, (foot - boxes[p].Bottom) / Size) ? small : large).Add(p);
         }
 
@@ -362,9 +405,114 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
             group.RemoveAll(p => 2 * page.Pieces.Areas[p] < most);
         }
 
-        _items = [.. large.Select(p => new Item([p], boxes[p], false)).Concat(alone.Select(g => new Item([.. g], g.Select(p => boxes[p]).Aggregate((a, b) => a.Union(b)), true)))
+        _items = [.. large.Select(p => new Item([p], boxes[p], false, Level(p))).Concat(alone.Select(g => new Item([.. g], g.Select(p => boxes[p]).Aggregate((a, b) => a.Union(b)), true, [])))
             .OrderBy(i => i.Box.X + i.Box.Width / 2.0).ThenBy(i => i.Box.X)];
         _grids = [];
+    }
+
+    // Between which heights, in ems, the row's letters, dots and marks stand, with a little to spare; all of them where a
+    // letter's shape is not known.
+    private (double Highest, double Lowest) Reach()
+    {
+        const double Spare = 0.12;
+        double highest = double.MinValue, lowest = double.MaxValue;
+        for (int i = 0; i < _shapes.Length; i++)
+        {
+            if (_shapes[i] is not { } shape || !_parts)
+            {
+                return (double.MaxValue, double.MinValue);
+            }
+
+            (highest, lowest) = (Math.Max(highest, shape.Top), Math.Min(lowest, shape.Bottom));
+            foreach (var part in shape.Parts.Concat(_marks[i].OfType<LetterPart>()))
+            {
+                (highest, lowest) = (Math.Max(highest, part.Y + part.Height / 2), Math.Min(lowest, part.Y - part.Height / 2));
+            }
+        }
+
+        return (highest + Spare, lowest - Spare);
+    }
+
+    // A piece's level strokes.
+    private List<(int X0, int X1)> Level(int piece)
+    {
+        var box = page.Pieces.Boxes[piece];
+        if (box.Width < LeastLevel * Size)
+        {
+            return [];
+        }
+
+        var thick = new int[box.Width];
+        var strokes = new int[box.Width];
+        var middle = new double[box.Width];
+        var last = new int[box.Width];                                         // the row each column's ink was last met in
+        foreach (var run in page.Pieces.Runs(piece))
+        {
+            for (int x = run.X0 - box.X; x < run.X1 - box.X; x++)
+            {
+                strokes[x] += thick[x] == 0 || last[x] != run.Y - 1 ? 1 : 0;
+                thick[x]++;
+                middle[x] += run.Y + 0.5;
+                last[x] = run.Y;
+            }
+        }
+
+        for (int x = 0; x < middle.Length; x++)
+        {
+            middle[x] = thick[x] > 0 ? middle[x] / thick[x] : 0;
+        }
+
+        return Level(thick, strokes, middle, box.X);
+    }
+
+    // The runs of columns with one stroke alone in them, no thicker than the pen and at one height, long enough to have been
+    // drawn out. Heights in pixels, up or down.
+    private List<(int X0, int X1)> Level(int[] thick, int[] strokes, double[] middle, int left)
+    {
+        var level = new List<(int, int)>();
+        double most = 1.6 * Math.Max(1, page.Pen), off = Math.Max(0.75, 0.3 * page.Pen);
+        for (int x = 0; x < thick.Length;)
+        {
+            if (strokes[x] != 1 || thick[x] > most)
+            {
+                x++;
+                continue;
+            }
+
+            int start = x;
+            double sum = 0;
+            while (x < thick.Length && strokes[x] == 1 && thick[x] <= most && (x - start < 3 || Math.Abs(middle[x] - sum / (x - start)) <= off))
+            {
+                sum += middle[x++];
+            }
+
+            if (x - start >= LeastLevel * Size)
+            {
+                level.Add((left + start, left + x));
+            }
+        }
+
+        return level;
+    }
+
+    // How much of items may be passed over, in ems, and how much is where their letters should be `expected` wide.
+    private double Folded(int item, int items, int letter, int letters, double width, double expected)
+    {
+        if (width <= expected || letters == 1 && !row.Letters[letter].JoinsLeft && !row.Letters[letter].JoinsRight)
+        {
+            return 0;
+        }
+
+        double spare = 0;
+        for (int k = item; k < item + items; k++)
+        {
+            foreach (var (x0, x1) in _items[k].Level)
+            {
+                spare += (x1 - x0) / Size - LeastJoin;
+            }
+        }
+
+        return Math.Min(spare, width - expected);
     }
 
     private PixelBox Box(int item, int items)
@@ -394,14 +542,18 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         return top > bottom ? (top, bottom, right - left) : (0, 0, 0);
     }
 
-    private float[] Grid(int item, int items, int columns)
+    // Items on a grid, spread, `folded` ems of their level strokes passed over.
+    private float[] Grid(int item, int items, int columns, double folded)
     {
-        if (_grids.TryGetValue((item, items, columns), out float[]? grid))
+        int eighths = (int)Math.Round(8 * folded);                             // to an eighth of an em: near enough to compare by
+        if (_grids.TryGetValue((item, items, columns, eighths), out float[]? grid))
         {
             return grid;
         }
 
         var box = Box(item, items);
+        var place = Places(item, items, box, folded);
+        double width = place[^1];
         grid = new float[LetterGrid.Rows * columns];
         for (int k = item; k < item + items; k++)
         {
@@ -409,12 +561,45 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
             {
                 foreach (var run in page.Pieces.Runs(p))
                 {
-                    LetterGrid.Add(grid, columns, run, box.X, box.Right, Line, Size);
+                    LetterGrid.Add(grid, columns, run.Y, place[run.X0 - box.X], place[run.X1 - box.X], width, Line.Row((run.X0 + run.X1) / 2.0), Size);
                 }
             }
         }
 
-        return _grids[(item, items, columns)] = LetterGrid.Spread(grid, columns);
+        return _grids[(item, items, columns, eighths)] = LetterGrid.Spread(grid, columns);
+    }
+
+    // Where each column of a box stands once `folded` ems of its items' level strokes are passed over, every one of them
+    // shortened by its share.
+    private double[] Places(int item, int items, PixelBox box, double folded)
+    {
+        var step = new double[box.Width + 1];
+        Array.Fill(step, 1);
+        if (folded > 0)
+        {
+            double spare = 0;
+            for (int k = item; k < item + items; k++)
+            {
+                spare += _items[k].Level.Sum(l => l.X1 - l.X0 - LeastJoin * Size);
+            }
+
+            double part = Math.Min(1, folded * Size / spare);
+            for (int k = item; k < item + items; k++)
+            {
+                foreach (var (x0, x1) in _items[k].Level)
+                {
+                    step.AsSpan(x0 - box.X, x1 - x0).Fill(1 - part * (x1 - x0 - LeastJoin * Size) / (x1 - x0));
+                }
+            }
+        }
+
+        double at = 0;
+        for (int x = 0; x < step.Length; x++)
+        {
+            (step[x], at) = (at, at + step[x]);
+        }
+
+        return step;
     }
 
     // Letters set together on a wide grid, spread (null when one of them has no shape).
@@ -586,7 +771,7 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
             return 0.25 + apart + 0.3 * Math.Abs(Math.Log((width / letters + 0.1) / 0.6));
         }
 
-        double wider = Math.Abs(Math.Log((width + 0.06) / (expected.Width + 0.06)));
+        double folded = Folded(item, items, letter, letters, width, expected.Width), wider = Math.Abs(Math.Log((width - folded + 0.06) / (expected.Width + 0.06)));
         if (wider > (letters > 1 ? 0.9 : 1.3))
         {
             return double.MaxValue;
@@ -597,7 +782,7 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         double unlike;
         if (letters == 1)
         {
-            unlike = 1 - LetterGrid.Likeness(Grid(item, items, LetterGrid.Columns), _shapes[letter]!.Spread);
+            unlike = 1 - LetterGrid.Likeness(Grid(item, items, LetterGrid.Columns, folded), _shapes[letter]!.Spread);
         }
         else
         {
@@ -606,10 +791,10 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
                 wide[(letter, letters)] = grid = Together(letter, letters, expected.Width);
             }
 
-            unlike = grid is null ? 0.7 : 1 - LetterGrid.Likeness(Grid(item, items, LetterGrid.WideColumns), grid);
+            unlike = grid is null ? 0.7 : 1 - LetterGrid.Likeness(Grid(item, items, LetterGrid.WideColumns, folded), grid);
         }
 
-        return (apart + 0.5 * wider + 0.4 * stands + unlike) / 1.6;
+        return (apart + 0.5 * wider + 0.4 * stands + unlike) / 1.6 + (folded > 0 ? (PassedOver + PassedEach * folded) / letters : 0);
     }
 
     /// <summary>The letters from the matches: each match's ink its letter's, joined letters cut apart; then the dots and marks given out.</summary>
@@ -764,15 +949,26 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         }
 
         places.Add(width);
+
+        // The level strokes' two ends, a join's length in from them: what lies between is passed over where a word is stretched.
+        var level = Level(thick, strokes, [.. middle.Select(m => m * Size)], 0);
+        int left = Math.Max(1, (int)Math.Round(LeastJoin / 2 * Size));
+        foreach (var (x0, x1) in level)
+        {
+            places.AddRange([x0 + left, x1 - left]);
+        }
+
+        places = [.. places.Distinct().Order()];
         if (places.Count - 1 < letters)
         {
             return false;
         }
 
         var (_, _, whole) = Expected(match.Letter, letters);
-        double stretch = Math.Clamp(width / (whole * Size), 0.5, 2);
+        double folded = Folded(match.Item, match.Items, match.Letter, letters, width / Size, whole), stretch = Math.Clamp((width / Size - folded) / whole, 0.5, 2);
         var best = new double[(letters + 1) * places.Count];
         var from = new int[best.Length];
+        var passed = new int[best.Length];                                     // where the letter before ended: further back than this one starts where a stroke is passed over
         Array.Fill(best, double.MaxValue);
         best[0] = 0;
         var grid = new float[LetterGrid.Rows * LetterGrid.Columns];
@@ -784,6 +980,11 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
 
             // How high the stroke between this letter and the next should be, where the text joins them.
             double join = k + 1 < letters && row.Letters[index].JoinsRight ? (shape.RightEdge + _shapes[index + 1]!.LeftEdge) / 2 : double.NaN;
+            if (k > 0 && row.Letters[index].JoinsLeft)
+            {
+                PassOver(k);
+            }
+
             for (int a = 0; a < places.Count - 1; a++)
             {
                 double before = best[k * places.Count + a];
@@ -825,12 +1026,13 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
             return false;
         }
 
-        var cuts = new int[letters + 1];
-        cuts[letters] = width;
+        // Each letter's first column and the one after its last.
+        var cuts = new (int X0, int X1)[letters];
         for (int k = letters; k > 0; k--)
         {
-            end = from[k * places.Count + end];
-            cuts[k - 1] = places[end];
+            int start = from[k * places.Count + end];
+            cuts[k - 1] = (places[start], places[end]);
+            end = k > 1 && passed[(k - 1) * places.Count + start] is > 0 and var ended ? ended - 1 : start;
         }
 
         var bodies = Bodies(mask, box, cuts);
@@ -844,18 +1046,18 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
 
             var letter = new ReadLetter
             {
-                Index = match.Letter + k, X0 = box.X + cuts[k], X1 = box.X + cuts[k + 1], Body = bodies[k], Marks = NoMarks(match.Letter + k), Cut = true, Region = box,
+                Index = match.Letter + k, X0 = box.X + cuts[k].X0, X1 = box.X + cuts[k].X1, Body = bodies[k], Marks = NoMarks(match.Letter + k), Cut = true, Region = box,
             };
 
             // A cut through a thick place or through several strokes takes something of the letter with it.
-            double rough = Math.Max(k > 0 ? price[cuts[k]] : 0, k + 1 < letters ? price[cuts[k + 1]] : 0);
+            double rough = Math.Max(k > 0 ? price[cuts[k].X0] : 0, k + 1 < letters ? price[cuts[k].X1] : 0);
             if (rough > 0.35)
             {
                 letter.Mind(Math.Max(0.4, 1 - 0.7 * rough), "it is cut where its stroke is not thin");
             }
 
             // A cut far from where the letter should end leaves it much narrower or wider than it is.
-            double wide = Math.Max(0.05, _shapes[letter.Index]!.Width) * Size * stretch, off = Math.Abs(Math.Log((cuts[k + 1] - cuts[k] + 0.05 * Size) / (wide + 0.05 * Size)));
+            double wide = Math.Max(0.05, _shapes[letter.Index]!.Width) * Size * stretch, off = Math.Abs(Math.Log((cuts[k].X1 - cuts[k].X0 + 0.05 * Size) / (wide + 0.05 * Size)));
             if (off > 0.55)
             {
                 letter.Mind(Math.Max(0.4, 1 - 1.2 * (off - 0.55)), "its cuts leave it much narrower or wider than the letter is");
@@ -865,6 +1067,25 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
         }
 
         return true;
+
+        // Letter k may start further on than the one before it ended, in the same level stroke: what lies between is neither's.
+        void PassOver(int k)
+        {
+            var ends = best.AsSpan(k * places.Count, places.Count).ToArray();
+            foreach (var (x0, x1) in level)
+            {
+                for (int b = 0; b < places.Count; b++)
+                {
+                    for (int a = 0; a < b && places[b] <= x1 - left && places[b] > x0; a++)
+                    {
+                        if (places[a] >= x0 + left && ends[a] < double.MaxValue && ends[a] + PassedOver + PassedEach * (places[b] - places[a]) / Size is var cost && cost < best[k * places.Count + b])
+                        {
+                            (best[k * places.Count + b], passed[k * places.Count + b]) = (cost, a + 1);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Columns [x0, x1) of the ink on a letter's grid, spread.
@@ -951,16 +1172,16 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
     }
 
     // Each letter's ink between its cuts; a scrap that only touches its neighbour across the cut goes to the neighbour.
-    private static List<InkRun>[] Bodies(byte[] mask, PixelBox box, int[] cuts)
+    private static List<InkRun>[] Bodies(byte[] mask, PixelBox box, (int X0, int X1)[] cuts)
     {
-        int letters = cuts.Length - 1;
+        int letters = cuts.Length;
         var bodies = new List<InkRun>[letters];
         var pieces = new InkPieces[letters];
         var largest = new int[letters];
         for (int k = 0; k < letters; k++)
         {
             bodies[k] = [];
-            pieces[k] = InkPieces.Find(mask, box.Width, new PixelBox(cuts[k], 0, cuts[k + 1] - cuts[k], box.Height), 1);
+            pieces[k] = InkPieces.Find(mask, box.Width, new PixelBox(cuts[k].X0, 0, cuts[k].X1 - cuts[k].X0, box.Height), 1);
             for (int p = 0; p < pieces[k].Count; p++)
             {
                 largest[k] = Math.Max(largest[k], pieces[k].Areas[p]);
@@ -975,8 +1196,8 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
                 int to = k;
                 if (pieces[k].Areas[p] < 0.3 * largest[k])
                 {
-                    to = k > 0 && own.X == cuts[k] && Touches(mask, box.Width, pieces[k].Runs(p), cuts[k], -1) ? k - 1
-                        : k + 1 < letters && own.Right == cuts[k + 1] && Touches(mask, box.Width, pieces[k].Runs(p), cuts[k + 1] - 1, 1) ? k + 1 : k;
+                    to = k > 0 && own.X == cuts[k - 1].X1 && Touches(mask, box.Width, pieces[k].Runs(p), cuts[k].X0, -1) ? k - 1
+                        : k + 1 < letters && own.Right == cuts[k + 1].X0 && Touches(mask, box.Width, pieces[k].Runs(p), cuts[k].X1 - 1, 1) ? k + 1 : k;
                 }
 
                 foreach (var run in pieces[k].Runs(p))
@@ -1036,6 +1257,7 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
                 continue;
             }
 
+            (letter.Loose, letter.Parts) = (0, shape.Bodies - 1 + shape.Parts.Sum(p => p.Pieces));
             places.AddRange(shape.Parts.Select(part => (letter, part, -1, new List<int>())));
             for (int m = 0; m < _marks[letter.Index].Count; m++)
             {
@@ -1132,9 +1354,10 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
             else
             {
                 letter.Dots.AddRange(pieces);
+                letter.Loose += Math.Min(pieces.Count(p => Beside(p, letter, part)), part.Pieces);
                 if (pieces.Count == 0)
                 {
-                    letter.Mind(0.5, "a dot or stroke of its own was not found");
+                    letter.Bare |= !Holds(letter, part);
                 }
                 else if (pieces.Count > part.Pieces && Spread(pieces) > 1.6 * Math.Max(part.Width, part.Height) + 0.05)
                 {
@@ -1153,6 +1376,47 @@ internal sealed class RowReader(WrittenPage page, WrittenRow row, InkRow ink, bo
                 letter.Mind(0.5, "a dot or mark stands at it that its text does not have");
             }
         }
+    }
+
+    /// <summary>What a letter without a dot or stroke of its own is worth, where the page's other copies of it have one.</summary>
+    public static void MindBare(ReadLetter letter) => letter.Mind(0.5, "a dot or stroke of its own was not found");
+
+    // Whether a piece of ink stands where a letter's dot or stroke should, and is not a bit of another line or letter.
+    private bool Beside(int piece, ReadLetter letter, LetterPart part)
+    {
+        const double Near = 0.12;
+        var box = page.Pieces.Boxes[piece];
+        double x = letter.X0 + part.X / Math.Max(0.05, _shapes[letter.Index]!.Width) * (letter.X1 - letter.X0), middle = box.X + box.Width / 2.0;
+        double up = (Line.Row(middle) - box.Y - box.Height / 2.0) / Size;
+        return Math.Abs(middle - x) / Size <= part.Width / 2 + Near && Math.Abs(up - part.Y) <= part.Height / 2 + Near;
+    }
+
+    // Whether a letter's body has ink where a part that stands apart from it should be: the two run together, as in small or
+    // spread print. A part over the body or under it shows as ink past where the body ends, one beside or inside it in its place.
+    private bool Holds(ReadLetter letter, LetterPart part)
+    {
+        const double Least = 0.35, Past = 0.06;
+        var shape = _shapes[letter.Index]!;
+        double x = letter.X0 + part.X / Math.Max(0.05, shape.Width) * (letter.X1 - letter.X0), foot = Line.Row(x);
+        double left = x - part.Width / 2 * Size, right = left + part.Width * Size, top = foot - (part.Y + part.Height / 2) * Size, bottom = top + part.Height * Size;
+        bool over = part.Y > shape.Top, under = part.Y < shape.Bottom;
+        if (over)
+        {
+            (left, right, top, bottom) = (letter.X0, letter.X1, double.MinValue, foot - (shape.Top + Past) * Size);
+        }
+        else if (under)
+        {
+            (left, right, top, bottom) = (letter.X0, letter.X1, foot - (shape.Bottom - Past) * Size, double.MaxValue);
+        }
+
+        double held = 0;
+        foreach (var run in letter.Body)
+        {
+            double down = Math.Min(run.Y + 1, bottom) - Math.Max(run.Y, top);
+            held += down > 0 ? down * Math.Max(0, Math.Min(run.X1, right) - Math.Max(run.X0, left)) : 0;
+        }
+
+        return held >= Least * part.Width * part.Height * Size * Size;
     }
 
     // How far pieces reach together, in ems.

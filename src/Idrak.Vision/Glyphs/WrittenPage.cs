@@ -40,6 +40,9 @@ internal sealed class WrittenPage : IDisposable
     /// <summary>How dark the pen is, 0 to 255.</summary>
     public byte Tone { get; private set; }
 
+    /// <summary>The ink that counts as writing, 0 to 255.</summary>
+    public byte Level { get; private set; }
+
     /// <summary>The pen's width, in pixels.</summary>
     public double Pen { get; private set; } = 1;
 
@@ -83,6 +86,7 @@ internal sealed class WrittenPage : IDisposable
                 }
             }
 
+            page.Level = level;
             page.TakeSlant(own.Slant, level, tinted);
             page.Pieces = InkPieces.Find(page._ink.AsSpan(0, ink.Width * ink.Height), ink.Width, new PixelBox(0, 0, ink.Width, ink.Height), level);
             page.Pen = InkShapes.PenWidth(page.Pieces);
@@ -335,6 +339,34 @@ internal sealed class WrittenPage : IDisposable
         }
 
         return (byte)Math.Max(48, level);
+    }
+
+    /// <summary>The darkest that some pieces' ink gets (a line's, which may be fainter than the others), 0 to 255: what a fiftieth of it is over.</summary>
+    public byte DarkestOf(IEnumerable<int> pieces)
+    {
+        Span<int> histogram = stackalloc int[256];
+        histogram.Clear();
+        long total = 0;
+        foreach (int p in pieces)
+        {
+            foreach (var run in Pieces.Runs(p))
+            {
+                foreach (byte v in _ink.AsSpan(run.Y * Width + run.X0, run.Length))
+                {
+                    histogram[v]++;
+                    total++;
+                }
+            }
+        }
+
+        long above = total / 50;
+        int level = 255;
+        while (level > 0 && (above -= histogram[level]) >= 0)
+        {
+            level--;
+        }
+
+        return (byte)Math.Clamp(level, 24, 255);
     }
 
     // Whether a piece is writing: dark enough somewhere, and of the ink asked for by most of its dark pixels.
