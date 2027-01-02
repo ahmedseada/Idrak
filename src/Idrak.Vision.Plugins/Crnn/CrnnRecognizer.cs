@@ -65,7 +65,14 @@ public sealed record CrnnSettings
     /// to text: <see cref="Height"/>, a step every <see cref="Stride"/> columns, the blank 0, the direction and reading
     /// order, ink made high, scores turned to log-probabilities by a log-softmax.
     /// </summary>
-    public LineRecognitionSettings Lines => new() { Height = Height, Stride = Stride, Blank = 0, RightToLeft = RightToLeft, ReadingOrder = ReadingOrder };
+    public LineRecognitionSettings Lines => new() { Height = Height, Stride = Stride, Blank = 0, RightToLeft = RightToLeft, ReadingOrder = ReadingOrder, EndRoom = EndRoom };
+
+    /// <summary>
+    /// The empty room a line keeps after its end, in line heights (<see cref="LineRecognitionSettings.EndRoom"/>; "end_room"
+    /// in config.json). 0 (the default, and every recognizer saved without the key): only the padding its batch needs. The
+    /// backward LSTM starts in that room, so a recognizer reads a line's end best with an amount chosen on held-out lines.
+    /// </summary>
+    public double EndRoom { get; init; }
 
     /// <summary>Why a network cannot be made from these settings, or null when it can.</summary>
     public string? Problem() =>
@@ -73,22 +80,32 @@ public sealed record CrnnSettings
         : Height < 8 || Height % 4 != 0 ? $"a line height that is a multiple of 4, at least 8 (given {Height})"
         : Channels.Count < 3 ? "at least three blocks of convolution channels, such as 32,64,128"
         : Channels.Any(c => c <= 0) || Hidden <= 0 || Layers <= 0 ? "positive channels, hidden size and layers"
+        : !double.IsFinite(EndRoom) || EndRoom < 0 ? $"an end room of 0 or more line heights (given {EndRoom})"
         : null;
 
-    /// <summary>The settings as config.json keys (with how lines are prepared, for the record).</summary>
-    public JsonObject ToJson() => new()
+    /// <summary>The settings as config.json keys (with how lines are prepared, for the record; "end_room" only when set).</summary>
+    public JsonObject ToJson()
     {
-        ["alphabet"] = new JsonArray([.. Alphabet.Select(a => (JsonNode)a)]),
-        ["height"] = Height,
-        ["direction"] = RightToLeft ? "rtl" : "ltr",
-        ["reading_order"] = ReadingOrder,
-        ["channels"] = new JsonArray([.. Channels.Select(c => (JsonNode)c)]),
-        ["hidden"] = Hidden,
-        ["layers"] = Layers,
-        ["augment"] = Augment,
-        ["preprocessing"] = "grey, ink made light on dark (polarity from the line), contrast stretched to [0, 1], scaled to the height keeping the aspect, "
-                            + "flipped horizontally for rtl, padded on the right with 0 to a multiple of 4 columns",
-    };
+        var json = new JsonObject
+        {
+            ["alphabet"] = new JsonArray([.. Alphabet.Select(a => (JsonNode)a)]),
+            ["height"] = Height,
+            ["direction"] = RightToLeft ? "rtl" : "ltr",
+            ["reading_order"] = ReadingOrder,
+            ["channels"] = new JsonArray([.. Channels.Select(c => (JsonNode)c)]),
+            ["hidden"] = Hidden,
+            ["layers"] = Layers,
+            ["augment"] = Augment,
+            ["preprocessing"] = "grey, ink made light on dark (polarity from the line), contrast stretched to [0, 1], scaled to the height keeping the aspect, "
+                                + "flipped horizontally for rtl, padded on the right with 0 to a multiple of 4 columns",
+        };
+        if (EndRoom > 0)
+        {
+            json["end_room"] = EndRoom;
+        }
+
+        return json;
+    }
 
     /// <summary>Settings from <see cref="ToJson"/>'s keys (absent ones take the defaults; "alphabet" is required).</summary>
     /// <exception cref="InvalidDataException">There is no alphabet, or the settings cannot make a network.</exception>
@@ -105,6 +122,7 @@ public sealed record CrnnSettings
             Hidden = (int?)json["hidden"] ?? 128,
             Layers = (int?)json["layers"] ?? 2,
             Augment = (string?)json["augment"] ?? "",
+            EndRoom = (double?)json["end_room"] ?? 0,
         };
         return settings.Problem() is { } problem ? throw new InvalidDataException($"A CRNN line recognizer's settings need {problem}.") : settings;
     }
@@ -297,7 +315,7 @@ public sealed class CrnnRecognizer : IDisposable
 
     /// <summary>
     /// A batch of lines as one tensor [N, 1, height, widest] (each padded on the right with 0 to the widest, rounded up to
-    /// the stride) and each line's steps.
+    /// the stride and with <see cref="CrnnSettings.EndRoom"/> after it) and each line's steps.
     /// </summary>
     public (Tensor Images, int[] Steps) Batch(IReadOnlyList<PreparedLine> lines) => _lines.Batch(lines);
 
@@ -317,7 +335,7 @@ public sealed class CrnnRecognizer : IDisposable
         var readings = new RecognizedLine[prepared.Length];
         var reader = new ModelLineReader(Network, Settings.Labels, Settings.Lines, decoder: decoder, options: options, device: Device);
         Network.Eval();
-        batches.Run(order.Length, i => prepared[order[i]].Steps(CrnnSettings.Stride), (start, count) =>
+        batches.Run(order.Length, i => reader.Settings.Steps(prepared[order[i]]), (start, count) =>
         {
             var read = reader.Read([.. order.Skip(start).Take(count).Select(i => prepared[i])]);
             for (int k = 0; k < count; k++)

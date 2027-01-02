@@ -44,6 +44,7 @@ public sealed record Idrak.Vision.Plugins.Crnn.CrnnSettings : System.IEquatable<
   public System.Text.Json.Nodes.JsonObject ToJson()
   public bool RightToLeft { get; init; }
   public const int Stride = 4
+  public double EndRoom { get; init; }
   public int Classes { get; }
   public int Height { get; init; }
   public int Hidden { get; init; }

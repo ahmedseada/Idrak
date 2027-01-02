@@ -68,17 +68,52 @@ public sealed record LineRecognitionSettings
     /// <summary>Whether the network's scores are log-probabilities already (else a log-softmax is taken over the classes).</summary>
     public bool LogProbabilities { get; init; }
 
-    /// <summary>The settings as JSON (a package's training entry, <c>idrak train</c>'s output).</summary>
-    public JsonObject ToJson() => new()
+    /// <summary>
+    /// The empty columns (0) a line keeps after its end, in line heights: part of how the network reads a line, so that its
+    /// end looks the same whether it is read alone or beside longer lines. With it a line's width in the network follows
+    /// from the line alone (<see cref="Steps"/>), and <see cref="ModelLineReader"/> reads lines together only when those
+    /// widths are equal. 0 (the default): a line gets only the padding its batch needs.
+    /// </summary>
+    public double EndRoom { get; init; }
+
+    /// <summary>
+    /// The steps <paramref name="line"/> takes in the network: its own, and with <see cref="EndRoom"/> those of the room
+    /// after it, rounded up to whole line heights (so lines of near widths can be read together).
+    /// </summary>
+    public int Steps(PreparedLine line)
     {
-        ["height"] = Height,
-        ["stride"] = Stride,
-        ["blank"] = Blank,
-        ["direction"] = RightToLeft ? "rtl" : "ltr",
-        ["reading_order"] = ReadingOrder,
-        ["ink_high"] = InkHigh,
-        ["log_probabilities"] = LogProbabilities,
-    };
+        ArgumentNullException.ThrowIfNull(line);
+        int own = line.Steps(Stride);
+        if (EndRoom <= 0)
+        {
+            return own;
+        }
+
+        int unit = Math.Max(1, (Height + Stride - 1) / Stride);
+        int steps = own + (int)Math.Ceiling(EndRoom * Height / Stride);
+        return (steps + unit - 1) / unit * unit;
+    }
+
+    /// <summary>The settings as JSON (a package's training entry, <c>idrak train</c>'s output); <see cref="EndRoom"/> only when set.</summary>
+    public JsonObject ToJson()
+    {
+        var json = new JsonObject
+        {
+            ["height"] = Height,
+            ["stride"] = Stride,
+            ["blank"] = Blank,
+            ["direction"] = RightToLeft ? "rtl" : "ltr",
+            ["reading_order"] = ReadingOrder,
+            ["ink_high"] = InkHigh,
+            ["log_probabilities"] = LogProbabilities,
+        };
+        if (EndRoom > 0)
+        {
+            json["end_room"] = EndRoom;
+        }
+
+        return json;
+    }
 
     /// <summary>Settings from <see cref="ToJson"/>'s form (absent keys take the defaults; "height" is required).</summary>
     /// <exception cref="InvalidDataException">"height" is missing.</exception>
@@ -94,6 +129,7 @@ public sealed record LineRecognitionSettings
             ReadingOrder = (string?)json["reading_order"],
             InkHigh = (bool?)json["ink_high"] ?? true,
             LogProbabilities = (bool?)json["log_probabilities"] ?? false,
+            EndRoom = (double?)json["end_room"] ?? 0,
         };
     }
 
@@ -102,6 +138,7 @@ public sealed record LineRecognitionSettings
         Height <= 0 ? $"line height {Height}"
         : Stride <= 0 ? $"stride {Stride}"
         : Blank < 0 || Blank >= classes ? $"blank {Blank} outside the {classes} classes"
+        : !double.IsFinite(EndRoom) || EndRoom < 0 ? $"an end room of {EndRoom} line heights"
         : null;
 }
 

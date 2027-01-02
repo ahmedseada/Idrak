@@ -211,7 +211,9 @@ public sealed record Idrak.Vision.Abstractions.LineRecognitionSettings : System.
   public bool InkHigh { get; init; }
   public bool LogProbabilities { get; init; }
   public bool RightToLeft { get; init; }
+  public double EndRoom { get; init; }
   public int Blank { get; init; }
+  public int Steps(Idrak.Vision.PreparedLine line)
   public int Stride { get; init; }
   public required int Height { get; init; }
   public static Idrak.Vision.Abstractions.LineRecognitionSettings FromJson(System.Text.Json.Nodes.JsonObject json)

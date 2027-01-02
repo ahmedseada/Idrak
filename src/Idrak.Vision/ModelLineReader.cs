@@ -146,7 +146,8 @@ public sealed class ModelLineReader
 
     /// <summary>
     /// A batch of lines as one tensor [N, channels, height, widest] (each padded on the right with 0 to the widest, rounded
-    /// up to the stride; the grey repeated to the channels) and each line's steps.
+    /// up to the stride and with <see cref="LineRecognitionSettings.EndRoom"/> after it; the grey repeated to the channels)
+    /// and each line's steps (<see cref="LineRecognitionSettings.Steps"/>).
     /// </summary>
     public (Tensor Images, int[] Steps) Batch(IReadOnlyList<PreparedLine> lines)
     {
@@ -157,7 +158,7 @@ public sealed class ModelLineReader
         }
 
         int height = Settings.Height, stride = Settings.Stride;
-        int width = lines.Max(l => l.Steps(stride)) * stride;
+        int width = lines.Max(Settings.Steps) * stride;
         var values = new float[(long)lines.Count * Channels * height * width];
         var steps = new int[lines.Count];
         for (int n = 0; n < lines.Count; n++)
@@ -168,7 +169,7 @@ public sealed class ModelLineReader
                 throw new ArgumentException($"Line {n + 1} is {line.Height} high; the recognizer reads lines {height} high.", nameof(lines));
             }
 
-            steps[n] = line.Steps(stride);
+            steps[n] = Settings.Steps(line);
             for (int c = 0; c < Channels; c++)
             {
                 for (int y = 0; y < height; y++)
@@ -205,7 +206,11 @@ public sealed class ModelLineReader
         return Read(prepared);
     }
 
-    /// <summary>Reads prepared <paramref name="lines"/> as one batch.</summary>
+    /// <summary>
+    /// Reads prepared <paramref name="lines"/> as one batch; with <see cref="LineRecognitionSettings.EndRoom"/> as one batch
+    /// for each width they take in the network, so that no line is padded for another and its reading does not depend on
+    /// the lines beside it.
+    /// </summary>
     public IReadOnlyList<RecognizedLine> Read(IReadOnlyList<PreparedLine> lines)
     {
         ArgumentNullException.ThrowIfNull(lines);
@@ -214,6 +219,27 @@ public sealed class ModelLineReader
             return [];
         }
 
+        if (Settings.EndRoom <= 0)
+        {
+            return ReadBatch(lines);
+        }
+
+        var readings = new RecognizedLine[lines.Count];
+        foreach (var same in Enumerable.Range(0, lines.Count).GroupBy(i => Settings.Steps(lines[i])))
+        {
+            int[] at = [.. same];
+            var read = ReadBatch([.. at.Select(i => lines[i])]);
+            for (int k = 0; k < at.Length; k++)
+            {
+                readings[at[k]] = read[k];
+            }
+        }
+
+        return readings;
+    }
+
+    private RecognizedLine[] ReadBatch(IReadOnlyList<PreparedLine> lines)
+    {
         using var scope = new TensorScope();
         var (images, steps) = Batch(lines);
         var scores = _network.Predict(images);

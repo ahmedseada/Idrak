@@ -24,6 +24,7 @@ internal abstract partial class Tests
     [
         ("plugins: vision: QwenVisionPlugin (\"qwen-vl\"), LlavaPlugin (\"llava\"), IdrakVisionPlugin (\"idrak-vision\") and CrnnPlugin (\"crnn\") are VisionPlugins.All, in that order before Gemma3VisionPlugin (plugins: gemma), each in its family's namespace; Register twice registers their architectures once, from Idrak.Vision.Plugins; Unregister leaves VisionFamilies, PretrainedArchitectures and ImageModelFamilies as found", VisionPluginRegistration),
         ("plugins: crnn: a recognizer saved by CrnnRecognizer loads through ImageModels as CrnnForLineRecognition and reads lines as the recognizer does (texts, labels, scores), passes the image model family suite (a line at a time: its backward LSTM reads a batch's padding); a folder of the earlier package layout loads with the same readings; a missing or misshapen tensor and bad settings are refused naming them; unregistered, the folder is refused naming Idrak.Vision.Plugins", CrnnFamilyRoundTrip),
+        ("plugins: crnn: with an end room a line reads the same alone, beside a longer line and in another order; the room is the settings' own (\"end_room\" in config.json) and a recognizer without it pads as before", CrnnEndRoom),
     ];
 
     internal static readonly (IIdrakPlugin Plugin, string Name, string Namespace)[] VisionFamilyPlugins =
@@ -192,6 +193,72 @@ internal abstract partial class Tests
     }
 
     // The same readings: texts and labels equal, the scores within float rounding.
+    internal static void CrnnEndRoom(Device device)
+    {
+        bool wasRegistered = CrnnPlugin.IsRegistered;
+        string folder = TempFolder("crnn-end-room");
+        var settings = new CrnnSettings { Alphabet = ["a", "b", "c"], Height = 8, RightToLeft = true, Channels = [4, 4, 4], Hidden = 8, Layers = 2 };
+        ImageData[] lines = [LineImage("ab"), LineImage("cab acb cab acb cab acb cab"), LineImage("b", 16), LineImage("ca b"), LineImage("cab acb cab acb")];
+        var options = new CtcDecodeOptions();
+        try
+        {
+            CrnnPlugin.Register();
+            string saved = Path.Combine(folder, "room");
+            using (var made = CrnnRecognizer.Create(settings with { EndRoom = 2.5 }, device, seed: 11))
+            {
+                made.Save(saved);
+            }
+
+            Check((double?)JsonNode.Parse(File.ReadAllText(Path.Combine(saved, CrnnRecognizer.ConfigFile)))!["end_room"] == 2.5, "config.json keeps the room");
+            using (var model = ImageModels.Load(saved, new ImageModelOptions { Device = device }))
+            {
+                Check(model.Lines is { EndRoom: 2.5 } && LineRecognitionSettings.FromJson(model.Lines.ToJson()) == model.Lines, "the image model's line settings hold the room");
+                var reader = model.LineReader();
+                var alone = lines.Select(l => reader.Read([l])[0]).ToArray();
+                CheckSameReadings(alone, reader.Read(lines), "every line beside the others");
+                CheckSameReadings([.. alone.Reverse()], reader.Read([.. lines.Reverse()]), "in the other order");
+                CheckSameReadings([alone[0], alone[1]], reader.Read([lines[0], lines[1]]), "a short line beside a long one");
+                CheckSameReadings([alone[3], alone[3], alone[3]], reader.Read([lines[3], lines[3], lines[3]]), "one line three times");
+
+                // The room is counted from the line alone: its own steps, the room, up to whole line heights (two steps here).
+                var prepared = lines.Select(reader.Prepare).ToArray();
+                var (images, steps) = reader.Batch(prepared);
+                Check(steps.Zip(prepared).All(p => p.First == (p.Second.Steps(4) + 5 + 1) / 2 * 2) && images.Shape[3] == steps.Max() * 4, $"steps {string.Join(", ", steps)} of a batch {images.Shape[3]} wide");
+                images.Dispose();
+            }
+
+            using (var loaded = CrnnRecognizer.Load(saved, device))
+            {
+                var alone = lines.Select(l => loaded.Read([l], CtcDecoders.Greedy, options, new MeasuredLineBatches(device))[0]).ToArray();
+                CheckSameReadings(alone, loaded.Read(lines, CtcDecoders.Greedy, options, new MeasuredLineBatches(device)), "through the recognizer, in measured batches");
+                CheckSameReadings([.. alone.Reverse()], loaded.Read([.. lines.Reverse()], CtcDecoders.Greedy, options, new MeasuredLineBatches(device, ceiling: 2)), "in other batches");
+            }
+
+            // Without the room nothing changes: no key, and a batch as wide as its widest line.
+            using (var before = CrnnRecognizer.Create(settings, device, seed: 11))
+            {
+                var prepared = lines.Select(before.Prepare).ToArray();
+                var (images, steps) = before.Batch(prepared);
+                Check(!before.Settings.ToJson().ContainsKey("end_room") && !before.Settings.Lines.ToJson().ContainsKey("end_room") && CrnnSettings.FromJson(before.Settings.ToJson()).EndRoom == 0,
+                    "no room is not written, and absent means none");
+                Check(steps.SequenceEqual(prepared.Select(p => p.Steps(4))) && images.Shape[3] == steps.Max() * 4, "padded to the widest line only");
+                images.Dispose();
+            }
+
+            ThrowsNaming<ArgumentException>(() => CrnnRecognizer.Create(settings with { EndRoom = -1 }, device, 1).Dispose(), "a room below 0", "end room");
+            ThrowsNaming<ArgumentException>(() => _ = new ModelLineReader(new Idrak.Layers.Linear(1, 4, device: device), ["", "a", "b", "c"], new LineRecognitionSettings { Height = 8, EndRoom = double.NaN }), "a room that is no number", "end room");
+        }
+        finally
+        {
+            if (!wasRegistered)
+            {
+                CrnnPlugin.Unregister();
+            }
+
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     internal static void CheckSameReadings(IReadOnlyList<RecognizedLine> expected, IReadOnlyList<RecognizedLine> actual, string what)
     {
         Check(expected.Count == actual.Count, $"{what}: {actual.Count} readings, {expected.Count} expected");
