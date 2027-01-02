@@ -76,6 +76,8 @@ internal static partial class Messages
         ["{0} {1}: it is not written packed; give a name without {2}."] = "{0} {1}: لا يكتب هذا الملف مضغوطا؛ اكتب اسما بلا {2}.",
         ["{0} {1}: it is not written as {2}; use {3}, or no packing."] = "{0} {1}: لا تكتب صيغة {2}؛ استخدم {3} أو بلا ضغط.",
         ["{0} is packed (gzip); unpack it first: its text is read from many places at once."] = "{0} مضغوط (gzip)؛ فك ضغطه أولا، فنصه يقرأ من مواضع كثيرة معا.",
+        ["The first {0} of {1} answers are in {2}."] = "أول {0} من {1} إجابة موجودة في {2}.",
+        ["The vectors of the first {0} of {1} texts are in {2}."] = "متجهات أول {0} من {1} نص موجودة في {2}.",
         ["The predictions of the first {0} of {1} images are in {2}."] = "تنبؤات أول {0} من {1} صورة موجودة في {2}.",
         ["'{0}' needs a subcommand: {1}."] = "الأمر '{0}' يحتاج إلى أمر فرعي: {1}.",
         ["Unknown command '{0}'. Run 'idrak help' for the commands."] = "أمر غير معروف '{0}'. اكتب 'idrak help' لعرض الأوامر.",

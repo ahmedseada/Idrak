@@ -35,7 +35,7 @@ internal sealed class EvalCommand : Command
         "      --batch N         conversations answered together (default 1)\n" +
         "      --limit N         only the first N conversations\n" +
         "      --think / --no-think  the reasoning mode passed to the chat template (default: the template's)\n" +
-        "  -o, --out FILE        write every answer with its score as JSON Lines (.jsonl.gz packs it)\n\n" +
+        "  -o, --out FILE        write every answer with its score as JSON Lines, as it is given (.jsonl.gz packs it)\n\n" +
         "A plug-in (-P) adds metrics to TuningMetrics; the error rates (cer, wer) are lower for better answers.\n\n" +
         "Examples:\n" +
         "  idrak eval org/model test-set.jsonl --limit 100 --no-think\n" +
@@ -84,26 +84,27 @@ internal sealed class EvalCommand : Command
         using var model = ModelChoices.Load(context, choice);
         var chat = model.CreateChat(ModelChoices.CacheLayout(choice, model), model.MaxPositions);
         int done = 0;
+        string? outPath = context.Option("--out");
         EvaluationReport report;
-        using (var progress = new ProgressLine(context, "answering", rows.Count))
+        using var answers = new AnswerFile(outPath);                           // each written as it is given: a run that is cut off keeps them
+        try
         {
+            using var progress = new ProgressLine(context, "answering", rows.Count);
             report = ChatEvaluation.Run(chat, rows, metric, maxTokens, think, new Progress(a =>
             {
+                answers.Write(AnswerJson(a));
                 context.Detail(string.Create(CultureInfo.InvariantCulture, $"  {++done}: score {a.Score:F2}, {a.Tokens} tokens"));
                 progress.Report(done);
-            }), model.MaxPositions, batchSize: batch);
+            }), model.MaxPositions, batchSize: batch, cancellationToken: context.Cancellation);
             progress.Clear();
         }
-
-        if (context.Option("--out") is { } outPath)
+        catch when (outPath is not null && done > 0)
         {
-            using var writer = PackedFiles.CreateText(outPath);
-            foreach (var answer in report.Answers)
-            {
-                writer.WriteLine(AnswerJson(answer).ToJsonString());
-            }
+            context.Error(Messages.T("The first {0} of {1} answers are in {2}.", done, rows.Count, outPath));
+            throw;
         }
 
+        answers.Finish();
         string metricName = report.Metric;
         bool lowerIsBetter = TuningMetrics.Find(metricName)?.LowerIsBetter == true;
         context.Write($"{choice.Model} on {context.Device}: {report.Answers.Count} of {rows.Count} conversations scored ({rows.Count - report.Answers.Count} without a final assistant answer skipped)");
@@ -178,6 +179,39 @@ internal sealed class EvalCommand : Command
     {
         string flat = text.ReplaceLineEndings(" ");
         return flat.Length > 100 ? flat[..100] + "…" : flat;
+    }
+
+    // The answers written, one JSON object a line, each in the file before the next is asked for; made with the first, so an older file stays until there is one.
+    private sealed class AnswerFile(string? path) : IDisposable
+    {
+        private StreamWriter? _writer;
+
+        public void Write(JsonObject answer)
+        {
+            if (path is not null)
+            {
+                _writer ??= PackedFiles.CreateText(path);
+                _writer.WriteLine(answer.ToJsonString());
+                _writer.Flush();
+            }
+        }
+
+        // A set without an answer has an empty file.
+        public void Finish()
+        {
+            if (path is not null)
+            {
+                _writer ??= PackedFiles.CreateText(path);
+            }
+
+            Dispose();
+        }
+
+        public void Dispose()
+        {
+            _writer?.Dispose();
+            _writer = null;
+        }
     }
 
     private sealed class Progress(Action<EvaluatedAnswer> report) : IProgress<EvaluatedAnswer>

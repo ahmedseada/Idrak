@@ -1,11 +1,15 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Idrak;
 using Idrak.Abstraction.Formats;
 using Idrak.Cli;
+using Idrak.Cli.Commands.Run;
 using Idrak.Cli.Shared;
 using Idrak.Data;
 
@@ -17,6 +21,8 @@ internal abstract partial class DesktopTests : Tests
     [
         ("packed files: what is written under a .gz name is gzip, whole after every flush, and reads back; a file is read by what it holds, whatever its name", PackedFilesRead),
         ("cli data: rows and texts written as .gz are packed and read back the same by every command; other packed endings are refused before the work", CliPackedRows),
+        ("cli eval -o: each answer is in the file before the next is asked for, and a run that is cut off keeps them", CliEvalCut),
+        ("cli embed -o: the file is whole after every batch, .npy and .json, and its bytes are those of all vectors written at once", CliEmbedBatches),
     ];
 
     private static void PackedFilesRead(Device device)
@@ -125,6 +131,129 @@ internal abstract partial class DesktopTests : Tests
             Check(Left().SequenceEqual(before), "nothing left behind");
 
             string[] Left() => [.. Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)];
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    // An output that looks at a file whenever an answer is told, and ends the run at one of them.
+    private sealed class AnswerWatcher(string file, int endAt) : StringWriter
+    {
+        public List<int> Kept { get; } = [];
+
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (value is not null && value.Contains(": score ", StringComparison.Ordinal))
+            {
+                using var open = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                Kept.Add(open.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Count(l => JsonNode.Parse(l) is JsonObject));
+                if (Kept.Count == endAt)
+                {
+                    throw new InvalidDataException("the run is cut off here");
+                }
+            }
+        }
+    }
+
+    private static void CliEvalCut(Device device)
+    {
+        string folder = TempFolder("cli-eval-cut");
+        try
+        {
+            string set = Path.Combine(folder, "set.jsonl"), all = Path.Combine(folder, "all.jsonl"), cut = Path.Combine(folder, "cut.jsonl");
+            File.WriteAllLines(set, Enumerable.Range(1, 5).Select(i => $$"""{"messages": [{"role": "user", "content": "What is {{i}} and {{i}}?"}, {"role": "assistant", "content": "{{2 * i}}"}]}"""));
+            string[] line = ["eval", MeasureModel, set, "--max-tokens", "3", "--metric", "f1", "-v", "-d", device.ToString(), "--offline", "-o"];
+            var watched = new AnswerWatcher(all, 0);
+            Check(CommandLine.Run([.. line, all], watched, new StringWriter()) == 0 && watched.Kept.SequenceEqual([1, 2, 3, 4, 5]), $"each answer as it is given: {string.Join(", ", watched.Kept)}: {watched}");
+            var ended = new AnswerWatcher(cut, 3);
+            var said = new StringWriter();
+            int exit = CommandLine.Run([.. line, cut], ended, said);
+            Check(exit == 1 && said.ToString().Contains("The first 3 of 5 answers are in", StringComparison.Ordinal), $"a run cut off: exit {exit}: {said}");
+            Check(File.ReadAllLines(cut).SequenceEqual(File.ReadAllLines(all)[..3]), "its answers are those of the whole run");
+            Check(CommandLine.Run([.. line, all + ".gz"], new StringWriter(), new StringWriter()) == 0 && PackedFiles.ReadAllText(all + ".gz") == File.ReadAllText(all), "packed by its name");
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private static void CliEmbedBatches(Device device)
+    {
+        string folder = TempFolder("cli-embed-batches");
+        try
+        {
+            // Headers of one row less or more digits, and vectors of every kind of value.
+            var random = new Random(5);
+            foreach (var (count, size) in new[] { (1, 3), (9, 4), (10, 64), (101, 7) })
+            {
+                string[] texts = [.. Enumerable.Range(0, count).Select(i => $"text \"{i}\" \u0646\u0635")];
+                float[][] vectors = [.. texts.Select(_ => Enumerable.Range(0, size).Select(_ => random.NextSingle() - 0.5f).ToArray())];
+                string npy = Path.Combine(folder, $"v{count}.npy"), json = Path.Combine(folder, $"v{count}.json");
+                using (var rows = new EmbedCommand.VectorFile(npy, "m", count))
+                using (var document = new EmbedCommand.VectorFile(json, "m", count))
+                {
+                    int done = 0;
+                    foreach (int[] batch in Enumerable.Range(0, count).Chunk(4))
+                    {
+                        rows.Write([.. batch.Select(i => texts[i])], [.. batch.Select(i => vectors[i])]);
+                        document.Write([.. batch.Select(i => texts[i])], [.. batch.Select(i => vectors[i])]);
+                        done += batch.Length;
+                        byte[] now = Shared(npy);
+                        Check(Encoding.ASCII.GetString(now, 10, 118).Contains($"'shape': ({done}, {size})", StringComparison.Ordinal) && now.Length == 128 + done * size * 4, $"{done} of {count} rows: a whole .npy");
+                        var items = JsonNode.Parse(Shared(json))!["embeddings"]!.AsArray();
+                        Check(items.Count == done && (string?)items[^1]!["text"] == texts[done - 1] && (float)items[^1]!["vector"]![size - 1]! == vectors[done - 1][size - 1], $"{done} of {count} texts: a whole document");
+                    }
+                }
+
+                var at = new ArrayBufferWriter<byte>();
+                using (var writer = new Utf8JsonWriter(at))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("model", "m");
+                    writer.WriteNumber("dimensions", size);
+                    writer.WriteStartArray("embeddings");
+                    for (int i = 0; i < count; i++)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("text", texts[i]);
+                        writer.WriteStartArray("vector");
+                        vectors[i].ToList().ForEach(writer.WriteNumberValue);
+                        writer.WriteEndArray();
+                        writer.WriteEndObject();
+                    }
+
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                }
+
+                Check(File.ReadAllBytes(json).AsSpan().SequenceEqual(at.WrittenSpan), $"{count} texts: the bytes of one document written at once");
+            }
+
+            // The command: five texts in batches of two, as in one.
+            string[] line = ["embed", CliModel, "a", "b b", "c", "d d d", "e", "-d", device.ToString(), "--offline", "-o"];
+            foreach (string name in new[] { "x.npy", "x.json" })
+            {
+                string file = Path.Combine(folder, name);
+                var run = Cli([.. line, file, "--batch-size", "2"]);
+                Check(run.Exit == 0, $"{name}: {run.Err}");
+            }
+
+            var printed = Cli([.. line[..^1], "--batch-size", "2"]);
+            var given = JsonNode.Parse(printed.Out)!["embeddings"]!.AsArray();
+            var written = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "x.json")))!["embeddings"]!.AsArray();
+            Check(JsonNode.DeepEquals(given, written) && written.Count == 5, "the vectors printed are those written");
+
+            static byte[] Shared(string path)
+            {
+                using var open = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                byte[] bytes = new byte[open.Length];
+                open.ReadExactly(bytes);
+                return bytes;
+            }
         }
         finally
         {

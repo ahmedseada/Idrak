@@ -985,7 +985,8 @@ what to do next; `IDRAK_TRACE=1` adds the stack.
 
 Files of text and rows may be packed with gzip: every command that reads them looks at what a file holds, not at its name,
 and one written as `NAME.jsonl.gz` (or `.csv.gz`, `.txt.gz`) is packed. A name that says another packing (`.zst`, `.bz2`,
-`.xz`) is refused before the work.
+`.xz`) is refused before the work. What a long run writes row by row (`predict`, `eval`, `embed`, `batch`) is whole after
+every batch, so a run that is cut off keeps what it had.
 
 ## Windows: non-ASCII output in PowerShell
 

@@ -28,7 +28,7 @@ internal sealed class EmbedCommand : Command
         Options:
           -i, --input FILE      texts, one per line (repeatable)
               --whole           each --input file is one text instead of one per line
-          -o, --out FILE        write the vectors: FILE.npy (float32, one row per text) or FILE.json
+          -o, --out FILE        write the vectors, batch by batch: FILE.npy (float32, one row per text) or FILE.json
               --max-length N    tokens per text (default 512, at most the model's context)
               --batch-size N    texts per batch (default 32)
           -w, --weights FORMAT  int8, int4, bf16 or a registered packed format (default: auto)
@@ -99,44 +99,50 @@ internal sealed class EmbedCommand : Command
 
         model.Network.Eval();
         var encoder = new TextEncoder(new HiddenStates(model.Network), tokenizer, maxLength, padId: 0);
-        var vectors = encoder.Encode(texts, batchSize);
-        int dimensions = vectors.Length == 0 ? 0 : vectors[0].Length;
-        if (output is not null && output.EndsWith(".npy", StringComparison.OrdinalIgnoreCase))
-        {
-            NpyFile.Write(output, vectors, dimensions);
-        }
-        else if (output is not null)
-        {
-            using var file = File.Create(output);
-            WriteJson(file, default, choice.Model, texts, vectors, dimensions);
-        }
-        else
+        int dimensions = 0;
+        if (output is null)
         {
             // The vectors are the result: printed as JSON with or without --json.
+            var vectors = encoder.Encode(texts, batchSize);
             var buffer = new ArrayBufferWriter<byte>();
             var options = CommandContext.JsonOutput;
             WriteJson(buffer, new JsonWriterOptions
             {
                 Indented = options.WriteIndented, Encoder = options.Encoder, IndentCharacter = options.IndentCharacter, IndentSize = options.IndentSize,
                 NewLine = options.NewLine,
-            }, choice.Model, texts, vectors, dimensions);
+            }, choice.Model, texts, vectors, vectors[0].Length);
             context.Output.WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
             return ExitCodes.Ok;
+        }
+
+        // Each batch's vectors are written and let go: the file is whole after every batch, so a run that is cut off keeps what it had.
+        using (var file = new VectorFile(output, choice.Model, texts.Count))
+        {
+            int done = 0;
+            try
+            {
+                using var progress = new ProgressLine(context, "embedding", texts.Count);
+                foreach (var batch in texts.Chunk(batchSize))
+                {
+                    context.Cancellation.ThrowIfCancellationRequested();
+                    var vectors = encoder.Encode(batch, batchSize);
+                    dimensions = vectors[0].Length;
+                    file.Write(batch, vectors);
+                    progress.Report(done += batch.Length);
+                }
+
+                progress.Clear();
+            }
+            catch when (done > 0)
+            {
+                context.Error(Messages.T("The vectors of the first {0} of {1} texts are in {2}.", done, texts.Count, output));
+                throw;
+            }
         }
 
         context.Write($"Wrote {texts.Count} vectors of {dimensions} dimensions to {output}.");
         context.WriteJson(new JsonObject { ["model"] = choice.Model, ["count"] = texts.Count, ["dimensions"] = dimensions, ["out"] = output });
         return ExitCodes.Ok;
-    }
-
-    /// <summary>
-    /// The embeddings document (<c>{"model", "dimensions", "embeddings": [{"text", "vector"}]}</c>) written as it goes:
-    /// the same bytes a JSON tree gave with the same writer options, without a node for every number.
-    /// </summary>
-    internal static void WriteJson(Stream stream, JsonWriterOptions options, string model, IReadOnlyList<string> texts, IReadOnlyList<float[]> vectors, int dimensions)
-    {
-        using var writer = new Utf8JsonWriter(stream, options);
-        Write(writer, model, texts, vectors, dimensions);
     }
 
     private static void WriteJson(IBufferWriter<byte> buffer, JsonWriterOptions options, string model, IReadOnlyList<string> texts, IReadOnlyList<float[]> vectors, int dimensions)
@@ -153,20 +159,106 @@ internal sealed class EmbedCommand : Command
         writer.WriteStartArray("embeddings");
         for (int i = 0; i < texts.Count; i++)
         {
-            writer.WriteStartObject();
-            writer.WriteString("text", texts[i]);
-            writer.WriteStartArray("vector");
-            foreach (float value in vectors[i])
-            {
-                writer.WriteNumberValue(value);
-            }
-
-            writer.WriteEndArray();
-            writer.WriteEndObject();
+            Write(writer, texts[i], vectors[i]);
         }
 
         writer.WriteEndArray();
         writer.WriteEndObject();
+    }
+
+    private static void Write(Utf8JsonWriter writer, string text, float[] vector)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("text", text);
+        writer.WriteStartArray("vector");
+        foreach (float value in vector)
+        {
+            writer.WriteNumberValue(value);
+        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    /// <summary>
+    /// A file of texts' vectors written batch by batch, whole after every one: a .npy, whose header says how many rows there are so
+    /// far, in the room the header of all <paramref name="count"/> takes; or the embeddings document
+    /// (<c>{"model", "dimensions", "embeddings": [{"text", "vector"}]}</c>), its end written after each batch and over again by
+    /// the next. It is made with the first batch, so an older file stays until there is one.
+    /// </summary>
+    internal sealed class VectorFile(string path, string model, int count) : IDisposable
+    {
+        private readonly bool _npy = path.EndsWith(".npy", StringComparison.OrdinalIgnoreCase);
+        private FileStream? _file;
+        private long _end;                                                     // where the next batch goes
+        private int _rows;
+
+        /// <summary>Writes a batch of texts and their vectors.</summary>
+        public void Write(IReadOnlyList<string> texts, IReadOnlyList<float[]> vectors)
+        {
+            int dimensions = vectors[0].Length;
+            _file ??= new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16);
+            _file.Position = _end;
+            if (_npy)
+            {
+                if (_rows == 0)
+                {
+                    Header(0, dimensions);
+                }
+
+                foreach (float[] vector in vectors)
+                {
+                    NpyFile.WriteFloat32(_file, vector);
+                }
+
+                _rows += vectors.Count;
+                _end = _file.Position;
+                _file.Position = 0;
+                Header(_rows, dimensions);
+            }
+            else
+            {
+                var text = new ArrayBufferWriter<byte>();
+                using var writer = new Utf8JsonWriter(text, new JsonWriterOptions { SkipValidation = true });   // items of a list begun in another batch
+                if (_rows == 0)
+                {
+                    EmbedCommand.Write(writer, model, [], [], dimensions);
+                    writer.Flush();
+                    _file.Write(text.WrittenSpan[..^Close.Length]);
+                }
+
+                for (int i = 0; i < texts.Count; i++)
+                {
+                    text.ResetWrittenCount();
+                    writer.Reset(text);
+                    EmbedCommand.Write(writer, texts[i], vectors[i]);
+                    writer.Flush();
+                    _file.Write(_rows++ == 0 ? ""u8 : ","u8);
+                    _file.Write(text.WrittenSpan);
+                }
+
+                _end = _file.Position;
+                _file.Write(Close);
+            }
+
+            _file.Flush();
+        }
+
+        private static ReadOnlySpan<byte> Close => "]}"u8;
+
+        // The header for so many rows, as long as the one for all of them.
+        private void Header(int rows, int dimensions)
+        {
+            string Text(int n) => $"{{'descr': '<f4', 'fortran_order': False, 'shape': ({n}, {dimensions}), }}";
+            int all = 10 + Text(count).Length + 1, length = Text(count).Length + (64 - all % 64) % 64;       // the data starts on a 64-byte boundary
+            NpyFile.WriteHeader(_file!, Text(rows).PadRight(length) + "\n");
+        }
+
+        public void Dispose()
+        {
+            _file?.Dispose();
+            _file = null;
+        }
     }
 }
 
