@@ -12,6 +12,8 @@ using Idrak.Cli;
 using Idrak.Cli.Commands.Run;
 using Idrak.Cli.Shared;
 using Idrak.Data;
+using Idrak.PluginTests;
+using Idrak.Vision.Abstractions;
 
 // What a run leaves when it ends early, and what it is told before it starts: answers and vectors written as they come,
 // files named .gz packed as they say, damaged pages left out when asked, and refusals given before a model or data is read.
@@ -23,6 +25,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli data: rows and texts written as .gz are packed and read back the same by every command; other packed endings are refused before the work", CliPackedRows),
         ("cli eval -o: each answer is in the file before the next is asked for, and a run that is cut off keeps them", CliEvalCut),
         ("cli embed -o: the file is whole after every batch, .npy and .json, and its bytes are those of all vectors written at once", CliEmbedBatches),
+        ("cli predict --skip-damaged: damaged images are left out and named, the rest keep their rows and order, and the exit code is 4", CliPredictSkipDamaged),
     ];
 
     private static void PackedFilesRead(Device device)
@@ -257,6 +260,80 @@ internal abstract partial class DesktopTests : Tests
         }
         finally
         {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private static void CliPredictSkipDamaged(Device device)
+    {
+        string d = device.ToString(), folder = TempFolder("cli-predict-skip");
+        ImageFamilyPlugin.Unregister();
+        ImageModelFamilies.Register(new TestLineFamily());
+        try
+        {
+            int[] damaged = [1, 5, 6, 12];                                     // the first, two together, the last
+            string pages = Pages(Path.Combine(folder, "pages"), Enumerable.Range(1, 12).Select(s => (40, 30, damaged.Contains(s) ? 0 : s)));
+            string none = Path.Combine(pages, $"p-0002{PageCodec.Ending}");
+            File.WriteAllText(none, "no page at all");                         // and one no codec knows
+            string good = Path.Combine(folder, "good");
+            Directory.CreateDirectory(good);
+            string[] bad = [.. damaged.Select(s => $"p-{s - 1:0000}{PageCodec.Ending}"), Path.GetFileName(none)];
+            foreach (string file in Directory.GetFiles(pages).Where(f => !bad.Contains(Path.GetFileName(f))))
+            {
+                File.Copy(file, Path.Combine(good, Path.GetFileName(file)));
+            }
+
+            string broken = Pages(Path.Combine(folder, "broken"), [(40, 30, 0), (40, 30, 0)]);
+            foreach (var (what, model, options, saves) in PredictModels(folder).Append(("package", [Halves(folder)], [], null)))
+            {
+                Counting(measure: false, _ =>
+                {
+                    string Out(string name) => Path.Combine(folder, $"{what}-{name}{(saves is null ? ".jsonl" : "")}");
+                    string[] line = [.. model, .. options, .. what == "package" ? Array.Empty<string>() : ["--batch", "3"], "-d", d];
+                    var left = TrainCli(["predict", .. line, pages, "-o", Out("left"), "--skip-damaged", "-j"]);
+                    Check(left.Code == ExitCodes.Partial && left.Err.Contains("5 images could not be read and were left out:", StringComparison.Ordinal), $"{what}: exit {left.Code}: {left.Err}");
+                    var named = JsonNode.Parse(left.Out)!["left_out"]!.AsArray();
+                    Check(named.Select(n => Path.GetFileName((string)n!["file"]!)).SequenceEqual(bad.Order(StringComparer.Ordinal)) && named.All(n => ((string)n!["why"]!).Length > 0), $"{what}: named in order: {named.ToJsonString()}");
+                    var clean = TrainCli(["predict", .. line, good, "-o", Out("good"), "--skip-damaged", "-j"]);
+                    Check(clean.Code == 0 && JsonNode.Parse(clean.Out)!["left_out"] is null, $"{what}: none damaged: exit {clean.Code}: {clean.Err}");
+                    if (saves is null)
+                    {
+                        string Rows(string name, string of) => File.ReadAllText(Out(name)).Replace(JsonEncodedText.Encode(of).ToString(), "", StringComparison.Ordinal);
+                        Check(Rows("left", pages) == Rows("good", good), $"{what}: the rows of the good ones, in order");
+                    }
+                    else
+                    {
+                        string[] Files(string name) => [.. Directory.GetFiles(Out(name)).Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal)];
+                        Check(Files("left").SequenceEqual(Files("good")) && Files("good").Length > 0, $"{what}: the files of the good ones");
+                    }
+
+                    // Without the option it ends there, as before; with nothing readable it fails.
+                    Check(TrainCli(["predict", .. line, broken]).Code == ExitCodes.Failed, $"{what}: a damaged image ends the run");
+                    var nothing = TrainCli(["predict", .. line, broken, "--skip-damaged"]);
+                    Check(nothing.Code == ExitCodes.Failed && nothing.Err.Contains("2 images could not be read", StringComparison.Ordinal), $"{what}: every image damaged: exit {nothing.Code}: {nothing.Err}");
+                    return 0;
+                });
+            }
+
+            // Documents: one that is damaged as a whole is one thing left out, the pages of the other are all there.
+            string report = DocumentFile(folder, "report.pdf", DocumentBytes(b =>
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    DocumentScan(b.AddPage(60, 80));
+                }
+            }));
+            string torn = Path.Combine(folder, "torn.pdf"), rows = Path.Combine(folder, "documents.jsonl");
+            File.WriteAllText(torn, "%PDF-1.7\nnothing of a document");
+            string[] classes = [.. PredictModels(folder).First(m => m.What == "classes").Model, "--top", "1", "-d", d, "-o", rows];
+            var some = TrainCli(["predict", .. classes, torn, report, "--skip-damaged"]);
+            Check(some.Code == ExitCodes.Partial && some.Err.Contains("torn.pdf", StringComparison.Ordinal) && File.ReadAllLines(rows).Length == 3, $"a damaged document: exit {some.Code}: {some.Err}");
+            Check(TrainCli(["predict", .. classes, torn, report]).Code != 0, "without the option it is refused");
+        }
+        finally
+        {
+            ImageFamilyPlugin.Unregister();
+            ImageModelFamilies.Unregister(LineFamily);
             Directory.Delete(folder, true);
         }
     }

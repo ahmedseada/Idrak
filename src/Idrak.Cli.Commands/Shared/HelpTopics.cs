@@ -332,6 +332,7 @@ internal static class HelpTopics
              ask on (add --yes)
           3  not available here: the command needs what the process it runs in does not allow (another program, a
              network listener, the console's keyboard), as in an app that runs the commands itself
+          4  done, but for some of what was given: the command was told to leave it out (--skip-damaged) and names it
         130  stopped by the process it runs in (an app's Stop)
 
         Ctrl+C stops long commands cleanly (a second Ctrl+C ends at once).

@@ -20,14 +20,15 @@ namespace Idrak.Cli.Commands.Train;
 /// <param name="Batch">The most images at once, or null to measure.</param>
 /// <param name="Decoder">The decoder's name, or null for the model's own.</param>
 /// <param name="Output">Where the predictions go, or null.</param>
-internal sealed record PredictOptions(int? Top, float Threshold, float Overlap, int Most, int? Batch, string? Decoder, string? Output)
+/// <param name="SkipDamaged">Whether an image that cannot be read is left out and named at the end, instead of ending the run.</param>
+internal sealed record PredictOptions(int? Top, float Threshold, float Overlap, int Most, int? Batch, string? Decoder, string? Output, bool SkipDamaged)
 {
     /// <summary>The options of <paramref name="context"/>.</summary>
     /// <exception cref="UsageException">One of them is not a number it takes.</exception>
     public static PredictOptions Read(CommandContext context)
     {
         var options = new PredictOptions(Count(context, "--top"), Share(context, "--threshold", 0.25f), Share(context, "--iou", 0.5f), Count(context, "--max") ?? 100,
-            Count(context, "--batch"), context.Option("--decoder"), context.Option("--out"));
+            Count(context, "--batch"), context.Option("--decoder"), context.Option("--out"), context.Flag("--skip-damaged"));
         return options;
     }
 
@@ -78,6 +79,9 @@ internal static class ImagePredict
         public float[]? Values { get; set; }
 
         public string? Written { get; set; }
+
+        // Whether the image was damaged, and has no predictions.
+        public bool Damaged { get; set; }
     }
 
     /// <summary>
@@ -160,15 +164,32 @@ internal static class ImagePredict
             {
                 context.Cancellation.ThrowIfCancellationRequested();
                 int next = 0;
+                var read = new List<PictureItem>(batch.Count);                 // those of the batch that are not damaged, as they are read
+                IEnumerable<ImageData> Images()
+                {
+                    foreach (var picture in batch)
+                    {
+                        if (pictures.Decode(picture) is { } image)
+                        {
+                            read.Add(picture);
+                            yield return image;
+                        }
+                        else
+                        {
+                            results[picture.Index] = new Result(picture.Name, 0, 0) { Damaged = true };
+                        }
+                    }
+                }
+
                 void Done(Action<Result> tell)
                 {
-                    var picture = batch[next++];
+                    var picture = read[next++];
                     var result = new Result(picture.Name, picture.Width, picture.Height);
                     tell(result);
                     results[picture.Index] = result;
                 }
 
-                var images = batch.Select(p => p.Decode());                    // each read when the network's input takes it
+                var images = Images();                                         // each read when the network's input takes it
                 switch (model.Task)
                 {
                     case ImageTask.Detection:
@@ -181,7 +202,7 @@ internal static class ImagePredict
                     case ImageTask.Segmentation:
                         foreach (var mask in segmenter!.SegmentEach(images))
                         {
-                            string? path = files[batch[next].Index];
+                            string? path = files[read[next].Index];
                             if (path is not null)
                             {
                                 Write(mask, path);
@@ -201,7 +222,7 @@ internal static class ImagePredict
                                 continue;
                             }
 
-                            string? path = files[batch[next].Index];
+                            string? path = files[read[next].Index];
                             if (path is not null)
                             {
                                 ImageModelFiles.WriteNpy(path, vector, shape);
@@ -216,7 +237,7 @@ internal static class ImagePredict
 
                 for (; ready < results.Count && results[ready] is { } result; ready++)
                 {
-                    foreach (var row in rows is null ? [] : Rows(model, result, top))
+                    foreach (var row in rows is null || result.Damaged ? [] : Rows(model, result, top))
                     {
                         rows!.Write(row);
                     }
@@ -235,7 +256,7 @@ internal static class ImagePredict
         }
 
         rows?.Finish();
-        var all = results.OfType<Result>().ToList();
+        var all = results.OfType<Result>().Where(r => !r.Damaged).ToList();
         Print(context, model, all, top, inputs);
         if (output is not null && !folderOut)
         {
@@ -254,9 +275,10 @@ internal static class ImagePredict
             context.Detail($"out of device memory {measured.Halvings} time(s): batches halved to {measured.Size} images");
         }
 
+        JsonObject? document = null;
         if (context.WantsJson)
         {
-            context.WriteJson(new JsonObject
+            document = new JsonObject
             {
                 ["model"] = modelPath,
                 ["architecture"] = model.Architecture,
@@ -267,10 +289,22 @@ internal static class ImagePredict
                 ["batch"] = measured.Size,
                 ["output"] = output,
                 ["predictions"] = new JsonArray([.. all.SelectMany(r => Rows(model, r, top, nested: true)).Select(r => (JsonNode)r)]),
-            });
+            };
         }
 
-        return ExitCodes.Ok;
+        return Ended(context, pictures, all.Count, document);
+    }
+
+    // The JSON document, with what was left out, which is named on the error output too; and the exit code that says so.
+    private static int Ended(CommandContext context, PictureFiles pictures, int done, JsonObject? document)
+    {
+        int code = pictures.Named(done, document);
+        if (document is not null)
+        {
+            context.WriteJson(document);
+        }
+
+        return code;
     }
 
     /// <summary>The task's name in output: classification, detection, segmentation, features or line-recognition.</summary>
@@ -304,16 +338,17 @@ internal static class ImagePredict
             {
                 int[] widths = [.. window.Select(p => Math.Max(lines.Stride, (int)Math.Round(p.Width * (double)lines.Height / p.Height)))];
                 int[] order = [.. Enumerable.Range(0, window.Length).OrderByDescending(i => widths[i]).ThenBy(i => i)];
-                var results = new RecognizedLine[window.Length];
+                var results = new RecognizedLine?[window.Length];
                 batches.Run(order.Length, (start, count) =>
                 {
                     context.Cancellation.ThrowIfCancellationRequested();
-                    var prepared = new PreparedLine[count];
-                    Parallel.For(0, count, ComputeResources.ParallelOptions, k => prepared[k] = reader.Prepare(window[order[start + k]].Decode()));
-                    var found = reader.Read(prepared);
-                    for (int k = 0; k < count; k++)
+                    var prepared = new PreparedLine?[count];
+                    Parallel.For(0, count, ComputeResources.ParallelOptions, k => prepared[k] = pictures.Decode(window[order[start + k]]) is { } image ? reader.Prepare(image) : null);
+                    int[] good = [.. Enumerable.Range(0, count).Where(k => prepared[k] is not null)];
+                    var found = good.Length == 0 ? [] : reader.Read([.. good.Select(k => prepared[k]!)]);
+                    for (int k = 0; k < good.Length; k++)
                     {
-                        results[order[start + k]] = found[k];
+                        results[order[start + good[k]]] = found[k];
                     }
 
                     runs++;
@@ -321,9 +356,12 @@ internal static class ImagePredict
                 });
                 for (int i = 0; i < window.Length; i++)
                 {
-                    names.Add(window[i].Name);
-                    read.Add((results[i].Text, results[i].Confidence, results[i].LogProbability));
-                    rows?.Write(Row(names.Count - 1));
+                    if (results[i] is { } line)
+                    {
+                        names.Add(window[i].Name);
+                        read.Add((line.Text, line.Confidence, line.LogProbability));
+                        rows?.Write(Row(names.Count - 1));
+                    }
                 }
 
                 rows?.Flush();
@@ -351,9 +389,10 @@ internal static class ImagePredict
 
         context.Detail($"{runs} batch{(runs == 1 ? "" : "es")}; up to {batches.Size?.ToString(CultureInfo.InvariantCulture) ?? "all the"} lines at once "
                        + (options.Batch is null ? $"(measured on {device}: the first line's peak memory against the free memory)" : $"(--batch {options.Batch})"));
+        JsonObject? document = null;
         if (context.WantsJson)
         {
-            context.WriteJson(new JsonObject
+            document = new JsonObject
             {
                 ["model"] = modelPath,
                 ["architecture"] = model.Architecture,
@@ -365,22 +404,22 @@ internal static class ImagePredict
                 ["batch"] = batches.Size,
                 ["output"] = output,
                 ["predictions"] = new JsonArray([.. names.Select((_, i) => (JsonNode)Row(i))]),
-            });
+            };
         }
 
-        return ExitCodes.Ok;
+        return Ended(context, pictures, names.Count, document);
     }
 
-    // Classification and features: the preprocessed pixels as one batch, the network's outputs image by image.
+    // Classification and features: the preprocessed pixels as one batch of at most `count`, the network's outputs image by image.
     private static IEnumerable<(float[] Values, int[] Shape)> Outputs(ImageModel model, IEnumerable<ImageData> images, int count, Device device)
     {
-        float[]? batch = null;
+        float[] batch = [];
         int per = 0, channels = 0, given = 0;
         (int Height, int Width) size = default;
         foreach (var image in images)
         {
             float[] pixels = model.Preprocessor.Pixels(image);
-            if (batch is null)
+            if (given == 0)
             {
                 size = model.Preprocessor.OutputSize(image.Height, image.Width);
                 (per, channels) = (pixels.Length, pixels.Length / (size.Height * size.Width));
@@ -390,9 +429,15 @@ internal static class ImagePredict
             pixels.CopyTo(batch, given++ * per);
         }
 
+        if (given == 0)
+        {
+            yield break;                                                       // all of them damaged
+        }
+
+        count = given;
         float[] values;
         int[] shape;
-        using (var x = Tensor.From(batch!, [count, channels, size.Height, size.Width], device))
+        using (var x = Tensor.From(batch.Length == count * per ? batch : batch.AsSpan(0, count * per).ToArray(), [count, channels, size.Height, size.Width], device))
         using (var y = model.Network.Predict(x))
         {
             values = y.ToArray();

@@ -694,6 +694,8 @@ internal sealed class PredictCommand : Command
               --weights FILE an image model: weights idrak train wrote (.ikw), read over the checkpoint's
               --batch N      an image model: at most N images at once (default: measured on the device, up to 32; images
                              whose preprocessing gives the same size run together, as many as fit in half its free memory)
+              --skip-damaged an image that cannot be read is left out and named at the end, and the exit code is 4, instead
+                             of the run ending there (pages of a document that cannot be drawn are counted among them)
         """ + "\n" + DocumentInputs.PagesHelp + DocumentInputs.SettingHelp + """
 
         Image models run their family's preprocessing (resize, crop, normalization) on each image. A photo is read
@@ -714,6 +716,8 @@ internal sealed class PredictCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--input", "--out", "--top", "--decoder", "--threshold", "--iou", "--max", "--weights", "--batch",
             DocumentInputs.PagesOption, DocumentInputs.PasswordOption, DocumentInputs.SettingOption];
+
+    public override IReadOnlyCollection<string> Flags { get; } = ["--skip-damaged"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out" };
 
@@ -757,7 +761,7 @@ internal sealed class PredictCommand : Command
     {
         try
         {
-            var pictures = PictureFiles.Open(context, inputs);                 // a document's pages, drawn, in its place
+            var pictures = PictureFiles.Open(context, inputs, options.SkipDamaged);   // a document's pages, drawn, in its place
             using var model = load();
             ImagePredict.Check(modelPath, model, options);
             return ImagePredict.Run(context, modelPath, model, pictures, options, inputs);

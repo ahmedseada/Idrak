@@ -37,9 +37,15 @@ internal sealed class PackagePredict(CommandContext context, string modelPath, M
                 throw new UsageException($"{modelPath} takes {_builder.InputKind.ToString().ToLowerInvariant()} input, not images; give a CSV or JSON Lines file.");
             }
 
-            var pictures = PictureFiles.Open(context, [input]);
+            var pictures = PictureFiles.Open(context, [input], options.SkipDamaged);
             int[] shape = [.. _builder.InputShape];
-            return Predict(input, pictures.Items().Select(p => (new JsonObject { ["file"] = p.Name }, p.Decode().Resize(shape[0], shape[1], shape[2]))), ["file"], scaled: false);
+            return Predict(input, pictures.Items().Select(p => (Picture: p, Image: pictures.Decode(p))).Where(p => p.Image is not null)
+                .Select(p => (new JsonObject { ["file"] = p.Picture.Name }, p.Image!.Resize(shape[0], shape[1], shape[2]))), ["file"], scaled: false, pictures);
+        }
+
+        if (options.SkipDamaged)
+        {
+            throw new UsageException($"--skip-damaged leaves out images that cannot be read; {input} holds rows.");
         }
 
         var rows = RowFiles.Read(input);
@@ -81,7 +87,7 @@ internal sealed class PackagePredict(CommandContext context, string modelPath, M
         return Enumerable.Range(0, Outputs).Select(k => Outputs == 1 ? "prediction" : $"{(k < targets.Count ? targets[k] : $"output{k}")}_predicted");
     }
 
-    private int Predict(string input, IEnumerable<(JsonObject Row, float[] Features)> rows, IReadOnlyList<string> columns, bool scaled)
+    private int Predict(string input, IEnumerable<(JsonObject Row, float[] Features)> rows, IReadOnlyList<string> columns, bool scaled, PictureFiles? pictures = null)
     {
         var classes = (meta?["classes"] ?? Predictor?["classes"]) is JsonArray c ? c.Select(n => (string)n!).ToList() : null;
         string[] added = [.. Added()];
@@ -132,8 +138,10 @@ internal sealed class PackagePredict(CommandContext context, string modelPath, M
         if (count == 0)
         {
             context.Write($"{input} has no rows.");
-            context.WriteJson(new JsonObject { ["model"] = modelPath, ["rows"] = 0, ["predictions"] = new JsonArray() });
-            return ExitCodes.Ok;
+            var none = new JsonObject { ["model"] = modelPath, ["rows"] = 0, ["predictions"] = new JsonArray() };
+            int empty = pictures?.Named(0, none) ?? ExitCodes.Ok;
+            context.WriteJson(none);
+            return empty;
         }
 
         if (writer is not null)
@@ -146,19 +154,21 @@ internal sealed class PackagePredict(CommandContext context, string modelPath, M
             Print(input, kept, count);
         }
 
-        if (context.WantsJson)
+        var document = !context.WantsJson ? null : new JsonObject
         {
-            context.WriteJson(new JsonObject
-            {
-                ["model"] = modelPath,
-                ["task"] = task,
-                ["rows"] = count,
-                ["output"] = options.Output,
-                ["predictions"] = new JsonArray([.. kept.Select(r => (JsonNode)r)]),
-            });
+            ["model"] = modelPath,
+            ["task"] = task,
+            ["rows"] = count,
+            ["output"] = options.Output,
+            ["predictions"] = new JsonArray([.. kept.Select(r => (JsonNode)r)]),
+        };
+        int code = pictures?.Named(count, document) ?? ExitCodes.Ok;
+        if (document is not null)
+        {
+            context.WriteJson(document);
         }
 
-        return ExitCodes.Ok;
+        return code;
     }
 
     private IScaler? Scaler(string name) =>

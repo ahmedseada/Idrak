@@ -82,6 +82,9 @@ internal static class ExitCodes
     /// <summary>The command needs what its host does not allow (<see cref="CommandHost.Allows"/>).</summary>
     public const int Unavailable = 3;
 
+    /// <summary>The work was done, but for some of what was given, which the command was told to leave out and names.</summary>
+    public const int Partial = 4;
+
     /// <summary>The host stopped the command (an app's Stop; the cancellation given to <see cref="CommandLine.Run(IReadOnlyList{string}, TextWriter, TextWriter, CommandHost, CancellationToken)"/>).</summary>
     public const int Stopped = 130;
 }

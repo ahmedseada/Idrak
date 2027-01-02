@@ -462,7 +462,8 @@ boxes (`--decoder`, `--threshold`, `--iou`, `--max`), pixels per class (`-o DIR`
 image is read, predicted, written and let go, so any number of them, and of a document's pages, takes the memory of a
 few; rows are written in the images' order as they come, and a run that is cut off keeps what it had. What can be
 refused (an ending `-o` does not know, a place that cannot be written, options that do not go together, a file no codec
-reads) is refused before the first image, and so it is for every command's `-o`. `idrak train` reads class
+reads) is refused before the first image, and so it is for every command's `-o`. An image damaged further in ends the run
+when it is reached; with `--skip-damaged` it is left out, named at the end, and the exit code is 4. `idrak train` reads class
 folders, `images/` and `masks/`, or COCO, YOLO and Pascal VOC annotations (`--data-format`), augments on worker
 threads (`--augment "flip, rotation(degrees=10)"`), and takes `--loss`, `--matcher`, `--metric` (accuracy, miou, coco,
 voc) and `--eval`; a fine-tuned model's weights go to an .ikw that `idrak predict --weights` reads. A photo a phone
@@ -980,8 +981,9 @@ idrak b qwen --format md >> results.md
 ```
 
 Exit codes: 0 success, 1 the operation failed (a failed check, a model that is not cached, a server that does not
-answer), 2 a usage error (an unknown option, a missing argument, a question with no terminal to ask on). Errors say
-what to do next; `IDRAK_TRACE=1` adds the stack.
+answer), 2 a usage error (an unknown option, a missing argument, a question with no terminal to ask on), 4 done, but for
+some of what was given, which the command was told to leave out and names (`predict --skip-damaged`). Errors say what to
+do next; `IDRAK_TRACE=1` adds the stack.
 
 Files of text and rows may be packed with gzip: every command that reads them looks at what a file holds, not at its name,
 and one written as `NAME.jsonl.gz` (or `.csv.gz`, `.txt.gz`) is packed. A name that says another packing (`.zst`, `.bz2`,
