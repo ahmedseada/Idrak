@@ -60,6 +60,16 @@ internal sealed class LineLinker
     // A mark belongs to a line when it is no further over or under it than this share of the line's height.
     private const double MarkReach = 0.42;
 
+    // A point is about as wide as high, one side at least LongestPoint of the other, filled by more than PointFill and no lower
+    // than LeastPoint of its line; it belongs to a line on whose row it stands no further off than PointReach of the line's height.
+    private const double LongestPoint = 0.6, PointFill = 0.6, LeastPoint = 0.1, PointReach = 0.9;
+
+    // A bar code has at least this many bars.
+    private const int FewestBars = 12;
+
+    // More points than this beside each other are a dotted row, no zeros.
+    private const int MostZeros = 6;
+
     // The middles of two rows are at least this share of the letters' height apart.
     private const double RowShare = 0.72;
 
@@ -248,8 +258,14 @@ internal sealed class LineLinker
     public List<LinePiece> Lines()
     {
         var parts = new List<InkPart>(_parts.Count);
+        var codes = BarCodes();
         foreach (var p in _parts)
         {
+            if (codes.Exists(c => p.MiddleX > c.Left && p.MiddleX < c.End && p.MiddleY > c.Top && p.MiddleY < c.Bottom))
+            {
+                continue;                                                                  // the bars hold no words; the number under them is a line of its own
+            }
+
             if (!IsUpright(p) || (p.Height < 2.2 * Letter && StandsInWord(p)))            // otherwise it is what is left of a rule
             {
                 parts.Add(p);
@@ -302,10 +318,11 @@ internal sealed class LineLinker
         {
             if (free[i])
             {
-                GiveMark(all[i], lines, rows);
+                free[i] = !GiveMark(all[i], lines, rows);
             }
         }
 
+        GivePoints(all, free, lines, rows);
         JoinRows(lines, Letter, _walls.Length > 0);                                       // again: points and round zeros between figures are marks, and close the gaps
         Hang(lines);
         lines = Inside(lines);
@@ -410,7 +427,13 @@ internal sealed class LineLinker
             }
 
             var found = Chain(Select(parts, outside), letter, _walls.Length > 0);
-            found.RemoveAll(l => l.Count < 4 || l.Width < 3.2 * l.Height || l.Ink <= 0.06 * l.Width * l.Height);
+            var rowsOfPrint = found.FindAll(l => l.Count >= 4 && l.Width >= 3.2 * l.Height && l.Ink > 0.06 * l.Width * l.Height);
+            for (int k = 0; k < rowsOfPrint.Count; k++)
+            {
+                rowsOfPrint.AddRange(found.FindAll(l => !rowsOfPrint.Contains(l) && GoesOn(rowsOfPrint[k], l)));
+            }
+
+            found = rowsOfPrint;
             if (found.Count == 0)
             {
                 continue;
@@ -446,6 +469,15 @@ internal sealed class LineLinker
                 }
             }
         }
+    }
+
+    // Whether a short piece (two figures between round zeros or points, which are marks) goes on the row of a longer one of the same print.
+    private bool GoesOn(LinePiece row, LinePiece piece)
+    {
+        int gap = Math.Max(piece.Left - row.End, row.Left - piece.End);
+        return gap < _options.ColumnGap * row.Height && Math.Min(row.Bottom, piece.Bottom) - Math.Max(row.Top, piece.Top) > 0.6 * Math.Min(row.Height, piece.Height)
+            && piece.Height > 0.5 * row.Height && piece.Height < 1.4 * row.Height
+            && !(_walls.Length > 0 && gap > 2 && Walled(Math.Min(row.End, piece.End), Math.Max(row.Left, piece.Left), Math.Max(row.Top, piece.Top), Math.Min(row.Bottom, piece.Bottom)));
     }
 
     // Words up the side of the page: what made no line across it, seen with rows and columns changed over.
@@ -979,7 +1011,7 @@ internal sealed class LineLinker
     }
 
     // A mark goes to the line it stands nearest to, measured in the height of that line's letters (rows: their top and bottom).
-    private static void GiveMark(in InkPart p, List<LinePiece> lines, (int Top, int Bottom)[] rows)
+    private static bool GiveMark(in InkPart p, List<LinePiece> lines, (int Top, int Bottom)[] rows)
     {
         int best = -1;
         double least = double.MaxValue, aside = 0, away = 0;
@@ -1003,7 +1035,94 @@ internal sealed class LineLinker
         if (best >= 0 && aside < 0.9 * (rows[best].Bottom - rows[best].Top) && away < MarkReach * (rows[best].Bottom - rows[best].Top))
         {
             lines[best].Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 0);
+            return true;
         }
+
+        return false;
+    }
+
+    // The points on a line's row that no line took stand too far from its letters: the round zeros of a number past the first one.
+    // Each goes to the nearest line, which then reaches to the next, until no more comes. Long rows of points (fields to fill in,
+    // contents) are no numbers and stay out.
+    private void GivePoints(ReadOnlySpan<InkPart> parts, bool[] free, List<LinePiece> lines, (int Top, int Bottom)[] rows)
+    {
+        var points = new List<InkPart>();
+        for (int i = 0; i < free.Length; i++)
+        {
+            ref readonly var p = ref parts[i];
+            if (free[i] && p.Width >= LongestPoint * p.Height && p.Height >= LongestPoint * p.Width && p.Ink > PointFill * p.Width * p.Height && Nearest(p, double.MaxValue) >= 0)
+            {
+                points.Add(p);
+            }
+        }
+
+        points = NoRows(points);
+        for (bool again = true; again;)
+        {
+            again = false;
+            for (int i = 0; i < points.Count; i++)
+            {
+                var p = points[i];
+                if (Nearest(p, PointReach) is int line and >= 0)
+                {
+                    lines[line].Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 0);
+                    points.RemoveAt(i--);
+                    again = true;
+                }
+            }
+        }
+
+        // The line on whose row a point stands that reaches nearest to it, no further off than most of the row's height; or -1.
+        int Nearest(in InkPart p, double most)
+        {
+            int nearest = -1;
+            for (int k = 0; k < rows.Length; k++)
+            {
+                var l = lines[k];
+                var (top, bottom) = rows[k];
+                double h = bottom - top, far = Math.Max(0, Math.Max(l.Left - p.End, p.Left - l.End)) / h;
+                if (far < most && !l.Turned && p.MiddleY > top && p.MiddleY < bottom && p.Height >= LeastPoint * h
+                    && !(_walls.Length > 0 && far > 0 && Walled(Math.Min(l.End, p.End), Math.Max(l.Left, p.Left), top, bottom)))
+                {
+                    (most, nearest) = (far, k);
+                }
+            }
+
+            return nearest;
+        }
+    }
+
+    // The points that stand in no row of more than MostZeros of them.
+    private List<InkPart> NoRows(List<InkPart> points)
+    {
+        points.Sort((a, b) => a.Left != b.Left ? a.Left.CompareTo(b.Left) : a.Top.CompareTo(b.Top));
+        var row = new int[points.Count];                                                  // the first point of each one's row
+        var count = new int[points.Count];
+        row.AsSpan().Fill(-1);
+        for (int i = 0; i < row.Length; i++)
+        {
+            row[i] = row[i] < 0 ? i : row[i];
+            count[row[i]]++;
+            for (int k = i + 1; k < row.Length && points[k].Left - points[i].End < Letter; k++)
+            {
+                if (row[k] < 0 && Math.Abs(points[i].MiddleY - points[k].MiddleY) < Math.Max(points[i].Height, points[k].Height))
+                {
+                    row[k] = row[i];
+                    break;
+                }
+            }
+        }
+
+        var few = new List<InkPart>();
+        for (int i = 0; i < row.Length; i++)
+        {
+            if (count[row[i]] <= MostZeros)
+            {
+                few.Add(points[i]);
+            }
+        }
+
+        return few;
     }
 
     // A small piece that hangs at a line (the bowl of a letter under it, a lone mark) joins it.
@@ -1068,6 +1187,31 @@ internal sealed class LineLinker
         }
 
         return keep;
+    }
+
+    // The boxes of the page's bar codes: FewestBars or more parts of one height on one row (which may rise or fall), most of them
+    // upright bars, none a word's space from the next.
+    private List<LinePiece> BarCodes()
+    {
+        var bars = _parts.FindAll(p => p.Height > 1.2 * Letter && p.Width < 1.2 * p.Height);
+        bars.Sort((a, b) => a.Left != b.Left ? a.Left.CompareTo(b.Left) : a.Top.CompareTo(b.Top));
+        var codes = new List<(LinePiece Box, InkPart Last, int Narrow)>();
+        foreach (var p in bars)
+        {
+            double slack = 0.1 * p.Height;
+            int narrow = p.Width < 0.35 * p.Height ? 1 : 0;
+            int k = codes.FindIndex(c => Math.Abs(c.Last.Top - p.Top) <= slack && Math.Abs(c.Last.Bottom - p.Bottom) <= slack && p.Left - c.Box.End < 0.3 * p.Height);
+            if (k < 0)
+            {
+                codes.Add((new LinePiece { Left = p.Left, Top = p.Top, End = p.End, Bottom = p.Bottom, Ink = p.Ink, Count = 1 }, p, narrow));
+                continue;
+            }
+
+            codes[k].Box.Take(p.Left, p.Top, p.End, p.Bottom, p.Ink, 1);
+            codes[k] = (codes[k].Box, p, codes[k].Narrow + narrow);
+        }
+
+        return [.. codes.Where(c => c.Box.Count >= FewestBars && c.Narrow > 0.6 * c.Box.Count).Select(c => c.Box)];
     }
 
     // Bars of one height side by side without the space of a word between them.
