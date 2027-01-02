@@ -81,8 +81,9 @@ internal static class LineRegions
             {
                 if (!l.Turned && Length(l, options) >= region.LeastLength)
                 {
-                    double middle = l.X + l.Width / 2.0;
-                    fresh.Add(l with { X = l.X + x, Y = (int)Math.Round(Lower(y + l.Y + own * (middle - w / 2.0), middle + x)) });
+                    // On the page as it is given, and what of it lies there: a place tilted by itself can put a line's box over the page's edge.
+                    double middle = l.X + l.Width / 2.0, row = y + l.Y + own * (middle - w / 2.0), top = Math.Clamp(row, 0, height - 1);
+                    fresh.Add(l with { X = l.X + x, Y = (int)Math.Round(Lower(top, middle + x)), Height = Math.Max(1, (int)Math.Round(Math.Min(height, row + l.Height) - top)) });
                 }
             }
 
