@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Generation;
 using Idrak.Text.Retrieval.Abstractions;
@@ -27,7 +28,7 @@ internal sealed class BatchCommand : Command
 
         Options:
           -i, --input FILE       the prompts (JSON Lines)
-          -o, --out FILE         the answers (JSON Lines; appended to)
+          -o, --out FILE         the answers (JSON Lines; appended to; .jsonl.gz packs them)
               --batch-size N     prompts generated together (default 8; 1 when the model cannot batch)
           -w, --weights FORMAT   int8, int4, bf16 or a registered packed format (default: auto)
           --head-weights F       the output head's format beside -w (bf16: the checkpoint's own scores and one
@@ -51,6 +52,8 @@ internal sealed class BatchCommand : Command
         ModelChoices.ShortForms.Concat(GenerationSettings.ShortForms).Append(KeyValuePair.Create("-i", "--input")).Append(KeyValuePair.Create("-o", "--out")));
 
     protected override OutputKind Out => OutputKind.File;
+
+    protected override IReadOnlyCollection<string> Packed => [".gz"];
 
     public override int Run(CommandContext context)
     {
@@ -88,7 +91,7 @@ internal sealed class BatchCommand : Command
         var options = settings.ToOptions(loaded.Context);
         int answered = 0, tokens = 0;
         var watch = Stopwatch.StartNew();
-        using var writer = new StreamWriter(output, append: true);
+        using var writer = PackedFiles.CreateText(output, append: true);
         foreach (var group in pending.Chunk(batchSize))
         {
             var requests = group.Select(p => new ChatRequest(p.Messages, null, settings.Think, options)).ToList();
@@ -145,7 +148,7 @@ internal sealed class BatchCommand : Command
     {
         var prompts = new List<Prompt>();
         int index = 0;
-        foreach (string raw in File.ReadLines(path))
+        foreach (string raw in PackedFiles.ReadLines(path))
         {
             string line = raw.Trim();
             if (line.Length == 0)
@@ -196,7 +199,7 @@ internal sealed class BatchCommand : Command
 
         var good = new List<string>();
         bool torn = false;
-        foreach (string line in File.ReadLines(path))
+        foreach (string line in PackedFiles.ReadLines(path))
         {
             try
             {
@@ -216,7 +219,8 @@ internal sealed class BatchCommand : Command
 
         if (torn)
         {
-            File.WriteAllLines(path, good);
+            using var whole = PackedFiles.CreateText(path);
+            good.ForEach(whole.WriteLine);
         }
 
         return done;

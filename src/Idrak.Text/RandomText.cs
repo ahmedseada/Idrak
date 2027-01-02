@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Text.Abstractions;
 
 namespace Idrak.Text;
@@ -119,7 +120,7 @@ public static class RandomText
         }
 
         int documents = 0, lines = 0, words = 0, characters = 0;
-        using (var writer = new StreamWriter(full, append: false, new UTF8Encoding(false)) { NewLine = "\n" })
+        using (var writer = new StreamWriter(PackedFiles.Create(full), new UTF8Encoding(false)) { NewLine = "\n" })
         {
             foreach (string document in Documents(source, options))
             {

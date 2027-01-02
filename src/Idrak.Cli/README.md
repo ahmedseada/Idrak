@@ -983,6 +983,10 @@ Exit codes: 0 success, 1 the operation failed (a failed check, a model that is n
 answer), 2 a usage error (an unknown option, a missing argument, a question with no terminal to ask on). Errors say
 what to do next; `IDRAK_TRACE=1` adds the stack.
 
+Files of text and rows may be packed with gzip: every command that reads them looks at what a file holds, not at its name,
+and one written as `NAME.jsonl.gz` (or `.csv.gz`, `.txt.gz`) is packed. A name that says another packing (`.zst`, `.bz2`,
+`.xz`) is refused before the work.
+
 ## Windows: non-ASCII output in PowerShell
 
 On Windows the tool writes UTF-8 to the console for every run (it sets the console's output code page for the run and

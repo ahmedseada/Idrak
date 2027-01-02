@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Formats;
 using Idrak.Imaging;
 
 namespace Idrak.Cli.Shared;
@@ -27,6 +28,9 @@ internal sealed record CommandOutput(string Option, string Path, OutputKind Kind
 {
     /// <summary>Whether a file of a name can be written, where its last ending does not tell (rows.jsonl.gz); by <see cref="Endings"/> unless set.</summary>
     public Func<string, bool>? Takes { get; init; }
+
+    /// <summary>The endings of packed files (<see cref="PackedFiles.EndingOf"/>) that are written packed here; a file named with another would not be what its name says, and is refused.</summary>
+    public IReadOnlyCollection<string> Packed { get; init; } = [];
 
     /// <summary>A picture, by the registered encoders' endings.</summary>
     public static CommandOutput Picture(string option, string path) => new(option, path, OutputKind.File, ImageEncoders.Extensions);
@@ -75,6 +79,7 @@ internal sealed class CommandOutputs : IDisposable
             throw new UsageException(Messages.T("{0} needs a path to write to.", option));
         }
 
+        CheckPacking(output);
         if (kind == OutputKind.File && endings is not null && !(output.Takes?.Invoke(path) ?? endings.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)))
         {
             throw new UsageException(Messages.T("{0} {1}: unknown output format; use {2}.", option, path, string.Join(", ", endings)));
@@ -116,6 +121,17 @@ internal sealed class CommandOutputs : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
             throw new UsageException(Messages.T("{0} {1}: it cannot be written ({2}).", option, path, e.Message));
+        }
+    }
+
+    /// <summary>Refuses a file named with the ending of a packed one that it is not written as.</summary>
+    public static void CheckPacking(CommandOutput output)
+    {
+        var (option, path, kind, _) = output;
+        if (kind != OutputKind.Folder && PackedFiles.EndingOf(path) is { } packed && !output.Packed.Contains(packed) && !Directory.Exists(path))
+        {
+            throw new UsageException(output.Packed.Count == 0 ? Messages.T("{0} {1}: it is not written packed; give a name without {2}.", option, path, packed)
+                : Messages.T("{0} {1}: it is not written as {2}; use {3}, or no packing.", option, path, packed, string.Join(", ", output.Packed)));
         }
     }
 

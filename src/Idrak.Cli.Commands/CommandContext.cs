@@ -137,12 +137,14 @@ internal sealed class CommandContext : IDisposable
 
         if (Option("--output") is { } file)
         {
+            Shared.CommandOutputs.CheckPacking(new("--output", file, Shared.OutputKind.File));
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(file))!);
             _outputFile = new StreamWriter(file, append: false) { AutoFlush = true };
             Output = _outputFile;
         }
         if (Option("--log") is { } log)
         {
+            Shared.CommandOutputs.CheckPacking(new("--log", log, Shared.OutputKind.File));
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(log))!);
             _log = new StreamWriter(log, append: false) { AutoFlush = true };
         }

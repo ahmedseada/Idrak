@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Imaging;
 using Idrak.Text;
@@ -80,7 +81,7 @@ internal sealed class DataFontsCommand : Command
         try
         {
             lines = context.Option("--lines") is { } file
-                ? [.. File.ReadLines(file, Encoding.UTF8).Select(l => l.Trim()).Where(l => l.Length > 0 && l != "---")]
+                ? [.. PackedFiles.ReadLines(file).Select(l => l.Trim()).Where(l => l.Length > 0 && l != "---")]
                 : [.. RandomText.Documents(RandomTextSources.Get(language), new RandomTextOptions { Unit = RandomTextUnit.Lines, Count = 200, Diacritics = 0.3, LineWords = (3, 10) })];
         }
         catch (Exception e) when (e is IOException or NotSupportedException or ArgumentException)

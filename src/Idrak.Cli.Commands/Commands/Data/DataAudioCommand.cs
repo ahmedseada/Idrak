@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 using Idrak.Cli.Shared;
@@ -469,7 +470,7 @@ internal sealed class DataAudioCommand : Command
 
         var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int number = 0;
-        foreach (string raw in File.ReadLines(path, Encoding.UTF8))
+        foreach (string raw in PackedFiles.ReadLines(path))
         {
             number++;
             string line = raw.Trim();

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Generation;
 using Idrak.Text.Generation;
@@ -184,7 +185,7 @@ internal sealed class ChatSession : IDisposable
 
     /// <summary>Adds a text file's content to the next message.</summary>
     public void Attach(string path) =>
-        _attachments.Add($"File {Path.GetFileName(path)}:\n```\n{File.ReadAllText(path).TrimEnd()}\n```");
+        _attachments.Add($"File {Path.GetFileName(path)}:\n```\n{PackedFiles.ReadAllText(path).TrimEnd()}\n```");
 
     /// <summary>Adds an image to the next message.</summary>
     public void AttachImage(ChatImage image) => _images.Insert(_images.Count(p => p is ChatImage), image);

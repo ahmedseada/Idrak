@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Generation;
 using Idrak.Models;
@@ -311,7 +312,7 @@ internal static class PromptInput
 
         foreach (string file in context.Options("--input"))
         {
-            parts.Add(DocumentInputs.IsDocument(file) ? DocumentInputs.Text(context, file) : File.Exists(file) ? File.ReadAllText(file).TrimEnd() : throw new UsageException($"Input file not found: {file}"));
+            parts.Add(DocumentInputs.IsDocument(file) ? DocumentInputs.Text(context, file) : File.Exists(file) ? PackedFiles.ReadAllText(file).TrimEnd() : throw new UsageException($"Input file not found: {file}"));
         }
 
         if (StandardInput.IsRedirected && StandardInput.Reader.ReadToEnd().TrimEnd() is { Length: > 0 } piped)

@@ -68,11 +68,11 @@ internal sealed class EmbedCommand : Command
 
             if (context.Flag("--whole"))
             {
-                texts.Add(File.ReadAllText(file));
+                texts.Add(PackedFiles.ReadAllText(file));
             }
             else
             {
-                texts.AddRange(File.ReadLines(file).Where(l => l.Trim().Length > 0));
+                texts.AddRange(PackedFiles.ReadLines(file).Where(l => l.Trim().Length > 0));
             }
         }
 

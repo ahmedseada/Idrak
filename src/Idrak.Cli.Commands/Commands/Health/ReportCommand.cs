@@ -57,6 +57,8 @@ internal sealed class ReportCommand : Command
 
     protected override OutputKind Out => OutputKind.File;
 
+    protected override IReadOnlyCollection<string> Packed => [".zip"];
+
     public override int Run(CommandContext context)
     {
         bool zip = context.Flag("--zip") || context.Option("--out")?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true;

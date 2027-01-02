@@ -441,7 +441,7 @@ internal sealed class VoiceExportCommand : Command
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
     public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
-        (context.Option("--out") ?? context.Positional.ElementAtOrDefault(1)) is { } output ? [new CommandOutput("--out", output)] : [];
+        (context.Option("--out") ?? context.Positional.ElementAtOrDefault(1)) is { } output ? [new CommandOutput("--out", output) { Packed = [".zip"] }] : [];
 
     public override int Run(CommandContext context)
     {

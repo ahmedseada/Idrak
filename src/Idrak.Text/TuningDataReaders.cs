@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
+using Idrak.Abstraction.Formats;
 using Idrak.Text.Abstractions;
 
 namespace Idrak.Text;
@@ -37,7 +38,7 @@ internal static class TuningRecords
     // Whether the file's first character that is not white space (after a byte order mark) opens an array.
     private static bool IsArray(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096);
+        using var stream = PackedFiles.OpenRead(path);
         using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         int c;
         while ((c = reader.Read()) >= 0 && char.IsWhiteSpace((char)c))
@@ -63,7 +64,7 @@ internal static class TuningRecords
 
     private static IEnumerable<(JsonObject, string)> FromArray(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+        using var stream = PackedFiles.OpenRead(path);
         using var items = JsonSerializer.DeserializeAsyncEnumerable(stream, NodeInfo).ToBlockingEnumerable().GetEnumerator();
         for (int number = 1; ; number++)
         {
@@ -105,8 +106,12 @@ internal static class JsonLines
 
     public static IEnumerable<(JsonNode? Node, int Line)> Read(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
-        int skip = ByteOrderMark(stream);
+        int skip;
+        using (var head = PackedFiles.OpenRead(path))
+        {
+            skip = ByteOrderMark(head);
+        }
+
         if (skip < 0)
         {
             foreach (var line in FromText(path))
@@ -117,7 +122,8 @@ internal static class JsonLines
             yield break;
         }
 
-        stream.Position = skip;
+        using var stream = PackedFiles.OpenRead(path);
+        stream.ReadExactly(new byte[skip]);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
         int start = 0, filled = 0, number = 0;
         bool end = false;
@@ -170,7 +176,7 @@ internal static class JsonLines
     }
 
     // The bytes of a UTF-8 byte order mark to skip (3 or 0), or -1 for a UTF-16 or UTF-32 one (as StreamReader detects them).
-    private static int ByteOrderMark(FileStream stream)
+    private static int ByteOrderMark(Stream stream)
     {
         Span<byte> head = stackalloc byte[4];
         ReadOnlySpan<byte> bytes = head[..stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false)];
@@ -228,7 +234,7 @@ internal static class JsonLines
     private static IEnumerable<(JsonNode? Node, int Line)> FromText(string path)
     {
         int number = 0;
-        foreach (string line in File.ReadLines(path))
+        foreach (string line in PackedFiles.ReadLines(path))
         {
             number++;
             if (string.IsNullOrWhiteSpace(line))

@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Data.Abstractions;
 
 namespace Idrak.Data;
@@ -285,12 +286,12 @@ public sealed class DatasetRows : IDatasetRows
         return columns;
     }
 
-    /// <summary>Writes the rows as JSON Lines (UTF-8, one object per line); returns the number written.</summary>
+    /// <summary>Writes the rows as JSON Lines (UTF-8, one object per line), packed when the name ends in .gz; returns the number written.</summary>
     public long WriteJsonLines(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         long count = 0;
-        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16);
+        using var file = PackedFiles.Create(path);
         var options = new JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         // Each row goes to the buffer first and then to the file whole, as UTF-8 bytes; one writer serves every row.
         var buffer = new ArrayBufferWriter<byte>();

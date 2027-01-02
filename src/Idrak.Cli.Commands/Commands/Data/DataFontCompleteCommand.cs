@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Imaging;
 
@@ -256,7 +257,7 @@ internal sealed class DataFontCompleteCommand : Command
         {
             foreach (string file in context.Options("--text"))
             {
-                characters.UnionWith(CharacterSet.CodePointsOf(File.ReadAllText(file, Encoding.UTF8)));
+                characters.UnionWith(CharacterSet.CodePointsOf(PackedFiles.ReadAllText(file)));
             }
         }
         catch (IOException e)
@@ -356,7 +357,7 @@ internal sealed class DataFontCompleteCommand : Command
         {
             try
             {
-                options = options with { Text = [.. File.ReadLines(file, Encoding.UTF8).Select(l => l.Trim()).Where(l => l.Length > 0)] };
+                options = options with { Text = [.. PackedFiles.ReadLines(file).Select(l => l.Trim()).Where(l => l.Length > 0)] };
             }
             catch (IOException e)
             {

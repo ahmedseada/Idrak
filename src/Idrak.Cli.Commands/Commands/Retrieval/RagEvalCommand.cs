@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Text.Retrieval;
 using Idrak.Text.Retrieval.Abstractions;
 
@@ -121,7 +122,7 @@ internal sealed class RagEvalCommand : Command
     {
         var questions = new List<(string, string?, string?)>();
         int line = 0;
-        foreach (string text in File.ReadLines(path))
+        foreach (string text in PackedFiles.ReadLines(path))
         {
             line++;
             if (string.IsNullOrWhiteSpace(text))

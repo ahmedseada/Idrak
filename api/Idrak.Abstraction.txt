@@ -6431,6 +6431,16 @@ public static class Idrak.Abstraction.Formats.OnnxRuntimeLoaders
   public static string? Origin(string name)
   public static void Register(Idrak.Abstraction.Formats.IOnnxRuntimeLoader loader)
 
+public static class Idrak.Abstraction.Formats.PackedFiles
+  public static System.Collections.Generic.IEnumerable<string> ReadLines(string path)
+  public static System.IO.Stream Create(string path, bool append = false)
+  public static System.IO.Stream OpenRead(string path)
+  public static System.IO.Stream Unpacked(System.IO.Stream stream)
+  public static System.IO.StreamReader OpenText(string path)
+  public static System.IO.StreamWriter CreateText(string path, bool append = false)
+  public static string ReadAllText(string path)
+  public static string? EndingOf(string path)
+
 public sealed record Idrak.Abstraction.Formats.StoredScaling : System.IEquatable<Idrak.Abstraction.Formats.StoredScaling>
   public Idrak.Abstraction.StoredScales Layout { get; init; }
   public StoredScaling(float[] Scales, float[]? Zeros, Idrak.Abstraction.StoredScales Layout)

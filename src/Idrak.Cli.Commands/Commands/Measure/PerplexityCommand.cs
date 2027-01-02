@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Models;
 
@@ -65,7 +66,7 @@ internal sealed class PerplexityCommand : Command
             throw new UsageException($"--window needs 2 to {model.MaxPositions} tokens (the model's context), not {window}.");
         }
 
-        var ids = tokenizer.Encode(File.ReadAllText(file));
+        var ids = tokenizer.Encode(PackedFiles.ReadAllText(file));
         int maxTokens = context.IntOption("--max-tokens", int.MaxValue);
         if (maxTokens < 2)
         {

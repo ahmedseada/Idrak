@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
+using Idrak.Abstraction.Generation;
 using Idrak.Cli.Shared;
 using Idrak.Data;
 using Idrak.Data.Abstractions;
@@ -14,7 +16,6 @@ using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
-using Idrak.Abstraction.Generation;
 
 namespace Idrak.Cli.Commands.Train;
 
@@ -1151,7 +1152,7 @@ internal sealed class TuneTool(ToolConsole console)
 
         if (output is not null)
         {
-            using var writer = new StreamWriter(output);
+            using var writer = PackedFiles.CreateText(output);
             for (int i = 0; i < reports[0].Report.Answers.Count; i++)
             {
                 var first = reports[0].Report.Answers[i];
@@ -1258,7 +1259,7 @@ internal sealed class TuneTool(ToolConsole console)
 
         if (output is not null)
         {
-            using var writer = new StreamWriter(output);
+            using var writer = PackedFiles.CreateText(output);
             for (int i = 0; i < reports[0].Report.Answers.Count; i++)
             {
                 var line = new JsonObject
@@ -1338,7 +1339,7 @@ internal sealed class TuneTool(ToolConsole console)
         if (output is not null)
         {
             // One line per conversation: the prompt's last message, the reference, and each run's answer with every probability.
-            using var writer = new StreamWriter(output);
+            using var writer = PackedFiles.CreateText(output);
             for (int i = 0; i < items.Count; i++)
             {
                 var line = new JsonObject { ["prompt"] = items[i].Prompt[^1].Content, ["reference"] = items[i].Reference };

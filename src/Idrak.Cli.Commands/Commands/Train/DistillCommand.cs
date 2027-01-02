@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Cluster;
+using Idrak.Abstraction.Formats;
 using Idrak.Abstraction.Reinforcement;
 using Idrak.Cli.Commands.Cluster;
 using Idrak.Cli.Shared;
@@ -406,7 +407,7 @@ internal sealed class DistillCommand : Command
         console.Out.WriteLine($"teacher {choice.Model} on {device} answers the prompts of {string.Join(", ", data)}{(options.Reasoning ? ", with its reasoning" : "")}…");
         var clock = Stopwatch.StartNew();
         int count = 0;
-        using (var writer = new StreamWriter(path))
+        using (var writer = PackedFiles.CreateText(path))
         {
             foreach (var row in TeacherData.Generate(chat, Rows(), options, context.TimeoutToken))
             {

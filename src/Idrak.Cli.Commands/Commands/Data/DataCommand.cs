@@ -49,7 +49,7 @@ internal sealed class DataCommand : Command
 
     // Both are written as JSON Lines, whatever their names.
     public override IEnumerable<CommandOutput> Outputs(CommandContext context) =>
-        new[] { "--out", "--eval" }.Where(o => context.Option(o) is not null).Select(o => new CommandOutput(o, context.Option(o)!));
+        new[] { "--out", "--eval" }.Where(o => context.Option(o) is not null).Select(o => new CommandOutput(o, context.Option(o)!) { Packed = [".gz"] });
 
     public override int Run(CommandContext context)
     {

@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 using Idrak.Cli.Commands.Train;
@@ -252,7 +253,7 @@ internal sealed class SpeakCommand : Command
         }
         else if (files.Count > 0)
         {
-            text = string.Join("\n", files.Select(f => File.Exists(f) ? File.ReadAllText(f) : throw new UsageException($"Input file not found: {f}")));
+            text = string.Join("\n", files.Select(f => File.Exists(f) ? PackedFiles.ReadAllText(f) : throw new UsageException($"Input file not found: {f}")));
         }
         else
         {

@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Data;
 using Idrak.Data.Abstractions;
 
@@ -52,7 +53,7 @@ internal static class RowFiles
 
     /// <summary>A file of rows named with <paramref name="option"/>, to be checked before the work that makes them (<see cref="Command.Outputs"/>): its ending must choose one of the formats <see cref="Write"/> writes.</summary>
     public static CommandOutput Output(string option, string path) =>
-        new(option, path, OutputKind.File, [.. Written.Select(f => "." + f)]) { Takes = static p => Written.Contains(FormatName(p)) };
+        new(option, path, OutputKind.File, [.. Written.Select(f => "." + f)]) { Takes = static p => Written.Contains(FormatName(p)), Packed = [".gz"] };
 
     /// <summary>Writes rows by the extension of <paramref name="path"/> (.jsonl, .json, .csv, .tsv); returns how many.</summary>
     public static long Write(IEnumerable<JsonObject> rows, string path)
@@ -106,7 +107,7 @@ internal static class RowFiles
         private static readonly string Line = Environment.NewLine;
         private readonly string _path, _format;
         private readonly IReadOnlyList<string> _columns;
-        private FileStream? _file;
+        private Stream? _file;
         private StreamWriter? _text;
         private ArrayBufferWriter<byte>? _buffer;
         private Utf8JsonWriter? _json;
@@ -171,7 +172,7 @@ internal static class RowFiles
                 _file.SetLength(_file.Position);
             }
 
-            _file.Flush();
+            _file.Flush();                                                     // a .gz ends a piece here, whole by itself
         }
 
         /// <summary>Ends the file (one without rows is made too) and gives how many rows it has.</summary>
@@ -190,7 +191,7 @@ internal static class RowFiles
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_path))!);
-            _file = new FileStream(_path, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16);
+            _file = PackedFiles.Create(_path);
             if (_format != "jsonl")
             {
                 _text = new StreamWriter(_file, new UTF8Encoding(false), leaveOpen: true);

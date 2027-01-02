@@ -55,10 +55,13 @@ internal abstract class Command
     /// An output that depends on more (a model's task) is checked by the command itself as soon as it is known, in the same way.
     /// </summary>
     public virtual IEnumerable<CommandOutput> Outputs(CommandContext context) =>
-        ValueOptions.Contains("--out") && context.Option("--out") is { } path ? [new CommandOutput("--out", path, Out)] : [];
+        ValueOptions.Contains("--out") && context.Option("--out") is { } path ? [new CommandOutput("--out", path, Out) { Packed = Packed }] : [];
 
     /// <summary>What <c>--out</c> names, for a command that has it: a file, a folder, or either (unless it says).</summary>
     protected virtual OutputKind Out => OutputKind.Either;
+
+    /// <summary>The endings of packed files <c>--out</c> is written as, by a command that packs (<see cref="Idrak.Abstraction.Formats.PackedFiles"/>).</summary>
+    protected virtual IReadOnlyCollection<string> Packed => [];
 
     /// <summary>Called before the <c>--plugin</c> assemblies load (e.g. to note what was registered before them).</summary>
     public virtual void BeforePlugins(CommandContext context)

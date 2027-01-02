@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Layers;
 using Idrak.Text;
@@ -34,7 +35,7 @@ internal sealed class EvalCommand : Command
         "      --batch N         conversations answered together (default 1)\n" +
         "      --limit N         only the first N conversations\n" +
         "      --think / --no-think  the reasoning mode passed to the chat template (default: the template's)\n" +
-        "  -o, --out FILE        write every answer with its score as JSON Lines\n\n" +
+        "  -o, --out FILE        write every answer with its score as JSON Lines (.jsonl.gz packs it)\n\n" +
         "A plug-in (-P) adds metrics to TuningMetrics; the error rates (cer, wer) are lower for better answers.\n\n" +
         "Examples:\n" +
         "  idrak eval org/model test-set.jsonl --limit 100 --no-think\n" +
@@ -47,6 +48,8 @@ internal sealed class EvalCommand : Command
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>(ModelChoices.ShortForms) { ["-o"] = "--out" };
 
     protected override OutputKind Out => OutputKind.File;
+
+    protected override IReadOnlyCollection<string> Packed => [".gz"];
 
     public override int Run(CommandContext context)
     {
@@ -94,7 +97,7 @@ internal sealed class EvalCommand : Command
 
         if (context.Option("--out") is { } outPath)
         {
-            using var writer = new StreamWriter(outPath);
+            using var writer = PackedFiles.CreateText(outPath);
             foreach (var answer in report.Answers)
             {
                 writer.WriteLine(AnswerJson(answer).ToJsonString());
@@ -140,7 +143,7 @@ internal sealed class EvalCommand : Command
     private static IEnumerable<JsonObject> ReadRows(string path)
     {
         int line = 0;
-        foreach (string text in File.ReadLines(path))
+        foreach (string text in PackedFiles.ReadLines(path))
         {
             line++;
             if (string.IsNullOrWhiteSpace(text))

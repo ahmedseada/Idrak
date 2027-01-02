@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Imaging;
 
@@ -286,7 +287,7 @@ internal sealed class DataFontFromCommand : Command
         foreach (string file in files)
         {
             var part = new StringBuilder();
-            foreach (string line in File.ReadLines(file, Encoding.UTF8))
+            foreach (string line in PackedFiles.ReadLines(file))
             {
                 if (line.Trim() == "---")
                 {

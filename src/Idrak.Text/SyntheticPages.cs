@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Imaging;
 using Idrak.Text.Abstractions;
 
@@ -2128,7 +2129,7 @@ internal static class LibraryPagePartFillers
             }
 
             var lines = Lines.GetOrAdd(Path.GetFullPath(Path.Combine(c.Folder ?? ".", a)), path => File.Exists(path)
-                ? [.. File.ReadAllLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => l.Length > 0)]
+                ? [.. PackedFiles.ReadLines(path).Select(l => l.Trim()).Where(l => l.Length > 0)]
                 : throw new FileNotFoundException($"{{line:{a}}}: {path} is not there.", path));
             return lines.Length == 0 ? null : lines[c.Random.Next(lines.Length)];
         }),
@@ -2324,7 +2325,7 @@ internal sealed class TextSyntheticRecords : ISyntheticRecordFormat
     {
         var current = new StringBuilder();
         int document = 1, line = 0, start = 1;
-        foreach (string text in File.ReadLines(path, Encoding.UTF8))
+        foreach (string text in PackedFiles.ReadLines(path))
         {
             line++;
             if (text.Trim() == "---")

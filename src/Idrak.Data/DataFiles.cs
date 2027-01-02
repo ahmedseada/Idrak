@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Idrak.Abstraction.Formats;
 using Idrak.Data.Abstractions;
 
 namespace Idrak.Data;
@@ -167,11 +168,7 @@ public static class DataFiles
         return new Regex(sb.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
-    private static Stream Open(string path)
-    {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
-        return path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? new GZipStream(stream, CompressionMode.Decompress) : stream;
-    }
+    private static Stream Open(string path) => PackedFiles.OpenRead(path);
 
     private static IEnumerable<JsonObject> ReadArchive(string path, ReadOptions options)
     {
@@ -193,7 +190,7 @@ public static class DataFiles
             using var zip = ZipFile.OpenRead(path);
             foreach (var entry in zip.Entries.Where(e => e.Length > 0 && Wanted(e.FullName)).OrderBy(e => e.FullName, StringComparer.Ordinal))
             {
-                foreach (var row in ReadStream(() => Buffered(entry.Open(), entry.Length, entry.FullName), entry.FullName, DocumentFormat(DataFileFormats.Find(entry.FullName), options)!, options))
+                foreach (var row in ReadStream(() => Buffered(entry.Open(), entry.Length), entry.FullName, DocumentFormat(DataFileFormats.Find(entry.FullName), options)!, options))
                 {
                     yield return row;
                 }
@@ -217,18 +214,15 @@ public static class DataFiles
             var bytes = new MemoryStream();
             entry.DataStream.CopyTo(bytes);
             var data = bytes.ToArray();
-            foreach (var row in ReadStream(() => Decompressed(new MemoryStream(data), name), name, DocumentFormat(DataFileFormats.Find(name), options)!, options))
+            foreach (var row in ReadStream(() => PackedFiles.Unpacked(new MemoryStream(data)), name, DocumentFormat(DataFileFormats.Find(name), options)!, options))
             {
                 yield return row;
             }
         }
     }
 
-    private static Stream Decompressed(Stream stream, string name) =>
-        name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? new GZipStream(stream, CompressionMode.Decompress) : stream;
-
     // Zip entries are not seekable; Parquet needs seeking, so entries are read into memory.
-    private static Stream Buffered(Stream entry, long length, string name)
+    private static Stream Buffered(Stream entry, long length)
     {
         var memory = new MemoryStream(length > 0 && length < int.MaxValue ? (int)length : 0);
         using (entry)
@@ -237,7 +231,7 @@ public static class DataFiles
         }
 
         memory.Position = 0;
-        return Decompressed(memory, name);
+        return PackedFiles.Unpacked(memory);
     }
 
     // Lines are split and parsed as UTF-8 bytes, not decoded to text and encoded back. Lines end at \n, \r or \r\n (as ReadLine).

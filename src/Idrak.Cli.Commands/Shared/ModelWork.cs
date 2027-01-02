@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Formats;
 using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
@@ -43,7 +44,7 @@ internal static class ModelWork
     public static int[] CheckTokens(CommandContext context, PretrainedModel model, int limit)
     {
         string text = context.Option("--text") is { } file
-            ? File.Exists(file) ? File.ReadAllText(file) : throw new UsageException($"--text: {file} does not exist.")
+            ? File.Exists(file) ? PackedFiles.ReadAllText(file) : throw new UsageException($"--text: {file} does not exist.")
             : SampleText;
         var tokenizer = model.Tokenizer ?? throw new InvalidOperationException($"{model.Folder} has no tokenizer.json, so no text can be scored.");
         int[] tokens = [.. tokenizer.Encode(text).Take(Math.Min(limit, model.MaxPositions))];

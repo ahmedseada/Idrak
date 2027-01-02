@@ -10,7 +10,7 @@ internal static class TextFiles
     /// The files <paramref name="inputs"/> name: files as they are, folders searched (with their subfolders) for .txt
     /// files, and file names with * or ? matched in their folder; in that order, each once.
     /// </summary>
-    /// <exception cref="UsageException">An input is neither a file, a folder nor a pattern.</exception>
+    /// <exception cref="UsageException">An input is neither a file, a folder nor a pattern, or a file is packed: these are read by their bytes, from many places at once.</exception>
     public static IReadOnlyList<string> Expand(IEnumerable<string> inputs)
     {
         var files = new List<string>();
@@ -26,6 +26,12 @@ internal static class TextFiles
             files.AddRange(found.Where(seen.Add));
         }
 
-        return files;
+        return files.Find(IsPacked) is { } packed ? throw new UsageException(Messages.T("{0} is packed (gzip); unpack it first: its text is read from many places at once.", packed)) : files;
+    }
+
+    private static bool IsPacked(string path)
+    {
+        using var file = File.OpenRead(path);
+        return file.ReadByte() == 0x1F && file.ReadByte() == 0x8B;
     }
 }

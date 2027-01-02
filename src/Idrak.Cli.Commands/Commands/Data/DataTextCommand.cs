@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
@@ -39,7 +40,7 @@ internal sealed class DataTextCommand : Command
               --native-digits P   the share of numbers in the language's own digits (0.3; Arabic: ٠١٢٣٤٥٦٧٨٩)
               --diacritics P      the share of words with marks (0; Arabic: harakat)
               --punctuation P     how often a phrase ends with punctuation (0.3)
-          -o, --out FILE          the text file to write (.txt)
+          -o, --out FILE          the text file to write (.txt, or .txt.gz to pack it)
               --seed N            the same seed and options give the same text (0)
 
         Examples:
@@ -57,6 +58,8 @@ internal sealed class DataTextCommand : Command
 
     protected override OutputKind Out => OutputKind.File;
 
+    protected override IReadOnlyCollection<string> Packed => [".gz"];
+
     public override int Run(CommandContext context)
     {
         string output = context.Option("--out") ?? throw new UsageException("Give -o, --out FILE for the text to write (.txt).");
@@ -66,7 +69,7 @@ internal sealed class DataTextCommand : Command
         try
         {
             source = context.Option("--pools") is { } pools ? Rename(PooledTextSource.Read(pools), language)
-                : context.Option("--words") is { } words ? PooledTextSource.FromWords(language, File.ReadLines(words, Encoding.UTF8))
+                : context.Option("--words") is { } words ? PooledTextSource.FromWords(language, PackedFiles.ReadLines(words))
                 : RandomTextSources.Get(language);
             var defaults = new RandomTextOptions();
             options = defaults with

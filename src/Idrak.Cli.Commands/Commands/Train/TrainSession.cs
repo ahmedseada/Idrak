@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Formats;
 using Idrak.Cli.Shared;
 using Idrak.Data;
 using Idrak.Data.Abstractions;
@@ -404,7 +405,7 @@ internal static class TrainSession
             throw new UsageException($"--data {settings.Data}: no such file or folder (a CSV file, or a folder of class folders of images).");
         }
 
-        string text = File.ReadAllText(settings.Data);
+        string text = PackedFiles.ReadAllText(settings.Data);
         var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
         string[] header = lines.FirstOrDefault(l => l.Trim().Length > 0)?.Split(',').Select(h => h.Trim().Trim('"')).ToArray()
             ?? throw new InvalidDataException($"{settings.Data} is empty.");
